@@ -30,7 +30,7 @@ module Analyzer::Rust
 
     # Precompiled union for analyze_file's builder-pass evidence gate, so it
     # costs a single PCRE2 match instead of two naive substring scans.
-    BUILDER_PASS_EVIDENCE_RE = Regex.union(".route(", "resource(")
+    BUILDER_PASS_EVIDENCE_RE = /\b(?:route|resource)\s*[(\/]/
 
     # Cross-file scope registrations: `web::scope("/auth").service(mod::handler)`
     # frequently mounts a `#[get("/x")]` handler that lives in a *different*
@@ -93,6 +93,10 @@ module Analyzer::Rust
       endpoints = [] of Endpoint
       source = read_file_content(path)
       include_callee = callees_needed?
+      builder = source.matches?(BUILDER_PASS_EVIDENCE_RE)
+      unless builder || route_attribute_candidate?(source)
+        return routes_macro_endpoints(path, source, include_callee)
+      end
       test_regions = RustEngine.collect_cfg_test_regions(source)
 
       Noir::TreeSitter.parse_rust(source) do |root|
@@ -146,7 +150,7 @@ module Analyzer::Rust
         # attribute-macro-only handler file — so the added scope-prefix
         # machinery costs nothing where it can't apply. `resource(` is needed
         # for the verb-less `web::resource("/p").to(handler)` form.
-        if source.matches?(BUILDER_PASS_EVIDENCE_RE)
+        if builder
           scope_prefixes = collect_scope_prefixes(root, source, path, test_regions)
           function_index = free_function_index(root, source, test_regions)
           # Map each builder route back to the `.configure`d fn that encloses
@@ -427,9 +431,9 @@ module Analyzer::Rust
       regs = [] of NamedTuple(base: String, ref: String, prefix: String)
       @cross_file_scope_targets = {} of String => Array(String)
       accepted_rust_files.each do |path|
-        base = crate_scope_for(path)
         src = read_file_content(path)
         next unless src.includes?(".service(") && (src.includes?("scope(") || configure_active?)
+        base = crate_scope_for(path)
         begin
           glob_contexts = import_glob_contexts(src)
           test_regions = RustEngine.collect_cfg_test_regions(src)
@@ -581,9 +585,9 @@ module Analyzer::Rust
       raw = [] of ConfigureEntry
       seen = Set(ConfigureEntry).new
       accepted_rust_files.each do |fpath|
-        base = crate_scope_for(fpath)
         src = read_file_content(fpath)
         next unless src.includes?(".configure(")
+        base = crate_scope_for(fpath)
         begin
           aliases = import_aliases(src)
           test_regions = RustEngine.collect_cfg_test_regions(src)
@@ -1199,14 +1203,12 @@ module Analyzer::Rust
       return cached[0] if cached
 
       context = nil.as(ResolvedHandlerContext?)
-      source = read_file_content(file)
-      Noir::TreeSitter.parse_rust(source) do |root|
-        if item = top_level_fn_at(root, line)
-          scratch = Endpoint.new("", "GET")
-          extract_function_params(item, source, scratch, file)
-          callees = include_callee ? (Noir::TreeSitter.field(item, "body").try { |b| Noir::RustCalleeExtractorTS.callees_in_body(b, source, file) } || [] of Noir::RustCalleeExtractor::Entry) : [] of Noir::RustCalleeExtractor::Entry
-          context = {handler: Handler.new(name, file, line), params: scratch.params, callees: callees}
-        end
+      with_rust_function(file, name, line) do |item, source, row|
+        scratch = Endpoint.new("", "GET")
+        extract_function_params(item, source, scratch, file)
+        callees = include_callee ? (Noir::TreeSitter.field(item, "body").try { |b| Noir::RustCalleeExtractorTS.callees_in_body(b, source, file) } || [] of Noir::RustCalleeExtractor::Entry) : [] of Noir::RustCalleeExtractor::Entry
+        callees.map! { |callee, path, local| {callee, path, local + row} }
+        context = {handler: Handler.new(name, file, line), params: scratch.params, callees: callees}
       end
       @resolved_handler_mutex.synchronize { @resolved_handler_contexts[key] = context }
       context

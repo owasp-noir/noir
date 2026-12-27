@@ -19,6 +19,10 @@ require "./rust_attribute"
 #
 # No file I/O: callers hand over source text.
 module Noir::RustUseImports
+  # Owned byte coordinates survive the Tree-sitter parse callback. A line
+  # alone cannot distinguish two functions defined on the same line.
+  record FunctionSpan, line : Int32, row : Int32, start : Int32, size : Int32
+
   class Imports
     # local name => full path as written
     getter names = {} of String => String
@@ -26,8 +30,8 @@ module Noir::RustUseImports
     # The subset re-exported with `pub use`.
     getter pub_names = Set(String).new
     getter pub_globs = [] of String
-    # Unambiguous top-level `fn` name => 1-based line of the name.
-    getter fns = {} of String => Int32
+    # Unambiguous top-level `fn` name => declaration span and 1-based name line.
+    getter fns = {} of String => FunctionSpan
     getter ambiguous_fns = Set(String).new
     # Declared `mod name;` / `mod name { }` names.
     getter mods = Set(String).new
@@ -86,7 +90,9 @@ module Noir::RustUseImports
               imports.fns.delete(key)
               imports.ambiguous_fns << key
             else
-              imports.fns[key] = Noir::TreeSitter.node_start_row(name) + 1
+              start = LibTreeSitter.ts_node_start_byte(item).to_i
+              imports.fns[key] = FunctionSpan.new(Noir::TreeSitter.node_start_row(name) + 1,
+                Noir::TreeSitter.node_start_row(item), start, LibTreeSitter.ts_node_end_byte(item).to_i - start)
             end
           end
         end

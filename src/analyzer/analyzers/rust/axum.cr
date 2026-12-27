@@ -1301,23 +1301,24 @@ module Analyzer::Rust
                                                function_name : String,
                                                include_callee : Bool,
                                                line : Int32? = nil) : HandlerContext?
-      source = read_file_content(candidate)
       context = nil.as(HandlerContext?)
-      test_regions = RustEngine.collect_cfg_test_regions(source)
-
-      Noir::TreeSitter.parse_rust(source) do |root|
-        function = if line
-                     top_level_fn_at(root, line).try do |function_node|
-                       function_node unless RustEngine.inside_test_region?(function_node, test_regions)
-                     end
-                   else
-                     build_function_index(root, source, test_regions)[function_name]?
-                   end
-        if function
-          context = handler_context_for_function(function, source, candidate, include_callee)
+      if line
+        with_rust_function(candidate, function_name, line) do |function, source, row|
+          item = handler_context_for_function(function, source, candidate, include_callee)
+          item[:callees].map! { |name, path, local| {name, path, local + row} }
+          # Keep raw identifier spelling from the declaration.
+          item[:handler].try(&.line=(line))
+          context = item
+        end
+      else
+        source = read_file_content(candidate)
+        test_regions = RustEngine.collect_cfg_test_regions(source)
+        Noir::TreeSitter.parse_rust(source) do |root|
+          if function = build_function_index(root, source, test_regions)[function_name]?
+            context = handler_context_for_function(function, source, candidate, include_callee)
+          end
         end
       end
-
       context
     end
 

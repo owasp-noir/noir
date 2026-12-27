@@ -30,21 +30,37 @@ module Noir
     # workspace-level declaration alone is only an available version; a
     # package must reference it from its own `[dependencies]` table.
     def declares_package_dependency?(manifest : String, name : String, workspace_manifest : String? = nil) : Bool
-      workspace_content = workspace_manifest || ""
-      return false unless manifest.includes?(name) || workspace_content.includes?(name) || manifest.includes?('\\') || workspace_content.includes?('\\')
+      aliases = workspace_manifest.try { |content| workspace_aliases(content) }
+      package_uses?(manifest, name, aliases)
+    end
+
+    # Only renames change the spelling a member must mention. Keep those
+    # small strings, not the workspace's entire TOML tree, for the scan.
+    def workspace_aliases(content : String) : Hash(String, String)
+      aliases = {} of String => String
+      return aliases unless content.includes?("package") || content.includes?('\\')
+      workspace = parse_manifest(content)["workspace"]?.try(&.as_h?)
+      dependencies = workspace.try(&.["dependencies"]?).try(&.as_h?)
+      dependencies.try &.each do |key, entry|
+        package = entry.as_h?.try(&.["package"]?).try(&.as_s?)
+        aliases[key] = package if package && key != package
+      end
+      aliases
+    rescue TOML::ParseException
+      {} of String => String
+    end
+
+    def package_uses?(manifest : String, name : String, aliases : Hash(String, String)?) : Bool
+      unless manifest.includes?(name) || manifest.includes?('\\')
+        return false unless aliases.try &.any? { |key, package| package == name && manifest.includes?(key) }
+      end
 
       root = parse_manifest(manifest)
-      return true if declares_in?(root["dependencies"]?, name)
-      workspace_dependencies = workspace_manifest.try do |content|
-        parse_manifest(content)["workspace"]?.try(&.as_h?).try(&.[]?("dependencies"))
-      end
-      return true if declares_inherited?(root["dependencies"]?, workspace_dependencies, name)
-
+      return true if declares_in?(root["dependencies"]?, name, aliases)
       targets = root["target"]?.try(&.as_h?)
       return false unless targets
       targets.any? do |_, target|
-        dependencies = target.as_h?.try(&.["dependencies"]?)
-        declares_in?(dependencies, name) || declares_inherited?(dependencies, workspace_dependencies, name)
+        declares_in?(target.as_h?.try(&.["dependencies"]?), name, aliases)
       end
     rescue TOML::ParseException
       false
@@ -53,6 +69,24 @@ module Noir
     private def parse_manifest(manifest : String) : TOML::Table
       TOML.parse(manifest)
     rescue e : TOML::ParseException
+      # This lexer reads up to eight digits after \u, so a following
+      # hex character in a dependency name (e.g. "w\u0065b") can make
+      # a valid four-digit escape fail. Retry once, only at that error
+      # position and only for characters safe inside an identifier.
+      if e.message.try(&.starts_with?("expecting hexadecimal number"))
+        lines = manifest.lines(chomp: false)
+        line = lines[e.line_number - 1]? || raise e
+        prefix = line[0, e.column_number - 1]
+        escape = prefix.match(/\\u([0-9a-fA-F]{4})[0-9a-fA-F]{1,3}\z/) || raise e
+        code = escape[1].to_i(16)
+        raise e if code > 127
+        char = code.chr
+        raise e unless char.ascii_alphanumeric? || char.in?('-', '_')
+        start = escape.begin(0)
+        lines[e.line_number - 1] = line[0, start] + char + line[start + 6..]
+        return TOML.parse(lines.join)
+      end
+
       # The locked shard rejects heterogeneous arrays and empty inline
       # tables. The lexer distinguishes values from table headers and ignores
       # delimiters in strings and comments. Neither array elements nor a
@@ -93,7 +127,7 @@ module Noir
       end
     end
 
-    private def declares_in?(dependencies : TOML::Any?, name : String) : Bool
+    private def declares_in?(dependencies : TOML::Any?, name : String, aliases : Hash(String, String)? = nil) : Bool
       table = dependencies.try(&.as_h?)
       return false unless table
 
@@ -101,25 +135,14 @@ module Noir
         if spec = entry.as_h?
           if package = spec["package"]?
             package.as_s? == name
+          elsif aliases && spec["workspace"]?.try(&.as_bool?) == true
+            (aliases[key]? || key) == name
           else
             key == name
           end
         else
           key == name && !entry.as_s?.nil?
         end
-      end
-    end
-
-    private def declares_inherited?(dependencies : TOML::Any?, workspace_dependencies : TOML::Any?, name : String) : Bool
-      dependencies_table = dependencies.try(&.as_h?) || return false
-      workspace_table = workspace_dependencies.try(&.as_h?) || return false
-
-      dependencies_table.any? do |key, entry|
-        inherited = entry.as_h?.try(&.[]?("workspace")).try(&.as_bool?) == true
-        next false unless inherited
-        workspace_entry = workspace_table[key]?
-        workspace_package = workspace_entry.try(&.as_h?).try(&.[]?("package")).try(&.as_s?)
-        workspace_package ? workspace_package == name : key == name
       end
     end
   end

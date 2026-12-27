@@ -28,7 +28,7 @@ module Analyzer::Rust
 
     # Precompiled union for build_mount_index's per-file evidence gate, so it
     # costs a single PCRE2 match instead of three naive substring scans.
-    MOUNT_INDEX_EVIDENCE_RE = Regex.union("routes!", ".mount(", "routes as")
+    MOUNT_INDEX_EVIDENCE_RE = /\b(?:routes\s*(?:!|as\b|\/)|mount\s*[(\/])/
 
     # Cross-file `.mount()` prefix composition. A Rocket handler's real URL
     # is its `#[get("/x")]` attribute path prefixed by the base it is mounted
@@ -56,7 +56,7 @@ module Analyzer::Rust
       endpoints = [] of Endpoint
       source = read_file_content(path)
       # Only attributed functions can declare a Rocket route.
-      return endpoints unless source.includes?('#')
+      return endpoints unless route_attribute_candidate?(source)
       include_callee = callees_needed?
       test_regions = RustEngine.collect_cfg_test_regions(source)
 
