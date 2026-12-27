@@ -23,7 +23,7 @@ struct Inventory;
 
 #[tool_router]
 impl Inventory {
-    #[tool(name = "lookup", description = "Search")]
+    #[tool(description = "Search, name = example", name = r#"lookup"#)]
     async fn lookup(&self, Parameters(input): Parameters<Search>) -> String {
         input.query_text
     }
@@ -31,7 +31,7 @@ impl Inventory {
 
 #[prompt_router]
 impl Inventory {
-    #[prompt(name = "summarize", description = "Summarize")]
+    #[prompt(name = "summ\u{61}rize", description = "Summarize")]
     async fn summarize(&self, Parameters(input): Parameters<PromptArgs>) -> String {
         input.style
     }
@@ -51,7 +51,7 @@ impl ServerHandler for Inventory {
     async fn list_resource_templates(&self, _request: Option<rmcp::model::PaginatedRequestParams>,
         _context: RequestContext<RoleServer>) -> Result<ListResourceTemplatesResult, rmcp::ErrorData> {
         Ok(ListResourceTemplatesResult {
-            resource_templates: vec![ResourceTemplate::new("data://items/{id}{?locale}", "item")],
+            resource_templates: vec![ResourceTemplate::new(r"data://items/{id}{?locale}", "item")],
             ..Default::default()
         })
     }

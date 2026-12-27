@@ -21,44 +21,51 @@ module Noir::RustAttribute
       TreeSitter.field(attribute, "arguments"), TreeSitter.field(attribute, "value"))
   end
 
-  def self.each_option(tree : Node, source : String, & : Option ->)
+  # Include anonymous punctuation, but leave nested arguments opaque.
+  def self.each_token(tree : Node, & : Node, String ->)
     cursor = LibTreeSitter.ts_tree_cursor_new(tree)
     begin
       return unless LibTreeSitter.ts_tree_cursor_goto_first_child(pointerof(cursor))
-      name = nil
-      value = arguments = nil
-      assigned = false
-      valid = true
       loop do
         node = LibTreeSitter.ts_tree_cursor_current_node(pointerof(cursor))
         type = TreeSitter.node_type(node)
-        case type
-        when "(", "[", "{", "line_comment", "block_comment"
-          # The opening delimiter and comments are not meta options.
-        when ",", ")", "]", "}"
-          yield Option.new(name, value, arguments, assigned) if name && valid && (!assigned || value)
-          name = nil
-          value = arguments = nil
-          assigned = false
-          valid = true
-        when "="
-          valid &&= !name.nil? && !assigned && value.nil? && arguments.nil?
-          assigned = true
-        else
-          if name.nil? && type == "identifier"
-            name = TreeSitter.node_text(node, source).lchop("r#")
-          elsif type == "token_tree" && arguments.nil?
-            arguments = node
-          elsif assigned && value.nil? && arguments.nil?
-            value = node
-          else
-            valid = false
-          end
-        end
+        yield node, type
         break unless LibTreeSitter.ts_tree_cursor_goto_next_sibling(pointerof(cursor))
       end
     ensure
       LibTreeSitter.ts_tree_cursor_delete(pointerof(cursor))
+    end
+  end
+
+  def self.each_option(tree : Node, source : String, & : Option ->)
+    name = nil
+    value = arguments = nil
+    assigned = false
+    valid = true
+    each_token(tree) do |node, type|
+      case type
+      when "(", "[", "{", "line_comment", "block_comment"
+        # The opening delimiter and comments are not meta options.
+      when ",", ")", "]", "}"
+        yield Option.new(name, value, arguments, assigned) if name && valid && (!assigned || value)
+        name = nil
+        value = arguments = nil
+        assigned = false
+        valid = true
+      when "="
+        valid &&= !name.nil? && !assigned && value.nil? && arguments.nil?
+        assigned = true
+      else
+        if name.nil? && type == "identifier"
+          name = TreeSitter.node_text(node, source).lchop("r#")
+        elsif type == "token_tree" && arguments.nil?
+          arguments = node
+        elsif assigned && value.nil? && arguments.nil?
+          value = node
+        else
+          valid = false
+        end
+      end
     end
   end
 
