@@ -1,0 +1,52 @@
+# One source scan per row. Each group pairs comma-separated methods with a path.
+# * covers Noir's seven methods for method-independent routes. {} is one dynamic segment.
+realworld/src POST /api/users POST /api/users/login GET,PUT /api/user GET /api/profiles/{} POST,DELETE /api/profiles/{}/follow POST,GET /api/articles GET /api/articles/feed GET,PUT,DELETE /api/articles/{} POST,DELETE /api/articles/{}/favorite GET /api/tags GET,POST /api/articles/{}/comments DELETE /api/articles/{}/comments/{}
+axum/examples/key-value-store/src GET,POST /{} GET /keys DELETE /admin/keys DELETE /admin/key/{}
+axum/examples/routes-and-handlers-close-together/src GET / GET,POST /foo
+axum/examples/dependency-injection/src GET /dyn/users/{} POST /dyn/users GET /generic/users/{} POST /generic/users
+axum/examples/todos/src GET,POST /todos PATCH,DELETE /todos/{}
+axum/examples/jwt/src GET /protected POST /authorize
+axum/examples/oauth/src GET / GET /auth/discord GET /auth/authorized GET /protected GET /logout
+axum/examples/testing/src GET / POST /json GET /requires-connect-info
+axum/examples/chat/src GET / GET /websocket
+axum/examples/readme/src GET / POST /users
+axum/examples/form/src GET,POST /
+axum/examples/versioning/src GET /{}/foo
+axum/examples/customize-path-rejection/src GET /users/{}/teams/{}
+rocket/examples/hello/src GET / GET /hello/world GET /hello/мир GET /wave/{}/{}
+rocket/examples/pastebin/src GET,POST / GET,DELETE /{}
+rocket/examples/todo/src GET / POST /todo PUT,DELETE /todo/{}
+rocket/examples/chat/src GET /events POST /message
+rocket/examples/forms/src GET,POST /
+rocket/examples/cookies/src GET / POST,DELETE,GET /message GET /session GET,POST /session/login POST /session/logout
+warp/examples/todos.rs GET,POST /todos PUT,DELETE /todos/{}
+warp/examples/query_string.rs GET /example1 GET /example2 GET /example3
+warp/examples/body.rs POST /employees/{}
+warp/examples/routing.rs GET / GET /hi GET /hello/from/warp GET /sum/{}/{} GET /{}/times/{} GET /bye/{} GET /math/sum/{}/{} GET /math/{}/times/{} GET /math
+salvo/examples/todos/src GET / GET,POST /todos PUT,DELETE /todos/{}
+salvo/examples/routing/src GET / GET,POST /users GET,POST,DELETE /users/{} GET /debug GET /admin
+salvo/examples/session-login/src GET / GET,POST /login GET /logout
+salvo/examples/hello/src GET / GET /你好
+salvo/examples/basic-auth/src * /
+salvo/examples/jwt-auth/src * /
+salvo/examples/db-postgres-sqlx/src GET /users
+salvo/examples/db-mongodb/src GET,POST /users GET /users/{}
+salvo/examples/upload-file/src GET,POST /
+salvo/examples/sse-chat/src * / GET /chat POST /chat/{}
+salvo/examples/csrf-cookie-store/src GET / GET,POST /bcrypt GET,POST /hmac GET,POST /aes_gcm GET,POST /ccp
+salvo/examples/affix-state/src GET / GET /hello
+salvo/examples/routing-guid/src GET /{}
+salvo/examples/extract-data/src GET,POST /{}
+salvo/examples/websocket-chat/src * / * /chat
+rocket/examples/state/src PUT /queue/push GET /queue/pop GET /req-local/1-2 GET /req-local/3-4 GET /req-local/1-2-3-4 GET /count
+rocket/examples/serialization/src POST /json PUT,GET /json/{} GET /msgpack/{} POST /msgpack GET /people/{}
+rocket/examples/error-handling/src GET /hello/{}/{} GET /{}
+rocket/examples/testing/src GET /barrier GET /
+axum/examples/handle-head-request/src GET /get-head
+axum/examples/validator/src GET /
+axum/examples/sse/src GET /sse * /*
+axum/examples/websockets/src * /ws * /*
+axum/examples/sqlx-postgres/src GET,POST /
+axum/examples/diesel-async-postgres/src GET /user/list POST /user/create
+axum/examples/multipart-form/src GET,POST /
+warp/examples/rejections.rs GET,POST /math/{}
