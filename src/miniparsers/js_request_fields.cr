@@ -232,8 +232,17 @@ module Noir
     private def declaration(target, pos)
       object = target == "{"
       last = object ? (JSLiteralScanner.find_matching_brace_at_byte(@code, pos - 1) || return) : pos - 1
-      assignment = ASSIGN.match_at_byte_index(@code, last + 1, @options) || return
-      rhs = assignment.byte_end(0)
+      offset = skip_space(last + 1)
+      if @code.byte_at?(offset) == '='.ord
+        rhs = skip_space(offset + 1)
+        if @code.byte_at?(rhs) == 'a'.ord && @code.byte_at?(rhs + 5).try(&.unsafe_chr.ascii_whitespace?) &&
+           @code.to_slice[rhs, 5] == "await".to_slice
+          rhs = skip_space(rhs + 5)
+        end
+      else
+        assignment = ASSIGN.match_at_byte_index(@code, offset, @options) || return
+        rhs = assignment.byte_end(0)
+      end
       wrappers = 0
       while @code.byte_at?(rhs) == '('.ord
         wrappers += 1

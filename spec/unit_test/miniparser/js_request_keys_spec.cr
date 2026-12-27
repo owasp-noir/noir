@@ -201,4 +201,13 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "limit"}, {"query", "page"}, {"query", "id"}])
   end
+
+  it "keeps awaited and typed initializers separate from await prefixes" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      const term = awaitable.query; term.fake;
+      const data = await c.req.json(); data.user;
+      const input: Data = await c.req.json(); input.title;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"json", "user"}, {"json", "title"}])
+  end
 end
