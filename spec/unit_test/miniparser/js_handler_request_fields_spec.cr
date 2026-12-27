@@ -13,6 +13,17 @@ private def ast_request_fields(body : String)
 end
 
 describe Noir::JSHandlerRequestFields do
+  it "ignores TypeScript type queries but keeps runtime typeof operands" do
+    fields = ast_request_fields(<<-TS)
+      type Query = typeof req.query.phantom;
+      interface Headers { field: typeof req.headers['x-phantom']; }
+      const value: typeof req.query.typeOnly = other;
+      typeof req.query.real;
+      TS
+    fields.query_params.should eq(["real"])
+    fields.header_params.should be_empty
+  end
+
   it "reads canonical safe integer keys without guessing computed numeric expressions" do
     fields = ast_request_fields(<<-JS)
       req.query[0]; const {2: second} = req.query; req.query[12];

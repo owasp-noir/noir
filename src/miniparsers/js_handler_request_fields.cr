@@ -146,6 +146,10 @@ module Noir
 
     private def read(node, skip_key) : Symbol?
       case TS.node_type(node)
+      when "type_alias_declaration", "interface_declaration", "type_annotation", "type_arguments", "type_parameters", "type_query"
+        # TypeScript type queries describe types; they do not evaluate
+        # request objects or read wire fields at runtime.
+        return
       when "identifier"
         return @bindings[text(node)]?
       when "member_expression", "subscript_expression"
