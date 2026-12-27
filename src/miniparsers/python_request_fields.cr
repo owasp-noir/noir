@@ -10,6 +10,41 @@ module Noir::PythonRequestFields
 
   private alias Binding = (String | Array(String))?
   private alias State = Hash(String, Binding)
+
+  # Most handlers have one scope. Allocate a scope table only on a second
+  # scope, keeping both the fast slot and the fallback local to this scan.
+  private class States
+    @first : State?
+    @scope : Int32?
+    @others : Hash(Int32?, State)?
+
+    @[AlwaysInline]
+    def []?(scope : Int32?) : State?
+      scope == @scope ? @first : @others.try(&.[scope]?)
+    end
+
+    def []=(scope : Int32?, state : State)
+      if !@first || scope == @scope
+        @scope = scope
+        @first = state
+      else
+        (@others ||= {} of Int32? => State)[scope] = state
+      end
+      state
+    end
+  end
+
+  # An explicit second receiver restricts lookup to the two known names.
+  # Other adapters also use qualified accessors such as app.current_event.
+  private record Readers, name : String, alternate : String? do
+    def matches?(receiver : String) : Bool
+      return true if !name.empty? && receiver == name
+      return receiver == alternate if alternate
+      offset = receiver.bytesize - name.bytesize
+      offset > 0 && receiver.byte_at(offset - 1) == '.'.ord && receiver.ends_with?(name)
+    end
+  end
+
   private EMPTY_GETTERS = {} of String => String
   private REL_URL       = "\u0000rel_url"
   private REQUEST       = "\u0000request"
@@ -26,55 +61,75 @@ module Noir::PythonRequestFields
   def extract(index : PythonSourceIndex, accessor : String, attrs : Hash(String, String),
               getters = EMPTY_GETTERS, *, attribute_methods : Set(String)? = nil,
               json_helpers : Array(PythonSourceIndex::Call)? = nil,
-              bindings : Hash(String, String)? = nil, forwarded : Forwarded? = nil) : Array(Tuple(String, String))
+              bindings : Hash(String, String)? = nil, forwarded : Forwarded? = nil,
+              alternate_accessor : String? = nil, body_methods : Hash(String, String)? = nil) : Array(Tuple(String, String))
     result = [] of Tuple(String, String)
     check_body = attrs["json_body"]? == "json"
-    return result if index.reads.empty? && getters.empty? && !check_body && !attribute_methods && !json_helpers && !forwarded
-    states = {} of Int32? => State
+    return result if index.reads.empty? && getters.empty? && !check_body && !attribute_methods && !json_helpers && !forwarded && !body_methods
+    states = States.new
     saved = nil.as(Hash(Int32, State)?)
+    arms = nil.as(Array(State)?)
     root_scope = index.functions.first?.try(&.row)
     if bindings && (function = index.functions.first?)
       state = state_for(index, function.row, states, accessor)
       bindings.each { |name, type| state[name] = type }
     end
-    suffix = ".#{accessor}"
+    readers = Readers.new(accessor, alternate_accessor)
     body_read = false
     index.events.each do |event|
       case event.kind
+      when .split?, .alternate?, .accumulate?, .revert?, .join?
+        scope = event.index == PythonSourceIndex::MODULE_SCOPE ? nil : event.index
+        next if bindings && scope != root_scope
+        stack = arms ||= [] of State
+        state = state_for(index, scope, states, accessor)
+        case event.kind
+        when .split?
+          stack << state.dup
+        when .alternate?, .accumulate?
+          # Restore the unmatched path for the next test. Only the running
+          # union of completed arms survives across elif clauses.
+          states[scope] = stack.pop
+          stack << (event.kind.accumulate? ? join_states(stack.pop, state, readers, attrs) : state)
+        when .revert?
+          states[scope] = stack.pop
+        when .join?
+          states[scope] = join_states(stack.pop, state, readers, attrs)
+        end
       when .assignment?
         assignment = index.assignments[event.index]
         next if bindings && index.non_comprehension_scope(assignment.scope) != root_scope
         evaluation_scope = index.assignment_evaluation_scope(event.index) || assignment.scope
         state = state_for(index, evaluation_scope, states, accessor)
-        type = binding_type(assignment.receiver, state, accessor, suffix, attrs)
+        type = binding_type(assignment.receiver, state, readers, attrs)
         if choices = assignment.choices
-          type = merge_bindings(binding_type(choices[0], state, accessor, suffix, attrs),
-            binding_type(choices[1], state, accessor, suffix, attrs))
+          type = merge_bindings(binding_type(choices[0], state, readers, attrs),
+            binding_type(choices[1], state, readers, attrs))
         end
         state = state_for(index, assignment.scope, states, accessor) if evaluation_scope != assignment.scope
         if assignment.targets.empty?
-          if assignment.conditional
-            type = merge_bindings(binding_type(assignment.name, state, accessor, suffix, attrs), type)
+          if assignment.conditional_in_arm
+            type = merge_bindings(binding_type(assignment.name, state, readers, attrs), type)
           end
           state[assignment.name] = type
         else
-          assignment.targets.each { |name| state[name] = nil } unless assignment.conditional
+          assignment.targets.each { |name| state[name] = nil } unless assignment.conditional_in_arm
         end
       when .read?
         read = index.reads[event.index]
         # An uncalled inner function can close over the outer argument.
         next if bindings && index.non_comprehension_scope(read.scope) != root_scope
         state = state_for(index, read.scope, states, accessor)
-        type = binding_type(read.receiver, state, accessor, suffix, attrs)
+        type = binding_type(read.receiver, state, readers, attrs)
         each_type(type) { |kind| result << {read.key, kind} unless kind.in?(REQUEST, REL_URL) }
       when .call?
-        next if getters.empty? && !json_helpers && !forwarded
+        next if getters.empty? && !json_helpers && !forwarded && !body_methods
         call = index.calls[event.index]
         next if bindings && index.non_comprehension_scope(call.scope) != root_scope
         if forwarded && call.receiver.empty? && !call.args.empty?
           state = state_for(index, call.scope, states, accessor)
           call.args.each_with_index do |arg, i|
-            kind = binding_type(arg.value, state, accessor, suffix, attrs)
+            kind = binding_type(arg.value, state, readers, attrs)
             next unless kind.is_a?(String)
             next if kind.in?(REQUEST, REL_URL)
             (forwarded[event.index] ||= {} of Int32 => String)[i] = kind
@@ -89,12 +144,16 @@ module Noir::PythonRequestFields
           if first.kind == "call" && (callee = first.reference) && callee.ends_with?(".get_json")
             value = "#{callee}()"
           end
-          type = binding_type(value, state, accessor, suffix, attrs)
+          type = binding_type(value, state, readers, attrs)
           json_helpers << call if type.is_a?(Array) ? type.includes?("json") : type == "json"
+        end
+        if body_type = body_methods.try(&.[call.name]?)
+          state = state_for(index, call.scope, states, accessor)
+          result << {"body", body_type} if reader?(call.receiver, state, readers)
         end
         type = getters[call.name]? || next
         state = state_for(index, call.scope, states, accessor)
-        next unless reader?(call.receiver, state, accessor, suffix)
+        next unless reader?(call.receiver, state, readers)
         key = call.argument(0, "name").try(&.literal) || next
         result << {key, type}
       when .attribute?
@@ -104,13 +163,13 @@ module Noir::PythonRequestFields
         next if attr.invoked
         if check_body && attr.name == "json_body"
           state = state_for(index, attr.scope, states, accessor)
-          body_read ||= reader?(attr.receiver, state, accessor, suffix)
+          body_read ||= reader?(attr.receiver, state, readers)
         end
         # Bottle's FormsDict exposes keys as attributes, except for its
         # own methods. These reads need the same ordering as subscripts.
         if attribute_methods && !attribute_methods.includes?(attr.name)
           state = state_for(index, attr.scope, states, accessor)
-          type = binding_type(attr.receiver, state, accessor, suffix, attrs)
+          type = binding_type(attr.receiver, state, readers, attrs)
           each_type(type) { |kind| result << {attr.name, kind} if kind.in?("query", "form") }
         end
       when .invalidate?, .restore?
@@ -124,10 +183,18 @@ module Noir::PythonRequestFields
         else
           if invalidation.temporary
             previous = State.new
-            invalidation.names.each { |name| previous[name] = binding_type(name, state, accessor, suffix, attrs) }
+            invalidation.names.each { |name| previous[name] = binding_type(name, state, readers, attrs) }
             (saved ||= {} of Int32 => State)[event.index] = previous
           end
-          invalidation.names.each { |name| state[name] = nil } unless invalidation.conditional
+          unless invalidation.conditional
+            # A form reader may double as an async context manager. Bind
+            # only its direct target, after evaluating the manager itself.
+            if (context = invalidation.context) && attrs.has_key?("form()") && context.ends_with?(".form()")
+              state[invalidation.names.first] = binding_type(context, state, readers, attrs)
+            else
+              invalidation.names.each { |name| state[name] = nil }
+            end
+          end
         end
       when .definition?
         declaration = index.scope_declaration(event.index) || next
@@ -143,12 +210,12 @@ module Noir::PythonRequestFields
   end
 
   @[AlwaysInline]
-  private def state_for(index : PythonSourceIndex, scope : Int32?, states : Hash(Int32?, State),
+  private def state_for(index : PythonSourceIndex, scope : Int32?, states : States,
                         accessor : String, depth : Int32 = 0) : State
     states[scope]? || build_state(index, scope, states, accessor, depth)
   end
 
-  private def build_state(index : PythonSourceIndex, scope : Int32?, states : Hash(Int32?, State),
+  private def build_state(index : PythonSourceIndex, scope : Int32?, states : States,
                           accessor : String, depth : Int32) : State
     declaration = index.scope_declaration(scope)
     state = if declaration && depth < 32
@@ -186,12 +253,12 @@ module Noir::PythonRequestFields
     states[scope] = state
   end
 
-  private def reader?(receiver : String, state : State, accessor : String, suffix : String) : Bool
-    type = state.fetch(receiver) { return receiver == accessor || receiver.ends_with?(suffix) }
+  private def reader?(receiver : String, state : State, readers : Readers) : Bool
+    type = state.fetch(receiver) { return readers.matches?(receiver) }
     type.is_a?(Array) ? type.includes?(REQUEST) : type == REQUEST
   end
 
-  private def binding_type(receiver : String, state : State, accessor : String, suffix : String,
+  private def binding_type(receiver : String, state : State, readers : Readers,
                            attrs : Hash(String, String)) : Binding
     # A shallow copy retains the keys of a mapping, but does not
     # preserve a request object or URL as an alias.
@@ -205,43 +272,64 @@ module Noir::PythonRequestFields
           break
         end
       end
-      source = resolve(receiver, state, accessor, suffix, attrs)
+      source = resolve(receiver, state, readers, attrs)
       return source.reject(&.in?(REQUEST, REL_URL)) if source.is_a?(Array)
       return source unless source.in?(REQUEST, REL_URL)
       return
     end
-    resolve(receiver, state, accessor, suffix, attrs)
+    resolve(receiver, state, readers, attrs)
   end
 
-  private def resolve(receiver : String, state : State, accessor : String, suffix : String,
+  private def resolve(receiver : String, state : State, readers : Readers,
                       attrs : Hash(String, String)) : Binding
     state.fetch(receiver) do
-      return REQUEST if receiver == accessor || receiver.ends_with?(suffix)
-      return unless receiver.includes?('.')
+      return REQUEST if readers.matches?(receiver)
+      dot = receiver.to_slice.rindex('.'.ord.to_u8) || return
       if receiver.starts_with?("json.loads(") && receiver.ends_with?(')') && (decoded = attrs["json.loads()"]?)
         owner, _, member = receiver.lchop("json.loads(").rchop(')').rpartition('.')
-        return decoded if member.in?("data", "get_data()") && reader?(owner, state, accessor, suffix)
+        return decoded if member.in?("data", "get_data()") && reader?(owner, state, readers)
         return
       end
-      owner, _, attr = receiver.rpartition('.')
-      if reader?(owner, state, accessor, suffix)
+      # Reuse the configured name for direct reads and avoid splitting
+      # unrelated receivers. The separator is ASCII even for Unicode names.
+      owner = if dot == readers.name.bytesize && receiver.starts_with?(readers.name)
+                readers.name
+              else
+                receiver.byte_slice(0, dot)
+              end
+      if reader?(owner, state, readers)
+        attr = receiver.byte_slice(dot + 1, receiver.bytesize - dot - 1)
         return REL_URL if attr == "rel_url" && attrs.has_key?("rel_url.query")
         return attrs[attr]?
       end
       # A relative URL exposes its query but none of the other request
       # members. Keep that distinction for direct reads and URL aliases.
-      if attr == "query" && (query = attrs["rel_url.query"]?)
-        return query if relative_url?(owner, state, accessor, suffix)
+      if receiver.ends_with?(".query") && (query = attrs["rel_url.query"]?)
+        return query if relative_url?(owner, state, readers)
       end
       nil
     end
   end
 
-  private def relative_url?(owner : String, state : State, accessor : String, suffix : String) : Bool
+  private def relative_url?(owner : String, state : State, readers : Readers) : Bool
     type = state.fetch(owner) do
-      return owner.ends_with?(".rel_url") && reader?(owner.rchop(".rel_url"), state, accessor, suffix)
+      return owner.ends_with?(".rel_url") && reader?(owner.rchop(".rel_url"), state, readers)
     end
     type.is_a?(Array) ? type.includes?(REL_URL) : type == REL_URL
+  end
+
+  # A missing entry can be an implicit request (or a mapping on it).
+  # Resolve it against its original arm before mutating either table.
+  private def join_states(first : State, second : State, readers : Readers, attrs : Hash(String, String)) : State
+    second.each do |name, type|
+      next if first.has_key?(name)
+      second[name] = merge_bindings(binding_type(name, first, readers, attrs), type)
+    end
+    first.each do |name, type|
+      first[name] = merge_bindings(type, binding_type(name, second, readers, attrs))
+    end
+    second.each { |name, type| first[name] = type unless first.has_key?(name) }
+    first
   end
 
   # A branch or a zero-iteration loop may leave the old binding live. Only
@@ -250,6 +338,7 @@ module Noir::PythonRequestFields
   private def merge_bindings(previous : Binding, current : Binding) : Binding
     return current unless previous
     return previous if current.nil? || current == previous
+    return previous if previous.is_a?(Array) && current.is_a?(String) && previous.includes?(current)
     types = [] of String
     each_type(previous) { |type| types << type }
     each_type(current) { |type| types << type }
