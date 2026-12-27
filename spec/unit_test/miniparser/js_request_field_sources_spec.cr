@@ -17,4 +17,12 @@ describe "JavaScript request field sources" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"header", "id"}, {"query", "page"}, {"header", "key"}])
   end
+  it "skips scalar readers with nested calls but retains argument reads" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      const q = c.req.query(makeKey(req.query.key)); q.fake;
+      const h = c.req.header( /* comment */ ); h.token;
+      const p = c.req.param().id; p.fake;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "key"}, {"header", "token"}, {"path", "id"}])
+  end
 end

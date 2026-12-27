@@ -214,11 +214,14 @@ module Noir
       type = HONO_READERS[method]? || return
       pos = TYPE_ARGS.match_at_byte_index(@code, pos, @options).try(&.byte_end(0)) || pos
       args = opening(pos, '(') || return
-      close = JSLiteralScanner.find_matching_paren_at_byte(@code, args - 1) || return
-      return if CONTINUATION.match_at_byte_index(@code, close + 1, @options)
       if method.in?("query", "queries", "header", "param")
-        return unless skip_space(args, @source) == close
+        close = skip_space(args, @source)
+        return unless @source.byte_at?(close) == ')'.ord
+      else
+        close = JSLiteralScanner.find_matching_paren_at_byte(@code, args - 1) || return
       end
+      return if CONTINUATION.match_at_byte_index(@code, close + 1, @options)
+
       type
     end
 
