@@ -124,13 +124,14 @@ module Noir
           bind(inner, value, declaration) if inner
         when "identifier", "type_identifier", "shorthand_property_identifier_pattern"
           name = text(pattern)
-          current = @scopes.last?
-          previous = @bindings[name]?
-          # A declaration must remember even an identical binding, because
-          # later assignments to that local must be undone on scope exit.
-          @scopes.each do |scope|
-            if (declaration && scope.same?(current)) || (scope.isolate_writes? && previous != value)
-              scope.remember(name, previous)
+          if current = @scopes.last?
+            previous = @bindings[name]?
+            # A declaration must remember even an identical binding, because
+            # later assignments to that local must be undone on scope exit.
+            @scopes.each do |scope|
+              if (declaration && scope.same?(current)) || (scope.isolate_writes? && previous != value)
+                scope.remember(name, previous)
+              end
             end
           end
           if value
