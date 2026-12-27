@@ -220,4 +220,12 @@ describe "JavaScript request field sources" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "page"}, {"cookie", "sid"}])
   end
+
+  it "preserves distinct kinds when adjacent fields share spelling" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      req.query.same; req.query.same; req.body.same; req.headers.same;
+      req.cookies.same; req.params.same; req.query.same;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "same"}, {"json", "same"}, {"header", "same"}, {"cookie", "same"}, {"path", "same"}])
+  end
 end

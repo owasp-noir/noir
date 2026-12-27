@@ -332,7 +332,7 @@ module Noir
 
     # Property reads dominate typical handlers. Read an identifier in place
     # instead of allocating regex match data for each dot in the chain.
-    private def property_at(pos, expected : String? = nil)
+    private def property_at(pos, expected : String? = nil, reuse : String? = nil)
       bytes = @code.to_slice
       pos = skip_assertion(pos)
       if bytes[pos]? == '?'.ord && bytes[pos + 1]? == '.'.ord
@@ -356,6 +356,7 @@ module Noir
         return unless bytes[start...pos] == expected.to_slice
         return {expected, pos}
       end
+      return {reuse, pos} if reuse && bytes[start...pos] == reuse.to_slice
       {@code.byte_slice(start, pos - start), pos}
     end
 
@@ -490,7 +491,7 @@ module Noir
       return collection("query", pos) if type == "searchParams"
       return collection("header", pos) if type == "Headers"
       return collection("form", pos) if type == "FormData"
-      if property = property_at(pos)
+      if property = property_at(pos, reuse: @fields.try(&.last?.try(&.name)))
         name, stop = property
         stop = skip_assertion(stop)
         return if deletion > 0 && deleted_leaf?(stop, deletion)
