@@ -44,6 +44,15 @@ describe "Hapi handler request bindings" do
     Noir::TreeSitterHapiExtractor.extract_routes(source, path: "routes.ts").first.query_params.should eq(["term"])
   end
 
+  it "skips the erased TypeScript this parameter" do
+    source = <<-TS
+      server.route({ method: 'GET', path: '/typed', handler: function (
+        this: Context, request: Request, toolkit: Toolkit
+      ) { return [request.query.page, toolkit.query.fake]; } });
+      TS
+    Noir::TreeSitterHapiExtractor.extract_routes(source, path: "routes.ts").first.query_params.should eq(["page"])
+  end
+
   it "preserves a defaulted request argument" do
     source = "server.route({ method: 'GET', path: '/default', handler: (request = {}) => request.query.term });"
     Noir::TreeSitterHapiExtractor.extract_routes(source).first.query_params.should eq(["term"])
