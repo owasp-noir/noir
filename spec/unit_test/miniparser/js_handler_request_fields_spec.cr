@@ -13,6 +13,18 @@ private def ast_request_fields(body : String)
 end
 
 describe Noir::JSHandlerRequestFields do
+  it "distinguishes lexical loop declarations from assignment and var loop targets" do
+    fields = ast_request_fields(<<-JS)
+      let q = req.query; for (q of list) log(q.fake); q.fake;
+      var h = req.headers; for (var h in object) log(h.fake); h.fake;
+      for (const req of list) log(req.query.fake);
+      let input = req.query; for (let item of list) { input = other; } input.fake;
+      req.query.real;
+      JS
+    fields.query_params.should eq(["real"])
+    fields.header_params.should be_empty
+  end
+
   it "follows the last sequence value while retaining preceding operand reads" do
     fields = ast_request_fields(<<-JS)
       const q = (log(req.headers['x-log']), req.query); q.page;

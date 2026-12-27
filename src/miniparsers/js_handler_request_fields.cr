@@ -213,8 +213,14 @@ module Noir
         scoped(preserve_writes: true) { function(node) }
       when "for_in_statement"
         TS.field(node, "right").try { |rhs| visit(rhs) }
-        scoped do
-          TS.field(node, "left").try { |lhs| bind(lhs, nil) }
+        kind = TS.field(node, "kind").try { |declaration| text(declaration) }
+        if kind.in?("let", "const")
+          scoped(preserve_writes: true) do
+            TS.field(node, "left").try { |lhs| bind(lhs, nil) }
+            TS.field(node, "body").try { |body| visit(body) }
+          end
+        else
+          TS.field(node, "left").try { |lhs| bind(lhs, nil, declaration: false) }
           TS.field(node, "body").try { |body| visit(body) }
         end
       when "for_statement"
