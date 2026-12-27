@@ -37,12 +37,16 @@ module Noir
       end
 
       def values : Array(String)
+        values = [] of String
+        append_values(values)
+        values
+      end
+
+      protected def append_values(values : Array(String)) : Nil
         if value = self.value
-          [value]
+          values << value
         elsif kind.in?("array", "string_array", "symbol_array")
-          elements.flat_map(&.values)
-        else
-          [] of String
+          elements.each(&.append_values(values))
         end
       end
     end
@@ -56,14 +60,23 @@ module Noir
 
       def keyword(name : String) : Argument?
         arguments.each do |arg|
-          pairs = arg.kind == "hash" ? arg.elements : [arg]
-          pairs.each do |pair|
-            next unless pair.kind == "pair" && pair.elements.size == 2
-            key = pair.elements.first
-            return pair.elements.last if (key.value || key.text.rchop(':')) == name
+          if arg.kind == "hash"
+            arg.elements.each do |pair|
+              if value = keyword_pair(pair, name)
+                return value
+              end
+            end
+          elsif value = keyword_pair(arg, name)
+            return value
           end
         end
         nil
+      end
+
+      private def keyword_pair(pair : Argument, name : String) : Argument?
+        return unless pair.kind == "pair" && pair.elements.size == 2
+        key = pair.elements.first
+        pair.elements.last if (key.value || key.text.rchop(':')) == name
       end
     end
 
@@ -165,11 +178,14 @@ module Noir
     def self.receiver_name(node : LibTreeSitter::TSNode, source : String) : String
       if TS.node_type(node) == "parenthesized_statements" && (inner = wrapped_expression(node))
         if TS.node_type(inner).in?("identifier", "constant", "self", "scope_resolution", "call", "parenthesized_statements")
-          return receiver_name(inner, source)
+          return TS.descend { receiver_name(inner, source) } || TS.node_text(node, source)
         end
       end
-      if TS.node_type(node) == "call" && !TS.field(node, "arguments") && !TS.field(node, "block") && (receiver = TS.field(node, "receiver"))
-        return "#{receiver_name(receiver, source)}.#{AST.field_text(node, "method", source)}"
+      if TS.node_type(node) == "call" && !TS.field(node, "block") && (receiver = TS.field(node, "receiver"))
+        arguments = TS.field(node, "arguments")
+        if arguments.nil? || TS.named_arg_count(arguments) == 0
+          return TS.descend { "#{receiver_name(receiver, source)}.#{AST.field_text(node, "method", source)}" } || TS.node_text(node, source)
+        end
       end
       TS.node_text(node, source)
     end
@@ -283,7 +299,7 @@ module Noir
           end
         end
       end
-      methods.map do |decl|
+      methods.map! do |decl|
         Method.new(decl.name, decl.line, decl.body, decl.body_line, overrides[decl.name]? || decl.visibility, decl.parameters, decl.start_byte)
       end
     end

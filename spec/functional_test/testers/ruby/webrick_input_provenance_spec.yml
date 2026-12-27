@@ -1,0 +1,5 @@
+fixture: fixtures/ruby/webrick_input_provenance/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - {url: /inputs, method: GET, params: [{name: page, type: query}]}
+  - {url: /inputs, method: POST, params: [{name: user, type: form}]}

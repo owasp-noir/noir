@@ -3,10 +3,10 @@ require "./ruby_source_index"
 module Noir::RubyRouteExtractor
   extend self
 
-  HTTP_VERBS = %w[get post put delete patch head options trace]
-  CANDIDATE  = /(?<![\w.])(?:self\s*\.\s*)?(?:get|post|put|delete|patch|head|options|trace|route)(?:\s|\\\r?\n)*(?:\(|["':%\[\/])/
+  HTTP_VERBS = %w[get post put delete patch head options trace link unlink]
+  CANDIDATE  = /(?<![\w.])(?:self\s*\.\s*)?(?:get|post|put|delete|patch|head|options|trace|link|unlink|route)(?:\s|\\\r?\n)*(?:\(|["':%\[\/])/
   record Route, methods : Array(String), path : String, line : Int32, body : String,
-    body_line : Int32, prefixes : Array(String), owner : String
+    body_line : Int32, prefixes : Array(String), owner : String, parameters : Array(String) = [] of String
 
   def candidate?(source : String) : Bool
     source.matches?(CANDIDATE)
@@ -14,12 +14,14 @@ module Noir::RubyRouteExtractor
 
   # Read registrations and lexical prefix scopes from syntax, independently
   # of physical lines. Frameworks choose which DSL calls introduce a prefix.
-  def extract(source : String, prefix_calls : Array(String) = ["namespace"]) : Array(Route)
+  def extract(source : String, prefix_calls : Array(String) = ["namespace"], *, require_block : Bool = false) : Array(Route)
     index = Noir::RubySourceIndex.parse(source)
     routes = [] of Route
     index.calls.each do |call|
+      next if call.in_method
       next unless call.receiver.empty? || call.receiver == "self"
       next unless HTTP_VERBS.includes?(call.name) || call.name == "route"
+      next if require_block && !call.has_block && !call.arguments.any?(&.kind.==("block_argument"))
       path_at = call.name == "route" ? call.arguments.index { |arg| path_value(arg) } : 0
       next unless path_at && (argument = call.arguments[path_at]?) && (path = path_value(argument))
       methods = if call.name == "route"
@@ -29,13 +31,16 @@ module Noir::RubyRouteExtractor
                 end
       next if methods.empty?
       # A route-shaped call in another handler is not another registration.
-      next if call.ancestors.any? { |parent| HTTP_VERBS.includes?(index.calls[parent].name) || index.calls[parent].name == "route" }
+      next if call.ancestors.any? do |parent|
+                ancestor = index.calls[parent]
+                ancestor.receiver.in?("", "self") && (HTTP_VERBS.includes?(ancestor.name) || ancestor.name == "route")
+              end
       prefixes = call.ancestors.compact_map do |parent|
         scope = index.calls[parent]
-        next unless prefix_calls.includes?(scope.name) && scope.receiver.empty?
+        next unless prefix_calls.includes?(scope.name) && scope.receiver.in?("", "self")
         scope.arguments.first?.try { |arg| path_value(arg) }
       end
-      routes << Route.new(methods, path, call.line, call.body.to_s, call.body_line, prefixes, call.owner)
+      routes << Route.new(methods, path, call.line, call.body.to_s, call.body_line, prefixes, call.owner, call.parameters)
     end
     routes
   end

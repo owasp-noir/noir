@@ -17,16 +17,13 @@ module Analyzer::Ruby
         next unless Noir::RubyRouteExtractor.candidate?(content)
         next if rails_router_source?(content) || hanami_router_source?(content)
 
-        Noir::RubyRouteExtractor.extract(content).each do |route|
+        Noir::RubyRouteExtractor.extract(content, require_block: true).each do |route|
           mount = rack_mount_prefix(rack_mounts, path, route.owner) || ""
           prefixes = route.prefixes.map { |prefix| {depth: 0, path: prefix} }
           url = sinatra_prefixed_path(prefixes, route.path, mount)
-          params = Noir::RubyRequestExtractor.extract(route.body).compact_map do |param|
+          params = Noir::RubyRequestExtractor.extract(route.body, shadowed: route.parameters, body_request: "request").compact_map do |param|
             next if param.type == "query" && SINATRA_RESERVED_PARAMS.includes?(param.name)
             Param.new(param.name, "", param.type)
-          end
-          Noir::RubyBodyExtractor.extract(route.body).each do |param|
-            params << Param.new(param.name, "", param.type)
           end
           callees = include_callee ? Noir::RubyCalleeExtractor.callees_for_body(route.body, path, route.body_line) : [] of Noir::RubyCalleeExtractor::Entry
           route.methods.each do |method|
