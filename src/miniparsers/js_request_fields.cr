@@ -323,6 +323,7 @@ module Noir
       args = opening(pos, '(') || return
       name, stop = quoted_key(skip_space(args, @source)) || return
       stop = skip_space(stop, @source)
+      stop = skip_space(stop + 1, @source) if @source.byte_at?(stop) == ','.ord
       return unless @source.byte_at?(stop) == ')'.ord
       type = VALIDATED_TYPES[name]? || return
       {type, stop + 1}

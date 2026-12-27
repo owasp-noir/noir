@@ -51,4 +51,13 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"header", "CHECK"}, {"cookie", "READ"}])
   end
+
+  it "allows a trailing comma on a single validation argument" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      c.req.valid('form', /* keep */).item;
+      const q = c.req.valid('query',); q.term;
+      c.req.valid('cookie', other).fake;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"form", "item"}, {"query", "term"}])
+  end
 end
