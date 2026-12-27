@@ -43,10 +43,8 @@ module Analyzer::Swift
         break if seg.matches?(/^\w+\s*:/)
         next if seg.empty?
 
-        if seg.starts_with?('#')
-          Noir::SwiftSourceIndex.string_literal(seg).try { |value| path_segments << value }
-        elsif match = seg.match(/^["']([^"']+)["']/)
-          path_segments << match[1]
+        if value = Noir::SwiftSourceIndex.string_literal(seg)
+          path_segments << value
         elsif unresolved = unresolved_path_segment(seg)
           path_segments << unresolved
         end

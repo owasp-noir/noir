@@ -72,4 +72,8 @@ describe "Swift route precision" do
       SWIFT
     endpoints.map { |ep| {ep.method, ep.url} }.should eq([{"GET", "/live"}])
   end
+  it "preserves apostrophes and decoded escapes in Vapor paths" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), %q(func routes(_ app: Application) { app.get("it's", "a\u{62}") { req in "ok" } }))
+    endpoints.map(&.url).should eq(["/it's/ab"])
+  end
 end
