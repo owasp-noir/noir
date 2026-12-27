@@ -31,8 +31,8 @@ module Noir::TSContractExtractor
     getter file : HonoFile
     @values = {} of Tuple(Pointer(Void), String) => LibTreeSitter::TSNode
 
-    def initialize(source : String, @file : HonoFile)
-      super(source)
+    def initialize(source : String, root : LibTreeSitter::TSNode, @file : HonoFile)
+      super(source, root)
     end
 
     def declare(node, name, value)
@@ -71,7 +71,7 @@ module Noir::TSContractExtractor
   def hono_file(source : String, path : String, *, descriptors : Bool = true) : HonoFile
     file = HonoFile.new(path)
     TreeSitter.parse_js_family(source, path) do |root|
-      ctx = HonoContext.new(source, file)
+      ctx = HonoContext.new(source, root, file)
       each_top_level(root, ctx) { |name, node| ctx.decls[name] = node if name }
       TreeSitter.walk(root) do |node|
         case TreeSitter.node_type(node)

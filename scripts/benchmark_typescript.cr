@@ -41,3 +41,28 @@ effect = "const g = HttpApiGroup.make('g')#{".add(HttpApiEndpoint.get('a', '/a')
   end
   puts({scenario: name, size: name == "effect_chain" ? effect_size : size, median_ms: samples.sort[samples.size // 2], median_bytes: allocations.sort[allocations.size // 2]}.to_json)
 end
+
+# The literal chain above never looks up a binding. Measure increasing
+# template chains separately, with the same route count on both revisions.
+template_size = (ARGV[2]? || "200").to_i
+{template_size // 4, template_size // 2, template_size}.each do |length|
+  input = String.build do |io|
+    io << "const base = '/v1'; const g = HttpApiGroup.make('g')"
+    length.times { |i| io << ".add(HttpApiEndpoint.get('r#{i}', `${base}/items/#{i}`))" }
+  end
+  samples = [] of Float64
+  allocations = [] of UInt64
+  iterations.times do
+    GC.collect
+    before = GC.stats.total_bytes
+    started = Time.instant
+    routes = Noir::TSContractExtractor.effect(input, "api.ts")
+    samples << (Time.instant - started).total_milliseconds
+    allocations << GC.stats.total_bytes - before
+    raise "wrong template route count" unless routes.size == length
+    routes.each_with_index do |route, index|
+      raise "wrong template route" unless route.method == "GET" && route.path == "/v1/items/#{index}"
+    end
+  end
+  puts({scenario: "effect_template", size: length, median_ms: samples.sort[samples.size // 2], median_bytes: allocations.sort[allocations.size // 2]}.to_json)
+end

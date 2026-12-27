@@ -39,3 +39,20 @@ class ContractFactory {
   }
 }
 export const factoryContract = new ContractFactory()[factoryPath]();
+
+const include = true as const;
+const variants = [
+  z.object({ name: z.string() }),
+  z.object({ count: z.number() }),
+] as const;
+const options = { pathPrefix: '/v2' } as const;
+const defaults = { body: z.object({ removed: z.string() }) };
+const items = c.router({
+  create: { ...defaults, method: 'POST', path: '/create', body: z.union(variants) },
+  read: { method: 'GET', path: '/stale' },
+}, { pathPrefix: '/items' });
+
+export const v2 = c.router({
+  ...items,
+  read: { method: 'GET', path: '/current', query: query.pick({ q: include }) },
+}, options);

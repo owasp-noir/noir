@@ -1,5 +1,5 @@
 fixture: fixtures/typescript/orpc_accuracy/
-counts: {techs: 1, endpoints: 2}
+counts: {techs: 1, endpoints: 3}
 endpoints:
   - url: "/items/{id}"
     method: GET
@@ -11,3 +11,7 @@ endpoints:
     params:
       - {name: name, type: json}
       - {name: enabled, type: json}
+  - url: /v2/items/search
+    method: GET
+    params:
+      - {name: term, type: query}
