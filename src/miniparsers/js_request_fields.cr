@@ -9,13 +9,21 @@ module Noir
     include Enumerable(Field)
 
     @fields : Array(Field)?
+    @field_set : Set(Field)?
 
     def each(& : Field ->)
       @fields.try &.each { |field| yield field }
     end
 
     private def add(field : Field)
-      (@fields ||= [] of Field) << field
+      fields = @fields ||= [] of Field
+      if fields.size < 8
+        return if fields.includes?(field)
+      else
+        seen = @field_set ||= fields.to_set
+        return unless seen.add?(field)
+      end
+      fields << field
     end
 
     TYPES           = {"body" => "json", "query" => "query", "headers" => "header", "cookies" => "cookie", "params" => "path"}

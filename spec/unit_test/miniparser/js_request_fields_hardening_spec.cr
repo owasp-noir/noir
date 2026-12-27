@@ -6,6 +6,17 @@ private def hardened_js_reads(source : String)
 end
 
 describe "JavaScript request field syntax" do
+  it "deduplicates reads in source order without merging input kinds or unresolved keys" do
+    source = (0...32).map { |index| "req.query.key#{index};" }.join
+    source += "req.query.key0; req.query.key31; req.headers[KEY]; req.headers['KEY']; req.query.KEY;"
+    fields = Noir::JSRequestFields.new(source).to_a
+    fields.first(32).map(&.name).should eq((0...32).map { |index| "key#{index}" })
+    fields.last(3).map { |field| {field.type, field.name, field.unresolved} }
+      .should eq([{"header", "KEY", true}, {"header", "KEY", false}, {"query", "KEY", false}])
+    fields.size.should eq(35)
+    hardened_js_reads("req.query.page;" * 100).should eq([{"query", "page"}])
+  end
+
   it "keeps small and larger alias tables exact around unrelated receivers" do
     declarations = (1..8).map { |index| "const q#{index} = req.query;" }.join
     hardened_js_reads("#{declarations} q8.last; q1.first; q12.fake; cache.value;")
