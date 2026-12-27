@@ -460,3 +460,159 @@ existing literal reads. Both Crystal smoke scans returned 136 endpoints.
 The final run passed all 57 new unit examples, 486 Python fixture count
 checks and the full serial suite (13,794 unit and 43,882 functional examples,
 zero failures, errors or pending examples). Build, formatting and lint passed.
+
+## Flask helper inputs and dictionary mutations
+
+Rounds 173–222 use `be8950a73` as the baseline. Run both executables from
+the same checkout with the same fixtures. The scorer needs Python 3 and
+PyYAML. It prints per-fixture differences and separate micro-averages for
+existing examples and the new Flask regression cases.
+
+```sh
+python3 scripts/evaluate_python_inputs.py /path/to/baseline/noir
+python3 scripts/evaluate_python_inputs.py bin/noir
+python3 -m unittest scripts.tests.test_evaluate_python_inputs
+```
+
+Route identity uses the fixture, method and URL. Field identity also
+includes the name and type. A wrong type costs one false positive and one
+false negative. Each identity counts once. Only YAML fixtures with an
+explicit parameter list on every endpoint and a matching declared endpoint
+count qualify. An omitted list has unknown expectations. An empty list
+explicitly expects no fields. The scanner runs in strict mode with each
+fixture's base paths. The scorer counts missing routes even when no fields
+are expected, and rejects scan errors.
+
+| Round | Investigation | Check |
+| --- | --- | --- |
+| 173 | Inventory explicit Python labels. | Separate fully specified examples from partial expectations. |
+| 174 | Define route identity. | Keep different verbs on the same path distinct. |
+| 175 | Define field identity. | Separate input types and deduplicate repeated reads. |
+| 176 | Compare omitted and empty parameter lists. | Only explicit empty lists count as negatives. |
+| 177 | Check score arithmetic. | Test precision, recall, F1 and empty denominators. |
+| 178 | Check the multi-service Masonite case. | Pass each service base separately to preserve controller resolution. |
+| 179 | Replay existing labels. | Establish the 38-fixture control group. |
+| 180 | Create helper and mutation examples. | Freeze the expected inputs of 35 Flask routes. |
+| 181 | Reproduce misses on the baseline. | 21 absent fields. |
+| 182 | Reproduce extra fields on the baseline. | Nine unexpected fields. |
+| 183 | Pass a query mapping positionally. | The search term is visible. |
+| 184 | Pass a form mapping by keyword. | The POST field retains form provenance. |
+| 185 | Pass an alias. | The original query source survives. |
+| 186 | Call a helper twice with different mappings. | Both header and query reads survive. |
+| 187 | Reorder keyword arguments. | Bind names independently of argument position. |
+| 188 | Pass a local key. | Resolve its value at the call site. |
+| 189 | Pass a JSON factory result. | Decoder options preserve the body mapping. |
+| 190 | Trace a wrapper into another file. | Keep both bindings through two calls. |
+| 191 | Follow a directly imported function. | The session cookie is visible. |
+| 192 | Resolve an imported constant alias. | Report the declared header name. |
+| 193 | Resolve an in-module constant. | The query field uses the constant value. |
+| 194 | Pass an imported key and mapping. | The callee gets the caller's constant. |
+| 195 | Shadow a constant locally. | A parameter or local hides the outer value. |
+| 196 | Check unknown values, splats and replaced arguments. | No synthetic input names. |
+| 197 | Pass a request object or ordinary parameter. | Explicit aliases work and unknown arguments hide the proxy. |
+| 198 | Exclude inactive calls. | False guards and calls after a return contribute no fields. |
+| 199 | Check local callables. | Shadowed helpers and uncalled nested functions do not leak calls. |
+| 200 | Compare a direct call and calls with overwritten copies. | A copied field can be excluded independently. |
+| 201 | Compare rebinding before and after a call. | Only the binding at invocation matters. |
+| 202 | Pass alternative mappings. | Keep both possible input types. |
+| 203 | Apply dict updates from literals and keywords. | Explicit replacements hide their keys after argument reads. |
+| 204 | Update a dict alias and a MultiDict copy. | Distinguish replacement from append behavior. |
+| 205 | Merge conditional changes. | A live unmatched arm can preserve an input. |
+| 206 | Delete and clear fields. | Sibling keys and the original mapping remain independent. |
+| 207 | Repopulate a cleared dict. | New mappings can supply input fields again. |
+| 208 | Combine a mapping and keywords in update. | Explicit overrides take precedence. |
+| 209 | Scope helper bodies by method. | Cache each verb separately. |
+| 210 | Exercise repeated keys and empty mappings. | Keep distinct invocations without inventing sources. |
+| 211 | Bound simple guard snapshots. | Save up to 16 assignment targets in a straight-line arm. |
+| 212 | Reuse a group buffer. | Save all old values before writing any target. |
+| 213 | Reassign the same target in an arm. | The temporary value never escapes. |
+| 214 | Check nested control flow and mutations. | Retain the general branch algorithm. |
+| 215 | Materialize optional index tables on demand. | Empty handler indexes avoid unused containers. |
+| 216 | Review factory signature lookup. | Read decorators through the lazy accessor. |
+| 217 | Check Python wrapper unwrapping. | Use cached grammar symbols on ordinary leaves. |
+| 218 | Compare release extraction workloads. | Verify output counts on every sample. |
+| 219 | Compare whole CLI scans. | Verify the full route and parameter sets. |
+| 220 | Score both binaries against frozen labels. | Report the control and regression groups separately. |
+| 221 | Review call scopes, aliases and branch joins. | Exercise direct and nested control cases. |
+| 222 | Run integration checks. | Build, format, lint, test and smoke scan. |
+
+The helper analysis follows up to two direct named calls from Flask handlers.
+Arbitrary dynamic dispatch, argument expansion and side effects flowing back
+from helpers are outside this model. Dictionary changes are tracked on named
+copies. Unknown update arguments and conditional execution can leave
+alternatives unresolved. The labeled cases are regression checks and do not
+estimate accuracy on unseen applications.
+
+### Results for rounds 173–222
+
+| Field set | Revision | TP | FP | FN | Precision | Recall | F1 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Existing, 148 routes | Base and branch | 231 | 0 | 0 | 100% | 100% | 100% |
+| New Flask, 35 routes | Base | 7 | 9 | 21 | 43.75% | 25.00% | 31.82% |
+| New Flask, 35 routes | Branch | 28 | 0 | 0 | 100% | 100% | 100% |
+
+Both revisions matched all 183 method and URL pairs. The first implementation
+missed one JSON field passed through a configured get_json call. The final
+run uses the same factory normalization for forwarded arguments and JSON
+helper calls. A separate generated Flask scan matched all 150 POST handlers
+(five ordered mapping sources per argument and six patterns, including
+reordered keywords, two calls, alias replacement and a local override).
+
+### Performance for rounds 173–222
+
+Use the same Crystal 1.22.0 release build commands and scripts on both
+revisions as in the previous comparison. Add `taskset -c 2 tmp/guards 500 pair`
+for two writes per branch. Eight process pairs alternated order on one CPU.
+Each process reported seven samples per mode. The table uses medians of
+process medians. Each sample checked 3,000 fields for short handlers or 500
+for guards. Cold samples include parsing.
+
+| Workload | Base ms | Branch ms | Base GC bytes | Branch GC bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Short handlers, cold | 57.468 | 57.182 | 5,760,336 | 5,392,072 |
+| Short handlers, pre-indexed | 1.094 | 0.919 | 417,776 | 414,800 |
+| Read-only guards, cold | 11.491 | 11.075 | 1,060,824 | 1,013,040 |
+| Read-only guards, pre-indexed | 0.109 | 0.110 | 112,584 | 114,888 |
+| Single-write guards, cold | 13.520 | 14.165 | 1,303,680 | 1,240,048 |
+| Single-write guards, pre-indexed | 0.156 | 0.149 | 113,536 | 113,984 |
+| Two-write guards, cold | 40.046 | 17.391 | 9,098,224 | 1,791,240 |
+| Two-write guards, pre-indexed | 23.714 | 0.220 | 7,330,152 | 115,432 |
+
+Two-write guards used 56.6% less cold time and allocated 80.3% fewer
+bytes. Single-write cold time increased by 4.8%. Small differences varied
+across runs. Median process peak RSS dropped from 15,566 to 12,758 KiB
+for short handlers and stayed at 11,520 KiB for all three guard runs.
+
+For a separate end-to-end test, build each CLI with `just build`. Generate
+one app.py with the following Python snippet and run each binary with
+`taskset -c 2 bin/noir scan <directory> --strict --no-log -f json`. Use a
+fresh process and redirect output to a file. Check every GET path and
+both input names and types after each scan.
+
+```python
+from pathlib import Path
+
+source = "from flask import Flask, request\napp = Flask(__name__)\n"
+for i in range(1000):
+    source += f"""
+@app.get("/items/{i}")
+def items_{i}():
+    params = request.args
+    return params.get("page"), request.headers.get("X-Trace")
+"""
+Path("app.py").write_text(source)
+```
+
+Across eight alternating pairs, median wall time fell from 906.86 to
+857.93 ms and process CPU time from 886.88 to 855.77 ms. Peak process RSS
+rose from 74,952 to 77,498 KiB (+3.4%). Linux wait4 supplied CPU and peak
+RSS. GC allocation measures cumulative managed bytes, while RSS includes
+the entire process. The CLI workload is synthetic and uses a development
+build. Its timings are separate from the release microbenchmarks.
+
+The final run passed 284 focused parser examples, 488 Python fixture checks
+and three scorer tests. The full serial suite passed 14,126 unit and 44,136
+functional examples with no failures, errors or pending cases. This included
+the Django and FastAPI runtime route comparisons. The existing runner excluded
+one unresolved FastAPI registration. Build, format, lint and the 136-endpoint
+Crystal smoke scan passed.
