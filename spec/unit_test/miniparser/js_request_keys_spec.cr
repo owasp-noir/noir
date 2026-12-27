@@ -149,4 +149,13 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "page"}, {"header", "x-id"}, {"json", "name"}])
   end
+
+  it "shares key decoding with computed and quoted destructuring" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      const { [`sort-by`]: order, 'user\\'s': user, [("q" as const)]: term } = req.query;
+      const { ['\\u0062ody']: { title } } = req;
+      const { [`x-${suffix}`]: bad, ['part' + key]: other } = req.headers;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "sort-by"}, {"query", "user's"}, {"query", "q"}, {"json", "title"}])
+  end
 end

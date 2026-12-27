@@ -43,7 +43,7 @@ module Noir
     SOURCE        = /\G(request|req|(?:this\s*\??\.\s*)?ctx)(?![\w$])/
     CONTINUATION  = /\G\s*(?:[.\[(]|\?\.)/
     LOCAL         = /\G([A-Za-z_$][\w$]*)(?![\w$]|\s*(?:[.\[(]|\?\.))/
-    BINDING       = /\A\s*(?:([A-Za-z_$][\w$]*|\d+)|'([^'\\]+)'|"([^"\\]+)"|\[\s*(?:'([^'\\]+)'|"([^"\\]+)")\s*\])\s*(?=[:=]|\z)/
+    BINDING       = /\A\s*([A-Za-z_$][\w$]*|\d+)\s*(?=[:=]|\z)/
     RENAMED       = /\G:\s*(\{|[A-Za-z_$][\w$]*)/
     REST          = /\A\s*\.\.\.\s*([A-Za-z_$][\w$]*)\s*\z/
     OVERWRITE     = /\G(?:\+\+|--|(?:\*\*|>>>?|<<|&&|[-+*\/%&|^])=)/
@@ -339,6 +339,23 @@ module Noir
       (@aliases ||= {} of String => String)[name] = type
     end
 
+    private def binding_key(part)
+      pos = skip_space(0, part)
+      case part.byte_at?(pos)
+      when '['.ord
+        name, stop = literal_key(pos + 1, part) || return
+        return unless part.byte_at?(stop) == ']'.ord
+        stop += 1
+      when '\''.ord, '"'.ord
+        name, stop = JSRequestKey.read(part, pos) || return
+      else
+        match = part.match(BINDING) || return
+        return {match[1], match.byte_end(0)}
+      end
+      stop = skip_space(stop, part)
+      {name, stop} if part.byte_at?(stop) == ':'.ord
+    end
+
     # Split only the top level. A nested pattern reads its outer key, while
     # a rest binding names a new local and supplies no input key of its own.
     private def destructure(pattern : String, type : String?, skip_body = false, koa = false) : Nil
@@ -347,14 +364,13 @@ module Noir
           bind(rest[1], type)
           next
         end
-        match = part.match(BINDING) || next
-        name = match[1]? || match[2]? || match[3]? || match[4]? || match[5]
+        name, stop = binding_key(part) || next
         next if skip_body && name == "body"
         group = koa && name == "header" ? "headers" : name
         if type
           add Field.new(name, type)
         elsif container = TYPES[group]?
-          if local = RENAMED.match_at_byte_index(part, match.byte_end(0))
+          if local = RENAMED.match_at_byte_index(part, stop)
             if local[1] == "{"
               start = local.byte_end(0)
               last = JSLiteralScanner.find_matching_brace_at_byte(part, start - 1) || next
@@ -362,7 +378,7 @@ module Noir
             else
               bind(local[1], container)
             end
-          elsif match[1]?
+          elsif part.byte_at?(stop) != ':'.ord
             bind(name, container)
           end
         end
