@@ -390,7 +390,7 @@ module Analyzer::Javascript
             if HTTP_METHODS.includes?(method_name) || method_name == "all"
               options_node = nil.as(LibTreeSitter::TSNode?)
               if args.size >= 3
-                options_node = Noir::TreeSitter.unwrap_expression(args[1])
+                options_node = contract_syntax.constant_value(args[1]) || Noir::TreeSitter.unwrap_expression(args[1])
               elsif args.size >= 2
                 cand = Noir::TreeSitter.unwrap_expression(args[1])
                 options_node = cand if Noir::TreeSitter.node_type(cand) == "object"

@@ -1,0 +1,13 @@
+fixture: fixtures/javascript/fastify_shadow_options/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - method: GET
+    url: "/dynamic"
+  - method: GET
+    url: "/local"
+    params:
+      - {name: "inner", type: "query"}
+  - method: GET
+    url: "/top"
+    params:
+      - {name: "outer", type: "query"}
