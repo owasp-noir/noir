@@ -21,9 +21,14 @@ module Analyzer::Swift
 
     private def swift_methods(call : SwiftCall) : Tuple(Array(String), String)
       if call.name == "on"
-        first, _, rest = call.arguments.partition(',')
-        verb = first.strip.lchop('.')
-        return {[verb], rest} if verb.in?("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD")
+        first = call.args.first?
+        if first && first.label.nil? && (match = first.text.match(/\A(?:HTTPMethod)?\.([A-Z]+)\z/))
+          verb = match[1]
+          if verb.in?("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "TRACE", "CONNECT")
+            rest = call.args.skip(1).map { |arg| arg.label ? "#{arg.label}: #{arg.text}" : arg.text }.join(", ")
+            return {[verb], rest}
+          end
+        end
       elsif call.name.in?("get", "post", "put", "delete", "patch")
         return {[call.name.upcase], call.arguments}
       end

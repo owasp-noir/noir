@@ -55,4 +55,13 @@ describe "Swift route precision" do
       SWIFT
     endpoints.map(&.url).should eq(["/real"])
   end
+  it "reads all explicit Vapor HTTP methods through structured arguments" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
+      func routes(_ app: Application) {
+        app.on(/* method */ .TRACE, "trace") { req in "ok" }
+        app.on(.CONNECT /* comment */, "tunnel") { req in "ok" }
+      }
+      SWIFT
+    endpoints.map { |ep| {ep.method, ep.url} }.should eq([{"TRACE", "/trace"}, {"CONNECT", "/tunnel"}])
+  end
 end
