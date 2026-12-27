@@ -375,10 +375,11 @@ module Noir
       start = pos - word.size
       if aliases = @aliases
         if (name = alias_name(word, aliases)) && (type = aliases[name]?)
-          if write_at?(pos) || OVERWRITE.match_at_byte_index(@code, skip_space(pos), @options)
+          suffix = skip_assertion(pos)
+          if @code.byte_at?(suffix).try(&.unsafe_chr.in?('.', '[', '?', ')'))
+            container_member(type, suffix, deletion, start)
+          elsif write_at?(suffix) || OVERWRITE.match_at_byte_index(@code, suffix, @options)
             aliases.delete(name) if pos > @pattern_end
-          else
-            container_member(type, pos, deletion, start)
           end
           return
         end
