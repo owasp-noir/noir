@@ -281,6 +281,18 @@ js_medusa:
     websocket: false
   context: {guards: true}
 
+js_middy_http_router:
+  framework: "Middy HTTP Router"
+  language: "JavaScript"
+  similar: ["middy", "middy-http-router", "@middy/http-router", "js-middy-http-router"]
+  supported:
+    endpoint: true
+    method: true
+    params: {query: true, path: true, body: true, header: true, cookie: true}
+    static_path: false
+    websocket: false
+  context: {callee: true}
+
 js_moleculer:
   framework: "Moleculer"
   language: "JavaScript"

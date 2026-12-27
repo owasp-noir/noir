@@ -99,12 +99,61 @@ module Noir
       Table.new.tap(&.parse_error = true)
     end
 
+    # Registration-based routers need both the call site and its local
+    # bindings. Keep the nodes inside the lifetime of the same syntax tree.
+    def each_module_call(source : String, path : String, callees : Bool, &block : LibTreeSitter::TSNode, Reader ->)
+      TreeSitter.parse_js_family(source, path) do |root|
+        reader = Reader.new(source, path, callees, Table.new)
+        reader.collect_bindings(root)
+        each_call(root) { |call| block.call(call, reader) }
+      end
+    end
+
+    private def each_call(node : LibTreeSitter::TSNode, &block : LibTreeSitter::TSNode ->)
+      kind = TreeSitter.node_type(node)
+      # A nested function can shadow every module binding.
+      return if FUNCTION_TYPES.includes?(kind) || kind.in?("method_definition", "class_body", "statement_block")
+      block.call(node) if kind == "call_expression"
+      TreeSitter.each_named_arg(node) { |child| each_call(child, &block) }
+    end
+
     private class Reader
       alias Node = LibTreeSitter::TSNode
 
       def initialize(@source : String, @path : String, @callees : Bool, @table : Table)
         @decl_fns = {} of String => Tuple(Node, Int32)    # function declarations
         @decl_values = {} of String => Tuple(Node, Int32) # const/let/var initializers
+      end
+
+      def collect_bindings(root : Node) : Nil
+        TreeSitter.each_named_child(root) { |statement| collect(statement) }
+      end
+
+      def resolve_value(node : Node) : Node
+        node = TreeSitter.unwrap_expression(node)
+        MAX_RESOLVE.times do
+          break unless type(node).in?("identifier", "shorthand_property_identifier")
+          binding = @decl_values[text(node)]? || break
+          node = binding[0]
+        end
+        node
+      end
+
+      def literal(node : Node) : String?
+        string_value(resolve_value(node))
+      end
+
+      def handler(node : Node, line : Int32) : Fn?
+        node = resolve_value(node)
+        if type(node) == "identifier" || type(node) == "shorthand_property_identifier"
+          name = text(node)
+          if declaration = @decl_fns[name]?
+            return fn_from(declaration[0], line, true)
+          end
+          return local_fn(name, 0)
+        end
+        return fn_from(node, line, true) if type(node) == "method_definition"
+        value_fn(node, line, 0)
       end
 
       def read(root : Node) : Nil
