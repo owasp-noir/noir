@@ -117,4 +117,13 @@ describe "JavaScript request field sources" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "page"}, {"header", "x-id"}, {"query", "user"}])
   end
+
+  it "skips asserted writes and calls but retains inequality operands" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      req.query.derived! = data; req.headers.save!();
+      req.query.term != null; req.headers['token']! === other;
+      req.query.count! += 1;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "term"}, {"header", "token"}, {"query", "count"}])
+  end
 end

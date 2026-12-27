@@ -439,7 +439,7 @@ module Noir
     private def member(type, pos, deletion = 0)
       if property = property_at(pos)
         name, stop = property
-        stop = skip_space(stop)
+        stop = skip_assertion(stop)
         return if deletion > 0 && deleted_leaf?(stop, deletion)
         return if @code.byte_at?(stop) == '='.ord && write_at?(stop)
         if @code.byte_at?(stop).in?('('.ord, '?'.ord) && (call = opening(stop, '('))
