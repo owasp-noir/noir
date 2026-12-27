@@ -5,7 +5,7 @@ describe Noir::SwiftSourceIndex do
   it "keeps class modifiers out of nominal type scopes" do
     source = %q(class Controller { class func register(_ app: Application) { app.get("x", use: self.show) }; class func show(req: Request) {} })
     index = Noir::SwiftSourceIndex.new(source)
-    route = index.calls.find(&.name.==("get")).not_nil!
+    route = index.calls.find!(&.name.==("get"))
     index.enclosing_type(route.scope).should eq("Controller")
     index.handler("self.show", route.scope).should_not be_nil
     property = %q(class Controller { class var value: Int { return 1 } })
