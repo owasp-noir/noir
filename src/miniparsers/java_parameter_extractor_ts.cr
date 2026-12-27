@@ -8,6 +8,7 @@ require "../utils/text_file"
 require "../utils/jvm_literal"
 require "../utils/jackson_naming"
 require "./jvm_ts_helpers"
+require "./java_json_schema"
 
 module Noir
   # Tree-sitter-backed parameter extractor for Java/Spring.
@@ -124,7 +125,7 @@ module Noir
       # The declaring class's `@JsonRootName`: the key the body is wrapped
       # in under `UNWRAP_ROOT_VALUE`.
       property json_root : String? = nil
-      # Declared Java type as written (`Pager`, `MultipartFile[]`), "" when unknown.
+      # Declared binding type without comments and type-use annotations (`Pager`, `MultipartFile[]`), "" when unknown.
       getter type_name : String
       # Jackson `@JsonUnwrapped(prefix, suffix)`: the field has no key of its
       # own, its type's properties sit inline in the parent object.
@@ -287,7 +288,7 @@ module Noir
         case Noir::TreeSitter.node_type(component)
         when "formal_parameter"
           name_node = Noir::TreeSitter.field(component, "name")
-          type_name = Noir::TreeSitter.field(component, "type").try { |node| Noir::TreeSitter.node_text(node, source) } || ""
+          type_name = Noir::TreeSitter.field(component, "type").try { |node| binding_type(node, source) } || ""
         when "spread_parameter"
           name_node = nil
           type_name = ""
@@ -298,7 +299,7 @@ module Noir
             when "modifiers", "line_comment", "block_comment", "annotation", "marker_annotation"
               next
             else
-              type_name = Noir::TreeSitter.node_text(child, source) + "[]"
+              type_name = binding_type(child, source) + "[]"
             end
           end
         else
@@ -479,10 +480,14 @@ module Noir
     # name of a dotted type, so `org.example.Model` does not bind a project
     # `Model`.
     private def dto_key(class_fields : Hash(String, Array(FieldInfo)), type_name : String, qualified_only = false) : String?
-      parts = type_name.strip.split('.')
-      last = qualified_only && parts.size > 1 ? parts.size - 2 : parts.size - 1
-      (0..last).each do |i|
-        key = parts[i..].join('.')
+      key = type_name.strip
+      # A qualified wildcard bound or an unhandled wrapper is not a
+      # concrete type. Suffix lookup would otherwise drop the bound.
+      return if key.starts_with?('?') || key.includes?('<') || key.ends_with?(']')
+      return key if class_fields.has_key?(key)
+      while dot = key.byte_index('.')
+        key = key.byte_slice(dot + 1)
+        break if qualified_only && !key.includes?('.')
         return key if class_fields.has_key?(key)
       end
       nil
@@ -959,7 +964,7 @@ module Noir
           # never synthesises accessors for static fields.
           info = dto_modifiers(member, source)
           next if info.static?
-          type_name = Noir::TreeSitter.field(member, "type").try { |node| Noir::TreeSitter.node_text(node, source) } || ""
+          type_name = Noir::TreeSitter.field(member, "type").try { |node| binding_type(node, source) } || ""
           Noir::TreeSitter.each_named_child(member) do |dec|
             next unless Noir::TreeSitter.node_type(dec) == "variable_declarator"
             next unless name_node = Noir::TreeSitter.field(dec, "name")
@@ -1023,6 +1028,36 @@ module Noir
         ignored ||= info.transient? && !has_setter && !kept
         FieldInfo.new(name, info.access, has_setter || static_setters.includes?(name), init, json_name, type_name, info.unwrap, ignored, field_name)
       end
+    end
+
+    # Annotations can contain arbitrarily nested argument lists and
+    # strings with Java punctuation. Drop complete syntax nodes only.
+    private def binding_type(node : LibTreeSitter::TSNode, source : String) : String
+      raw = Noir::TreeSitter.node_text(node, source)
+      if raw.includes?('@') || raw.includes?('/')
+        raw = without_type_annotations(node, source)
+      end
+      # Java permits whitespace around dots and array brackets.
+      if (raw.includes?('.') || raw.includes?('[')) && raw.matches?(/\s/)
+        raw = raw.gsub(/\s+/, " ").gsub(/ ?([.\[\]]) ?/, "\\1")
+      end
+      raw
+    end
+
+    private def without_type_annotations(node : LibTreeSitter::TSNode, source : String) : String
+      start = LibTreeSitter.ts_node_start_byte(node).to_i
+      String.build do |io|
+        Noir::TreeSitter.walk(node) do |child|
+          pos = LibTreeSitter.ts_node_start_byte(child).to_i
+          next if pos < start
+          case Noir::TreeSitter.node_type(child)
+          when "annotation", "marker_annotation", "block_comment", "line_comment"
+            io << source.byte_slice(start, pos - start) << ' '
+            start = LibTreeSitter.ts_node_end_byte(child).to_i
+          end
+        end
+        io << source.byte_slice(start, LibTreeSitter.ts_node_end_byte(node).to_i - start)
+      end.strip
     end
 
     # Dimensions after the identifier belong only to that declarator.
@@ -1137,7 +1172,7 @@ module Noir
       name_node = Noir::TreeSitter.field(fp, "name")
       return parameter_format unless type_node && name_node
 
-      type_name = Noir::TreeSitter.node_text(type_node, source)
+      type_name = binding_type(type_node, source)
       arg_name = Noir::TreeSitter.node_text(name_node, source)
 
       # Annotation dispatch. A parameter may carry at most one of
@@ -1229,6 +1264,9 @@ module Noir
       # that carry-over at all: its location depends on the verb and the
       # method's `consumes`, not on which argument happens to precede it.
       simple_param = simple_bindable_param?(type_name)
+      if simple_param && ann_kind == :body && !class_fields.empty?
+        simple_param = !class_fields.has_key?(collection_element_type(type_name, class_fields))
+      end
       if ann_kind.nil? && !simple_param
         effective_format = method_format == "form" ? "form" : nil
       elsif ann_kind.nil? && (effective_format == "json" || effective_format == "header" || effective_format == "cookie")
@@ -1271,7 +1309,7 @@ module Noir
       # Format handed to the next argument; see the carry-over note above.
       carry_format = ann_kind == :body || ann_kind == :part || (ann_kind.nil? && !simple_param) ? parameter_format : effective_format
       # Spring gives a String the whole body. The argument name is never a wire key.
-      if ann_kind == :body && {"String", "java.lang.String"}.includes?(type_name) && !Noir::TreeSitter.field(fp, "dimensions")
+      if ann_kind == :body && simple_param && {"String", "java.lang.String"}.includes?(type_name) && !Noir::TreeSitter.field(fp, "dimensions")
         scan_string_body_keys(method, source, arg_name, sink) if effective_format == "json"
         return carry_format
       end
@@ -1348,7 +1386,7 @@ module Noir
           sink << Param.new(name, pageable_default_value(pageable_default, name, source, constants, current_class) || "", "query")
         end
       elsif ann_kind.nil? || ann_kind == :body
-        return carry_format unless key = dto_key(class_fields, type_name) || dto_key(class_fields, collection_element_type(type_name))
+        return carry_format unless key = dto_key(class_fields, type_name) || dto_key(class_fields, collection_element_type(type_name, class_fields))
         fields = class_fields[key]
         # `@RequestBody` is deserialised by Jackson, which populates every
         # non-static instance field by reflection (and via
@@ -1358,6 +1396,7 @@ module Noir
         # through Spring's `WebDataBinder`, which needs a public field or a
         # setter, so keep that stricter gate for non-JSON formats.
         json_body = effective_format == "json"
+        schema_path = SchemaPath.new([key]) if json_body
         fields.each do |field|
           next unless json_body || field.access_modifier == "public" || field.has_setter?
           next if json_body && field.json_ignored?
@@ -1365,7 +1404,7 @@ module Noir
           # `default_value` comes from an annotation and is already literal;
           # `init_value` is raw Java source and only becomes a value when it
           # is one. See `Noir::JvmLiteral`.
-          expanded_default = default_value || Noir::JvmLiteral.value_of(field.init_value)
+          expanded_default = default_value || literal_default(field)
           # `WebDataBinder` binds a nested bean's properties by dotted path
           # (`pager.offset`), unless a registered `Formatter`/`Converter`
           # turns one value into it (`converted_types`). One level only;
@@ -1385,7 +1424,7 @@ module Noir
             next if !json_body && disallowed_field?(field.name_for(effective_format), disallowed_fields)
             field_format = !json_body && multipart_type?(field.type_name) ? "form" : effective_format
             param = Param.new(field.name_for(effective_format), expanded_default, field_format)
-            param.schema = json_schema(field.type_name, class_fields, [key]) if json_body
+            param.schema = json_schema(field.type_name, class_fields, schema_path) if schema_path
             sink << param
           end
         end
@@ -1394,31 +1433,8 @@ module Noir
       carry_format
     end
 
-    private def json_schema(type_name : String, class_fields : Hash(String, Array(FieldInfo)), ancestors = [] of String, depth : Int32 = 0) : ParamSchema?
-      return if depth > 8
-      type_name = type_name.strip
-      return ParamSchema.new("string") if type_name == "byte[]"
-      element = type_name.rchop?("[]") || type_name.match(/\A(?:java\.util\.)?(?:List|Set|Collection|ArrayList|HashSet)<\s*(.+)\s*>\z/).try(&.[1])
-      if element
-        return ParamSchema.new("array", items: json_schema(element, class_fields, ancestors, depth + 1))
-      end
-      case type_name.sub(/\Ajava\.(?:lang|math)\./, "")
-      when "String", "char", "Character" then ParamSchema.new("string")
-      when "boolean", "Boolean"          then ParamSchema.new("boolean")
-      when "byte", "short", "int", "long", "Byte", "Short", "Integer", "Long", "BigInteger"
-        ParamSchema.new("integer")
-      when "float", "double", "Float", "Double", "BigDecimal"
-        ParamSchema.new("number")
-      else
-        return unless key = dto_key(class_fields, type_name, qualified_only: true)
-        return if ancestors.includes?(key)
-        properties = class_fields[key].reject(&.json_ignored?).map do |field|
-          param = Param.new(field.json_name, Noir::JvmLiteral.value_of(field.init_value), "json")
-          param.schema = json_schema(field.type_name, class_fields, ancestors + [key], depth + 1)
-          param
-        end
-        ParamSchema.new("object", properties: properties)
-      end
+    private def literal_default(field : FieldInfo) : String
+      field.init_value.empty? ? "" : Noir::JvmLiteral.value_of(field.init_value)
     end
 
     # Spring `PatternMatchUtils.simpleMatch`: `*` matches any run of characters.
@@ -1493,24 +1509,6 @@ module Noir
         base = base[(idx + 1)..]
       end
       base.downcase
-    end
-
-    # Case-preserving counterpart to `simple_param_base`: strips the same
-    # single-argument collection/`Optional` wrapper and array/varargs
-    # brackets, but keeps the original casing and any qualifier so
-    # `dto_key` can resolve the result against the `class_fields` DTO index
-    # (keyed by the class's exact name, e.g. "ItemDto", not "itemdto"). Lets
-    # `@RequestBody List<ItemDto> items` / `@RequestBody ItemDto[] items`
-    # resolve to the same field set as a bare `@RequestBody ItemDto item`.
-    ENTITY_BODY_TYPE = /\A(?:org\.springframework\.http\.)?(?:HttpEntity|RequestEntity)\s*</
-
-    private def collection_element_type(type_name : String) : String
-      base = type_name.strip
-      if match = base.match(/\A(?:java\.util\.|reactor\.core\.publisher\.|org\.springframework\.http\.)?(?:List|Set|Collection|Iterable|Optional|Mono|Flux|HttpEntity|RequestEntity)\s*<\s*(.+?)\s*>\z/)
-        base = match[1].strip
-      end
-      base = base.gsub(/\[\s*\]/, "")
-      base.rstrip(". ")
     end
 
     # Request accessors use the same literal expressions as annotations.
