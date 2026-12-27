@@ -372,9 +372,10 @@ module Noir
     private def member(type, pos, deletion = 0)
       if property = property_at(pos)
         name, stop = property
+        stop = skip_space(stop)
         return if deletion > 0 && deleted_leaf?(stop, deletion)
-        return if write_at?(stop)
-        if call = opening(stop, '(')
+        return if @code.byte_at?(stop) == '='.ord && write_at?(stop)
+        if @code.byte_at?(stop).in?('('.ord, '?'.ord) && (call = opening(stop, '('))
           if type.in?("header", "cookie") && name.in?("get", "has")
             key(call, type, call: true)
           end
