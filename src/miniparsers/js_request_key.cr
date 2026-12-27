@@ -57,11 +57,13 @@ module Noir
         if byte == '\\'.ord
           byte = bytes[pos]? || return
           pos += 1
-          if byte == 'x'.ord
-            value = hex(bytes, pos, 2) || return
+          if byte.in?('x'.ord, 'u'.ord)
+            width = byte == 'x'.ord ? 2 : 4
+            value = hex(bytes, pos, width) || return
+            return if (0xd800..0xdfff).includes?(value)
             return if value < 32 || value == 127
             io << value.chr
-            pos += 2
+            pos += width
             next
           end
           if byte.in?(10, 13)

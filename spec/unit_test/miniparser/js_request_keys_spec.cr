@@ -92,4 +92,12 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"header", "x-id"}, {"query", "café"}, {"query", "term"}])
   end
+
+  it "decodes fixed width Unicode across request groups and readers" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      req['\\u0071uery']['\\uD56D\\uBAA9']; c.req.valid('j\\u0073on').user;
+      req.headers['x-\\u00e9']; req.body['\\uD800']; req.get('\\uDFFF');
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "항목"}, {"json", "user"}, {"header", "x-é"}])
+  end
 end
