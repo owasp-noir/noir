@@ -1,0 +1,15 @@
+fixture: fixtures/go/http_json_fields/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: /search
+    method: POST
+    params:
+      - {name: cursor, type: json}
+      - {name: enabled, type: json}
+      - {name: filter, type: json}
+  - url: /replace
+    method: PUT
+    params:
+      - {name: cursor, type: json}
+      - {name: ID, type: json}
+      - {name: options, type: json}
