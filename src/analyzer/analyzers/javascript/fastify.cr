@@ -471,9 +471,8 @@ module Analyzer::Javascript
 
           body_params = [] of Param
           config_text = Noir::TreeSitter.node_text(config_node, source)
-          config_text.each_line do |handler_line|
-            p = line_to_param(handler_line)
-            body_params << p if !p.name.empty? && !body_params.any? { |bp| bp.name == p.name && bp.param_type == p.param_type }
+          if handler_node
+            body_params = request_params(Noir::TreeSitter.node_text(handler_node, source))
           end
 
           if s_val = extract_prop_value(config_node, "schema", source)
@@ -996,6 +995,14 @@ module Analyzer::Javascript
         end
       end
       nil
+    end
+
+    # Read only the handler. Config metadata and examples may look like
+    # request expressions, and one line may read multiple fields.
+    private def request_params(handler : String) : Array(Param)
+      context = Endpoint.new("", "")
+      Noir::JSRouteExtractor.extract_request_params(handler, context)
+      context.params
     end
 
     private def extract_schema_params_from_node(node : LibTreeSitter::TSNode, declarations : Hash(String, LibTreeSitter::TSNode), source : String, path : String, depth : Int32 = 0) : Array(Param)
