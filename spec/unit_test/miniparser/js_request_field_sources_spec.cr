@@ -126,4 +126,14 @@ describe "JavaScript request field sources" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "term"}, {"header", "token"}, {"query", "count"}])
   end
+
+  it "drops aliases overwritten by updates or compound assignments" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      let q = req.query; q++; q.fake;
+      let h = req.headers; h += suffix; h.fake;
+      let c = req.cookies; c &&= local; c.fake;
+      let p = req.params; p ||= {}; p.id; p ??= {}; p.slug;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"path", "id"}, {"path", "slug"}])
+  end
 end

@@ -45,6 +45,7 @@ module Noir
     BINDING      = /\A\s*(?:([A-Za-z_$][\w$]*|\d+)|'([^'\\]+)'|"([^"\\]+)"|\[\s*(?:'([^'\\]+)'|"([^"\\]+)")\s*\])\s*(?=[:=]|\z)/
     RENAMED      = /\G:\s*(\{|[A-Za-z_$][\w$]*)/
     REST         = /\A\s*\.\.\.\s*([A-Za-z_$][\w$]*)\s*\z/
+    OVERWRITE    = /\G(?:\+\+|--|(?:\*\*|>>>?|<<|&&|[-+*\/%&|^])=)/
     @pattern_end = 0
     @aliases : Hash(String, String)?
     @options : Regex::MatchOptions
@@ -114,7 +115,9 @@ module Noir
             key(cookie.byte_end(0), "cookie", call: true)
           end
         else
-          next unless bytes[skip_space(pos)]?.try(&.unsafe_chr.in?('.', '?', '[', '=', ')', '!'))
+          following = bytes[skip_space(pos)]?
+          next unless following && (following.unsafe_chr.in?('.', '?', '[', '=', ')', '!') ||
+                      (@aliases && following.unsafe_chr.in?('+', '-', '*', '/', '%', '&', '|', '^', '<', '>')))
           receiver(word, pos, delete_target)
         end
       end
@@ -345,7 +348,7 @@ module Noir
       start = pos - word.size
       if aliases = @aliases
         if (name = alias_name(word, aliases)) && (type = aliases[name]?)
-          if write_at?(pos)
+          if write_at?(pos) || OVERWRITE.match_at_byte_index(@code, skip_space(pos), @options)
             aliases.delete(name) if pos > @pattern_end
           else
             container_member(type, pos, deletion, start)
