@@ -2515,9 +2515,42 @@ module Analyzer::Python
       (@dependency_params_memo[key] ||= uncached_dependency_callee_params(callee, route_path, source, path, base_path, depth)).map(&.detached_copy)
     end
 
+    # Depends(Owner.method) can name a class, including one imported
+    # under an alias. Resolve the owner before considering a module function.
+    # An empty result means we found the class but no supported method.
+    private def class_method_params(owner : ::String, name : ::String, route_path : ::String, source : ::String,
+                                    path : ::String, base_path : ::String, depth : Int32) : Array(Param)?
+      syntax = Noir::PythonSourceIndex.parse(source)
+      binding = syntax.visible_binding(owner, nil, Int32::MAX)
+      if binding.is_a?(Noir::PythonSourceIndex::Import)
+        info = fastapi_import(owner, path, source, base_path) || return
+        path = info[0]
+        source = read_file_content(path)
+        syntax = Noir::PythonSourceIndex.parse(source)
+        owner = binding.target.rpartition('.').last
+        binding = syntax.visible_binding(owner, nil, Int32::MAX)
+      end
+      return unless binding.is_a?(Noir::PythonSourceIndex::Declaration) && syntax.class_rows.has_key?(binding.row)
+      member = syntax.visible_binding(name, binding.row, Int32::MAX)
+      return [] of Param unless member.is_a?(Noir::PythonSourceIndex::Declaration) && member.scope == binding.row &&
+                                syntax.function_rows.has_key?(member.row)
+      decorators = syntax.decorators[member.row]? || return [] of Param
+      return [] of Param unless decorators.includes?("classmethod") || decorators.includes?("staticmethod")
+      signature = member.params.map { |param| FunctionParameter.new(param.name, param.type, param.default) }
+      signature.shift? if decorators.includes?("classmethod")
+      imports = find_fastapi_imported_modules(base_path, path, source)
+      extract_fastapi_handler_params(source.split("\n"), member.row, route_path, source, imports, path, base_path,
+        depth + 1, signature: signature)
+    end
+
     private def uncached_dependency_callee_params(callee : ::String, route_path : ::String, source : ::String,
                                                   path : ::String, base_path : ::String, depth : Int32) : Array(Param)
       module_name, _, name = callee.rpartition('.')
+      unless module_name.empty?
+        if params = class_method_params(module_name, name, route_path, source, path, base_path, depth)
+          return params
+        end
+      end
       site = if module_name.empty?
                model_site(name, source, path, base_path, function: true)
              elsif info = fastapi_import(module_name, path, source, base_path)

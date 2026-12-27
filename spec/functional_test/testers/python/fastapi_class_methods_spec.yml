@@ -1,0 +1,42 @@
+fixture: fixtures/python/fastapi_class_methods/
+counts: {techs: 1, endpoints: 9}
+endpoints:
+  - url: "/deps/local"
+    method: GET
+    params:
+      - {name: start, type: query}
+  - url: "/deps/static"
+    method: GET
+    params:
+      - {name: term, type: query}
+  - url: "/deps/import"
+    method: GET
+    params:
+      - {name: size, type: query}
+  - url: "/deps/alias"
+    method: GET
+    params:
+      - {name: size, type: query}
+      - {name: order_by, type: query}
+  - url: "/deps/security"
+    method: GET
+    params:
+      - {name: X-Client, type: header}
+  - url: "/deps/decorator"
+    method: GET
+    params:
+      - {name: start, type: query}
+  - url: "/deps/module"
+    method: GET
+    params:
+      - {name: fallback, type: query}
+  - url: "/deps/by-group/{group}"
+    method: GET
+    params:
+      - {name: group, type: path}
+      - {name: size, type: query}
+  - url: "/deps/all"
+    method: GET
+    params:
+      - {name: group, type: query}
+      - {name: size, type: query}
