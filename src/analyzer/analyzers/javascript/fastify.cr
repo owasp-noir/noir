@@ -420,7 +420,7 @@ module Analyzer::Javascript
         elsif t == "method_definition"
           name = Noir::TreeSitter.field(child, "name").try { |n| property_key_name(n, source) }
           has_handler_key = true if name == "handler" || name == "wsHandler"
-        elsif contract && t == "shorthand_property_identifier"
+        elsif t == "shorthand_property_identifier"
           name = Noir::TreeSitter.node_text(child, source)
           has_handler_key = true if name == "handler" || name == "wsHandler"
         elsif t == "pair"
@@ -447,7 +447,9 @@ module Analyzer::Javascript
           return if source.includes?("405") && syntax.method_rejection?(config_node)
           handler_node = nil.as(LibTreeSitter::TSNode?)
           if h_val = extract_prop_child(config_node, "handler", source) || extract_prop_child(config_node, "wsHandler", source)
-            if Noir::TreeSitter.node_type(h_val) == "method_definition"
+            if Noir::TreeSitter.node_type(h_val) == "shorthand_property_identifier"
+              handler_node = declarations[Noir::TreeSitter.node_text(h_val, source)]?
+            elsif Noir::TreeSitter.node_type(h_val) == "method_definition"
               handler_node = h_val
             elsif Noir::TreeSitter.node_type(h_val) == "pair"
               if v_node = Noir::TreeSitter.field(h_val, "value")
