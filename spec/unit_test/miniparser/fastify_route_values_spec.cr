@@ -78,4 +78,11 @@ describe "Fastify route values" do
       const base = '/api'; route(`${base}/${unknown}`);
       TS
   end
+
+  it "limits expansion of repeatedly doubled constants" do
+    fastify_value(<<-TS).should eq(nil)
+      const a = '/a'; const b = a + a; const c = b + b; const d = c + c;
+      const e = d + d; const f = e + e; const g = f + f; route(g);
+      TS
+  end
 end

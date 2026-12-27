@@ -20,10 +20,20 @@ module Noir::FastifyContractExtractor
     def initialize(@source : String)
     end
 
+    # One budget for the whole expression prevents exponential expansion
+    # when a chain of constants references each previous value twice.
+    @remaining = 0
+
     # Never emit just the left operand of an unresolved URL. Both sides
     # must be static strings. Bound recursion on malformed input.
-    def route_string(node : Node, depth = 0) : String?
-      return if depth >= 16
+    def route_string(node : Node) : String?
+      @remaining = 64
+      static_string(node, 0)
+    end
+
+    private def static_string(node : Node, depth : Int32) : String?
+      return if depth >= 16 || @remaining == 0
+      @remaining -= 1
       node = unwrap(node)
       if node_type(node).in?("identifier", "shorthand_property_identifier")
         value = binding(node) || return
@@ -34,7 +44,7 @@ module Noir::FastifyContractExtractor
         declaration = TreeSitter.parent(declarator) || return
         kind = TreeSitter.field(declaration, "kind") || return
         return unless text(kind) == "const"
-        return route_string(value, depth + 1)
+        return static_string(value, depth + 1)
       end
       if node_type(node) == "template_string"
         return String.build do |io|
@@ -44,7 +54,7 @@ module Noir::FastifyContractExtractor
               io << text(child)
             when "template_substitution"
               expr = TreeSitter.first_named_arg(child) || return
-              io << (route_string(expr, depth + 1) || return)
+              io << (static_string(expr, depth + 1) || return)
             else
               return
             end
@@ -56,8 +66,8 @@ module Noir::FastifyContractExtractor
       return unless text(operator) == "+"
       left = TreeSitter.field(node, "left") || return
       right = TreeSitter.field(node, "right") || return
-      lhs = route_string(left, depth + 1) || return
-      rhs = route_string(right, depth + 1) || return
+      lhs = static_string(left, depth + 1) || return
+      rhs = static_string(right, depth + 1) || return
       lhs + rhs
     end
 
