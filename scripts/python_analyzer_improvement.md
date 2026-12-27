@@ -140,3 +140,101 @@ comprehension forwarding and its shadowing controls.
 
 The complete suite was repeated after the final AppBuilder compatibility fix.
 PR checks are verified against the published head before merging.
+
+## Follow-up on request paths and Starlette
+
+Rounds 43–82 start from `0a7e0cdda1bfcd79680501530a9677bc4a0cfba3`
+on `origin/main` after the first series was merged. They use the shared
+Python source index and request extractor. The new examples in
+`python_request_paths_spec.cr` use exact ordered field lists. The framework
+fixtures check endpoint and parameter sets. Related changes share test runs.
+
+| Round | Change or investigation | Check |
+| --- | --- | --- |
+| 43 | Replay the initial branch, exit and key regressions before editing the parser. | 21 failures in 27 new examples. |
+| 44 | Isolate the first arm from the unmatched path. | A new alias in the first arm stays local to it. |
+| 45 | Distinguish writes guaranteed inside an arm from uncertain route bindings. | Replacing a query map with headers yields one header. |
+| 46 | Remove obsolete aliases after exhaustive replacement. | Both branches overwrite the same variable with local data. |
+| 47 | Union the final values of live arms. | Intermediate mappings and an overwritten cookie binding disappear. |
+| 48 | Recover an implicit reader when a branch can be skipped. | The reader is hidden in the branch and live afterward. |
+| 49 | Isolate nested decisions. | An inner query replacement cannot affect its outer sibling. |
+| 50 | Evaluate elif guards on the unmatched path. | The guard reads a query key and the join retains header and cookie types. |
+| 51 | Respect a constant-true elif. | No spurious fallthrough or inactive else. |
+| 52 | Preserve an unmatched path without an else. | An earlier query binding can survive two skipped replacements. |
+| 53 | Apply imports within their arm. | Imported objects have no inherited query fields. |
+| 54 | Apply declarations within their arm. | A class hides an alias only where defined. |
+| 55 | Invalidate unpacked assignment targets within their arm. | A tuple write hides the alias until the join. |
+| 56 | Check zero-iteration and short-circuit alternatives inside an arm. | Both controls keep the skipped write possible. |
+| 57 | Stop reading after a direct return. | Return operands remain visible. |
+| 58 | Stop reading after a raise. | Constructor inputs survive, later getters disappear. |
+| 59 | Recognize bare break and continue. | Both end the loop body without ending the enclosing block. |
+| 60 | Keep finally traversal independent of a returning try block. | Return and cleanup reads survive. |
+| 61 | Evaluate while guards and exclude a definitely skipped body. | Literal, negated and unknown guards plus loop else. |
+| 62 | Resolve membership through a zero-argument keys view. | Direct and negated membership on copied mappings. |
+| 63 | Check non-key views. | Values, items and argument-taking calls produce no fields. |
+| 64 | Inspect top-level subscript separators. | Tuple keys and trailing commas cannot create string fields. |
+| 65 | Retain nested reads inside composite keys. | A header read survives while the outer tuple is excluded. |
+| 66 | Check multiline keys with comments. | A comma in a comment has no effect. |
+| 67 | Replay Starlette and FastMCP handlers with the original CLI. | Incorrect earlier and later JSON fields, missing aliases and inactive reads. |
+| 68 | Share ordered request extraction across the two adapters. | Starlette ordered payload and FastMCP webhook fixtures. |
+| 69 | Track custom request names and their aliases. | Query list, cookie and header reads on the same endpoint. |
+| 70 | Restrict Starlette to the handler argument and self.request. | A foreign receiver and a rebound argument stay local. |
+| 71 | Retain opt-in body markers alongside named fields. | Inline awaited JSON and form reads, including form options. |
+| 72 | Track a form context manager's direct target. | An async upload retains its file field. |
+| 73 | Drop returning and raising alternatives from joins. | Early returns and a raising else cannot taint a later query. |
+| 74 | Propagate complete branch exits through enclosing blocks. | An exhaustive exit chain suppresses dead reads, an inner function does not. |
+| 75 | Carry guard assignments into the remaining path. | An elif named expression reaches its own body and its else. |
+| 76 | Accumulate completed arms into one result per chain. | A 500-elif case preserves the field types and order. |
+| 77 | Avoid the scope hash on single-scope extractions. | Nested scopes and forwarded helpers retain isolated bindings. |
+| 78 | Reuse call data for invoked attributes and size argument arrays from syntax. | Wrapped literals, comments and keyword arguments. |
+| 79 | Reuse the configured receiver, splitting on the last ASCII separator by byte offset. | Unicode identifiers, qualified accessors and prefix controls. |
+| 80 | Handle a standalone handler body as a block. | A field after the return disappears even without a def wrapper. |
+| 81 | Review the distinction between guarded declarations and guarded bodies. | A conditionally declared factory keeps a certain local assignment and unique return, while its registration remains conditional. |
+| 82 | Compare release builds and validate the integrated change. | Baseline replay, strict CLI comparisons, full tests and lint. |
+
+The branch stack is per extraction. Each unknown guard snapshots the current
+scope. Completed alternatives are combined as the chain advances, so a wide
+elif chain does not retain a snapshot per sibling. This still costs work
+proportional to the live scope per split. Loop iteration counts, exceptions
+and dynamically computed keys remain conservative. The regression counts
+measure these specific examples, without estimating a project-wide error rate.
+
+### Follow-up measurements
+
+The unchanged `scripts/benchmark_python_request_fields.cr` ran with 1,000
+handlers and seven samples per process. Both binaries used Crystal 1.22.0,
+`--release --no-debug --link-flags=-Wl,--no-export-dynamic` and the compile
+gate. Eight pairs of fresh processes alternated order on the same Linux CPU
+(`taskset -c 2`) without concurrent builds or tests. Every sample produced
+3,000 fields. Values are medians of per-process medians.
+
+| Request workload | Base ms | Branch ms | Base GC bytes | Branch GC bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Cold | 75.562 | 75.739 | 8,512,456 | 7,472,440 |
+| Pre-indexed | 1.715 | 1.547 | 751,808 | 416,032 |
+
+Pre-indexed extraction took 9.8% less time. Cold time varied between runs
+and was roughly flat (+0.2%). GC allocation fell 12.2% cold and 44.7%
+pre-indexed. Median process peak RSS across both phases was 15,332 KiB
+on the base and 15,386 KiB on the branch. These are isolated request
+workloads, so overall scan speed and retained memory may differ.
+
+### Follow-up checks
+
+The 43 new parser examples gave 27 failures and 16 passes when replayed
+against byte-identical copies of the two original parser modules. All 43
+pass with the new code. The focused run including existing request,
+binding and aiohttp graph checks passes 154 examples.
+
+- The final `just build` and `just check` pass. Python fixture count checks
+  pass 486 examples. The complete serial `just test` passes 13,477 unit and
+  43,740 functional examples (57,217 total, zero pending). On an earlier
+  run the C dispatcher timing ratio exceeded its threshold. It passed three
+  isolated runs and the full rerun with the same binary and threshold.
+- Strict CLI output matches 24 endpoints across Starlette request flow,
+  Starlette multivalue, FastMCP and Flask request flow, including exact
+  field names and types. The Crystal fixture smoke scan reports 136 endpoints.
+- A separate generated Starlette scan covers all 125 combinations of three
+  arms (if, elif, else) with five choices per arm (query, header, cookie,
+  empty map, early return). It matches the expected field sets inside the
+  arms and after the join for all 125 endpoints.

@@ -1,0 +1,41 @@
+fixture: fixtures/python/starlette_request_flow/
+counts: {techs: 1, endpoints: 7}
+endpoints:
+  - url: /ordered
+    method: POST
+    params:
+      - {name: body, type: json}
+      - {name: name, type: json}
+  - url: /aliases
+    method: GET
+    params:
+      - {name: tag, type: query}
+      - {name: session, type: cookie}
+      - {name: X-Trace, type: header}
+  - url: /local
+    method: GET
+    params: []
+  - url: /inline
+    method: POST
+    params:
+      - {name: body, type: json}
+      - {name: item, type: json}
+      - {name: body, type: form}
+      - {name: token, type: form}
+  - url: /branches
+    method: GET
+    params:
+      - {name: X-Client, type: header}
+      - {name: page, type: query}
+      - {name: key, type: header}
+      - {name: key, type: query}
+  - url: /upload
+    method: POST
+    params:
+      - {name: body, type: form}
+      - {name: file, type: form}
+  - url: /scoped
+    method: GET
+    params:
+      - {name: term, type: query}
+      - {name: X-App, type: header}

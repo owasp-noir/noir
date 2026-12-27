@@ -1,11 +1,14 @@
 require "../../engines/python_engine"
+require "../../../miniparsers/python_request_fields"
 
 module Analyzer::Python
   # Starlette's path syntax and the request reads in a Starlette endpoint
   # body, shared by every adapter whose handlers are Starlette endpoints
   # (Starlette itself, FastMCP's `custom_route`).
   module StarletteEndpointSupport
-    REQUEST_TYPES = {"path_params" => "path", "query_params" => "query", "headers" => "header", "cookies" => "cookie"}
+    REQUEST_TYPES = {"path_params" => "path", "query_params" => "query", "headers" => "header", "cookies" => "cookie",
+                     "json()" => "json", "form()" => "form"}
+    BODY_METHODS = {"json" => "json", "form" => "form"}
 
     private def normalize_route_url(prefix : ::String, route_path : ::String) : ::String
       full_url = Noir::URLPath.normalize(prefix + route_path, collapse: true)
@@ -28,22 +31,9 @@ module Analyzer::Python
       params = [] of Param
       function = python_syntax(lines).function_rows[def_line]? || return {params, [] of Callee}
       body = Noir::PythonSourceIndex.parse(function.body)
-      aliases = {} of ::String => ::String
-      receivers = [request_name, "self.request"]
-      body.calls.each do |call|
-        next unless receivers.includes?(call.receiver) && call.name.in?("json", "form")
-        add_unique(params, Param.new("body", "", call.name))
-      end
-      body.assignments.each do |assignment|
-        owner, _, method = assignment.receiver.rpartition('.')
-        next unless receivers.includes?(owner)
-        type = method.partition('(').first
-        aliases[assignment.name] = type if type.in?("json", "form")
-      end
-      body.reads.each do |read|
-        owner, _, attr = read.receiver.rpartition('.')
-        type = aliases[read.receiver]? || (REQUEST_TYPES[attr]? if receivers.includes?(owner))
-        add_unique(params, Param.new(read.key, "", type)) if type
+      Noir::PythonRequestFields.extract(body, request_name, REQUEST_TYPES,
+        alternate_accessor: "self.request", body_methods: BODY_METHODS).each do |name, type|
+        params << Param.new(name, "", type)
       end
       callees = build_callees_from(function.body, function.body_row, path, definition_base_path: definition_base_path, source: source)
       {params, callees}
