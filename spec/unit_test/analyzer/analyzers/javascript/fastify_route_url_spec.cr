@@ -36,21 +36,34 @@ describe "Fastify route url handling" do
     end
   end
 
-  it "extracts leading string literal for binary expressions and skips dynamic expressions" do
+  it "resolves complete paths from literals and local constants" do
     content = <<-JS
       const fastify = require('fastify')();
-      const dynamicUrl = "/dynamic";
+      const base = "/dynamic";
       fastify.route({ method: 'GET', url: '/' + 'x', handler: async () => ({}) });
+      fastify.route({ method: 'GET', url: base, handler: async () => ({}) });
+      fastify.route({ method: 'GET', url: base + '/tail', handler: async () => ({}) });
+      JS
+    with_fastify_file(content) do |path|
+      opts = options.dup
+      opts["base"] = YAML::Any.new([YAML::Any.new(File.dirname(path))])
+      endpoints = Analyzer::Javascript::Fastify.new(opts).analyze
+      endpoints.map(&.url).sort!.should eq(["/dynamic", "/dynamic/tail", "/x"])
+    end
+  end
+
+  it "does not emit partial prefixes for runtime values" do
+    content = <<-JS
+      const fastify = require('fastify')();
+      const id = process.env.USER_ID;
       fastify.route({ method: 'GET', url: '/users/' + id, handler: async () => ({}) });
-      fastify.route({ method: 'GET', url: dynamicUrl, handler: async () => ({}) });
-      fastify.route({ method: 'GET', url: dynamicUrl + '/tail', handler: async () => ({}) });
       fastify.route({ method: 'GET', url: `/template/${id}`, handler: async () => ({}) });
       JS
     with_fastify_file(content) do |path|
       opts = options.dup
       opts["base"] = YAML::Any.new([YAML::Any.new(File.dirname(path))])
       endpoints = Analyzer::Javascript::Fastify.new(opts).analyze
-      endpoints.map(&.url).sort!.should eq(["/", "/users/"])
+      endpoints.should be_empty
     end
   end
 end
