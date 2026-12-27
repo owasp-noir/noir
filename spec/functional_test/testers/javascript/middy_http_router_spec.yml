@@ -1,0 +1,20 @@
+fixture: fixtures/javascript/middy_http_router/
+counts: {techs: 1, endpoints: 5}
+endpoints:
+  - url: "/teams/{team}/users/{id}"
+    method: GET
+    params:
+      - {name: team, type: path}
+      - {name: id, type: path}
+      - {name: limit, type: query}
+      - {name: x-client, type: header}
+  - url: /users
+    method: POST
+    params: [{name: title, type: json}]
+  - url: "/files/{proxy+}"
+    method: ANY
+    params: [{name: proxy, type: path}]
+  - {url: /, method: GET}
+  - url: "/users/{id}"
+    method: DELETE
+    params: [{name: id, type: path}]

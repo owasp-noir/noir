@@ -42,8 +42,8 @@ module Noir
       JSHandlerTable.for(content, path, callees).default.try { |fn| handler("default", fn) }
     end
 
-    private def handler(name : String, fn : JSHandlerTable::Fn) : Handler
-      Handler.new(name, fn.params, fn.body, fn.line, fn.body_line, fn.callees, fn.methods)
+    def handler(name : String, fn : JSHandlerTable::Fn, line : Int32 = fn.line) : Handler
+      Handler.new(name, fn.params, fn.body, line, fn.body_line, fn.callees, fn.methods)
     end
 
     alias Config = Hash(String, Array(String))

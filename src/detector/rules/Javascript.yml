@@ -657,6 +657,19 @@ Mcp:
       - {path: package.json, content: '{"dependencies":{"@modelcontextprotocol/client":"1"},"name":"@modelcontextprotocol/server"}'}
       - {path: notes.js, content: "// import { McpServer } from '@modelcontextprotocol/server';"}
 
+MiddyHttpRouter:
+  key: js_middy_http_router
+  files: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .mts, .cts, .tsx]}
+  match:
+    javascript_import: '@middy/http-router'
+  examples:
+    match:
+      - {path: 'api.mts', content: "import router from '@middy/http-router'"}
+      - {path: 'api.cjs', content: "const router = require('@middy/http-router')"}
+    no_match:
+      - {path: 'api.ts', content: "import middy from '@middy/core'"}
+      - {path: 'api.js', content: "// import router from '@middy/http-router'"}
+
 Moleculer:
   key: js_moleculer
   gate: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .tsx], basenames: [package.json]}
