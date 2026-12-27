@@ -82,30 +82,28 @@ module Noir
     private def scan_reads
       bytes = @code.to_slice
       pos = 0
-      deleting = false
-      delete_parens = 0
+      # Zero means a read. Positive values encode delete plus its wrapper
+      # count, keeping one argument on the ordinary member-read call path.
+      deletion = 0
       while pos < bytes.size
         start = pos
         pos = identifier_end(start)
         if start == pos
-          if deleting && bytes[pos] == '('.ord
-            delete_parens += 1
+          if deletion > 0 && bytes[pos] == '('.ord
+            deletion += 1
           elsif !bytes[pos].unsafe_chr.ascii_whitespace?
-            deleting = false
-            delete_parens = 0
+            deletion = 0
           end
           pos += 1
           next
         end
-        delete_target = deleting
-        target_parens = delete_parens
-        deleting = false
-        delete_parens = 0
+        delete_target = deletion
+        deletion = 0
         next if dotted?(start)
         word = bytes[start...pos]
         case word
         when "delete".to_slice
-          deleting = true
+          deletion = 1
         when "const".to_slice, "let".to_slice, "var".to_slice
           if target = TARGET.match_at_byte_index(@code, pos, @options)
             pos = target.byte_end(0)
@@ -117,7 +115,7 @@ module Noir
           end
         else
           next unless bytes[skip_space(pos)]?.try(&.unsafe_chr.in?('.', '?', '[', '='))
-          receiver(word, pos, delete_target, target_parens)
+          receiver(word, pos, delete_target)
         end
       end
     end
@@ -298,13 +296,13 @@ module Noir
       end
     end
 
-    private def receiver(word, pos, deleting, delete_parens)
+    private def receiver(word, pos, deletion)
       if aliases = @aliases
         if (name = alias_name(word, aliases)) && (type = aliases[name]?)
           if WRITE.match_at_byte_index(@code, pos, @options)
             aliases.delete(name) if pos > @pattern_end
           else
-            member(type, pos, deleting, delete_parens)
+            member(type, pos, deletion)
           end
           return
         end
@@ -325,12 +323,12 @@ module Noir
       if prop == "req"
         method, pos = property_at(pos) || return
         case method
-        when "query", "queries" then accessor("query", pos, whole: true, deleting: deleting, delete_parens: delete_parens)
-        when "header"           then accessor("header", pos, whole: true, deleting: deleting, delete_parens: delete_parens)
-        when "param"            then accessor("path", pos, whole: true, deleting: deleting, delete_parens: delete_parens)
+        when "query", "queries" then accessor("query", pos, whole: true, deletion: deletion)
+        when "header"           then accessor("header", pos, whole: true, deletion: deletion)
+        when "param"            then accessor("path", pos, whole: true, deletion: deletion)
         when "valid"
           if validated = validated_reader(pos)
-            member(validated[0], validated[1], deleting, delete_parens)
+            member(validated[0], validated[1], deletion)
           end
         end
         return
@@ -350,27 +348,27 @@ module Noir
         prop = "headers" if prop == "header"
       end
       if type = TYPES[prop]?
-        member(type, pos, deleting, delete_parens)
+        member(type, pos, deletion)
       elsif prop.in?("header", "get")
         accessor("header", pos)
       end
     end
 
-    private def deleted_leaf?(pos, delete_parens)
+    private def deleted_leaf?(pos, deletion)
       pos = skip_space(pos)
       # Count only wrappers before the receiver. Matching every outer span
       # would repeatedly scan nested delete expressions over the same bytes.
-      delete_parens.times do
+      (deletion - 1).times do
         return false unless @code.byte_at?(pos) == ')'.ord
         pos = skip_space(pos + 1)
       end
       !CONTINUATION.match_at_byte_index(@code, pos, @options)
     end
 
-    private def member(type, pos, deleting, delete_parens = 0)
+    private def member(type, pos, deletion = 0)
       if property = property_at(pos)
         name, stop = property
-        return if deleting && deleted_leaf?(stop, delete_parens)
+        return if deletion > 0 && deleted_leaf?(stop, deletion)
         return if WRITE.match_at_byte_index(@code, stop, @options)
         if call = opening(stop, '(')
           if type.in?("header", "cookie") && name.in?("get", "has")
@@ -380,7 +378,7 @@ module Noir
         end
         return if name == "length" && type == "json"
         add Field.new(name, type)
-      elsif !deleting && type.in?("header", "cookie") && (bracket = opening(pos, '['))
+      elsif deletion == 0 && type.in?("header", "cookie") && (bracket = opening(pos, '['))
         # Symbolic header/cookie keys are retained as unresolved.
         key(bracket, type, call: false)
       end
@@ -395,12 +393,12 @@ module Noir
       pos + 1 if bytes[pos]? == delimiter.ord
     end
 
-    private def accessor(type, pos, whole = false, deleting = false, delete_parens = 0)
+    private def accessor(type, pos, whole = false, deletion = 0)
       call = opening(pos, '(') || return
       if whole
         close = skip_space(call)
         if @code.byte_at?(close) == ')'.ord && @source.byte_slice(call, close - call).strip.empty?
-          member(type, close + 1, deleting, delete_parens)
+          member(type, close + 1, deletion)
           return
         end
       end
