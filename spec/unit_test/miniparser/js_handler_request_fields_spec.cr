@@ -347,4 +347,17 @@ describe Noir::JSHandlerRequestFields do
     fields.cookie_params.should be_empty
     fields.has_body?.should be_false
   end
+
+  it "retains input aliases across optional logical operands" do
+    fields = ast_request_fields(<<-JS)
+      let q = req.query; flag && (q = other); q.page;
+      let h = req.headers; ready || (h = other); h.token;
+      let c = req.state; cached ?? (c = other); c.sid;
+      let maybe; ready && (maybe = req.query); maybe.fake;
+      JS
+    fields.query_params.should eq(["page"])
+    fields.header_params.should eq(["token"])
+    fields.cookie_params.should eq(["sid"])
+    fields.has_body?.should be_false
+  end
 end

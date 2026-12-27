@@ -251,8 +251,14 @@ module Noir
         return value
       when "binary_expression"
         left = TS.field(node, "left").try { |lhs| visit(lhs) }
-        TS.field(node, "right").try { |rhs| visit(rhs) }
-        return left if TS.field(node, "operator").try { |op| text(op) }.in?("??", "||")
+        operator = TS.field(node, "operator").try { |op| text(op) }
+        right = TS.field(node, "right") || return
+        if operator.in?("??", "||", "&&")
+          branch(right)
+          return left unless operator == "&&"
+        else
+          visit(right)
+        end
       when "if_statement"
         TS.field(node, "condition").try { |condition| visit(condition) }
         TS.field(node, "consequence").try { |arm| branch(arm) }
