@@ -95,7 +95,12 @@ module Noir::PhpInput
   # (`$json->toArray()`) is not a key. Scan once for any variable access;
   # compiling and running a separate whole-source regex for each decoded
   # variable made large handlers scale with both file size and variable count.
-  PHP_JSON_KEY_READ_RE = /(?<!\$)\$(\w+)\s*(?:\[\s*(#{KEY})\s*\]|\??->\s*([A-Za-z_]\w*)(?!\w|\s*\())#{READ}/
+  JSON_ACCESS          = /(?:\[\s*(#{KEY})\s*\]|\??->\s*(?:([A-Za-z_]\w*)|\{\s*(#{KEY})\s*\})(?!\w|\s*\())#{READ}/.source
+  PHP_JSON_KEY_READ_RE = /(?<!\$)\$(\w+)\s*#{JSON_ACCESS}/
+
+  private def json_access_name(match : Regex::MatchData) : String?
+    match[3]? || literal_input_name(match[2]? || match[4])
+  end
 
   protected def php_json_keys(code : String, json_vars : Array(String), lexer : Noir::PhpLexer, offset : Int32 = 0) : Array(String)
     return [] of String if json_vars.empty?
@@ -108,7 +113,7 @@ module Noir::PhpInput
       pos = offset + (offsets ? offsets.begin(m) : m.byte_begin(0))
       next unless lexer.masked[pos]? == '$'
       next if member_access?(lexer.masked, pos)
-      name = m[3]? || literal_input_name(m[2])
+      name = json_access_name(m)
       keys << name if name
     end
 
@@ -117,57 +122,5 @@ module Noir::PhpInput
     keys = Set(String).new
     keys_by_variable.each_value { |names| keys.concat(names) }
     keys.to_a
-  end
-
-  # Actual stream reads, in source order, let a switch case infer POST
-  # without treating a quoted example of the stream URI as an input.
-  record Body, variables : Array(String), positions : Array(Int32) do
-    def read_in?(span : Range(Int32, Int32)) : Bool
-      pos = positions.bsearch { |start| start >= span.begin }
-      !!pos && pos < span.end
-    end
-  end
-
-  def self.body(parser : Noir::PhpBlockParser) : Body
-    inputs = Set(Noir::PhpBlockParser::Span).new
-    positions = [] of Int32
-    raw = {} of String => Int32
-    json = Set(String).new
-    # Inner calls precede their enclosing decode in this traversal. Account
-    # for the optional leading backslash in both arguments and assignments.
-    parser.calls.reverse_each do |call|
-      start = parser.function_start(call) || next
-      name = call.name.downcase
-      if name.in?("file_get_contents", "fopen", "readfile", "file") && parser.literal(call.argument(0, "filename")) == "php://input"
-        positions << start
-        # Only file_get_contents returns the whole body as a string.
-        next unless name == "file_get_contents"
-      else
-        # A wrapper such as trim(file_get_contents(...)).
-        next if inputs.empty?
-        arg = call.argument(0, "json", "string") || next
-        next unless inputs.includes?(arg)
-      end
-      inputs << (start...call.stop)
-      if var = parser.binding_at(start)
-        if name == "json_decode"
-          json << var
-        else
-          raw["$#{var}"] = call.stop
-        end
-      end
-    end
-
-    unless raw.empty?
-      parser.calls.each do |call|
-        next unless call.name.compare("json_decode", case_insensitive: true) == 0
-        start = parser.function_start(call) || next
-        input = call.argument(0, "json") || next
-        assigned = raw[parser.text(input)]? || next
-        next if assigned > start
-        parser.binding_at(start).try { |var| json << var }
-      end
-    end
-    Body.new(json.to_a, positions.reverse!)
   end
 end

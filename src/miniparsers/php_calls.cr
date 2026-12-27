@@ -193,6 +193,52 @@ class Noir::PhpBlockParser
     text(first...last)
   end
 
+  # A simple assignment's right-hand side. Skip balanced subexpressions
+  # in one step. Stop at another assignment to avoid rescanning long chains.
+  def assignment_value(start : Int32) : Span
+    pos = start
+    while pos < @size
+      case @m[pos]
+      when '(', '[', '{'
+        pos = (close_of(pos) || @size - 1) + 1
+      when ';', ',', ')', ']', '}'
+        break
+      when '='
+        pos += 1
+        break
+      when '?'
+        break if @m[pos + 1]? == '?'
+        pos += 1
+      else
+        pos += 1
+      end
+    end
+    start...trim_blank(start, pos)
+  end
+
+  # A complete variable expression, excluding subscripts and member reads.
+  def simple_variable(span : Span) : String?
+    start = span.begin + 1
+    return unless start < span.end && @m[span.begin] == '$' && ident_start?(@m[start])
+    text(start...span.end) if word_end(start) == span.end
+  end
+
+  # Strip grouping and casts that preserve first-level field names.
+  def ungroup(span : Span) : Span
+    start, stop = span.begin, span.end
+    while start < stop && @m[start] == '(' && (close = close_of(start)) && close < stop
+      if close == stop - 1
+        stop = trim_blank(start + 1, close)
+        start = skip_blank(start + 1, stop)
+      elsif text(start...close + 1).matches?(/\A\(\s*(?:array|object)\s*\)\z/i)
+        start = skip_blank(close + 1, stop)
+      else
+        break
+      end
+    end
+    start...stop
+  end
+
   # The subscript immediately following a call or variable.
   def key_after(stop : Int32) : String?
     pos = skip_blank(stop, @size)

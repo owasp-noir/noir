@@ -1,0 +1,156 @@
+require "spec"
+require "../../../src/miniparsers/php_json_body"
+
+private def php_body_keys(source : String)
+  parser = Noir::PhpBlockParser.new(source, php_mode: true)
+  Noir::PhpJsonBody.new(parser).keys(parser.lexer.without_comments(keep_docblocks: false))
+end
+
+describe Noir::PhpJsonBody do
+  it "limits reads to the lifetime of each decoded value" do
+    php_body_keys(<<-PHP).should eq(%w[id name after])
+      echo $data['before'];
+      $data = json_decode(file_get_contents('php://input'), true);
+      echo $data['id'];
+      $data = [];
+      echo $data['local'];
+      $data = json_decode(file_get_contents('php://input'));
+      echo $data->name;
+      $data = json_decode($config);
+      echo $data->config;
+      $data = json_decode(file_get_contents('php://input'));
+      echo $data->after;
+      unset($data);
+      echo $data->gone;
+      PHP
+  end
+
+  it "tracks copied arrays and objects independently of their original variables" do
+    php_body_keys(<<-PHP).should eq(%w[first second nested])
+      $data = json_decode(file_get_contents('php://input'), true);
+      $a = $data;
+      $b = $a;
+      $data = loadConfig();
+      echo $b['first'], $data['wrong'];
+      $obj = json_decode(file_get_contents('php://input'));
+      $copy = $obj;
+      echo $copy?->second;
+      $obj = $obj->nested;
+      echo $obj->child;
+      PHP
+  end
+
+  it "propagates raw bytes through aliases and trim calls until overwritten" do
+    php_body_keys(<<-PHP).should eq(%w[kept trimmed left right])
+      $raw = file_get_contents('php://input');
+      $backup = $raw;
+      $raw = $config;
+      $x = json_decode($raw);
+      echo $x->ignored;
+      $data = json_decode($backup);
+      echo $data->kept;
+      echo json_decode(trim($backup))->trimmed;
+      $clean = ltrim($backup);
+      echo json_decode($clean)->left;
+      echo json_decode(json: rtrim(string: $backup))->right;
+      PHP
+  end
+
+  it "keeps parameters and locals separate across functions, methods and closures" do
+    php_body_keys(<<-PHP).should eq(%w[inside actual])
+      $data = json_decode(file_get_contents('php://input'));
+      function render($data) { echo $data->param; }
+      function other() { echo $data->local; }
+      $show = function () { echo $data->uncaptured; };
+      class Controller {
+          function parse() {
+              $obj = json_decode(file_get_contents('php://input'));
+              echo $obj->inside;
+          }
+          function show() { echo $obj->sibling; }
+      }
+      echo $obj->outside, $data->actual;
+      PHP
+  end
+
+  it "follows explicit and implicit captures without leaking local writes" do
+    php_body_keys(<<-PHP).should eq(%w[outer captured implicit final])
+      $data = json_decode(file_get_contents('php://input'));
+      echo $data->outer;
+      $read = function () use ($data) {
+          echo $data->captured;
+          $data = local();
+          echo $data->ignored;
+      };
+      $implicit = fn () => $data->implicit;
+      $shadow = fn ($data) => $data->ignored;
+      echo $data->final;
+      PHP
+  end
+
+  it "isolates raw stream aliases across code units" do
+    php_body_keys(<<-PHP).should eq(["inside"])
+      $raw = file_get_contents('php://input');
+      function render($raw) { echo json_decode($raw)->local; }
+      $read = function () use ($raw) { echo json_decode($raw)->inside; };
+      PHP
+  end
+
+  it "recognizes inline access without treating the selected child as another root" do
+    php_body_keys(<<-PHP).should eq(%w[profile account field])
+      $part = json_decode(file_get_contents('php://input'), true)['profile'];
+      echo $part['email'];
+      $item = json_decode(file_get_contents('php://input'))->account;
+      echo $item->name;
+      echo json_decode(file_get_contents('php://input'))?->field;
+      PHP
+  end
+
+  it "accepts parentheses, casts, comments and a null coalescing default" do
+    php_body_keys(<<-PHP).should eq(%w[first second third])
+      $data = (array) json_decode((file_get_contents('php://input')));
+      echo $data['first'];
+      $obj = ( /* 요청 */ json_decode(file_get_contents('php://input')) );
+      echo $obj->second;
+      $fallback = json_decode(file_get_contents('php://input'), true) ?? [];
+      echo $fallback['third'];
+      PHP
+  end
+
+  it "reads literal braced properties and skips method calls and interpolated names" do
+    php_body_keys(<<-PHP).should eq(["first-name", "x.y"])
+      $obj = json_decode(file_get_contents('PHP://INPUT'));
+      echo $obj->{'first-name'}, $obj?->{"x.y"}, $obj->{"$name"}, $obj->{'call'}();
+      PHP
+  end
+
+  it "distinguishes handles from bytes and unrelated streams" do
+    php_body_keys(<<-PHP).should eq(%w[one two])
+      $handle = fopen('php://input', 'rb');
+      echo json_decode($handle)->handle;
+      $obj = json_decode(stream_get_contents($handle));
+      echo $obj->one;
+      echo json_decode(stream_get_contents(fopen('php://input', 'r')))->two;
+      echo json_decode(stream_get_contents(fopen('config.json', 'r')))->config;
+      PHP
+  end
+
+  it "does not propagate arbitrary transformations, comparisons or property assignments" do
+    php_body_keys(<<-PHP).should be_empty
+      $x = json_decode(strlen(file_get_contents('php://input')));
+      $y = json_decode(file_get_contents('php://input')) === null;
+      Config::$z = json_decode(file_get_contents('php://input'));
+      echo $x->length, $y->comparison, $z->static;
+      PHP
+  end
+
+  it "rejects comments, markup and embedded examples before building a call index" do
+    lexer = Noir::PhpLexer.new(<<-PHP)
+      <p>php://input</p>
+      <?php
+      // file_get_contents('php://input')
+      echo 'file_get_contents("php://input")';
+      PHP
+    Noir::PhpJsonBody.stream_literal?(lexer).should be_false
+  end
+end
