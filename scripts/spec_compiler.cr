@@ -1,11 +1,38 @@
 # Linux build driver for memory-constrained CLI and spec builds. Import only
 # the compiler libraries used here. The command line tools require extra shards.
-# Declare the binding flag before the compiler adds pointer fields so
-# it fits in the padding after the type ID on x86-64. Crystal still
-# initializes the flag in semantic/bindings.cr.
+# Declare the binding and MetaVar flags before the pointer fields.
+# They fit after the type ID on x86-64, saving a word per MetaVar.
 module Crystal
   abstract class ASTNode
     @dirty : Bool
+    @closured : Bool = false
+    @meta_flags : UInt8 = 0_u8
+  end
+
+  class MetaVar < ASTNode
+    # Crystal 1.22 writes @closured directly. The other flags are accessed
+    # only through these properties. Reject changes to their defaults.
+    private macro property?(flag)
+      {% masks = {nil_if_read: 1_u8, assigned_to: 2_u8, mutably_closured: 4_u8} %}
+      {% unless flag.is_a?(Assign) && flag.value == false && masks[flag.target.id] %}
+        {% raise "Unsupported Crystal MetaVar property: #{flag}" %}
+      {% end %}
+      {% mask = masks[flag.target.id] %}
+
+      def {{ flag.target }}?
+        @meta_flags.bits_set?({{ mask }})
+      end
+
+      def {{ flag.target }}=(value : Bool)
+        @meta_flags = value ? @meta_flags | {{ mask }} : @meta_flags & ~{{ mask }}
+      end
+    end
+  end
+
+  # Keep the flag next to the 32-bit name length instead of after a pointer.
+  class Call < ASTNode
+    @name_size : Int32
+    @uses_with_scope : Bool
   end
 end
 

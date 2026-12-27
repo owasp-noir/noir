@@ -173,7 +173,7 @@ echo {group} >> runs
     @unittest.skipUnless(sys.platform == "linux" and os.uname().machine == "x86_64", "staged builds need x86-64")
     def test_staged_compiler_and_components_are_cached_separately(self):
         self.execute(staged=True)
-        self.assertEqual(self.lines("builds"), ["runner 2 32", "components 2 6", "core 2 6"])
+        self.assertEqual(self.lines("builds"), ["runner 2 24", "components 2 6", "core 2 6"])
         self.assertEqual(self.lines("runner.gc"), [""])
         self.assertEqual(self.lines("components.gc"), [""])
         self.assertEqual(self.lines("core.gc"), ["1"])
