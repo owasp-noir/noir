@@ -208,15 +208,21 @@ module Noir
         key = literal_key(property)
         visit(property) unless key
         return member(receiver, key) unless skip_key
-      when "variable_declarator", "assignment_expression"
-        target = TS.field(node, "name") || TS.field(node, "left") || return
-        value = (TS.field(node, "value") || TS.field(node, "right")).try { |rhs| visit(rhs) }
+      when "lexical_declaration", "variable_declaration"
+        lexical = TS.node_type(node) == "lexical_declaration"
+        TS.each_named_child(node) do |child|
+          next unless TS.node_type(child) == "variable_declarator"
+          target = TS.field(child, "name") || next
+          value = TS.field(child, "value").try { |rhs| visit(rhs) }
+          bind(target, value, lexical)
+        end
+      when "assignment_expression"
+        target = TS.field(node, "left") || return
+        value = TS.field(node, "right").try { |rhs| visit(rhs) }
         if TS.node_type(target).in?("member_expression", "subscript_expression")
           visit(target, skip_key: true)
         else
-          declaration = TS.node_type(node) == "variable_declarator" &&
-                        TS.parent(node).try { |parent| TS.node_type(parent) } != "variable_declaration"
-          bind(target, value, declaration)
+          bind(target, value, declaration: false)
         end
       when "binary_expression"
         left = TS.field(node, "left").try { |lhs| visit(lhs) }

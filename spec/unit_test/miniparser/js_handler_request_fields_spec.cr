@@ -197,4 +197,16 @@ describe Noir::JSHandlerRequestFields do
     fields.query_params.should eq(["omitted", "page", "list"])
     fields.header_params.should eq(["unused", "x-id"])
   end
+
+  it "binds consecutive declarators in order and preserves var writes" do
+    fields = ast_request_fields(<<-JS)
+      let q = req.query, h = req.headers, alias = q;
+      { var c = req.state; let alias = other; alias.hidden; }
+      alias.term; h.token; c.sid;
+      JS
+    fields.query_params.should eq(["term"])
+    fields.header_params.should eq(["token"])
+    fields.cookie_params.should eq(["sid"])
+    fields.has_body?.should be_false
+  end
 end
