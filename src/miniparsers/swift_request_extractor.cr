@@ -6,7 +6,7 @@ module Noir::SwiftRequestExtractor
   alias Rules = Hash(Tuple(Int32, String, Char), String)
   alias Field = Tuple(String, String)
 
-  ACCESSOR = /(?<![\w.$])([\w$]+)((?:\s*\.\s*[\w$]+)+)\s*(\[|\()/
+  ACCESSOR = /(?<![\w.$])([\w$]+)((?:\s*\.\s*[\w$]+)+)\s*(\[|\()?/
 
   # Rules describe accessor syntax and parameter kinds. Receiver names come
   # from the handler signature, rather than assuming req or request.
@@ -19,7 +19,13 @@ module Noir::SwiftRequestExtractor
       position = parameters.index(receiver) || next
       next unless view.masked[match.begin(1), receiver.size].join == receiver
       member = match[2].gsub(/\s+/, "").lchop('.')
-      kind = rules[{position, member, match[3][0]}]? || next
+      delimiter = match[3]?.try(&.[0]) || '\0'
+      kind = rules[{position, member, delimiter}]? || rules[{position, member.split('.').first, '\0'}]?
+      next unless kind
+      if kind == "json"
+        fields << {"body", kind}
+        next
+      end
       open = match.end - 1
       finish = view.matching_delimiter(open) || next
       arguments = Noir::SwiftSourceIndex.arguments(view.code_chars[(open + 1)...finish].join)

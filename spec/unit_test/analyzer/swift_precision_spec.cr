@@ -13,6 +13,20 @@ ensure
 end
 
 describe "Swift route precision" do
+  it "requires an exact incoming receiver and accessor for request bodies" do
+    cases = [
+      {Analyzer::Swift::Vapor.new(create_test_options), %q(let router = Router(); router.post("fake") { req in otherreq.content.decode(Data.self) }; router.post("real") { incoming in incoming.content.decode(Data.self) })},
+      {Analyzer::Swift::Kitura.new(create_test_options), %q(let router = Router(); router.post("fake") { request, response, next in let x = request.readiness; next() }; router.post("real") { incoming, response, next in let x = incoming.body; next() })},
+      {Analyzer::Swift::Hummingbird.new(create_test_options), %q(let router = Router(); router.post("fake") { request, context in otherrequest.decode(Data.self) }; router.post("real") { incoming, context in incoming.decode(Data.self) })},
+    ]
+    cases.each do |analyzer, source|
+      endpoints = swift_precision_scan(analyzer, source)
+      endpoints.map(&.url).should eq(["/fake", "/real"])
+      endpoints.first.params.should be_empty
+      endpoints.last.params.map { |p| {p.name, p.param_type} }.should eq([{"body", "json"}])
+    end
+  end
+
   it "reads multiline typed query and header lookups" do
     endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
       func routes(_ app: Application) {

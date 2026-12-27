@@ -8,6 +8,8 @@ module Analyzer::Swift
     ROUTER_PARAM_PATTERN = /\b([A-Za-z_]\w*)\s*:\s*Router\b/
 
     PARAMETER_RULES = {
+      {0, "body", '\0'}           => "json",
+      {0, "read", '('}            => "json",
       {0, "headers.first", '('}   => "header",
       {0, "queryParameters", '['} => "query",
       {0, "headers", '['}         => "header",
@@ -54,11 +56,6 @@ module Analyzer::Swift
           query_name = match[1]
           endpoint.push_param(Param.new(query_name, "", "query"))
         end
-      end
-
-      # Extract body parameters from request.body or try? request.read
-      if masked_line.includes?("request.body") || masked_line.includes?("request.read")
-        endpoint.push_param(Param.new("body", "", "json"))
       end
 
       # Extract headers from request.headers

@@ -9,6 +9,7 @@ module Analyzer::Swift
     ROUTER_EXTENSION_PATTERN = /\bextension\s+(?:Vapor\.)?(?:RoutesBuilder|Router)\b[^{}]*\{/
 
     PARAMETER_RULES = {
+      {0, "content.decode", '('} => "json",
       {0, "query.get", '('}      => "query",
       {0, "headers.first", '('}  => "header",
       {0, "parameters.get", '('} => "path",
@@ -113,11 +114,6 @@ module Analyzer::Swift
           query_name = match[1]
           endpoint.push_param(Param.new(query_name, "", "query"))
         end
-      end
-
-      # Extract body parameters from req.content.decode
-      if masked_line.includes?("req.content.decode(") || masked_line.includes?("try req.content.decode")
-        endpoint.push_param(Param.new("body", "", "json"))
       end
 
       # Extract headers from req.headers

@@ -25,6 +25,7 @@ module Analyzer::Swift
     end
 
     PARAMETER_RULES = {
+      {0, "decode", '('}                  => "json",
       {0, "uri.queryParameters.get", '('} => "query",
       {0, "headers.first", '('}           => "header",
       {0, "uri.queryParameters", '['}     => "query",
@@ -170,11 +171,6 @@ module Analyzer::Swift
           query_name = match[1]
           endpoint.push_param(Param.new(query_name, "", "query"))
         end
-      end
-
-      # Extract body parameters from request.decode
-      if masked_line.includes?("request.decode(") || masked_line.includes?("await request.decode")
-        endpoint.push_param(Param.new("body", "", "json"))
       end
 
       # Extract headers from request.headers
