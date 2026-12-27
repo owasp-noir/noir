@@ -85,6 +85,13 @@ module Noir
           end
         when "object_pattern"
           TS.each_named_arg(pattern) do |entry|
+            if TS.node_type(entry) == "rest_pattern"
+              # A copied field container still has input keys. A whole
+              # request rest object needs excluded-group tracking first.
+              rest = value.in?(:query, :header, :cookie) ? value : nil
+              TS.each_named_arg(entry) { |item| bind(item, rest) }
+              next
+            end
             key = TS.field(entry, "key") || TS.field(entry, "left") || entry
             if TS.node_type(key) == "computed_property_name"
               key = TS.first_named_arg(key) || next
