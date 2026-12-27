@@ -120,6 +120,13 @@ module Noir
       TS.descend { read(TS.unwrap_expression(node), skip_key) }
     end
 
+    private def for_loop(node) : Nil
+      TS.field(node, "initializer").try { |init| visit(init) }
+      TS.field(node, "condition").try { |condition| visit(condition) }
+      TS.field(node, "body").try { |body| visit(body) }
+      TS.field(node, "increment").try { |increment| visit(increment) }
+    end
+
     private def read(node, skip_key) : Symbol?
       case TS.node_type(node)
       when "identifier"
@@ -158,6 +165,13 @@ module Noir
         scoped do
           TS.field(node, "left").try { |lhs| bind(lhs, nil) }
           TS.field(node, "body").try { |body| visit(body) }
+        end
+      when "for_statement"
+        initializer = TS.field(node, "initializer")
+        if initializer && TS.node_type(initializer) == "lexical_declaration"
+          scoped { for_loop(node) }
+        else
+          for_loop(node)
         end
       when "statement_block"
         scoped { TS.each_named_child(node) { |child| visit(child) } }

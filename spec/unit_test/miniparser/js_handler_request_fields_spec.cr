@@ -13,6 +13,16 @@ private def ast_request_fields(body : String)
 end
 
 describe Noir::JSHandlerRequestFields do
+  it "limits lexical for bindings to the loop and reads the body before the increment" do
+    fields = ast_request_fields(<<-JS)
+      for (let req = other; req.ok; req = next) log(req.query.fake);
+      for (let q = req.query; q.ready; q = other) log(q.page);
+      req.query.real;
+      JS
+    fields.query_params.should eq(["ready", "page", "real"])
+    ast_request_fields("for (var req = other; req.ok; req = next) {} req.query.fake;").query_params.should be_empty
+  end
+
   it "follows object rest copies of request field containers" do
     fields = ast_request_fields(<<-JS)
       const { omitted, ...q } = req.query; q.page;
