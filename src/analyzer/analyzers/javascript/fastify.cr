@@ -453,24 +453,18 @@ module Analyzer::Javascript
           return if source.includes?("405") && syntax.method_rejection?(config_node)
           handler_node = nil.as(LibTreeSitter::TSNode?)
           if h_val = extract_prop_child(config_node, "handler", source) || extract_prop_child(config_node, "wsHandler", source)
-            if Noir::TreeSitter.node_type(h_val) == "shorthand_property_identifier"
-              handler_node = declarations[Noir::TreeSitter.node_text(h_val, source)]?
-            elsif Noir::TreeSitter.node_type(h_val) == "method_definition"
+            if Noir::TreeSitter.node_type(h_val) == "method_definition"
               handler_node = h_val
-            elsif Noir::TreeSitter.node_type(h_val) == "pair"
-              if v_node = Noir::TreeSitter.field(h_val, "value")
-                val = Noir::TreeSitter.unwrap_expression(v_node)
-                if {"arrow_function", "function_expression"}.includes?(Noir::TreeSitter.node_type(val))
-                  handler_node = val
-                elsif Noir::TreeSitter.node_type(val) == "identifier"
-                  ident = Noir::TreeSitter.node_text(val, source)
-                  if decl = declarations[ident]?
-                    decl_unwrapped = Noir::TreeSitter.unwrap_expression(decl)
-                    if {"arrow_function", "function_expression", "function_declaration"}.includes?(Noir::TreeSitter.node_type(decl_unwrapped))
-                      handler_node = decl_unwrapped
-                    end
-                  end
+            else
+              value = Noir::TreeSitter.field(h_val, "value") || h_val
+              value = Noir::TreeSitter.unwrap_expression(value)
+              if Noir::TreeSitter.node_type(value).in?("identifier", "shorthand_property_identifier")
+                if declaration = declarations[Noir::TreeSitter.node_text(value, source)]?
+                  value = Noir::TreeSitter.unwrap_expression(declaration)
                 end
+              end
+              if Noir::TreeSitter.node_type(value).in?("arrow_function", "function_expression", "function_declaration")
+                handler_node = value
               end
             end
           end
