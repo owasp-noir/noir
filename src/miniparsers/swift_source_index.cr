@@ -34,7 +34,7 @@ module Noir
           target = i + hashes + 1
           escaped = chars[target]? || return
           return if escaped == '(' || escaped.in?('\n', '\r')
-          if escaped == 'u' && hashes == 0
+          if escaped == 'u'
             return unless chars[target + 1]? == '{'
             finish = target + 2
             while finish < chars.size && finish < target + 11 && chars[finish] != '}'
@@ -48,21 +48,15 @@ module Noir
             i = finish + 1
             next
           end
-          if hashes == 0
-            decoded = case escaped
-                      when '0'             then '\0'
-                      when 't'             then '\t'
-                      when 'n'             then '\n'
-                      when 'r'             then '\r'
-                      when '"', '\\', '\'' then escaped
-                      else                      return
-                      end
-            result << decoded
-          else
-            result << char
-            hashes.times { result << '#' }
-            result << escaped
-          end
+          decoded = case escaped
+                    when '0'             then '\0'
+                    when 't'             then '\t'
+                    when 'n'             then '\n'
+                    when 'r'             then '\r'
+                    when '"', '\\', '\'' then escaped
+                    else                      return
+                    end
+          result << decoded
           i = target + 1
         else
           result << char
@@ -74,7 +68,7 @@ module Noir
 
     private def self.literal_hashes?(chars : Array(Char), start : Int32, count : Int32) : Bool
       count.times { |offset| return false unless chars[start + offset]? == '#' }
-      true
+      count == 0 || chars[start + count]? != '#'
     end
 
     record Call, name : String, receiver : String, start : Int32, row : Int32, scope : Int32?,

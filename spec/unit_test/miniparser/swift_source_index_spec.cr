@@ -2,6 +2,12 @@ require "spec"
 require "../../../src/miniparsers/swift_source_index"
 
 describe Noir::SwiftSourceIndex do
+  it "decodes raw escapes only when the hash count matches" do
+    Noir::SwiftSourceIndex.string_literal(%q(#"a\n\#n\#"b"#)).should eq("a\\n\n\"b")
+    Noir::SwiftSourceIndex.string_literal(%q(##"\##u{1F680}"##)).should eq("🚀")
+    Noir::SwiftSourceIndex.string_literal(%q(#"\##(literal)"#)).should eq(%q(\##(literal)))
+  end
+
   it "decodes Unicode scalars and rejects invalid Unicode escapes" do
     Noir::SwiftSourceIndex.string_literal(%q("\u{D55C}\u{AE00}/\u{1F680}")).should eq("한글/🚀")
     [%q("\u{}"), %q("\u{D800}"), %q("\u{110000}"), %q("\u{xyz}"), %q("\u{123456789}")].each do |text|
