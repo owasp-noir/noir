@@ -55,11 +55,18 @@ end
 # spec, so a contributor adding a rule writes no Crystal.
 describe "built-in tag rules (src/tagger/rules)" do
   it "ships at least one rule" do
-    NoirTagRules::BUILTIN.should_not be_empty
+    NoirTagRules::CATALOG.should_not be_empty
   end
 
-  NoirTagRules::BUILTIN.each do |rule|
+  NoirTagRules::CATALOG.each do |entry|
+    rule = NoirTagRules.find(entry.key).not_nil!
     describe rule.source do
+      it "matches the catalog and reuses the compiled matcher" do
+        {rule.key, rule.name, rule.summary, rule.order, rule.source}.should eq(
+          {entry.key, entry.name, entry.summary, entry.order, entry.source})
+        NoirTagRules.find(entry.key).not_nil!.matcher.should eq(rule.matcher)
+      end
+
       it "has match and no_match examples" do
         rule.match_examples.should_not be_empty
         rule.no_match_examples.should_not be_empty

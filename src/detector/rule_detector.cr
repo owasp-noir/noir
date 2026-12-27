@@ -30,12 +30,12 @@ module Noir::DetectorRules
 
   record Rule, key : String, registry_name : String, gate : Gate, files : Gate?, matcher : Matcher, fallback : Matcher?
 
-  SOURCES = {{ run("../tagger/rules/embed.cr", __DIR__ + "/rules") }}
+  SOURCES = {{ run("./rules/embed.cr", __DIR__ + "/rules") }}
 
   # The language and entry label occupy the same position as a Crystal
   # detector's qualified name in the ordered registry.
-  def self.each_definition(&)
-    SOURCES.each do |file, yaml|
+  def self.each_definition(sources = SOURCES, &)
+    sources.each do |file, yaml|
       language = File.basename(file, File.extname(file))
       YAML.parse(yaml).as_h.each do |label, node|
         yield "Detector::#{language}::#{label.as_s}", node

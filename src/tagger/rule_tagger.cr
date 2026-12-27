@@ -82,10 +82,20 @@ module NoirTagRules
 
   BUILTIN_SOURCES = {{ run("./rules/embed.cr", __DIR__ + "/rules") }}
 
-  BUILTIN = BUILTIN_SOURCES.map { |file, content| parse(content, file) }
+  record Descriptor, key : String, name : String, summary : String, order : Int32, source : String
+  CATALOG = {{ run("./rules/catalog.cr", __DIR__ + "/rules") }}
+
+  # Only built-ins are shared. User rules can change between scans.
+  private SOURCES_BY_NAME = BUILTIN_SOURCES.to_h
+  private BY_KEY          = CATALOG.index_by(&.key)
+  @@compiled = {} of String => Rule
+  @@compile_lock = Mutex.new
 
   def self.find(key : String) : Rule?
-    BUILTIN.find { |rule| rule.key == key }
+    return unless entry = BY_KEY[key]?
+    @@compile_lock.synchronize do
+      @@compiled[key] ||= parse(SOURCES_BY_NAME[entry.source], entry.source)
+    end
   end
 
   # The rules named by `--tagger-rules` / `tagger_rules_path`, each entry a

@@ -19,7 +19,7 @@ module NoirTaggers
   # literals this replaces were a second place to remember, where
   # forgetting produced no error and no failing spec — just a tagger that
   # never ran. The YAML rules in `src/tagger/rules/` join the same list
-  # (`NoirTagRules::BUILTIN`) and sort in among the classes by `order`.
+  # (`NoirTagRules::CATALOG`) and sort in among the classes by `order`.
   ENTRIES = begin
     classes = {% begin %}
       [
@@ -30,7 +30,7 @@ module NoirTaggers
         {% end %}
       ] of Entry
     {% end %}
-    rules = NoirTagRules::BUILTIN.map { |rule| Entry.new(rule.key, rule.name, rule.summary, false, rule.order) }
+    rules = NoirTagRules::CATALOG.map { |rule| Entry.new(rule.key, rule.name, rule.summary, false, rule.order) }
     (classes + rules).sort_by! { |entry| {entry.order, entry.key} }
   end
 
