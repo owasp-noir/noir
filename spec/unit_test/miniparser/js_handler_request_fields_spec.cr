@@ -13,6 +13,15 @@ private def ast_request_fields(body : String)
 end
 
 describe Noir::JSHandlerRequestFields do
+  it "reads computed method names before their parameters shadow the request" do
+    fields = ast_request_fields(<<-JS)
+      const object = { [req.query.selector](req) { return req.query.fake; } };
+      class Handler { [req.headers['x-method']]() { return req.query.captured; } }
+      JS
+    fields.query_params.should eq(["selector", "captured"])
+    fields.header_params.should eq(["x-method"])
+  end
+
   it "distinguishes lexical loop declarations from assignment and var loop targets" do
     fields = ast_request_fields(<<-JS)
       let q = req.query; for (q of list) log(q.fake); q.fake;

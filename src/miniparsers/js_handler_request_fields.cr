@@ -202,7 +202,12 @@ module Noir
         deleting = TS.field(node, "operator").try { |op| text(op) } == "delete"
         TS.field(node, "argument").try { |arg| visit(arg, skip_key: deleting) }
       when "arrow_function", "function_expression", "function_declaration",
-           "generator_function", "generator_function_declaration", "method_definition"
+           "generator_function", "generator_function_declaration"
+        scoped { function(node) }
+      when "method_definition"
+        if name = TS.field(node, "name")
+          visit(name) if TS.node_type(name) == "computed_property_name"
+        end
         scoped { function(node) }
       when "class", "class_declaration"
         scoped do
