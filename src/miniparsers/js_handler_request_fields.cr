@@ -187,8 +187,10 @@ module Noir
     private def for_loop(node) : Nil
       TS.field(node, "initializer").try { |init| visit(init) }
       TS.field(node, "condition").try { |condition| visit(condition) }
-      TS.field(node, "body").try { |body| visit(body) }
-      TS.field(node, "increment").try { |increment| visit(increment) }
+      scoped do
+        TS.field(node, "body").try { |body| visit(body) }
+        TS.field(node, "increment").try { |increment| visit(increment) }
+      end
     end
 
     private def block_body(node) : Nil
