@@ -51,14 +51,13 @@ module Analyzer::Javascript
         next if Noir::JSRouteExtractor.other_shared_extractor_framework?(content, :fastify)
         facts = fastify_file_facts(path, content, include_callee)
         autoload_prefixes = autoload_prefixes_for(path, autoload_roots, content)
-        root_sites = Hash(Int32, Int32).new
+        route_sites = [] of Tuple(Int32, Bool)
         parser_endpoints = Noir::JSRouteExtractor.extract_routes(path, content, @is_debug,
-          include_callees: include_callee, comments_stripped: true, root_sites: root_sites)
+          include_callees: include_callee, comments_stripped: true, route_sites: route_sites)
         # "METHOD url" this file already emitted, for the auxiliary passes'
         # de-duplication (a Set: scanning the whole result per route was
         # quadratic).
         recorded = Set(String).new
-        schema_by_line = facts.schema_params_by_line
         parser_endpoints.each_with_index do |parsed, index|
           # The shared JS parser emits `.query(` shorthand for any receiver
           # and without the addHttpMethod('QUERY') gate or plugin prefixes.
@@ -67,6 +66,7 @@ module Analyzer::Javascript
           # results would only add phantom or unprefixed duplicates.
           next if parsed.method == "QUERY"
 
+          site, root = route_sites[index]
           autoload_prefixes.each do |autoload_prefix|
             endpoint = parsed
             if autoload_prefixes.size > 1
@@ -90,11 +90,11 @@ module Analyzer::Javascript
             # Parse path parameters from the URL path itself
             Noir::URLPath.add_params(endpoint, endpoint.url, Noir::URLPath::COLON_WORD)
 
-            endpoint.details.code_paths.first?.try(&.line).try { |line| schema_by_line.try(&.[line]?) }.try &.each do |param|
+            facts.schema_params_by_site[site]?.try &.each do |param|
               endpoint.push_param(param)
             end
 
-            mode = root_sites[index]?.try { |at| facts.root_modes[at]? || "both" }
+            mode = root ? (facts.root_modes[site]? || "both") : nil
             emit_route(result, endpoint, mode)
             recorded << "#{endpoint.method} #{endpoint.url}"
           end
@@ -182,7 +182,7 @@ module Analyzer::Javascript
       route_refs : Array(Tuple(String, Int32)),
       contract_configs : Array(Tuple(Contract::Lookup, FastifyRouteConfig)),
       query_calls : Array(FastifyQueryCall),
-      schema_params_by_line : Hash(Int32, Array(Param)),
+      schema_params_by_site : Hash(Int32, Array(Param)),
       # Top-level functions by name with their byte range: a plugin another
       # file registers by name (`register(usersRouter, { prefix })`) carries
       # its prefix on that name.
@@ -210,7 +210,7 @@ module Analyzer::Javascript
       route_refs = [] of Tuple(String, Int32)
       contract_configs = [] of Tuple(Contract::Lookup, FastifyRouteConfig)
       query_calls = [] of FastifyQueryCall
-      schema_params_by_line = Hash(Int32, Array(Param)).new
+      schema_params_by_site = Hash(Int32, Array(Param)).new
       function_ranges = [] of Tuple(String, Int32, Int32)
       root_modes = Hash(Int32, String).new
 
@@ -323,11 +323,11 @@ module Analyzer::Javascript
             call_start = LibTreeSitter.ts_node_start_byte(node).to_i
             if config_node && Noir::TreeSitter.node_type(config_node) == "object"
               line = Noir::TreeSitter.node_start_row(node) + 1
-              if config = route_config(contract_syntax, config_node, recv_name, call_start, line, source, path, declarations, include_callees, schema_params_by_line)
+              if config = route_config(contract_syntax, config_node, recv_name, call_start, line, source, path, declarations, include_callees)
                 route_configs << config
                 root_modes[call_start] = config.root_mode if config.url == "/"
               elsif !recv_name.empty? && (lookup = contract_syntax.lookup(config_node))
-                if config = route_config(contract_syntax, config_node, recv_name, call_start, line, source, path, declarations, include_callees, schema_params_by_line, contract: true)
+                if config = route_config(contract_syntax, config_node, recv_name, call_start, line, source, path, declarations, include_callees, contract: true)
                   contract_configs << {lookup, config}
                 end
               end
@@ -337,14 +337,14 @@ module Analyzer::Javascript
               if table = iterated_table(config_node, node, source)
                 resolved = resolve_decl_or_expr(table, declarations, source)
                 if Noir::TreeSitter.node_type(resolved) == "array"
-                  route_table_configs(contract_syntax, resolved, recv_name, call_start, source, path, declarations, include_callees, schema_params_by_line, route_configs)
+                  route_table_configs(contract_syntax, resolved, recv_name, call_start, source, path, declarations, include_callees, route_configs)
                 elsif Noir::TreeSitter.node_type(table) == "identifier"
                   # Bound by an import (`const routes = require('./routes')`).
                   route_refs << {Noir::TreeSitter.node_text(table, source), call_start}
                 end
               elsif Noir::TreeSitter.node_type(local = resolve_decl_or_expr(config_node, declarations, source)) == "object"
                 # `const opts = { method, url, handler }; fastify.route(opts)`
-                route_config(contract_syntax, local, recv_name, call_start, Noir::TreeSitter.node_start_row(local) + 1, source, path, declarations, include_callees, schema_params_by_line).try { |rc| route_configs << rc }
+                route_config(contract_syntax, local, recv_name, call_start, Noir::TreeSitter.node_start_row(local) + 1, source, path, declarations, include_callees).try { |rc| route_configs << rc }
               end
             end
           when "query"
@@ -397,13 +397,20 @@ module Analyzer::Javascript
               end
 
               if options_node
+                # The first link starts at its receiver. Later links start
+                # at their own verb, even when the entire chain is one line.
+                site = LibTreeSitter.ts_node_start_byte(node).to_i
+                if obj = Noir::TreeSitter.field(callee, "object")
+                  if Noir::TreeSitter.node_type(obj) == "call_expression"
+                    Noir::TreeSitter.field(callee, "property").try { |prop| site = LibTreeSitter.ts_node_start_byte(prop).to_i }
+                  end
+                end
                 if decode_string(args[0], source) == "/"
-                  root_modes[LibTreeSitter.ts_node_start_byte(node).to_i] = root_mode(resolve_decl_or_expr(options_node, declarations, source), source)
+                  root_modes[site] = root_mode(resolve_decl_or_expr(options_node, declarations, source), source)
                 end
                 if s_val = extract_prop_value(options_node, "schema", source)
                   s_params = extract_schema_params_from_node(s_val, declarations, source, path)
-                  line = Noir::TreeSitter.node_start_row(node) + 1
-                  schema_params_by_line[line] = s_params unless s_params.empty?
+                  schema_params_by_site[site] = s_params unless s_params.empty?
                 end
               end
             end
@@ -412,12 +419,12 @@ module Analyzer::Javascript
       end
 
       autoload_roots.sort_by! { |r| -r.path.size }
-      FastifyFileFacts.new(autoload_roots, plugin_ranges, route_configs, route_refs, contract_configs, query_calls, schema_params_by_line, function_ranges, root_modes)
+      FastifyFileFacts.new(autoload_roots, plugin_ranges, route_configs, route_refs, contract_configs, query_calls, schema_params_by_site, function_ranges, root_modes)
     end
 
     # One `route({ method, url, handler })` config, or nil when it is not
     # a route (no method or url, or neither a Fastify receiver nor a handler).
-    private def route_config(syntax : Contract::Syntax, config_node : LibTreeSitter::TSNode, recv_name : String, call_start : Int32, line : Int32, source : String, path : String, declarations : Hash(String, LibTreeSitter::TSNode), include_callees : Bool, schema_params_by_line : Hash(Int32, Array(Param)), file : String? = nil, *, contract : Bool = false) : FastifyRouteConfig?
+    private def route_config(syntax : Contract::Syntax, config_node : LibTreeSitter::TSNode, recv_name : String, call_start : Int32, line : Int32, source : String, path : String, declarations : Hash(String, LibTreeSitter::TSNode), include_callees : Bool, file : String? = nil, *, contract : Bool = false) : FastifyRouteConfig?
       has_handler_key = false
       Noir::TreeSitter.each_named_child(config_node) do |child|
         t = Noir::TreeSitter.node_type(child)
@@ -478,7 +485,6 @@ module Analyzer::Javascript
           if s_val = extract_prop_value(config_node, "schema", source)
             s_params = extract_schema_params_from_node(s_val, declarations, source, path)
             body_params.concat(s_params)
-            schema_params_by_line[line] = s_params unless s_params.empty?
           end
 
           callees = [] of Noir::JSCalleeExtractor::Entry
@@ -530,11 +536,11 @@ module Analyzer::Javascript
 
     # Each `{ method, url, handler }` element of a route table; `file` is
     # the table's module when it is not the registering one.
-    private def route_table_configs(syntax : Contract::Syntax, table : LibTreeSitter::TSNode, recv_name : String, call_start : Int32, source : String, path : String, declarations : Hash(String, LibTreeSitter::TSNode), include_callees : Bool, schema_params_by_line : Hash(Int32, Array(Param)), sink : Array(FastifyRouteConfig), file : String? = nil)
+    private def route_table_configs(syntax : Contract::Syntax, table : LibTreeSitter::TSNode, recv_name : String, call_start : Int32, source : String, path : String, declarations : Hash(String, LibTreeSitter::TSNode), include_callees : Bool, sink : Array(FastifyRouteConfig), file : String? = nil)
       Noir::TreeSitter.each_named_child(table) do |elem|
         elem = resolve_decl_or_expr(elem, declarations, source)
         next unless Noir::TreeSitter.node_type(elem) == "object"
-        route_config(syntax, elem, recv_name, call_start, Noir::TreeSitter.node_start_row(elem) + 1, source, path, declarations, include_callees, schema_params_by_line, file).try { |rc| sink << rc }
+        route_config(syntax, elem, recv_name, call_start, Noir::TreeSitter.node_start_row(elem) + 1, source, path, declarations, include_callees, file).try { |rc| sink << rc }
       end
     end
 
@@ -550,7 +556,7 @@ module Analyzer::Javascript
         specifier, exported = imports[name]? || next
         with_imported_route_table(path, specifier, exported) do |table, declarations, source, target|
           next unless Noir::TreeSitter.node_type(table) == "array"
-          route_table_configs(Contract::Syntax.new(source), table, "", call_start, source, target, declarations, include_callee, Hash(Int32, Array(Param)).new, configs, target)
+          route_table_configs(Contract::Syntax.new(source), table, "", call_start, source, target, declarations, include_callee, configs, target)
         end
       end
       configs
