@@ -8,8 +8,8 @@ module Analyzer::Swift
     ROUTER_PARAM_PATTERN = /\b([A-Za-z_]\w*)\s*:\s*(?:Kitura\.)?Router\b(?!\s*\.)/
 
     PARAMETER_RULES = {
-      {0, "body", '\0'}                      => "json",
-      {0, "read", '('}                       => "json",
+      {0, "body", '\0'}                      => "body",
+      {0, "read", '('}                       => "body",
       {0, "headers.first", '('}              => "header",
       {0, "queryParametersMultiValues", '['} => "query",
       {0, "queryParameters", '['}            => "query",

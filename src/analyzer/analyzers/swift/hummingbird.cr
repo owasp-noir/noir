@@ -27,7 +27,7 @@ module Analyzer::Swift
     PARAMETER_RULES = {
       {1, "parameters.require", '('}             => "path",
       {1, "parameters.get", '('}                 => "path",
-      {0, "decode", '('}                         => "json",
+      {0, "decode", '('}                         => "body",
       {0, "uri.queryParameters.getAll", '('}     => "query",
       {0, "uri.queryParameters.requireAll", '('} => "query",
       {0, "uri.queryParameters.require", '('}    => "query",
