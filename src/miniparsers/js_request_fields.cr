@@ -184,7 +184,8 @@ module Noir
     # An alias must point to a whole container, never to a field below it.
     private def request_source(rhs, wrappers)
       root = SOURCE.match_at_byte_index(@code, rhs, @options) || return
-      context = root[1].ends_with?("ctx")
+      # SOURCE accepts req/request and ctx/this.ctx.
+      context = @code.byte_at(rhs) != 'r'.ord
       pos = root.byte_end(0)
       property = property_at(pos, group: true)
       koa = context
