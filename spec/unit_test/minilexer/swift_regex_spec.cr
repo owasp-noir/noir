@@ -19,4 +19,20 @@ describe "Swift extended regex literals" do
     lexer.masked.size.should eq(source.size)
     lexer.masked_source.count('\n').should eq(1)
   end
+
+  it "masks complete bare regexes at expression starts without swallowing divisions" do
+    source = %q(let p = /foo\/app.get("fake")/; let x = a/b/c; app.get("ok"))
+    view = Noir::SwiftLexer.new(source)
+    view.masked_source.scan(/app\.get/).size.should eq(1)
+    view.masked_source.should contain("a/b/c")
+    Noir::SwiftLexer.new("let p = /broken\napp.get()").masked_source.should contain("app.get()")
+  end
+
+  it "masks nested regexes inside string interpolations" do
+    source = %q(let s = "value \(matches(#/app.get("fake")/#, /other.run()/))"; done())
+    view = Noir::SwiftLexer.new(source)
+    view.masked_source.should_not contain("app.get")
+    view.masked_source.should_not contain("other.run")
+    view.masked_source.should contain("done()")
+  end
 end

@@ -18,3 +18,19 @@ func routes(_ router: Router<BasicRequestContext>) {
     other.router.get("fake-receiver")
     router.group(dynamicPath).get("fake-group") { _, _ in "unknown" }
 }
+
+func register(_ router: Router<BasicRequestContext>) {
+    let api = router.group("api").addMiddleware { Auth() }
+    api.get("tags") { request, ctx in
+        let tags = request.uri.queryParameters.getAll("tag")
+        let page = try request.uri.queryParameters.require("page", as: Int.self)
+        return "ok"
+    }
+    router.get("fields") { request, ctx in
+        let token = request.headers[.authorization]
+        for request in client.requests { log(request.headers["X-Other"]) }
+        return "ok"
+    }
+    router.routes.get("wrong-property")
+    router.addMiddleware(other).get("unknown-chain")
+}

@@ -144,4 +144,65 @@ describe Noir::SwiftSourceIndex do
     syntax.calls.last.previous.should eq(2)
     syntax.calls.last.args.first.literal.should eq("b")
   end
+
+  it "slices bodies on character boundaries with and without multibyte comments" do
+    ["// comment", "// 주석"].each do |comment|
+      source = "#{comment}\nfunc load() { run(42) }"
+      index = Noir::SwiftSourceIndex.new(source)
+      index.body(index.calls.first.body.not_nil!).should eq({" run(42) ", 2})
+      index.calls.last.args.first.text.should eq("42")
+    end
+  end
+
+  it "keeps plain literal decoding strict for quotes and line breaks" do
+    Noir::SwiftSourceIndex.string_literal(%q("메뉴")).should eq("메뉴")
+    Noir::SwiftSourceIndex.string_literal(%q("one" + "two")).should be_nil
+    Noir::SwiftSourceIndex.string_literal("\"a\rb\"").should be_nil
+    Noir::SwiftSourceIndex.string_literal("\"").should be_nil
+  end
+
+  it "does not truncate a qualified receiver at a long comment" do
+    source = "service./*#{"x" * 500}*/app?.get(1); app!.post(2)"
+    Noir::SwiftSourceIndex.new(source).calls.map(&.receiver).should eq(["service.app", "app"])
+  end
+
+  it "aligns successive calls after Unicode code points outside literals" do
+    index = Noir::SwiftSourceIndex.new("let 이름 = 1\nstruct A { func run() { let 값 = 2; app.get(\"한글\") } }")
+    call = index.calls.last
+    call.row.should eq(1)
+    call.receiver.should eq("app")
+    call.args.first.literal.should eq("한글")
+    index.enclosing_type(call.scope).should eq("A")
+  end
+
+  it "allows comments between generic calls and their argument lists" do
+    source = "func /* sign */ routes(_ app: Application) { app.get /* path */ (\"ok\") {} }"
+    calls = Noir::SwiftSourceIndex.new(source).calls
+    calls.first.declaration?.should be_true
+    calls.last.args.first.literal.should eq("ok")
+  end
+
+  it "stops closure header reads at sibling scopes" do
+    index = Noir::SwiftSourceIndex.new(%q(a { "text" }; b { req in req }; c {}))
+    index.calls.map { |call| index.closure_parameters(call.body.not_nil!) }.should eq([[] of String, ["req"], [] of String])
+  end
+
+  it "does not give bodyless requirements the next declaration's body" do
+    index = Noir::SwiftSourceIndex.new("protocol Routes { func show()\n var value: String { get } }\nfunc real()\n async throws -> String\n { return value }")
+    index.calls.find!(&.name.==("show")).body.should be_nil
+    index.handler("real").should_not be_nil
+  end
+
+  it "keeps chain links across comments and nested unrelated calls" do
+    index = Noir::SwiftSourceIndex.new("router.group(f(g())) /* gap */\n .get(\"x\") {}; other()")
+    index.calls.find!(&.name.==("get")).previous.should eq(0)
+    index.calls.last.previous.should be_nil
+  end
+
+  it "reuses unmasked source text when no lexical span needs replacement" do
+    source = "func run() { work() }"
+    lexer = Noir::SwiftLexer.new(source)
+    lexer.masked_source.should be(source)
+    lexer.code_source.should be(source)
+  end
 end

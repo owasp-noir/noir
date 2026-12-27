@@ -10,7 +10,7 @@ module Analyzer::Swift
     # builder chain (`group.get(...).post(...)`) possible.
     HTTP_METHODS = %w[get post put patch delete head]
 
-    ROUTER_PARAM_PATTERN = /\b([A-Za-z_]\w*)\s*:\s*(?:some\s+|any\s+|inout\s+)*(?:Hummingbird\.)?(?:Router|RouterGroup|RouterMethods)\b/
+    ROUTER_PARAM_PATTERN = /\b([A-Za-z_]\w*)\s*:\s*(?:some\s+|any\s+|inout\s+)*(?:Hummingbird\.)?(?:Router|RouterGroup|RouterMethods)\b(?!\s*\.)/
     alias ScopedPrefixKey = Tuple(String, String)
 
     @controller_prefix_by_type = {} of ScopedPrefixKey => String
@@ -25,18 +25,25 @@ module Analyzer::Swift
     end
 
     PARAMETER_RULES = {
-      {1, "parameters.require", '('}      => "path",
-      {1, "parameters.get", '('}          => "path",
-      {0, "decode", '('}                  => "json",
-      {0, "uri.queryParameters.get", '('} => "query",
-      {0, "headers.first", '('}           => "header",
-      {0, "uri.queryParameters", '['}     => "query",
-      {0, "headers", '['}                 => "header",
-      {0, "cookies", '['}                 => "cookie",
+      {1, "parameters.require", '('}             => "path",
+      {1, "parameters.get", '('}                 => "path",
+      {0, "decode", '('}                         => "json",
+      {0, "uri.queryParameters.getAll", '('}     => "query",
+      {0, "uri.queryParameters.requireAll", '('} => "query",
+      {0, "uri.queryParameters.require", '('}    => "query",
+      {0, "uri.queryParameters.get", '('}        => "query",
+      {0, "headers.first", '('}                  => "header",
+      {0, "uri.queryParameters", '['}            => "query",
+      {0, "headers", '['}                        => "header",
+      {0, "cookies", '['}                        => "cookie",
     }
 
     protected def swift_request_rules : Noir::SwiftRequestExtractor::Rules
       PARAMETER_RULES
+    end
+
+    protected def swift_root_router?(call : SwiftCall) : Bool
+      call.name.in?("Router", "RouteCollection") && call.receiver.in?("", "Hummingbird")
     end
 
     def analyze_file(path : String) : Array(Endpoint)
@@ -44,10 +51,11 @@ module Analyzer::Swift
     end
 
     protected def swift_fluent_router_call?(call : SwiftCall) : Bool
+      return true if call.name == "addMiddleware" && call.body && call.args.empty?
       call.name == "add" && call.args.size == 1 && call.args.first.label == "middleware"
     end
 
-    private def swift_methods(call : SwiftCall) : Tuple(Array(String), String)
+    private def swift_methods(call : SwiftCall) : Array(String)
       if call.name == "on"
         methods = [] of String
         if argument = call.argument("method")
@@ -63,10 +71,10 @@ module Analyzer::Swift
             methods << verb.upcase if HTTP_METHODS.includes?(verb) || verb.in?("options", "trace", "connect")
           end
         end
-        return {methods.uniq, call.arguments}
+        return methods.uniq
       end
-      return {["GET"], call.arguments} if call.name == "ws"
-      {HTTP_METHODS.includes?(call.name) ? [call.name.upcase] : [] of String, call.arguments}
+      return ["GET"] if call.name == "ws"
+      HTTP_METHODS.includes?(call.name) ? [call.name.upcase] : [] of String
     end
 
     protected def controller_prefix(base : String, type : String?, function : String?) : String
@@ -84,7 +92,7 @@ module Analyzer::Swift
         base = configured_base_for(path)
         index = Noir::SwiftSourceIndex.for(read_file_content(path))
         index.calls.each do |call|
-          methods[base] << call.name if call.declaration? && call.arguments.matches?(ROUTER_PARAM_PATTERN)
+          methods[base] << call.name if call.declaration? && !call.router_parameters(ROUTER_PARAM_PATTERN).empty?
           if variable = call.assignment
             assignments[{base, variable}] = call.name
           end
@@ -125,7 +133,7 @@ module Analyzer::Swift
       prefix = ""
       calls.each do |call|
         next unless call.name == "group"
-        path = parse_route_path(call.arguments) || return
+        path = parse_route_path(call.args) || return
         prefix = normalized_route_join(prefix, path)
       end
       prefix
@@ -149,7 +157,11 @@ module Analyzer::Swift
     # Parse route path from route arguments. The path is the first quoted
     # string; `{id}`-style segments are normalized to `:id`.
     def parse_route_path(route_args : String) : String?
-      first = Noir::SwiftSourceIndex.arguments(route_args).first?
+      parse_route_path(Noir::SwiftSourceIndex.arguments(route_args))
+    end
+
+    private def parse_route_path(args : Array(SwiftArgument)) : String?
+      first = args.first?
       return "/" unless first && first.label.nil?
       if path = first.literal
         path = path.gsub(/\{(\w+)\}/, ":\\1")

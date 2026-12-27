@@ -56,6 +56,10 @@ module Noir
     # Accept one complete literal only. Concatenation, interpolation and
     # malformed endings cannot supply a statically known path or key.
     def self.string_literal(text : String) : String?
+      if text.starts_with?('"') && text.ends_with?('"') && text.bytesize >= 2
+        inner = text.byte_slice(1, text.bytesize - 2)
+        return inner unless inner.includes?('"') || inner.includes?('\\') || inner.includes?('\n') || inner.includes?('\r')
+      end
       chars = text.chars
       hashes = 0
       while chars[hashes]? == '#'
@@ -132,6 +136,20 @@ module Noir
         @arguments ||= @index.code_slice(@arguments_start, @arguments_finish)
       end
 
+      # Router annotations must belong to an actual parameter, never a
+      # tuple member, a default argument, or text inside a default string.
+      def router_parameters(pattern : Regex) : Array(String)
+        args.compact_map do |arg|
+          declaration = if label = arg.label
+                          "#{label}: #{arg.text}"
+                        else
+                          arg.text.sub(/\A\w+\s+(?=\w+\s*:)/, "")
+                        end
+          match = declaration.match(pattern)
+          match[1] if match && match.byte_begin == 0
+        end
+      end
+
       def args : Array(Argument)
         @args ||= SwiftSourceIndex.arguments(arguments, @index.masked_slice(@arguments_start, @arguments_finish))
       end
@@ -194,21 +212,24 @@ module Noir
           end
         end
       end
-      @lexer.masked_source.scan(/\b(?:struct|class|actor|enum|extension)\s+(?!(?:func|var|let)\b)([A-Za-z_]\w*)(?=\s*(?:[<.:{]|\bwhere\b))[^{};]*\{/) do |match|
-        @types[match.end - 1] = match[1]
+      @lexer.scan_syntax(/\b(?:struct|class|actor|enum|extension)\s+(?!(?:func|var|let)\b)([A-Za-z_]\w*)(?=\s*(?:[<.:{]|\bwhere\b))[^{};]*\{/) do |match, _, finish|
+        @types[finish - 1] = match[1]
       end
-      @lexer.masked_source.scan(/\b([A-Za-z_]\w*)\s*(?:<[^{};()]*>\s*)?[(\{]/) do |match|
+      @lexer.scan_syntax(/\b([A-Za-z_]\w*)\s*(?:<[^{};()]*>\s*)?[(\{]/) do |match, start, finish|
         name = match[1]
         next if name.in?("if", "guard", "for", "switch", "while", "catch", "else", "do", "in")
-        read_call(name, match.begin, match.end - 1)
+        read_call(name, start, finish - 1)
       end
     end
 
     def code_slice(start : Int32, finish : Int32) : String
+      return @lexer.code_source.byte_slice(start, finish - start) if @lexer.source.bytesize == @code.size
       @code[start...finish].join
     end
 
     def masked_slice(start : Int32, finish : Int32) : String
+      mask = @lexer.masked_source
+      return mask.byte_slice(start, finish - start) if mask.bytesize == @masked.size
       @masked[start...finish].join
     end
 
@@ -237,7 +258,7 @@ module Noir
 
     def body(open : Int32) : Tuple(String, Int32)
       finish = @close[open]? || @code.size
-      {@code[(open + 1)...finish].join, row(open) + 1}
+      {code_slice(open + 1, finish), row(open) + 1}
     end
 
     private def request_bindings : RequestBindings
@@ -255,12 +276,34 @@ module Noir
         end
         skips = {} of Int32 => Tuple(Symbol, Int32)
         @lexer.spans.each { |kind, start, finish| skips[start] = {kind, finish} }
-        @lexer.code_source.scan(/\b(?:let|var)\s+([A-Za-z_]\w*)/) do |match|
-          next unless @masked[match.begin]? == @code[match.begin]?
-          key = {scope_at(match.begin), match[1]}
-          variables[key] ||= binding_end(match.end, skips)
+        @lexer.scan_syntax(/\b(?:(if|while)\s+)?(?:let|var)\s+([A-Za-z_]\w*)/) do |match, start, finish|
+          if match[1]?
+            if open = condition_body(finish)
+              variables[{open, match[2]}] = open
+            end
+          else
+            key = {scope_at(start), match[2]}
+            variables[key] ||= binding_end(finish, skips)
+          end
+        end
+        @lexer.scan_syntax(/\bfor\s+([A-Za-z_]\w*)\s+in\b/) do |match, _, finish|
+          if open = condition_body(finish)
+            variables[{open, match[1]}] = open
+          end
         end
         RequestBindings.new(variables, functions, closures)
+      end
+    end
+
+    private def condition_body(start : Int32) : Int32?
+      i = start
+      while i < @masked.size
+        case @masked[i]
+        when '{'      then return i
+        when '}', ';' then return
+        when '(', '[' then i = @close[i]? || return
+        end
+        i += 1
       end
     end
 
@@ -359,7 +402,14 @@ module Noir
           arg.label || arg.text.strip
         end
       end
-      header = @masked[start, Math.min(256, @masked.size - start)].join
+      first = @masked[start]? || return [] of String
+      return [] of String unless name_char?(first)
+      finish = start
+      limit = Math.min(start + 256, @masked.size)
+      while finish < limit && !@masked[finish].in?('{', '}', ';')
+        finish += 1
+      end
+      header = masked_slice(start, finish)
       if match = header.match(/\A([\w$]+(?:\s*,\s*[\w$]+)*)\s*(?:async\s+)?(?:throws\s+)?(?:->[^{};]*?)?\s*in\b/)
         @closure_header_ends[open] = start + match.end
         match[1].split(',').map(&.strip)
@@ -373,7 +423,19 @@ module Noir
     end
 
     def header(open : Int32) : String
-      @masked[Math.max(0, open - 160)...open].join
+      masked_slice(Math.max(0, open - 160), open)
+    end
+
+    record Reference, name : String, target : String, scope : Int32?, offset : Int32
+
+    # Only complete immutable references. A following dot on a continuation
+    # line belongs to a call chain and must be handled by the call walker.
+    def references : Array(Reference)
+      result = [] of Reference
+      @lexer.scan_syntax(/\blet\s+([a-zA-Z_]\w*)\s*=\s*([\w$]+(?:\.[\w$]+)*)[ \t]*(?=;|\}|\r?\n(?!\s*\.)|\z)/) do |match, start, finish|
+        result << Reference.new(match[1], match[2], scope_at(start), finish)
+      end
+      result
     end
 
     record Property, wrapper : String, arguments : String, name : String, scope : Int32?, row : Int32
@@ -455,21 +517,50 @@ module Noir
       i
     end
 
+    private def name_char?(char : Char) : Bool
+      char.ascii_alphanumeric? || char.in?('_', '$') || char.ord >= 128
+    end
+
+    # Follow the entire member chain backwards. Never treat a suffix as
+    # a standalone router when a long comment separates two members.
+    private def read_receiver(last : Int32) : Tuple(String, Int32)
+      finish = last + 1
+      i = last
+      loop do
+        i -= 1 if i >= 0 && @masked[i].in?('?', '!')
+        return {".", -1} if i < 0 || !name_char?(@masked[i])
+        while i >= 0 && name_char?(@masked[i])
+          i -= 1
+        end
+        start = i + 1
+        i = previous_token(i)
+        unless i >= 0 && @masked[i] == '.'
+          name = code_slice(start, finish)
+          name = name.gsub(/[\s?!]+/, "") if name.includes?('.') || name.ends_with?('?') || name.ends_with?('!')
+          return {name, i}
+        end
+        i = previous_token(i - 1)
+      end
+    end
+
     private def read_call(name : String, start : Int32, open : Int32) : Nil
       close = @close[open]? || return
       receiver = ""
       previous = nil
       pos = previous_token(start - 1)
-      prefix = @code[Math.max(0, start - 250)...start].join
-      declaration = prefix.matches?(/\bfunc\s+\z/)
+      declaration = pos >= 3 && @masked[pos] == 'c' && masked_slice(pos - 3, pos + 1) == "func" &&
+                    (pos == 3 || !name_char?(@masked[pos - 4]))
+      before = pos
       if pos >= 0 && @masked[pos] == '.'
         end_at = previous_token(pos - 1)
         previous = @by_end[end_at]?
         unless previous
-          receiver = prefix.match(/([\w$]+(?:[?!]?\s*\.\s*[\w$]+)*)[?!]?\s*\.\s*\z/).try(&.[1]).try(&.gsub(/[\s?!]+/, "")) || "."
+          receiver, before = read_receiver(end_at)
         end
       end
-      binding = prefix.match(/\b(?:let|var)\s+(\w+)(?:\s*:\s*([^;={}]+))?\s*=\s*(?:(?:try[?!]?|await)\s+)*(?:[\w$]+\s*\.\s*)*\z/)
+      binding = if before >= 0 && @masked[before].in?('=', 'y', 't', '?', '!')
+                  masked_slice(Math.max(0, before - 250), before + 1).match(/\b(?:let|var)\s+(\w+)(?:\s*:\s*([^;={}]+))?\s*=\s*(?:(?:try[?!]?|await)\s*)*\z/)
+                end
       arguments_start = arguments_finish = close
       if @masked[open] == '{'
         block = open
@@ -479,6 +570,16 @@ module Noir
         after = close + 1
         if declaration
           while after < @masked.size && !@masked[after].in?('{', '}', ';')
+            if @masked[after] == '\n'
+              next_token = after + 1
+              while next_token < @code.size && @code[next_token].whitespace?
+                next_token += 1
+              end
+              break if next_token >= @code.size
+              break if masked_slice(next_token, Math.min(next_token + 24, @code.size)).matches?(/\A(?:@|(?:var|let|func|init|subscript|associatedtype|static|class|typealias)\b)/)
+              after = next_token
+              next
+            end
             after += 1
           end
         else
@@ -489,7 +590,12 @@ module Noir
         block = after if @masked[after]? == '{'
       end
       finish = block.try { |b| @close[b]? } || close
-      @by_end[finish] = calls.size
+      # Only a following member access can consult this call by its end.
+      following = finish + 1
+      while following < @code.size && @code[following].whitespace?
+        following += 1
+      end
+      @by_end[finish] = calls.size if @masked[following]? == '.'
       calls << Call.new(name, receiver, start, row(start), scope_at(start), previous, binding.try(&.[1]),
         self, arguments_start, arguments_finish, block, finish, declaration, binding.try { |match| match[2]?.try(&.strip) })
     end

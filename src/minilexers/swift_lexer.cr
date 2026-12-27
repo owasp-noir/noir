@@ -96,6 +96,8 @@ module Noir
           i = mask_line_comment(i)
         elsif c == '/' && nxt == '*'
           i = mask_block_comment(i)
+        elsif c == '/'
+          i = mask_bare_regex(i)
         elsif c == '"' || c == '#'
           i = dispatch_string(i)
         else
@@ -194,6 +196,33 @@ module Noir
       else
         mask_single_string(start, hashes)
       end
+    end
+
+    # A bare slash can also mean division. Only consider expression
+    # starts, and leave the line untouched without a complete literal.
+    private def mask_bare_regex(start : Int32) : Int32
+      first = @chars[start + 1]? || return start + 1
+      return start + 1 if first.whitespace?
+      previous = start - 1
+      while previous >= 0 && @chars[previous].whitespace?
+        previous -= 1
+      end
+      return start + 1 if previous >= 0 && !@chars[previous].in?('=', '(', '[', ':', ',')
+      i = start + 1
+      while i < @size && !@chars[i].in?('\n', '\r')
+        if @chars[i] == '/'
+          return start + 1 if @chars[i - 1].whitespace?
+          (start + 1...i).each { |pos| @masked[pos] = ' ' }
+          @spans << {:regex, start, i + 1}
+          return i + 1
+        end
+        if @chars[i] == '\\'
+          i += 1
+          break if i >= @size || @chars[i].in?('\n', '\r')
+        end
+        i += 1
+      end
+      start + 1
     end
 
     # Extended regexes have explicit #/.../# delimiters, so recognizing
@@ -410,7 +439,9 @@ module Noir
           i = mask_line_comment(i)
         elsif c == '/' && nxt == '*'
           i = mask_block_comment(i)
-        elsif c == '"' || (c == '#' && (h = hash_run(i)) > 0 && i + h < @size && @chars[i + h] == '"')
+        elsif c == '/'
+          i = mask_bare_regex(i)
+        elsif c == '"' || c == '#'
           i = dispatch_string(i)
         elsif c == '('
           depth += 1
@@ -436,7 +467,47 @@ module Noir
     end
 
     def masked_source : String
-      @masked_source ||= @masked.join
+      @masked_source ||= if @spans.empty?
+                           @source
+                         else
+                           String.build(@source.bytesize) { |io| @masked.each { |char| io << char } }
+                         end
+    end
+
+    @syntax_source : String?
+
+    # Preserve the public mask's comment markers for lexer clients, but
+    # present them as whitespace when matching Swift tokens.
+    def syntax_source : String
+      @syntax_source ||= if @spans.any? { |(kind, _, _)| kind == :comment }
+                           masked_source.gsub(/\/\/|\/\*|\*\//, "  ")
+                         else
+                           masked_source
+                         end
+    end
+
+    # Regex offsets are bytes, while the parser indexes characters. Move
+    # forward once per scan instead of decoding every prefix twice.
+    def scan_syntax(pattern : Regex, &) : Nil
+      text = syntax_source
+      ascii = text.bytesize == @size
+      byte = offset = 0
+      text.scan(pattern) do |match|
+        if ascii
+          yield match, match.byte_begin, match.byte_end
+        else
+          while byte < match.byte_begin
+            byte += @masked[offset].bytesize
+            offset += 1
+          end
+          start = offset
+          while byte < match.byte_end
+            byte += @masked[offset].bytesize
+            offset += 1
+          end
+          yield match, start, offset
+        end
+      end
     end
 
     def masked_lines : Array(String)
@@ -464,7 +535,11 @@ module Noir
 
     # Source with comments blanked to spaces, but string literals intact.
     def code_source : String
-      @code_source ||= code_chars.same?(@chars) ? @source : code_chars.join
+      @code_source ||= if code_chars.same?(@chars)
+                         @source
+                       else
+                         String.build(@source.bytesize) { |io| code_chars.each { |char| io << char } }
+                       end
     end
 
     def code_lines : Array(String)
