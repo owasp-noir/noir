@@ -385,4 +385,17 @@ describe Noir::JSHandlerRequestFields do
     fields.cookie_params.should eq(["sid"])
     fields.has_body?.should be_false
   end
+
+  it "follows logical results for known containers only" do
+    fields = ast_request_fields(<<-JS)
+      const h = req.query && req.headers; h.token;
+      const q = req.query || req.query.unreachable; q.page;
+      const c = req.state ?? req.query.skipped; c.sid;
+      const maybe = flag && req.query; maybe.fake;
+      JS
+    fields.query_params.should eq(["page"])
+    fields.header_params.should eq(["token"])
+    fields.cookie_params.should eq(["sid"])
+    fields.has_body?.should be_false
+  end
 end

@@ -261,8 +261,9 @@ module Noir
           receiver = visit(right)
           member(receiver, literal_key(lhs)) if receiver
         elsif operator.in?("??", "||", "&&")
+          # A known request or field map is a truthy object.
+          return operator == "&&" ? visit(right) : left if left
           branch(right)
-          return left unless operator == "&&"
         else
           visit(right)
         end
