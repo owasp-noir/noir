@@ -119,7 +119,7 @@ module Analyzer::Swift
     end
 
     alias SwiftCall = Noir::SwiftSourceIndex::Call
-    alias Bindings = Hash(Tuple(Int32?, String), String)
+    alias Bindings = Hash(Tuple(Int32?, String), String?)
 
     # The same receiver can be rebound by a nested group. Resolve it in
     # lexical order and let the binding expire with its owning closure.
@@ -127,9 +127,8 @@ module Analyzer::Swift
       variable = call.receiver.empty? ? "self" : call.receiver.rchop(".routes").lchop("self.")
       scope = call.scope
       loop do
-        if found = bindings[{scope, variable}]?
-          return found
-        end
+        key = {scope, variable}
+        return bindings[key] if bindings.has_key?(key)
         break unless scope
         scope = index.parents[scope]?
       end
@@ -151,6 +150,9 @@ module Analyzer::Swift
         bindings[{index.scope_at(match.begin), match[1]}] = ""
       end
       initial_bindings(index, bindings)
+      index.parents.each_key do |open|
+        index.closure_parameters(open).each { |name| bindings[{open, name}] = nil }
+      end
       chains = {} of Int32 => String
       assignments = {} of Int32 => String
       builders = {} of Int32 => String
@@ -164,6 +166,7 @@ module Analyzer::Swift
         owner = index.enclosing_type(call.scope)
         if call.declaration
           if open = call.body
+            call.parameter_names.each { |name| bindings[{open, name}] = nil }
             call.arguments.scan(parameter) { |m| bindings[{open, m[1]}] = controller_prefix(base, owner, call.name) }
           end
           next
@@ -185,6 +188,10 @@ module Analyzer::Swift
           next
         end
 
+        if (variable = call.assignment) && !groups.includes?(call.name)
+          bindings[{call.scope, variable}] = nil
+        end
+
         if builder && call.receiver.empty? && (scope = call.scope) && (prefix = builders[scope]?)
           if call.name == "RouteGroup" && (open = call.body)
             builders[open] = normalized_route_join(prefix, parse_route_path(call.arguments))
@@ -202,9 +209,6 @@ module Analyzer::Swift
           if variable = call.assignment || call.previous.try { |prev| assignments[prev]? }
             assignments[id] = variable
             bindings[{call.scope, variable}] = joined
-            # Vapor also recognizes a grouped router name in sibling
-            # functions. Only its name survives, never a path or middleware.
-            bindings[{nil, variable}] ||= "" if call.name == "grouped"
           end
           if open = call.body
             bindings[{open, index.closure_param(open)}] = joined

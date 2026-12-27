@@ -94,6 +94,12 @@ module Noir
         @args ||= SwiftSourceIndex.arguments(arguments, @index.masked_slice(@arguments_start, @arguments_finish))
       end
 
+      def parameter_names : Array(String)
+        args.compact_map do |arg|
+          arg.label || arg.text.match(/\A(?:\w+\s+)?(\w+)\s*:/).try(&.[1])
+        end
+      end
+
       def argument(label : String) : String?
         args.find { |arg| arg.label == label }.try(&.text)
       end

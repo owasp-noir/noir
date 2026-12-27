@@ -46,4 +46,13 @@ describe "Swift route precision" do
       SWIFT
     endpoints.map(&.url).should eq(["/real"])
   end
+  it "expires a router shadow at the end of its scope" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
+      func routes(_ app: Application) {
+        do { let app = HTTPClient(); app.get("fake") }
+        app.get("real") { req in "ok" }
+      }
+      SWIFT
+    endpoints.map(&.url).should eq(["/real"])
+  end
 end
