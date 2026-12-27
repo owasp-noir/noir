@@ -187,6 +187,18 @@ js_fresh:
     websocket: false
   context: {callee: true}
 
+js_google_functions_framework:
+  framework: "Google Functions Framework"
+  language: "JavaScript"
+  similar: ["@google-cloud/functions-framework", "js-google-functions-framework", "google-functions-framework"]
+  supported:
+    endpoint: true
+    method: true
+    params: {query: true, path: false, body: true, header: true, cookie: true}
+    static_path: false
+    websocket: false
+  context: {callee: true}
+
 js_graphql_yoga:
   framework: "GraphQL Yoga"
   language: "JavaScript"
@@ -280,6 +292,18 @@ js_medusa:
     static_path: false
     websocket: false
   context: {guards: true}
+
+js_middy_http_router:
+  framework: "Middy HTTP Router"
+  language: "JavaScript"
+  similar: ["middy", "middy-http-router", "@middy/http-router", "js-middy-http-router"]
+  supported:
+    endpoint: true
+    method: true
+    params: {query: true, path: true, body: true, header: true, cookie: true}
+    static_path: false
+    websocket: false
+  context: {callee: true}
 
 js_moleculer:
   framework: "Moleculer"

@@ -1,4 +1,5 @@
 require "../../spec_helper"
+require "../../support/detector_rules"
 require "../../../src/detector/detector"
 
 # Every detector registered with `detector_for` must have a unit spec.
@@ -68,7 +69,7 @@ describe "detector spec coverage" do
   end
 
   it "gives each rule detector positive and negative examples" do
-    Noir::DetectorRules.each_definition do |name, rule|
+    Noir::DetectorRules.each_definition(DetectorRuleFixtures::SOURCES) do |name, rule|
       examples = rule["examples"]?
       %w[match no_match].each do |group|
         cases = examples.try(&.[group]?).try(&.as_a?)
@@ -120,7 +121,7 @@ describe "detector spec coverage" do
     keys = rule_files.flat_map { |file| YAML.parse(File.read(file)).as_h.values.map(&.["key"].as_s) }
     keys.sort.should eq(Noir::DetectorRules::BUILTIN.map(&.key).sort!)
     total = detector_paths.size + keys.size
-    total.should eq 337
+    total.should eq 340
     build_detector_list(create_test_options).size.should eq(total)
   end
 end

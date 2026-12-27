@@ -1,5 +1,5 @@
 fixture: fixtures/typescript/effect_httpapi/
-counts: {techs: 1, endpoints: 8}
+counts: {techs: 1, endpoints: 12}
 endpoints:
   - url: "/users/:id"
     method: "GET"
@@ -38,3 +38,15 @@ endpoints:
     params:
       - {name: "sku", type: "json"}
       - {name: "quantity", type: "json"}
+  - url: "/v2/products/:sku"
+    method: "GET"
+    params:
+      - {name: "sku", type: "path"}
+  - url: "/v2/products"
+    method: "POST"
+    params:
+      - {name: "title", type: "json"}
+  - url: "/ops/internal/ready"
+    method: "GET"
+  - url: "/ops/live"
+    method: "HEAD"

@@ -425,6 +425,19 @@ Fresh:
     inapplicable:
       - 'main.py'
 
+GoogleFunctionsFramework:
+  key: js_google_functions_framework
+  files: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .mts, .cts, .tsx]}
+  match:
+    javascript_import: '@google-cloud/functions-framework'
+  examples:
+    match:
+      - {path: 'index.js', content: "const functions = require('@google-cloud/functions-framework')"}
+      - {path: 'main.ts', content: "import { http } from '@google-cloud/functions-framework'"}
+    no_match:
+      - {path: 'index.ts', content: "import { onRequest } from 'firebase-functions/v2/https'"}
+      - {path: 'index.js', content: "// require('@google-cloud/functions-framework')"}
+
 GraphqlYoga:
   key: js_graphql_yoga
   files: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .mts, .cts, .tsx]}
@@ -656,6 +669,19 @@ Mcp:
       - {path: client.ts, content: "import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';"}
       - {path: package.json, content: '{"dependencies":{"@modelcontextprotocol/client":"1"},"name":"@modelcontextprotocol/server"}'}
       - {path: notes.js, content: "// import { McpServer } from '@modelcontextprotocol/server';"}
+
+MiddyHttpRouter:
+  key: js_middy_http_router
+  files: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .mts, .cts, .tsx]}
+  match:
+    javascript_import: '@middy/http-router'
+  examples:
+    match:
+      - {path: 'api.mts', content: "import router from '@middy/http-router'"}
+      - {path: 'api.cjs', content: "const router = require('@middy/http-router')"}
+    no_match:
+      - {path: 'api.ts', content: "import middy from '@middy/core'"}
+      - {path: 'api.js', content: "// import router from '@middy/http-router'"}
 
 Moleculer:
   key: js_moleculer

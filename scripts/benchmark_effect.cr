@@ -1,0 +1,72 @@
+require "json"
+require "../src/miniparsers/ts_contract_extractor"
+
+# Build with --release at both revisions. An optional third argument
+# selects one workload for isolated RSS measurements.
+size = (ARGV[0]? || "4000").to_i
+iterations = (ARGV[1]? || "5").to_i
+abort "expected positive size and iterations" unless size > 0 && iterations > 0
+
+VERBS   = {"get", "post", "del", "patch"}
+METHODS = {"GET", "POST", "DELETE", "PATCH"}
+IMPORTS = "import { HttpApiGroup, HttpApiEndpoint } from '@effect/platform'\n"
+
+private def workload(name, size)
+  String.build do |io|
+    io << IMPORTS
+    io << "const base = '/v1'\n" if name == "templates"
+    io << "export const routes = HttpApiGroup.make('items')\n"
+    size.times do |i|
+      verb = VERBS[i % VERBS.size]
+      path = name == "templates" ? "`${base}/items/#{i}`" : "'/items/#{i}'"
+      io << "  .add(HttpApiEndpoint." << verb << "('r" << i << "', " << path << ")"
+      io << ".setHeaders(Schema.Struct({ token: Schema.String }))" if name == "schemas"
+      io << ")\n"
+    end
+    unless name == "templates"
+      io << "  .prefix('/v1')\n"
+      # A final wrapper forces the general parser after a long literal run.
+      io << "  .annotate(Title, 'Items')\n" if name == "wrapped"
+    end
+  end
+end
+
+private def measure(name, source, size, iterations)
+  times = [] of Float64
+  allocations = [] of UInt64
+  cpu = [] of Float64
+  iterations.times do
+    GC.collect
+    before = GC.stats.total_bytes
+    started = Process.times
+    start = Time.instant
+    if name == "parse"
+      Noir::TreeSitter.parse_js_family(source, "api.ts") { |root| raise "invalid tree" if root.id.null? }
+    else
+      routes = Noir::TSContractExtractor.effect(source, "api.ts")
+    end
+    times << (Time.instant - start).total_milliseconds
+    stopped = Process.times
+    allocations << GC.stats.total_bytes - before
+    cpu << (stopped.utime + stopped.stime - started.utime - started.stime) * 1000
+    next unless routes
+    raise "wrong count" unless routes.size == size
+    routes.each_with_index do |route, i|
+      raise "wrong method" unless route.method == METHODS[i % METHODS.size]
+      raise "wrong path" unless route.path == "/v1/items/#{i}"
+      raise "wrong line" unless route.line == i + (name == "templates" ? 4 : 3)
+      if name == "schemas"
+        raise "wrong headers" unless route.params == [{"token", "header"}]
+      else
+        raise "unexpected params" unless route.params.empty?
+      end
+    end
+  end
+  mid = iterations // 2
+  puts({scenario: name, size: size, median_ms: times.sort[mid], median_cpu_ms: cpu.sort[mid], median_bytes: allocations.sort[mid]}.to_json)
+end
+
+{"parse", "literal", "templates", "schemas", "wrapped"}.each do |name|
+  next if ARGV[2]? && ARGV[2] != name
+  measure(name, workload(name, size), size, iterations)
+end

@@ -32,7 +32,7 @@ private record CliRun, stdout : String, stderr : String, exit_code : Int32
 # `Invalid numeric literal at line 1, column 14`.
 #
 # Neither the warning nor the shard is Noir's to change, which is the point:
-# the fix is the process-entry redirect in `Router.dispatch`
+# the fix is the process-entry redirect in `Router.prepare`
 # (`Noir::CLI.route_library_logs_to_stderr!`), so third-party logging cannot
 # reach the report stream no matter who does it. Driven through the built
 # binary because that redirect is a real-stream property — the spec runner's
@@ -295,6 +295,21 @@ describe "noir CLI surface (built binary)" do
   end
 
   describe "terminal-flag rewriting" do
+    it "prints the same completion script through both startup paths" do
+      canonical = run_noir(%w[--no-spinner completion bash --no-color])
+      canonical.exit_code.should eq(0)
+      canonical.stdout.should contain("--format")
+      canonical.stderr.should be_empty
+      run_noir(%w[--generate-completion bash --no-color]).should eq(canonical)
+    end
+
+    it "forwards command help after stripping global flags" do
+      result = run_noir(%w[--no-color help --no-spinner scan])
+      result.exit_code.should eq(0)
+      result.stdout.should contain("--passive-scan-severity")
+      result.stdout.should_not contain("\e[")
+    end
+
     it "leaves a subcommand's own -v alone" do
       # `noir rules update -v` used to print the version and exit 0 —
       # `-v` was rewritten to the `version` subcommand before the router

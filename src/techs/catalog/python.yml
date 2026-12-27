@@ -203,6 +203,18 @@ python_frappe:
     websocket: false
   context: {callee: true}
 
+python_google_functions_framework:
+  framework: "Google Functions Framework"
+  language: "Python"
+  similar: ["functions_framework", "functions-framework", "python-google-functions-framework"]
+  supported:
+    endpoint: true
+    method: true
+    params: {query: true, path: false, body: true, header: true, cookie: true}
+    static_path: false
+    websocket: false
+  context: {callee: true}
+
 python_graphene:
   framework: "Graphene"
   language: "Python"
