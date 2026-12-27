@@ -32,7 +32,7 @@ pub async fn get_all(_auth: GuardedData) -> actix_web::HttpResponse {
     actix_web::HttpResponse::Ok().finish()
 }
 
-make_setting_routes!(
+make_setting_routes![
     {
         route: "/dictionary",
         update_verb: put,
@@ -48,4 +48,4 @@ make_setting_routes!(
         >,
         attr: pagination,
     },
-);
+];

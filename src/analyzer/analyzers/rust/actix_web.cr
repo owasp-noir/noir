@@ -74,6 +74,9 @@ module Analyzer::Rust
     @routes_macro_tables = {} of String => Array(Noir::RustRoutesMacro::Table)
 
     def analyze
+      # FileScanEngine appends to result. Keep earlier scan results intact.
+      @result = [] of Endpoint unless result.empty?
+      @resolved_handler_contexts.clear
       @routes_macro_tables.clear
       @routes_macro_prefixes = build_routes_macro_prefixes
       # Configure prefixes first: the scope-registration pass threads them.
@@ -83,6 +86,7 @@ module Analyzer::Rust
       super
     ensure
       @routes_macro_tables.clear
+      @routes_macro_prefixes = nil
     end
 
     def analyze_file(path : String) : Array(Endpoint)
@@ -196,53 +200,55 @@ module Analyzer::Rust
       endpoints
     end
 
-    # Every `#[routes::routes]` table in the project, keyed "file\0Owner", mapped
-    # to the prefixes it is mounted at. A `sub(mod::Owner)` ref picks the table
-    # named `Owner` (narrowed by `mod` when several files declare that name); a
-    # table nobody mounts is a root.
+    # Resolve sub mounts once in their Cargo scope. A workspace may mount
+    # across members, but an unrelated crate's same-named table stays a root.
     private def build_routes_macro_prefixes : Hash(String, Array(String))
-      tables = [] of Tuple(String, Noir::RustRoutesMacro::Table)
-      by_owner = Hash(String, Array(Tuple(String, Noir::RustRoutesMacro::Table))).new { |h, k| h[k] = [] of Tuple(String, Noir::RustRoutesMacro::Table) }
-      scan_target_files.each do |file|
-        next unless scan_accepts?(file)
-        src = read_file_content(file)
-        next unless src.matches?(Noir::RustRoutesMacro::ATTR_RE)
-        parsed = Noir::RustRoutesMacro.extract(src)
+      tables = [] of Tuple(String, String, Noir::RustRoutesMacro::Table)
+      by_owner = Hash(Tuple(String, String), Array(Tuple(String, String))).new { |h, k| h[k] = [] of Tuple(String, String) }
+      accepted_rust_files.each do |file|
+        parsed = Noir::RustRoutesMacro.extract(read_file_content(file))
         next if parsed.empty?
         @routes_macro_tables[file] = parsed
-        parsed.each do |t|
-          tables << {file, t}
-          by_owner[t.owner] << {file, t}
+        scope = crate_scope_for(file)
+        parsed.each do |table|
+          key = "#{file}\0#{table.owner}"
+          tables << {scope, key, table}
+          by_owner[{scope, table.owner}] << {file, key}
         end
       end
       prefixes = Hash(String, Array(String)).new { |h, k| h[k] = [] of String }
       return prefixes if tables.empty?
 
-      resolve = ->(ref : String) do
-        found = by_owner[ref.split("::").last]? || ([] of Tuple(String, Noir::RustRoutesMacro::Table))
-        if found.size > 1
-          narrowed = found.select { |(f, _)| ref_matches_file?(ref, f) }
-          found = narrowed unless narrowed.empty?
+      edges = Hash(String, Array(Tuple(String, String))).new { |h, k| h[k] = [] of Tuple(String, String) }
+      mounted = Set(String).new
+      tables.each do |scope, key, table|
+        table.entries.each do |entry|
+          ref = entry.sub || next
+          found = by_owner[{scope, ref.rpartition("::")[2]}]? || next
+          if found.size > 1
+            narrowed = found.select { |(file, _)| ref_matches_file?(ref, file) }
+            found = narrowed unless narrowed.empty?
+          end
+          found.each do |_, child|
+            edges[key] << {entry.path, child}
+            mounted << child
+          end
         end
-        found
       end
 
-      mounted = Set(String).new
-      tables.each do |(_, t)|
-        t.entries.each { |e| e.sub.try { |ref| resolve.call(ref).each { |(f, c)| mounted << "#{f}\0#{c.owner}" } } }
-      end
-      # The depth cap also bounds cyclic mounts.
-      mount = uninitialized Proc(String, Noir::RustRoutesMacro::Table, String, Int32, Nil)
-      mount = ->(file : String, table : Noir::RustRoutesMacro::Table, prefix : String, depth : Int32) do
-        key = "#{file}\0#{table.owner}"
+      # Cut a back edge before it can manufacture repeated URL segments.
+      # A sibling branch may still mount the same table at another prefix.
+      active = Set(String).new
+      mount = uninitialized Proc(String, String, Int32, Nil)
+      mount = ->(key : String, prefix : String, depth : Int32) do
         return if depth > 8 || prefixes[key].size >= 16 || prefixes[key].includes?(prefix)
+        return unless active.add?(key)
         prefixes[key] << prefix
-        table.entries.each do |e|
-          e.sub.try { |ref| resolve.call(ref).each { |(f, c)| mount.call(f, c, prefix + e.path, depth + 1) } }
-        end
+        edges[key]?.try &.each { |(path, child)| mount.call(child, prefix + path, depth + 1) }
+        active.delete(key)
         nil
       end
-      tables.each { |(f, t)| mount.call(f, t, "", 0) unless mounted.includes?("#{f}\0#{t.owner}") }
+      tables.each { |_, key, _| mount.call(key, "", 0) unless mounted.includes?(key) }
       prefixes
     end
 
