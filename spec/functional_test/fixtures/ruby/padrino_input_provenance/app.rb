@@ -14,5 +14,7 @@ class App < Padrino::Application
     fields&.[](:ghost)
     request && JSON.parse(request.body.read)[:ghost]
     cookies[:sid]
+    params()[:lang]
+    JSON.parse(self.request.body.read)['entry']
   end
 end

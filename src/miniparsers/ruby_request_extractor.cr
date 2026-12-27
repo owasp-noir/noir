@@ -7,6 +7,11 @@ module Noir::RubyRequestExtractor
   ACCESSORS   = RubyInputExtractor::ACCESSORS
   COLLECTIONS = {"param" => "query", "params" => "query", "headers" => "header", "cookies" => "cookie"}
 
+  RACK_HELPERS     = %w[param params headers cookies request]
+  RACK_COLLECTIONS = COLLECTIONS.merge({"request.params" => "query", "request.cookies" => "cookie"})
+
+  RACK_BINDINGS = RACK_COLLECTIONS.merge({"request.env" => "rack_env", "request.body" => "raw"}).transform_keys { |name| "self.#{name}" }
+
   @@cache = Hash({UInt64, UInt64}, Array(Parameter)).new
   @@mutex = Mutex.new
 
@@ -14,8 +19,18 @@ module Noir::RubyRequestExtractor
     @@mutex.synchronize { @@cache.clear }
   end
 
+  # Sinatra and Padrino expose instance methods even when a local
+  # shadows the implicit receiver. Roda and WEBrick use block arguments.
+  def extract_rack(source : String, shadowed : Array(String)? = nil) : Array(Parameter)
+    extract_inputs(source, RACK_COLLECTIONS, shadowed, "request", true)
+  end
+
   def extract(source : String, collections : Hash(String, String) = COLLECTIONS, *, shadowed : Array(String)? = nil, body_request : String? = nil) : Array(Parameter)
-    context = {collections, shadowed, body_request}.hash
+    extract_inputs(source, collections, shadowed, body_request, false)
+  end
+
+  private def extract_inputs(source : String, collections : Hash(String, String), shadowed : Array(String)?, body_request : String?, rack_helpers : Bool) : Array(Parameter)
+    context = {collections, shadowed, body_request, rack_helpers}.hash
     key = {ExtractionResultCache.source_fingerprint(source), context.to_u64!}
     if cached = @@mutex.synchronize { @@cache[key]? }
       return cached.dup
@@ -30,14 +45,16 @@ module Noir::RubyRequestExtractor
       source.includes?(root)
     end || false
     if candidate || source.includes?("HTTP_")
-      bindings = collections.dup
-      bindings["request.env"] ||= "rack_env"
-      bindings["#{body_request}.body"] = "raw" if body_request
+      bindings = rack_helpers ? RACK_BINDINGS.dup : collections.dup
+      unless rack_helpers
+        bindings["request.env"] ||= "rack_env"
+        bindings["#{body_request}.body"] = "raw" if body_request
+      end
       shadowed.try do |names|
         bindings.reject! { |receiver, _| names.any? { |name| receiver == name || receiver.starts_with?("#{name}.") } }
         names.each { |name| bindings[name] = RubyInputExtractor::UNKNOWN }
       end
-      result = RubyInputExtractor.new(bindings, body: !body_request.nil?, separate_calls: true).extract(source)
+      result = RubyInputExtractor.new(bindings, body: !body_request.nil?, separate_calls: true, helpers: (RACK_HELPERS if rack_helpers)).extract(source)
     else
       result = [] of Parameter
     end

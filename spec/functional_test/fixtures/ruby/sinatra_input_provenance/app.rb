@@ -34,6 +34,15 @@ self.namespace '/api' do
     cookies.fetch(:sid)
   end
 
+  post '/defaults' do
+    fields = params
+    fields ||= cookies[:unused]
+    fields &&= JSON.parse(request().body.read)
+    fields['title']
+    request.cookies['token']
+    self.params[:mode]
+  end
+
   link('/related') { params[:target] }
   unlink('/related') { 'ok' }
   get('/callback', &method(:show))
