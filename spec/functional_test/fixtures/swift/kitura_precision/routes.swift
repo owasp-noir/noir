@@ -21,3 +21,12 @@ router.get(dynamicPath) { request, response, next in next() }
 router.get("prefix" + suffix) { request, response, next in next() }
 service.router.get("fake-receiver")
 func fetch(_ router: HTTPClient) { router.get("fake-function") }
+
+let api = router
+api.get("/filter") { request, response, next in
+    let tags = request.queryParametersMultiValues["tag"]
+    next()
+}
+router.get /* separator */ ("/version") { request, response, next in next() }
+router.routes.get("/wrong-property")
+func fetch(_ label: String = "client: Router") { client.get("/default") }

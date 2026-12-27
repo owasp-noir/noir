@@ -1,5 +1,5 @@
 fixture: fixtures/swift/vapor_precision/
-counts: {techs: 1, endpoints: 7}
+counts: {techs: 1, endpoints: 12}
 endpoints:
   - {"url": "/it's/ab", "method": "GET", "params": [{"name": "q", "type": "query"}, {"name": "X-Token", "type": "header"}]}
   - {"url": "/trace", "method": "TRACE"}
@@ -8,3 +8,8 @@ endpoints:
   - {"url": "/api/body", "method": "POST", "params": [{"name": "body", "type": "json"}]}
   - {"url": "/extension", "method": "GET"}
   - {"url": "/async", "method": "GET"}
+  - {"url": "/public", "method": "GET"}
+  - {"url": "/v3/users/:id", "method": "GET", "params": [{"name": "id", "type": "path"}, {"name": "Authorization", "type": "header"}]}
+  - {"url": "/docs/*", "method": "GET"}
+  - {"url": "/static/:name", "method": "GET", "params": [{"name": "name", "type": "path"}]}
+  - {"url": "/items/list", "method": "GET", "params": [{"name": "page", "type": "query"}]}

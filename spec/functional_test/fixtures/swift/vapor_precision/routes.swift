@@ -35,3 +35,37 @@ func configure() async throws {
     let app = try await Application.make(.detect())
     app.get("async") { req in "ok" }
 }
+
+extension Application {
+    func register() {
+        self.routes.get("public") { _ in "ok" }
+        let api = self.grouped("v3")
+        let routes = api
+        routes.get([.constant("users"), .parameter("id")]) { req in
+            let id = try req.parameters.require("id", as: UUID.self)
+            let token = req.headers.first(name: .authorization)
+            return "ok"
+        }
+        self.get(.constant("docs"), .anything) { _ in "ok" }
+        self.get("static/:name".pathComponents) { _ in "ok" }
+        self.get(.parameter(dynamicName)) { _ in "unknown" }
+        self.get(selected.pathComponents) { _ in "unknown" }
+    }
+}
+
+func groups(_ app: Application) {
+    app.grouped(PathComponent.parameter(dynamicName)).get("unresolved") { _ in "unknown" }
+    app.grouped(PathComponent.constant("x" + suffix)).get("partial") { _ in "unknown" }
+    let pattern = /app.get("regex")/
+    app.group("items") {
+        $0.get("list") { req in
+            clients.map { $0.get("outgoing") }
+            if let req = client.request {
+                log(req.query["shadow"])
+            }
+            return req.query["page"]
+        }
+    }
+}
+
+func fetch(_ config: (app: Application, value: Int)) { app.get("tuple") }
