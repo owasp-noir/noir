@@ -181,7 +181,7 @@ module Noir
         type = TYPES[name]? || return
       end
       return unless container_end?(pos, wrappers)
-      {type, context && !type}
+      {type, context && !type, koa}
     end
 
     private def declaration(target, pos)
@@ -195,7 +195,7 @@ module Noir
         rhs = skip_space(rhs + 1)
       end
       if source = request_source(rhs, wrappers)
-        type, response_body = source
+        type, response_body, koa = source
       elsif reader_type = reader_source(rhs, wrappers)
         type = reader_type
       elsif (aliases = @aliases) && (local = LOCAL.match_at_byte_index(@code, rhs, @options))
@@ -211,7 +211,7 @@ module Noir
 
       if object
         @pattern_end = last
-        destructure(@source.byte_slice(pos, last - pos), type, skip_body: !!response_body)
+        destructure(@source.byte_slice(pos, last - pos), type, skip_body: !!response_body, koa: !!koa)
       elsif type
         bind(target, type)
       end
@@ -263,14 +263,15 @@ module Noir
 
     # Split only the top level. A nested pattern reads its outer key, while
     # a rest binding names a new local and supplies no input key of its own.
-    private def destructure(pattern : String, type : String?, skip_body = false) : Nil
+    private def destructure(pattern : String, type : String?, skip_body = false, koa = false) : Nil
       TopLevelSplit.split(pattern, ',', TopLevelSplit::Rules::JS_POSITIONAL_ARGS).each do |part|
         match = part.match(BINDING) || next
         name = match[1]? || match[2]? || match[3]? || match[4]? || match[5]
         next if skip_body && name == "body"
+        group = koa && name == "header" ? "headers" : name
         if type
           add Field.new(name, type)
-        elsif container = TYPES[name]?
+        elsif container = TYPES[group]?
           if local = RENAMED.match_at_byte_index(part, match.byte_end(0))
             if local[1] == "{"
               start = local.byte_end(0)

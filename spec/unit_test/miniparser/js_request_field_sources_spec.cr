@@ -90,4 +90,13 @@ describe "JavaScript request field sources" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"header", "token"}, {"header", "x-other"}, {"header", "accept"}])
   end
+
+  it "treats Koa header patterns as maps while excluding the response body" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      const {header, body: response} = ctx; header.token; response.fake;
+      const {header: h, body: input} = ctx.request; h.accept; input.name;
+      const {header: method} = req; method.fake;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"header", "token"}, {"header", "accept"}, {"json", "name"}])
+  end
 end
