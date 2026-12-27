@@ -78,7 +78,7 @@ module Noir
         start = pos
         pos = identifier_end(start)
         if start == pos
-          deleting = false unless bytes[pos].unsafe_chr.ascii_whitespace?
+          deleting = false unless bytes[pos].unsafe_chr.ascii_whitespace? || bytes[pos] == '('.ord
           pos += 1
           next
         end
