@@ -34,6 +34,20 @@ module Noir::GoContextReads
   def self.apply(lines : Array(String), endpoints : Array(Endpoint), framework : Symbol, middleware = false)
     return if endpoints.empty? || lines.none?(&.matches?(GATE))
     text = lines.size == 1 ? lines.first : lines.join("\n")
+    each_read(text, framework) do |name, kind|
+      endpoints.each do |ep|
+        next if ep.method.empty? || ep.url.empty?
+        next if kind == "path" && (framework == :echo || middleware) && !path_slot?(ep.url, name, framework)
+        type = kind == "form_value" ? ({"POST", "PUT", "PATCH"}.includes?(ep.method) ? "form" : "query") : kind
+        ep.push_param(Param.new(name, "", type))
+      end
+    end
+  end
+
+  # The line-oriented adapters share the same literal boundaries, decoding
+  # and write exclusion. :http selects only the stdlib request accessors.
+  def self.each_read(text : String, framework : Symbol, & : String, String ->)
+    return unless text.matches?(GATE)
     seen = Set({String, String}).new
     text.scan(READ) do |match|
       kind = read_kind(match, framework) || next
@@ -43,12 +57,7 @@ module Noir::GoContextReads
                match["raw"].delete('\r')
              end
       next if name.empty? || !seen.add?({name, kind})
-      endpoints.each do |ep|
-        next if ep.method.empty? || ep.url.empty?
-        next if kind == "path" && (framework == :echo || middleware) && !path_slot?(ep.url, name, framework)
-        type = kind == "form_value" ? ({"POST", "PUT", "PATCH"}.includes?(ep.method) ? "form" : "query") : kind
-        ep.push_param(Param.new(name, "", type))
-      end
+      yield name, kind
     end
   end
 
@@ -59,7 +68,8 @@ module Noir::GoContextReads
       return unless direct.starts_with?("Default") == has_second_arg
       case direct
       when "Cookie"                    then "cookie"
-      when "Param", "PathValue"        then "path"
+      when "Param"                     then "path" unless framework == :http
+      when "PathValue"                 then "path"
       when "FormValue"                 then "form_value"
       when "FormFile", "PostFormValue" then "form"
       when "QueryParam"                then "query" if framework == :echo
@@ -76,7 +86,7 @@ module Noir::GoContextReads
       return if op == "Values"
       return "form_value" if collection == "Form"
       return "form" if collection == "PostForm"
-      "query" if framework == :echo || collection.starts_with?("URL")
+      "query" if framework != :gin || collection.starts_with?("URL")
     end
   end
 

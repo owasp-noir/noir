@@ -4,7 +4,9 @@ require "./go_callee_extractor"
 require "./go_binding"
 require "./go_json_map_reads"
 require "./go_named_handler"
-require "../utils/c_comments"
+require "./go_request_reads"
+require "./go_context_reads"
+require "../utils/go_string_literal"
 
 module Noir::GoRequestParamExtractor
   alias GoBinding = Noir::GoBinding
@@ -49,7 +51,7 @@ module Noir::GoRequestParamExtractor
       end
     end
 
-    def with_binding_tree(text : String, file : String, named = text.lstrip.starts_with?("func "), &)
+    def with_binding_tree(text : String, file : String, named = text.lstrip.matches?(GoRequestParamExtractor::HELPER_PARAMS), &)
       if named && (tree = Fiber.current.noir_go_tree) && tree.source.same?(@file_contents[file]?) &&
          (node = tree.top_level_node(text))
         yield node, tree.source
@@ -89,11 +91,7 @@ module Noir::GoRequestParamExtractor
       return found if found
       invoked = Set(String).new
       with_binding_tree(wrapper.source, wrapper.file_path) do |node, source|
-        requests = wrapper.source.scan(REQUEST_PARAM).map(&.[1]).to_set
-        GoRequestParamExtractor.reachable_nodes(node, source, verb, requests) do |child|
-          next unless Noir::TreeSitter.node_type(child) == "call_expression"
-          invoked << GoBinding.node_field(child, "function", source).rchop(".ServeHTTP")
-        end
+        invoked = GoRequestParamExtractor.handler_callback_calls(node, source, verb, self, wrapper.file_path)
       end
       @mutex.synchronize { @callbacks[key] = invoked }
     end
@@ -137,27 +135,28 @@ module Noir::GoRequestParamExtractor
       end
     end
 
-    CONST_LINE = /\A(?:const\s+)?([A-Za-z_]\w*)(?:\s+string)?\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:\/\/.*)?\z/
-
     # The string constants declared in the package at `dir`, by name.
     def constants(dir : String) : Hash(String, String)
       @mutex.synchronize do
         @constants[dir] ||= begin
           table = Hash(String, String).new
-          @files_by_dir[dir]?.try &.each do |file|
-            content = @file_contents[file]? || next
-            next unless content.includes?("const")
-            in_block = false
-            content.each_line do |raw|
-              line = raw.strip
-              if line.starts_with?("const (")
-                in_block = true
-              elsif in_block && line.starts_with?(')')
-                in_block = false
-              elsif (in_block || line.starts_with?("const ")) && (m = line.match(CONST_LINE))
-                table.put_if_absent(m[1]) { m[2] }
+          has_constants = false
+          declarations = String.build do |io|
+            io << "package _noir_constants\n"
+            @files_by_dir[dir]?.try &.each do |file|
+              content = @file_contents[file]? || next
+              next unless content.includes?("const")
+              Noir::TreeSitter.parse_go(content) do |root|
+                Noir::TreeSitter.each_named_arg(root) do |node|
+                  next unless Noir::TreeSitter.node_type(node) == "const_declaration"
+                  has_constants = true
+                  io << Noir::TreeSitter.node_text(node, content) << '\n'
+                end
               end
             end
+          end
+          if has_constants
+            table = Noir::TreeSitterGoRouteExtractor.extract_string_values(declarations, top_level_only: true)
           end
           table
         end
@@ -172,71 +171,60 @@ module Noir::GoRequestParamExtractor
   # `requests` names the body's `*http.Request` parameters, when known: a
   # header read off anything else (`resp.Header.Get(...)`) is not a request
   # input.
-  # `queries` names the locals holding the parsed query (`values :=
-  # r.URL.Query()`).
   record Context, resolver : Resolver?, file : String?, lines : Array(String), bindings : Hash(String, String),
-    requests : Set(String)? = nil, queries : Set(String) = Set(String).new, destinations : GoBinding::Arguments = GoBinding::Arguments.new, decoded_bytes : Bool = false, route_path : String? = nil
+    requests : Set(String)? = nil, destinations : GoBinding::Arguments = GoBinding::Arguments.new, decoded_bytes : Bool = false, route_path : String? = nil,
+    parameter_bindings : Hash(String, String)? = nil, scope : ReadScope? = nil,
+    range_bindings : Hash(String, String)? = nil,
+    captures : Array(Tuple(LibTreeSitter::TSNode, LibTreeSitter::TSNode))? = nil
 
-  QUERY_ALIAS = /([A-Za-z_]\w*)\s*:?=\s*\w+\s*\.\s*URL\s*\.\s*Query\s*\(\s*\)/
-
-  LOCAL_NAMES = /(?:\A|[\n;{(]|\bvar)\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*:=|\bvar\s+([A-Za-z_]\w*)|\bfor\s+([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*:?=\s*range\b/
-
-  # `constants` minus the names `source` declares itself (a parameter, a
-  # `:=` or `var` local, a range variable): those shadow the package
-  # constant.
-  private def unshadowed(constants : Hash(String, String), source : String) : Hash(String, String)
-    return constants if constants.empty?
-    locals = Set(String).new
-    source.scan(LOCAL_NAMES) do |m|
-      (m[1]? || m[2]? || m[3]? || "").split(',').each { |name| locals << name.strip }
-    end
-    source.scan(/\bfunc\b[^{]*/) do |head|
-      head[0].scan(/[(,]\s*([A-Za-z_]\w*)(?=\s*(?:,\s*[A-Za-z_]\w*\s*)*[\s*\[\]\w.]+[,)])/) { |m| locals << m[1] }
-    end
-    locals.empty? ? constants : constants.reject { |name, _| locals.includes?(name) }
-  end
-
-  REQUEST_PARAM = /([A-Za-z_]\w*)\s+\*\s*http\.Request\b/
+  REQUEST_PARAM = /([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s+\*\s*([A-Za-z_]\w*)\s*\.\s*Request\b/
 
   # The `*http.Request` parameters of the function whose source starts
   # `source`; nil when it takes none.
-  private def request_params(source : String) : Set(String)?
-    list = (source.match(HELPER_PARAMS) || source.match(LITERAL_PARAMS)).try(&.[1]) || return
-    names = list.scan(REQUEST_PARAM).map(&.[1]).to_set
+  def request_params(source : String, resolver : Resolver? = nil, file : String? = nil) : Set(String)?
+    if resolver && file
+      resolver.with_binding_tree(source, file, named: true) { |root, text| return request_params(root, text, resolver, file) }
+    else
+      text = "package p\n#{source}"
+      Noir::TreeSitter.parse_go(text) { |root| return request_params(root, text, resolver, file) }
+    end
+  end
+
+  def request_params(node : LibTreeSitter::TSNode, source : String, resolver : Resolver? = nil, file : String? = nil) : Set(String)?
+    declaration = parameter_owner(node) || return
+    parameters = Noir::TreeSitter.field(declaration, "parameters") || return
+    names = Set(String).new
+    Noir::TreeSitter.each_named_arg(parameters) do |param|
+      next unless http_request_type?(GoBinding.node_field(param, "type", source), resolver, file)
+      Noir::TreeSitter.each_named_arg(param) do |id|
+        names << Noir::TreeSitter.node_text(id, source) if Noir::TreeSitter.node_type(id) == "identifier"
+      end
+    end
     names.empty? ? nil : names
   end
 
-  # A stdlib request-header read, whatever the request is called: `r` /
-  # `req`, gin's `c.Request`, echo's `c.Request()`. `Header.Get("X")`,
-  # `Header.Values("X")` and `Header["X"]`; not a `Header["X"] = v` write,
-  # nor `w.Header().Get` (the response's own headers).
-  HEADER_READ_RE          = /\.Header\s*(?:\.\s*(?:Get|Values)\s*\(\s*["`]([^"`]+)["`]|\[\s*["`]([^"`]+)["`]\s*\])/
-  MAP_INDEX_ASSIGNMENT_RE = /\A\s*(?:<<=|>>=|&\^=|\+=|-=|\*=|\/=|%=|&=|\|=|\^=|=(?:[^=]|$))/
-
-  private def map_index_write?(text : String, match_end : Int32) : Bool
-    text[match_end..].matches?(MAP_INDEX_ASSIGNMENT_RE)
+  private def parameter_owner(node) : LibTreeSitter::TSNode?
+    return node if Noir::TreeSitter.field(node, "parameters")
+    Noir::TreeSitter.each_named_arg(node) do |child|
+      return child if {"function_declaration", "method_declaration", "func_literal"}.includes?(Noir::TreeSitter.node_type(child))
+    end
+    nil
   end
 
-  # Every header `text` reads, as `header` params. Shared by the Go
-  # adapters whose handlers see a `*http.Request`.
+  # The adapters that do not walk a handler tree still use one shared
+  # literal-aware scanner instead of one regex per request source.
   def header_params(text : String) : Array(Param)
     params = [] of Param
-    text.scan(HEADER_READ_RE) do |m|
-      next if m[2]? && map_index_write?(text, m.end(0))
-      params << Param.new(m[1]? || m[2], "", "header")
+    GoContextReads.each_read(text, :http) do |name, kind|
+      params << Param.new(name, "", kind) if kind == "header"
     end
     params
   end
 
-  # A read off the parsed query string: stdlib `URL.Query()` or echo's
-  # `QueryParams()` (both `url.Values`), by `.Get("x")` or `["x"]`.
-  QUERY_READ_RE = /\.(?:URL\s*\.\s*Query|QueryParams)\s*\(\s*\)\s*(?:\.\s*Get\s*\(\s*["`]([^"`]+)["`]|\[\s*["`]([^"`]+)["`]\s*\])/
-
   def query_params(text : String) : Array(Param)
     params = [] of Param
-    text.scan(QUERY_READ_RE) do |m|
-      next if m[2]? && map_index_write?(text, m.end(0))
-      params << Param.new(m[1]? || m[2], "", "query")
+    GoContextReads.each_read(text, :http) do |name, kind|
+      params << Param.new(name, "", kind) if kind == "query"
     end
     params
   end
@@ -304,7 +292,7 @@ module Noir::GoRequestParamExtractor
     dir = File.dirname(fn.file_path)
     params = [] of Param
     append_function_params(fn, http_method, resolver.bodies.functions_for(dir), resolver.bodies.methods_for(dir),
-      WalkCache.new, Set(String).new, params, 0, resolver, route_path: route_path)
+      WalkCache.new, Set(String).new, params, 0, resolver, route_path: route_path, handler_result: true)
     body_params[key] = params.map(&.detached_copy) if body_params
     params
   end
@@ -395,11 +383,39 @@ module Noir::GoRequestParamExtractor
     ctx = Context.new(resolver, file, lines, Hash(String, String).new, destinations: destinations)
     result = [] of Param
     dir = File.dirname(file)
-    resolver.with_binding_tree(text, file) do |root, source|
-      collect_params_in_body(root, source, method, resolver.bodies.functions_for(dir), resolver.bodies.methods_for(dir),
-        WalkCache.new, Set(String).new, result, 0, ctx)
+    named = text.lstrip.matches?(HELPER_PARAMS)
+    resolver.with_binding_tree(text, file, named: named) do |root, source|
+      entry = root
+      entry_ctx = ctx
+      if !named && (literal = bound_fragment_literal(root))
+        entry = Noir::TreeSitter.field(literal, "body") || root
+        entry_ctx = ctx.copy_with(requests: request_params(literal, source, resolver, file))
+      end
+      collect_params_in_body(entry, source, method, resolver.bodies.functions_for(dir), resolver.bodies.methods_for(dir),
+        WalkCache.new, Set(String).new, result, 0, entry_ctx)
     end
     result
+  end
+
+  # Adapters already selected this handler. A literal or local declaration
+  # supplied on its own is an entry point, not an unused nested closure.
+  private def bound_fragment_literal(root) : LibTreeSitter::TSNode?
+    declaration = parameter_owner(root) || return
+    node = Noir::TreeSitter.field(declaration, "body") || return
+    loop do
+      case Noir::TreeSitter.node_type(node)
+      when "block", "statement_list", "expression_statement", "expression_list", "var_declaration", "var_spec_list"
+        node = Noir::TreeSitter.first_named_arg(node) || return
+      when "short_var_declaration", "assignment_statement"
+        node = Noir::TreeSitter.field(node, "right") || return
+      when "var_spec"
+        node = Noir::TreeSitter.field(node, "value") || return
+      else
+        break
+      end
+    end
+    node = Noir::TreeSitter.unwrap_expression(node)
+    node if Noir::TreeSitter.node_type(node) == "func_literal"
   end
 
   def params_for_routes(source : String,
@@ -411,11 +427,12 @@ module Noir::GoRequestParamExtractor
     by_route = Hash(Tuple(Int32, String, String), Array(Param)).new
     return by_route if routes.empty?
     registrations = routes.group_by(&.offset)
-    bindings = path && resolver ? unshadowed(resolver.constants(File.dirname(path)), source) : Hash(String, String).new
+    bindings = path && resolver ? resolver.constants(File.dirname(path)) : Hash(String, String).new
     ctx = Context.new(resolver, path, source.lines, bindings, destinations: destinations)
 
     cache = WalkCache.new(body_params)
     Noir::TreeSitter.parse_go(source) do |root|
+      handler_scope = read_scope(root, source, nil)
       Noir::TreeSitter.walk(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "call_expression"
         offset = LibTreeSitter.ts_node_end_byte(node).to_i
@@ -439,7 +456,8 @@ module Noir::GoRequestParamExtractor
                 cache,
                 Set(String).new,
                 params,
-                route_ctx
+                route_ctx,
+                handler_scope
               )
             end
             by_route[{offset, http_method, route.path}] = dedupe_params(params) unless params.empty?
@@ -459,20 +477,35 @@ module Noir::GoRequestParamExtractor
                                              cache : WalkCache,
                                              visiting : Set(String),
                                              sink : Array(Param),
-                                             ctx : Context)
+                                             ctx : Context,
+                                             handler_scope : ReadScope? = nil,
+                                             handler_depth : Int32 = 0)
+    return if handler_depth > 16
     case Noir::TreeSitter.node_type(handler_arg)
     when "func_literal"
       if body = Noir::TreeSitter.field(handler_arg, "body")
         # The closure's own declarations, not the first of the file's.
         text = Noir::TreeSitter.node_text(handler_arg, source)
-        literal_ctx = ctx.copy_with(lines: text.lines, requests: request_params(text),
-          queries: text.scan(QUERY_ALIAS).map(&.[1]).to_set)
+        literal_ctx = ctx.copy_with(lines: text.lines, requests: request_params(handler_arg, source, ctx.resolver, ctx.file))
         collect_params_in_body(body, source, http_method, external_functions, external_methods, cache, visiting, sink, 0, literal_ctx)
       end
     when "identifier"
       name = Noir::TreeSitter.node_text(handler_arg, source)
-      if fn = external_functions[name]?
-        append_function_params(fn, http_method, external_functions, external_methods, cache, visiting, sink, 0, ctx.resolver, route_path: ctx.route_path)
+      if local = scoped_local(handler_scope, name, handler_arg)
+        if value = local.value
+          collect_params_for_handler_arg(unwrap_handler_arg(value, source), source, http_method, external_functions, external_methods,
+            cache, visiting, sink, ctx, handler_scope, handler_depth + 1)
+        end
+      elsif handler_scope.try(&.closures.includes?(name)) && !(closures = GoBinding.assigned_closures(name, handler_arg, source)).empty?
+        closures.each do |closure|
+          collect_params_for_handler_arg(closure, source, http_method, external_functions, external_methods,
+            cache, visiting, sink, ctx, handler_scope, handler_depth + 1)
+        end
+      elsif handler_scope.try(&.bindings.includes?(name)) && GoBinding.local(name, handler_arg, source)
+        # An unresolved local or parameter must not select a package function.
+        return
+      elsif fn = external_functions[name]?
+        append_function_params(fn, http_method, external_functions, external_methods, cache, visiting, sink, 0, ctx.resolver, route_path: ctx.route_path, handler_result: true)
       end
     when "selector_expression"
       append_selector_handler_params(handler_arg, source, http_method, external_functions, external_methods, cache, visiting, sink, ctx)
@@ -487,8 +520,13 @@ module Noir::GoRequestParamExtractor
           cache,
           visiting,
           sink,
-          ctx
+          ctx,
+          handler_scope,
+          handler_depth + 1
         )
+      elsif function = Noir::TreeSitter.field(handler_arg, "function")
+        collect_params_for_handler_arg(function, source, http_method, external_functions, external_methods,
+          cache, visiting, sink, ctx, handler_scope, handler_depth + 1)
       end
     end
   end
@@ -515,7 +553,7 @@ module Noir::GoRequestParamExtractor
     return unless fn
     target = fn.source.match(Noir::GoNamedHandler::RECEIVER_RE).try(&.[1]?)
     bindings = target ? GoBinding.receiver_fields(receiver, handler_arg, source, ctx.destinations, target) : GoBinding::Arguments.new
-    append_function_params(fn, http_method, external_functions, external_methods, cache, visiting, sink, 0, ctx.resolver, destinations: bindings, route_path: ctx.route_path)
+    append_function_params(fn, http_method, external_functions, external_methods, cache, visiting, sink, 0, ctx.resolver, destinations: bindings, route_path: ctx.route_path, handler_result: true)
   end
 
   private def append_function_params(fn : Noir::GoCalleeExtractor::FunctionBody,
@@ -528,11 +566,11 @@ module Noir::GoRequestParamExtractor
                                      depth : Int32,
                                      resolver : Resolver? = nil,
                                      arg_bindings : Hash(String, String) = Hash(String, String).new,
-                                     destinations : GoBinding::Arguments = GoBinding::Arguments.new, decoded_bytes = false, route_path : String? = nil)
-    key = "#{fn.file_path}:#{fn.start_row}:#{http_method}:#{arg_bindings.to_a.sort!.join(',')}:#{destinations}:#{depth}:#{decoded_bytes}:#{route_path}"
+                                     destinations : GoBinding::Arguments = GoBinding::Arguments.new, decoded_bytes = false, route_path : String? = nil, handler_result = false)
+    key = "#{fn.file_path}:#{fn.start_row}:#{http_method}:#{arg_bindings.to_a.sort!.join(',')}:#{destinations}:#{depth}:#{decoded_bytes}:#{route_path}:#{handler_result}"
     cache.begin_handler if depth == 0
     if cached = cache.fetch?(key)
-      cached.each { |param| push_param(sink, param) }
+      append_params(sink, cached)
       return
     end
 
@@ -541,7 +579,7 @@ module Noir::GoRequestParamExtractor
     if resolver && resolver.framework && (reads = resolver.forwarded_bindings(fn))
       reads.each do |binding|
         dest = destinations.fetch(binding.parameter, binding.fallback)
-        GoBinding.params(binding.kind, http_method, dest, resolver.structs).each { |param| push_param(sink, param) }
+        append_params(sink, GoBinding.params(binding.kind, http_method, dest, resolver.structs))
       end
       return
     end
@@ -555,20 +593,33 @@ module Noir::GoRequestParamExtractor
       # The body's own package decides what its helper calls mean.
       external_functions = resolver.bodies.functions_for(dir)
       external_methods = resolver.bodies.methods_for(dir)
-      bindings = unshadowed(resolver.constants(dir), fn.source).merge(arg_bindings)
+      bindings = resolver.constants(dir).merge(arg_bindings)
     end
-    ctx = Context.new(resolver, fn.file_path, fn.source.lines, bindings, request_params(fn.source),
-      fn.source.scan(QUERY_ALIAS).map(&.[1]).to_set, destinations, decoded_bytes, route_path)
-    wrapped = "package _noir_params_wrap\n#{fn.source}\n"
-    Noir::TreeSitter.parse_go(wrapped) do |root|
-      Noir::TreeSitter.each_named_child(root) do |child|
-        ty = Noir::TreeSitter.node_type(child)
-        next unless ty == "function_declaration" || ty == "method_declaration"
-        if body = Noir::TreeSitter.field(child, "body")
-          collect_params_in_body(body, wrapped, http_method, external_functions, external_methods, cache, visiting, params, depth, ctx)
-          break
+    ctx = Context.new(resolver, fn.file_path, fn.source.lines, bindings,
+      destinations: destinations, decoded_bytes: decoded_bytes, route_path: route_path, parameter_bindings: arg_bindings)
+    read_body = ->(root : LibTreeSitter::TSNode, source : String) do
+      if (decl = parameter_owner(root)) && (body = Noir::TreeSitter.field(decl, "body"))
+        body_ctx = ctx.copy_with(requests: request_params(decl, source, resolver, fn.file_path))
+        factory = handler_result && !Noir::TreeSitter.field(decl, "result").nil?
+        body_ctx = body_ctx.copy_with(scope: read_scope(body, source, body_ctx.requests)) if factory
+        collect_params_in_body(body, source, http_method, external_functions, external_methods, cache, visiting, params, depth, body_ctx)
+        if factory
+          each_returned_handler(decl, body, source, http_method, body_ctx) do |closure, site|
+            if closure_body = Noir::TreeSitter.field(closure, "body")
+              captures = body_ctx.captures.try(&.dup) || [] of Tuple(LibTreeSitter::TSNode, LibTreeSitter::TSNode)
+              captures << {closure, site}
+              closure_ctx = body_ctx.copy_with(requests: request_params(closure, source, resolver, fn.file_path), scope: nil, captures: captures)
+              collect_params_in_body(closure_body, source, http_method, external_functions, external_methods, cache, visiting, params, depth, closure_ctx)
+            end
+          end
         end
       end
+    end
+    if resolver
+      resolver.with_binding_tree(fn.source, fn.file_path, named: true) { |root, source| read_body.call(root, source) }
+    else
+      source = "package _noir_params_wrap\n#{fn.source}\n"
+      Noir::TreeSitter.parse_go(source) { |root| read_body.call(root, source) }
     end
 
     visiting.delete(visit_key)
@@ -580,7 +631,7 @@ module Noir::GoRequestParamExtractor
        arg_bindings.empty? && destinations.empty? && !decoded_bytes
       completed[{fn, http_method, route_path}] = result
     end
-    result.each { |param| push_param(sink, param) }
+    append_params(sink, result)
   end
 
   private def collect_params_in_body(body : LibTreeSitter::TSNode,
@@ -593,19 +644,21 @@ module Noir::GoRequestParamExtractor
                                      sink : Array(Param),
                                      depth : Int32,
                                      ctx : Context)
+    ctx = ctx.copy_with(scope: read_scope(body, source, ctx.requests)) unless ctx.scope
+    seen = sink.map { |param| {param.name, param.param_type} }.to_set
     helpers = ctx.resolver.try(&.binding_helpers)
     if (map_resolver = ctx.resolver) && (map_file = ctx.file) && (requests = ctx.requests) &&
        ctx.lines.any? { |line| line.includes?("range ") || line.includes?("map[") }
       flow = JSONMapReads.new(map_resolver, map_file, http_method)
       flow.analyze(body, source, requests.to_h { |name| {name, :request} })
-      flow.names.each { |name| push_param(sink, Param.new(name, "", "json")) }
+      flow.names.each { |name| push_param(sink, Param.new(name, "", "json"), seen) }
     end
     decoded_reads = consumed_byte_reads(body, source, ctx)
-    reachable_nodes(body, source, http_method, ctx.requests, ctx.route_path) do |node|
+    reachable_nodes(body, source, http_method, ctx.scope.try(&.requests) || ctx.requests, ctx.route_path) do |node|
       type = Noir::TreeSitter.node_type(node)
       # `items := r.Form["i"]` reads the form outside any call.
       if type == "index_expression" && !ctx.resolver.try(&.framework)
-        extract_params_from_call(node, source, http_method, ctx).each { |param| push_param(sink, param) }
+        request_read(node, source, http_method, ctx).try { |param| push_param(sink, param, seen) }
       end
       if type == "for_statement" && !ctx.resolver.try(&.framework)
         each_range_literal(node, source, ctx) do |loop_body, loop_ctx|
@@ -618,17 +671,41 @@ module Noir::GoRequestParamExtractor
       # is accounted for at the decoding call with its actual destination.
       consumed = decoded_reads.includes?(LibTreeSitter.ts_node_start_byte(node))
       if binding = bound_params(node, source, http_method, ctx)
-        binding.each { |param| push_param(sink, param) }
+        binding.each { |param| push_param(sink, param, seen) }
         next
       end
       if !consumed && !ctx.decoded_bytes && call_function_leaf(node, source) == "ReadAll" &&
          GoBinding.node_field(node, "function", source).matches?(/\A(?:io|ioutil)\.ReadAll\z/) &&
          (args = Noir::TreeSitter.field(node, "arguments")) && (arg = Noir::TreeSitter.first_named_arg(args)) &&
          request_body?(Noir::TreeSitter.node_text(arg, source), node, source, ctx)
-        push_param(sink, Param.new("body", "", "json"))
+        push_param(sink, Param.new("body", "", "json"), seen)
       end
       unless ctx.resolver.try(&.framework)
-        extract_params_from_call(node, source, http_method, ctx).each { |param| push_param(sink, param) }
+        request_read(node, source, http_method, ctx).try { |param| push_param(sink, param, seen) }
+      end
+
+      function = Noir::TreeSitter.field(node, "function")
+      function_name = if function && Noir::TreeSitter.node_type(function) == "identifier"
+                        Noir::TreeSitter.node_text(function, source)
+                      end
+      if depth < MAX_HELPER_DEPTH && function_name &&
+         ctx.scope.try { |scope| scope.closures.includes?(function_name) || scope.locals.has_key?(function_name) }
+        closures = local_closure_targets(function_name, node, source, ctx)
+        closures.each do |closure|
+          closure_body = Noir::TreeSitter.field(closure, "body") || next
+          # Separate helper parses can place different closures at one offset.
+          visit_key = "closure:#{source.object_id}:#{LibTreeSitter.ts_node_start_byte(closure)}"
+          next unless visiting.add?(visit_key)
+          begin
+            captures = ctx.captures.try(&.dup) || [] of Tuple(LibTreeSitter::TSNode, LibTreeSitter::TSNode)
+            captures << {closure, node}
+            closure_ctx = ctx.copy_with(captures: captures)
+            collect_params_in_body(closure_body, source, http_method, external_functions, external_methods, cache, visiting, sink, depth + 1, closure_ctx)
+          ensure
+            visiting.delete(visit_key)
+          end
+        end
+        next unless closures.empty?
       end
 
       if depth < MAX_HELPER_DEPTH && ctx.requests && (resolver = ctx.resolver) && (file = ctx.file)
@@ -646,11 +723,11 @@ module Noir::GoRequestParamExtractor
         found = [] of Param
         append_function_params(imported, http_method, external_functions, external_methods, cache, visiting, found, depth + 1,
           ctx.resolver, helper_bindings(imported, node, source, ctx), destination_arguments(imported, node, source, ctx), consumed, ctx.route_path)
-        found = named_helper_params(node, source, http_method) if found.empty? && !ctx.resolver.try(&.framework)
-        found.each { |param| push_param(sink, param) }
+        found = named_helper_params(node, source, http_method, ctx) if found.empty? && !ctx.resolver.try(&.framework)
+        found.each { |param| push_param(sink, param, seen) }
         next
       end
-      named_helper_params(node, source, http_method).each { |param| push_param(sink, param) } unless ctx.resolver.try(&.framework)
+      named_helper_params(node, source, http_method, ctx).each { |param| push_param(sink, param, seen) } unless ctx.resolver.try(&.framework)
 
       next if depth >= MAX_HELPER_DEPTH
       if fn = helper_function_body_for_call(node, source, external_functions, external_methods, ctx)
@@ -665,39 +742,103 @@ module Noir::GoRequestParamExtractor
 
   # A definite return in a method-specific branch excludes later statements
   # in the same block. Unknown conditions keep both paths open.
-  METHOD_CONDITION = /\A(\w+)\.Method\s*(==|!=)\s*(?:http\.Method(\w+)|"([A-Z]+)")\z/
-
   def reachable_nodes(node, source, verb, requests, route_path = nil, &block : LibTreeSitter::TSNode ->) : Bool
     yield node
     case Noir::TreeSitter.node_type(node)
     when "return_statement"
       Noir::TreeSitter.each_named_arg(node) { |child| reachable_nodes(child, source, verb, requests, route_path, &block) }
       true
-    when "block", "statement_list"
+    when "block", "statement_list", "expression_case", "default_case"
       Noir::TreeSitter.each_named_arg(node) do |child|
         return true if reachable_nodes(child, source, verb, requests, route_path, &block)
       end
       false
     when "if_statement"
-      condition = GoBinding.node_field(node, "condition", source)
-      take = if verb != "ANY" && (m = condition.match(METHOD_CONDITION)) && requests.try(&.includes?(m[1]))
-               ((m[3]? || m[4]).upcase == verb) == (m[2] == "==")
-             elsif route_path && (m = condition.match(/\A(\w+)\.URL\.Path\s*(==|!=)\s*"([^"\\]*)"\z/)) && requests.try(&.includes?(m[1]))
-               (m[3] == route_path) == (m[2] == "==")
-             end
+      if init = Noir::TreeSitter.field(node, "initializer")
+        reachable_nodes(init, source, verb, requests, route_path, &block)
+      end
+      condition = Noir::TreeSitter.field(node, "condition")
+      reachable_nodes(condition, source, verb, requests, route_path, &block) if condition
+      take = condition.try { |expr| request_condition(expr, source, verb, requests, route_path) }
       unless take.nil?
-        if init = Noir::TreeSitter.field(node, "initializer")
-          reachable_nodes(init, source, verb, requests, route_path, &block)
-        end
         branch = Noir::TreeSitter.field(node, take ? "consequence" : "alternative")
         return branch ? reachable_nodes(branch, source, verb, requests, route_path, &block) : false
       end
+      consequence = Noir::TreeSitter.field(node, "consequence")
+      alternative = Noir::TreeSitter.field(node, "alternative")
+      left_returns = consequence ? reachable_nodes(consequence, source, verb, requests, route_path, &block) : false
+      right_returns = alternative ? reachable_nodes(alternative, source, verb, requests, route_path, &block) : false
+      left_returns && right_returns
+    when "expression_switch_statement"
+      result = reachable_request_switch(node, source, verb, requests, route_path, &block)
+      return result unless result.nil?
       Noir::TreeSitter.each_named_arg(node) { |child| reachable_nodes(child, source, verb, requests, route_path, &block) }
+      false
+    when "binary_expression"
+      left = Noir::TreeSitter.field(node, "left")
+      right = Noir::TreeSitter.field(node, "right")
+      reachable_nodes(left, source, verb, requests, route_path, &block) if left
+      op = GoBinding.node_field(node, "operator", source)
+      value = left.try { |expr| request_condition(expr, source, verb, requests, route_path) }
+      unless (op == "&&" && value == false) || (op == "||" && value == true)
+        reachable_nodes(right, source, verb, requests, route_path, &block) if right
+      end
+      false
+    when "func_literal"
+      expression = node
+      parent = Noir::TreeSitter.parent(expression)
+      while parent && Noir::TreeSitter.node_type(parent) == "parenthesized_expression"
+        expression = parent
+        parent = Noir::TreeSitter.parent(expression)
+      end
+      function = parent.try { |call| Noir::TreeSitter.field(call, "function") }
+      invoked = function && function.id == expression.id
+      callback = parent && Noir::TreeSitter.node_type(parent) == "argument_list" &&
+                 Noir::TreeSitter.parent(parent).try { |call| Noir::TreeSitter.node_type(call) == "call_expression" }
+      if invoked || callback
+        Noir::TreeSitter.each_named_arg(node) { |child| reachable_nodes(child, source, verb, requests, route_path, &block) }
+      end
       false
     else
       Noir::TreeSitter.each_named_arg(node) { |child| reachable_nodes(child, source, verb, requests, route_path, &block) }
       false
     end
+  end
+
+  private def reachable_request_switch(node, source, verb, requests, route_path, &block : LibTreeSitter::TSNode ->) : Bool?
+    value = Noir::TreeSitter.field(node, "value") || return
+    selected = request_condition_string(value, source, verb, requests, route_path) || return
+    cases = [] of LibTreeSitter::TSNode
+    matching = nil.as(Int32?)
+    fallback = nil.as(Int32?)
+    Noir::TreeSitter.each_named_arg(node) do |branch|
+      type = Noir::TreeSitter.node_type(branch)
+      next unless type == "expression_case" || type == "default_case"
+      index = cases.size
+      cases << branch
+      if type == "default_case"
+        fallback = index
+      elsif values = Noir::TreeSitter.field(branch, "value")
+        Noir::TreeSitter.each_named_arg(values) do |expr|
+          key = request_condition_string(expr, source, verb, requests, route_path) || return
+          matching ||= index if key == selected
+        end
+      end
+    end
+    if init = Noir::TreeSitter.field(node, "initializer")
+      reachable_nodes(init, source, verb, requests, route_path, &block)
+    end
+    index = matching || fallback
+    return false unless index
+    while branch = cases[index]?
+      returns = reachable_nodes(branch, source, verb, requests, route_path, &block)
+      return true if returns
+      falls = false
+      Noir::TreeSitter.each_named_arg(branch) { |child| falls = true if Noir::TreeSitter.node_type(child) == "fallthrough_statement" }
+      return false unless falls
+      index += 1
+    end
+    false
   end
 
   # Follow calls receiving the request. For a wrapper immediately applied to
@@ -749,8 +890,6 @@ module Noir::GoRequestParamExtractor
     targets
   end
 
-  STRING_LIST = /\A\[(?:\.\.\.)?\]string\s*\{((?:\s*"[^"]*"\s*,?)*)\s*\}\z/m
-
   # A loop over a list of string literals (`for _, name := range
   # [...]string{"Range", "Accept"} { r.Header.Get(name) }`, the list inline
   # or bound to a local of the body): yields the loop body once per literal,
@@ -764,16 +903,25 @@ module Noir::GoRequestParamExtractor
     loop_body = Noir::TreeSitter.field(node, "body") || return
     names = Noir::TreeSitter.node_text(left, source).split(',').map(&.strip)
     return unless names.size == 2 && names[1].matches?(/\A[A-Za-z_]\w*\z/)
-    list = Noir::TreeSitter.node_text(right, source).strip
-    if list.matches?(/\A[A-Za-z_]\w*\z/)
-      decl = ctx.lines.join("\n").match(/(?<![\w.])#{Regex.escape(list)}\s*:?=\s*(\[(?:\.\.\.)?\]string\s*\{[^}]*\})/) || return
-      list = decl[1]
+    list = right
+    if Noir::TreeSitter.node_type(list) == "identifier"
+      local = GoBinding.local(Noir::TreeSitter.node_text(list, source), list, source) || return
+      list = local.value || return
     end
-    items = list.match(STRING_LIST) || return
-    items[1].scan(/"([^"]*)"/).each do |item|
+    return unless Noir::TreeSitter.node_type(list) == "composite_literal"
+    type = GoBinding.node_field(list, "type", source)
+    return unless type.matches?(/\A\s*\[\s*(?:\.\.\.|[\d_]*)\s*\]\s*string\s*\z/)
+    items = Noir::TreeSitter.field(list, "body") || return
+    values = [] of String
+    Noir::TreeSitter.each_named_arg(items) do |item|
+      return unless Noir::TreeSitter.node_type(item) == "literal_element"
+      value = Noir::TreeSitter.first_named_arg(item).try { |expr| request_key(expr, source, ctx) } || return
+      values << value
+    end
+    values.uniq.each do |value|
       bindings = ctx.bindings.dup
-      bindings[names[1]] = item[1]
-      yield loop_body, ctx.copy_with(bindings: bindings)
+      bindings[names[1]] = value
+      yield loop_body, ctx.copy_with(bindings: bindings, range_bindings: {names[1] => value})
     end
   end
 
@@ -1013,8 +1161,9 @@ module Noir::GoRequestParamExtractor
          else
            resolver.bodies.functions_for(File.dirname(file))[m[2]]?
          end
-    return false unless fn && request_params(fn.source) && fn.source.includes?("[]byte")
-    helper_ctx = Context.new(resolver, fn.file_path, fn.source.lines, Hash(String, String).new, request_params(fn.source))
+    return false unless fn && fn.source.includes?("[]byte")
+    requests = request_params(fn.source, resolver, fn.file_path) || return false
+    helper_ctx = Context.new(resolver, fn.file_path, fn.source.lines, Hash(String, String).new, requests)
     found = false
     wrapped = "package p\n#{fn.source}"
     Noir::TreeSitter.parse_go(wrapped) do |root|
@@ -1045,94 +1194,37 @@ module Noir::GoRequestParamExtractor
       name = names[index]?
       index += 1
       next unless name && name.matches?(/\A[A-Za-z_]\w*\z/)
-      value = if string_literal_node?(arg)
-                decode_string_literal(arg, source)
-              elsif Noir::TreeSitter.node_type(arg) == "identifier"
-                ctx.bindings[Noir::TreeSitter.node_text(arg, source)]?
-              end
+      value = request_key(arg, source, ctx)
       bindings[name] = value if value
     end
     bindings
   end
 
-  BOUND_NAME = /(?<![\w."`])([A-Za-z_]\w*)(?![\w"`(])/
-
-  private def extract_params_from_call(call : LibTreeSitter::TSNode,
-                                       source : String,
-                                       http_method : String,
-                                       ctx : Context? = nil) : Array(Param)
-    params = [] of Param
-    # Comments blanked so `Get(/* c */ "q")` still matches the regexes below.
-    call_text = Noir::CComments.strip(Noir::TreeSitter.node_text(call, source), raw_quotes: "`")
-    # A name bound to a string reads as that string (`r.Form.Get(paramID)`).
-    if ctx && !ctx.bindings.empty?
-      bindings = ctx.bindings
-      call_text = call_text.gsub(BOUND_NAME) { |name| (value = bindings[name]?) ? %("#{value}") : name }
-    end
-
-    params.concat(accessor_params(call_text, http_method, ctx))
-    dedupe_params(params)
-  end
-
-  # The `*http.Request` accessor reads on one source line (the query string,
-  # the form, headers, cookies, `PathValue`), every one of them, for a route
-  # answering `http_method`. For the adapters' line loops over a handler
-  # whose definition is not walked.
+  # The stdlib request reads on an attributed handler line. The AST walk
+  # above does not call this path or rescan a containing call's text.
   def line_params(line : String, http_method : String) : Array(Param)
-    return [] of Param unless line.matches?(ACCESSOR_GATE)
-    dedupe_params(accessor_params(line, http_method, nil))
-  end
-
-  # A word every read `accessor_params` matches contains.
-  ACCESSOR_GATE = /Query|Form|Header|Cookie|PathValue/
-
-  private def accessor_params(call_text : String, http_method : String, ctx : Context?) : Array(Param)
     params = [] of Param
-    append_regex_param(params, call_text, /\.URL\s*\.\s*Query\s*\(\s*\)\s*\.\s*(?:Get|Has)\s*\(\s*["`]([^"`]+)["`]/, "query")
-    ctx.try &.queries.each do |name|
-      call_text.scan(/(?<![\w.])#{Regex.escape(name)}\s*(?:\[\s*"([^"]+)"\s*\]|\.\s*(?:Get|Has)\s*\(\s*"([^"]+)"\s*\))/) do |m|
-        params << Param.new(m[1]? || m[2], "", "query")
-      end
-    end
-    append_regex_param(params, call_text, /\.PostForm\s*\.\s*Get\s*\(\s*["`]([^"`]+)["`]/, "form")
-    append_regex_param(params, call_text, /\.Form\s*\.\s*Get\s*\(\s*["`]([^"`]+)["`]/, form_value_param_type(http_method))
-    append_regex_param(params, call_text, /\.PostFormValue\s*\(\s*["`]([^"`]+)["`]/, "form")
-    append_regex_param(params, call_text, /\.FormValue\s*\(\s*["`]([^"`]+)["`]/, form_value_param_type(http_method))
-    # `r.PostForm["a"]` / `r.Form["i"]`: the parsed form, read by key.
-    append_regex_param(params, call_text, /\.PostForm\s*\[\s*["`]([^"`]+)["`]\s*\]/, "form")
-    append_regex_param(params, call_text, /(?<!Post)\.Form\s*\[\s*["`]([^"`]+)["`]\s*\]/, form_value_param_type(http_method))
-    params.concat(request_header_params(call_text, ctx.try(&.requests)))
-    append_regex_param(params, call_text, /\.Cookie\s*\(\s*["`]([^"`]+)["`]/, "cookie")
-    append_regex_param(params, call_text, /\.PathValue\s*\(\s*["`]([^"`]+)["`]/, "path")
-    params
-  end
-
-  # `header_params`, keeping only reads off one of `requests` (or a
-  # framework's `.Request`) when the request parameters are known.
-  private def request_header_params(text : String, requests : Set(String)?) : Array(Param)
-    return header_params(text) unless requests
-    params = [] of Param
-    text.scan(HEADER_READ_RE) do |m|
-      next if m[2]? && map_index_write?(text, m.end(0))
-      head = text[0, m.begin]
-      receiver = head.match(/([A-Za-z_]\w*)(?:\s*\(\s*\))?\s*\z/).try(&.[1]) || next
-      next unless requests.includes?(receiver) || receiver == "Request"
-      params << Param.new(m[1]? || m[2], "", "header")
+    GoContextReads.each_read(line, :http) do |name, kind|
+      type = kind == "form_value" ? form_value_param_type(http_method) : kind
+      params << Param.new(name, "", type)
     end
     params
   end
 
   # The params a helper call reads by its name alone (`QueryInt64Param(r,
   # "page")`), for a helper whose definition is not read.
-  private def named_helper_params(call : LibTreeSitter::TSNode, source : String, http_method : String) : Array(Param)
+  private def named_helper_params(call : LibTreeSitter::TSNode, source : String, http_method : String, ctx : Context) : Array(Param)
     leaf = call_function_leaf(call, source)
+    # A one-argument method is the stdlib accessor handled by request_read;
+    # the name-based helper fallback must not admit a lookalike receiver.
+    if leaf == "PathValue" && (function = Noir::TreeSitter.field(call, "function")) &&
+       Noir::TreeSitter.node_type(function) == "selector_expression" &&
+       (args = Noir::TreeSitter.field(call, "arguments")) && Noir::TreeSitter.named_arg_count(args) == 1
+      return [] of Param
+    end
     param_type = helper_param_type(leaf, http_method) || return [] of Param
-    name = first_string_arg(call, source) || return [] of Param
+    name = helper_key(call, source, ctx) || return [] of Param
     [Param.new(name, "", param_type)]
-  end
-
-  private def append_regex_param(params : Array(Param), call_text : String, regex : Regex, param_type : String)
-    call_text.scan(regex) { |match| params << Param.new(match[1], "", param_type) }
   end
 
   private def helper_function_body_for_call(call : LibTreeSitter::TSNode,
@@ -1167,6 +1259,7 @@ module Noir::GoRequestParamExtractor
   end
 
   private def helper_param_type(name : String, http_method : String) : String?
+    return unless name.ends_with?("Param") || name.ends_with?("ParamList") || name == "PathValue"
     case name
     when "HasQueryParam"
       "query"
@@ -1198,14 +1291,17 @@ module Noir::GoRequestParamExtractor
     end
   end
 
-  private def first_string_arg(call : LibTreeSitter::TSNode, source : String) : String?
+  private def helper_key(call : LibTreeSitter::TSNode, source : String, ctx : Context) : String?
     args = Noir::TreeSitter.field(call, "arguments")
     return unless args
 
+    first = true
     Noir::TreeSitter.each_named_arg(args) do |arg|
-      if string_literal_node?(arg)
-        return decode_string_literal(arg, source)
+      if first && request_receiver?(arg, source, ctx)
+        first = false
+        next
       end
+      return request_key(arg, source, ctx)
     end
 
     nil
@@ -1326,19 +1422,28 @@ module Noir::GoRequestParamExtractor
 
   private def decode_string_literal(node : LibTreeSitter::TSNode, source : String) : String
     text = Noir::TreeSitter.node_text(node, source)
-    return text[1...-1] if text.size >= 2 && ((text.starts_with?("\"") && text.ends_with?("\"")) || (text.starts_with?("`") && text.ends_with?("`")))
+    return text[1...-1].delete('\r') if text.starts_with?('`') && text.ends_with?('`')
+    return Noir::GoStringLiteral.decode_content(text[1...-1]) if text.starts_with?('"') && text.ends_with?('"')
     text
   end
 
   private def dedupe_params(params : Array(Param)) : Array(Param)
-    deduped = [] of Param
-    params.each { |param| push_param(deduped, param) }
-    deduped
+    append_params([] of Param, params)
   end
 
-  private def push_param(params : Array(Param), param : Param)
+  private def append_params(params : Array(Param), additions : Array(Param)) : Array(Param)
+    seen = params.map { |param| {param.name, param.param_type} }.to_set
+    additions.each { |param| push_param(params, param, seen) }
+    params
+  end
+
+  private def push_param(params : Array(Param), param : Param, seen : Set(Tuple(String, String))? = nil)
     return if param.name.empty? || param.param_type.empty?
-    return if params.any? { |existing| existing.name == param.name && existing.param_type == param.param_type }
+    if seen
+      return unless seen.add?({param.name, param.param_type})
+    else
+      return if params.any? { |existing| existing.name == param.name && existing.param_type == param.param_type }
+    end
     params << param
   end
 end

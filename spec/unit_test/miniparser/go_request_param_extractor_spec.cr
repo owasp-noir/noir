@@ -75,8 +75,8 @@ describe Noir::GoRequestParamExtractor do
 
       lazy = Noir::GoRequestParamExtractor.lazy_package_bodies_for_dirs(contents, dirs)
 
-      # `func ` gate: the tab-separated declaration is skipped.
-      Noir::GoRequestParamExtractor.function_bodies_for_directory(lazy, "/app").keys.sort!.should eq(["Only", "Shared"])
+      # Go accepts tabs between a declaration keyword and its name.
+      Noir::GoRequestParamExtractor.function_bodies_for_directory(lazy, "/app").keys.sort!.should eq(["Only", "Shared", "Tabbed"])
       Noir::GoRequestParamExtractor.method_bodies_for_directory(lazy, "/app").keys.should eq(["Get"])
       Noir::GoRequestParamExtractor.function_bodies_for_directory(lazy, "/app/sub").keys.should eq(["Sub"])
       # Directories outside `dirs` answer empty without parsing.

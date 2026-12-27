@@ -198,16 +198,10 @@ module Analyzer::Go
           external_serve_mux_type_aliases: serve_mux_type_aliases[dir]? || Set(String).new,
           external_serve_mux_vars: serve_mux_vars[dir]? || Set(String).new
         )
-        # With no route in the file the line loop below is a
-        # no-op by construction: it only ever appends to
-        # `last_endpoint`, and `add_param_to_endpoint` (plus
-        # the body-param branch) require a non-empty URL,
-        # which the seed endpoint never has. Bail before
-        # splitting the file into lines.
+        # Skip handler bookkeeping for files without registrations.
         next if ts_routes.empty?
 
         lines = GoEngine.strip_comments(content).lines
-        last_endpoint = Endpoint.new("", "")
 
         routes_by_line = Hash(Int32, Array(Noir::TreeSitterGoRouteExtractor::Route)).new
         ts_routes.each do |r|
@@ -269,12 +263,9 @@ module Analyzer::Go
                   Noir::GoRequestParamExtractor.params_for_body(body, verb, resolver).each { |param| add_route_param(param, new_endpoint) }
                 end
                 result << new_endpoint
-                last_endpoint = new_endpoint
               end
             end
           end
-
-          add_request_line_params(line, last_endpoint)
         end
       end
 
