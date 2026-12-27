@@ -2,6 +2,12 @@ require "spec"
 require "../../../src/miniparsers/swift_source_index"
 
 describe Noir::SwiftSourceIndex do
+  it "decodes Swift escapes without treating escaped interpolation as code" do
+    Noir::SwiftSourceIndex.string_literal(%q("a\tb\n\"c\\d")).should eq("a\tb\n\"c\\d")
+    Noir::SwiftSourceIndex.string_literal(%q("\\(literal)")).should eq("\\(literal)")
+    Noir::SwiftSourceIndex.string_literal(%q("bad\q")).should be_nil
+  end
+
   it "rejects partial literals, interpolation and unterminated escapes" do
     [%q("a" + "b"), %q("user\(id)"), %q("bad\"), %q("""multi"""), "\"two\nlines\""].each do |text|
       Noir::SwiftSourceIndex.string_literal(text).should be_nil

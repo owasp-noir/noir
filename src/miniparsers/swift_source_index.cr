@@ -34,9 +34,21 @@ module Noir
           target = i + hashes + 1
           escaped = chars[target]? || return
           return if escaped == '(' || escaped.in?('\n', '\r')
-          result << char
-          hashes.times { result << '#' }
-          result << escaped
+          if hashes == 0
+            decoded = case escaped
+                      when '0'             then '\0'
+                      when 't'             then '\t'
+                      when 'n'             then '\n'
+                      when 'r'             then '\r'
+                      when '"', '\\', '\'' then escaped
+                      else                      return
+                      end
+            result << decoded
+          else
+            result << char
+            hashes.times { result << '#' }
+            result << escaped
+          end
           i = target + 1
         else
           result << char
