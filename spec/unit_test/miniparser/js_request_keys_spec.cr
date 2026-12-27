@@ -140,4 +140,13 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"header", "x-tag"}, {"form", "title"}, {"cookie", "sid"}])
   end
+
+  it "understands TypeScript literal const assertions inside key expressions" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      req.query['page' as const]; req.get(('x-id' as const));
+      c.req.valid('json' as const).name; req.headers['x' as constant];
+      req.params['user' as const + suffix];
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "page"}, {"header", "x-id"}, {"json", "name"}])
+  end
 end

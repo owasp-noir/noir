@@ -298,6 +298,16 @@ module Noir
       type
     end
 
+    CONST_ASSERTION = /\Gas\s+const\b/
+
+    private def key_suffix(pos, source)
+      pos = skip_space(pos, source)
+      if source.byte_at?(pos) == 'a'.ord && (match = CONST_ASSERTION.match_at_byte_index(source, pos, @options))
+        pos = skip_space(match.byte_end(0), source)
+      end
+      pos
+    end
+
     # Grouping is transparent only when every wrapper closes before
     # the key delimiter. Never reduce a call or a binary expression.
     private def literal_key(pos, source = @source, reuse : String? = nil)
@@ -309,17 +319,16 @@ module Noir
       end
       name, stop = JSRequestKey.read(source, pos, reuse) || return
       depth.times do
-        stop = skip_space(stop, source)
+        stop = key_suffix(stop, source)
         return unless source.byte_at?(stop) == ')'.ord
         stop += 1
       end
-      {name, stop}
+      {name, key_suffix(stop, source)}
     end
 
     private def validated_reader(pos)
       args = opening(pos, '(') || return
       name, stop = literal_key(args) || return
-      stop = skip_space(stop, @source)
       stop = skip_space(stop + 1, @source) if @source.byte_at?(stop) == ','.ord
       return unless @source.byte_at?(stop) == ')'.ord
       type = VALIDATED_TYPES[name]? || return
@@ -374,7 +383,6 @@ module Noir
       end
       if bytes[pos]? == '['.ord
         name, stop = literal_key(pos + 1, reuse: reuse || expected) || return
-        stop = skip_space(stop, @source)
         return unless @source.byte_at?(stop) == ']'.ord
         return if expected && name != expected
         return {name, stop + 1}
@@ -585,8 +593,8 @@ module Noir
         return if !name.ascii_only? && !name.matches?(/\A[\p{L}\p{Nl}_$][\p{L}\p{Nl}\p{M}\p{Nd}\p{Pc}$\x{200c}\x{200d}]*\z/)
         return if name.in?("true", "false", "null", "undefined", "this", "super")
         unresolved = true
+        stop = skip_space(stop, @source)
       end
-      stop = skip_space(stop, @source)
       delimiter = @source.byte_at?(stop)
       return unless call ? delimiter.in?(')'.ord, ','.ord) : delimiter == ']'.ord
       unless call
