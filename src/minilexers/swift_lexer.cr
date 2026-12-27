@@ -180,6 +180,8 @@ module Noir
       hashes = c == '#' ? hash_run(start) : 0
       quote_pos = start + hashes
 
+      return mask_regex(start, hashes) if hashes > 0 && @chars[quote_pos]? == '/'
+
       # If '#' is not followed by '"', it is an identifier/directive (e.g. #if, #selector)
       if quote_pos >= @size || @chars[quote_pos] != '"'
         return start + (hashes > 0 ? hashes : 1)
@@ -192,6 +194,40 @@ module Noir
       else
         mask_single_string(start, hashes)
       end
+    end
+
+    # Extended regexes have explicit #/.../# delimiters, so recognizing
+    # them never mistakes division for a literal. Interpolation is code.
+    private def mask_regex(start : Int32, hashes : Int32) : Int32
+      i = start + hashes + 1
+      span_start = start
+      while i < @size
+        char = @chars[i]
+        if char == '/' && check_hashes(i + 1, hashes)
+          finish = i + hashes + 1
+          @spans << {:regex, span_start, finish}
+          return finish
+        elsif char == '\\' && check_hashes(i + 1, hashes) && @chars[i + hashes + 1]? == '(' && @interp_depth < MAX_INTERPOLATION_DEPTH
+          @spans << {:regex, span_start, i + hashes + 2}
+          @interp_depth += 1
+          i = scan_interpolation(i + hashes + 2, hashes)
+          @interp_depth -= 1
+          span_start = i
+          next
+        elsif char == '\\'
+          @masked[i] = ' '
+          i += 1
+          if i < @size
+            @masked[i] = ' ' unless @chars[i].in?('\n', '\r')
+            i += 1
+          end
+          next
+        end
+        @masked[i] = ' ' unless char.in?('\n', '\r')
+        i += 1
+      end
+      @spans << {:regex, span_start, i}
+      i
     end
 
     private def mask_single_string(start : Int32, hashes : Int32) : Int32
