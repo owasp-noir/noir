@@ -30,7 +30,7 @@ module Noir
     private BOOLEAN_SCHEMA = ParamSchema.new("boolean")
     private STRING_SCHEMA  = ParamSchema.new("string")
 
-    private def json_schema(type_name : String, class_fields : Hash(String, Array(FieldInfo)), path = SchemaPath.new, depth : Int32 = 0) : ParamSchema?
+    private def json_schema(type_name : String, class_fields : Hash(String, Array(FieldInfo)), path : SchemaPath? = nil, depth : Int32 = 0) : ParamSchema?
       return if depth > MAX_SCHEMA_DEPTH
       type_name = type_name.strip
       return STRING_SCHEMA if type_name == "byte[]" || type_name == "char[]"
@@ -61,6 +61,7 @@ module Noir
         return ParamSchema.new("array") if collection_type?(type_name)
       end
       key = dto_key(class_fields, type_name, qualified_only: true) || return
+      path ||= SchemaPath.new
       if !type_name.includes?('.') && (owner = path.ancestors.last?)
         key = member_type_key(class_fields, owner, type_name) || key
       end

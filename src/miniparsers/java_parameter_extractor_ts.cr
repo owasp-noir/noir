@@ -42,7 +42,7 @@ module Noir
     # instead of being silently dropped. Array (`Integer[]`), varargs,
     # and single-type-argument collection forms (`List<Long>`,
     # `Optional<String>`) all reduce to their element type before lookup
-    # via `simple_param_base`. Framework argument-resolver types (Model,
+    # via `parameter_kind`. Framework argument-resolver types (Model,
     # HttpServletRequest, Pageable, Authentication, Principal,
     # BindingResult, …) are deliberately absent — they are resolved by
     # Spring, not bound from one request value. (`HttpServletRequest` and
@@ -51,7 +51,7 @@ module Noir
       "long", "int", "integer", "short", "byte", "double", "float",
       "boolean", "char", "character", "string", "bigdecimal", "biginteger",
       "number", "uuid", "date", "localdate", "localdatetime", "localtime",
-      "instant", "multipartfile",
+      "instant",
     }
 
     # Parameter annotations whose value is supplied by a Spring argument
@@ -68,15 +68,15 @@ module Noir
 
     # Subset of servlet types whose method body is scanned for
     # `request.getParameter("x")` / `request.getHeader("x")` calls.
-    SERVLET_REQUEST_TYPES = Set{"HttpServletRequest"}
+    SERVLET_REQUEST_TYPES = Set{"HttpServletRequest", "jakarta.servlet.http.HttpServletRequest", "javax.servlet.http.HttpServletRequest"}
 
-    # `simple_param_base` of the types Spring fills from a multipart part:
+    # Qualified types Spring fills from a multipart part:
     # always the request body, whatever the annotation or verb.
-    MULTIPART_TYPES = Set{"multipartfile", "part"}
+    MULTIPART_TYPES = Set{"org.springframework.web.multipart.MultipartFile", "jakarta.servlet.http.Part", "javax.servlet.http.Part"}
 
-    # Types a `@RequestParam` / `@RequestHeader` fills with *every* request
-    # value. They name no single input, so they emit nothing.
-    MAP_LIKE_TYPES = Set{"Map", "HashMap", "LinkedHashMap", "MultiValueMap", "LinkedMultiValueMap", "HttpHeaders"}
+    # An unnamed query map or a header map gathers every request value.
+    # Named query maps and multipart maps each bind one value instead.
+    MAP_LIKE_TYPES = Set{"Map", "HashMap", "LinkedHashMap", "TreeMap", "SortedMap", "NavigableMap", "MultiValueMap", "LinkedMultiValueMap", "HttpHeaders"}
 
     # Lookups by key on one of those maps (`params.get("key")`,
     # `headers.getFirst("X-Trace")`).
@@ -277,6 +277,33 @@ module Noir
       end
     end
 
+    # Varargs have a variable_declarator child and represent one array.
+    private def parameter_declaration(param : LibTreeSitter::TSNode, source : String) : Tuple(String, String)?
+      case Noir::TreeSitter.node_type(param)
+      when "formal_parameter"
+        name_node = Noir::TreeSitter.field(param, "name")
+        type_node = Noir::TreeSitter.field(param, "type") || return
+        type_name = binding_type(type_node, source)
+      when "spread_parameter"
+        name_node = nil
+        type_name = ""
+        Noir::TreeSitter.each_named_child(param) do |child|
+          case Noir::TreeSitter.node_type(child)
+          when "variable_declarator"
+            name_node = Noir::TreeSitter.field(child, "name")
+          when "modifiers", "line_comment", "block_comment", "annotation", "marker_annotation"
+            next
+          else
+            type_name = binding_type(child, source) + "[]"
+          end
+        end
+      else
+        return
+      end
+      return unless name_node
+      {Noir::TreeSitter.node_text(name_node, source), type_name}
+    end
+
     # Record components include a possible trailing varargs array. The
     # canonical constructor makes every one settable from a request, so
     # they bind regardless of HTTP method or content type.
@@ -285,28 +312,8 @@ module Noir
       params = Noir::TreeSitter.field(decl, "parameters")
       return fields unless params
       Noir::TreeSitter.each_named_child(params) do |component|
-        case Noir::TreeSitter.node_type(component)
-        when "formal_parameter"
-          name_node = Noir::TreeSitter.field(component, "name")
-          type_name = Noir::TreeSitter.field(component, "type").try { |node| binding_type(node, source) } || ""
-        when "spread_parameter"
-          name_node = nil
-          type_name = ""
-          Noir::TreeSitter.each_named_child(component) do |child|
-            case Noir::TreeSitter.node_type(child)
-            when "variable_declarator"
-              name_node = Noir::TreeSitter.field(child, "name")
-            when "modifiers", "line_comment", "block_comment", "annotation", "marker_annotation"
-              next
-            else
-              type_name = binding_type(child, source) + "[]"
-            end
-          end
-        else
-          next
-        end
-        next unless name_node
-        name = Noir::TreeSitter.node_text(name_node, source)
+        declaration = parameter_declaration(component, source) || next
+        name, type_name = declaration
         next if name.empty?
         info = dto_modifiers(component, source)
         fields << FieldInfo.new(name, "public", true, "", info.json_name, type_name, info.unwrap, info.ignored? || info.read_only?)
@@ -887,11 +894,11 @@ module Noir
 
     private def simple_type_name(type_name : String) : String
       name = type_name.strip
-      name = name.sub(/\A(?:public|protected|private|static|final|abstract)\s+/, "")
+      name = name.sub(/\A(?:public|protected|private|static|final|abstract)\s+/, "") if name.each_char.any?(&.ascii_whitespace?)
       if idx = name.index('<')
         name = name[...idx]
       end
-      name = name.gsub(/\[\s*\]/, "")
+      name = name.gsub(/\[\s*\]/, "") if name.includes?('[')
       if idx = name.rindex('.')
         name = name[(idx + 1)..]
       end
@@ -1129,9 +1136,10 @@ module Noir
       current_format = parameter_format
 
       Noir::TreeSitter.each_named_child(fparams) do |fp|
-        next unless Noir::TreeSitter.node_type(fp) == "formal_parameter"
         current_format = emit_param_for(fp, method, source, verb, current_format, parameter_format, class_fields, constants, current_class, params, model_attributes, injected_annotations, converted_types, disallowed_fields, injected_types)
       end
+
+      return params if params.size < 2
 
       # A JSON body and a form body cannot share one request: a value Spring
       # binds implicitly next to a JSON `@RequestBody` (`create(type: String,
@@ -1168,23 +1176,22 @@ module Noir
                                converted_types = Set(String).new,
                                disallowed_fields = [] of String,
                                injected_types = Set(String).new) : String?
-      type_node = Noir::TreeSitter.field(fp, "type")
-      name_node = Noir::TreeSitter.field(fp, "name")
-      return parameter_format unless type_node && name_node
-
-      type_name = binding_type(type_node, source)
-      arg_name = Noir::TreeSitter.node_text(name_node, source)
+      declaration = parameter_declaration(fp, source) || return parameter_format
+      arg_name, type_name = declaration
+      type_name = declarator_type(fp, type_name)
 
       # Annotation dispatch. A parameter may carry at most one of
       # `@PathVariable` / `@RequestBody` / `@RequestParam` /
       # `@RequestHeader` / `@CookieValue`; the first we see wins.
       ann_kind = nil
       ann_node : LibTreeSitter::TSNode? = nil
+      nullable = false
       injected_param = false
       validated_param = false
       model_attribute = false
       model_attribute_name : String? = nil
       pageable_default : LibTreeSitter::TSNode? = nil
+      qualifier : LibTreeSitter::TSNode? = nil
       if mods = find_modifiers(fp)
         Noir::TreeSitter.each_named_child(mods) do |ann|
           ty = Noir::TreeSitter.node_type(ann)
@@ -1192,6 +1199,8 @@ module Noir
           n = Noir::TreeSitter.field(ann, "name")
           next unless n
           sn = simple_name(Noir::TreeSitter.node_text(n, source))
+          nullable = true if sn == "Nullable"
+          next if ann_kind
           injected_param = true if INJECTED_PARAM_ANNOTATIONS.includes?(sn) || injected_annotations.includes?(sn)
           validated_param = true if sn == "Valid" || sn == "Validated"
           if sn == "ModelAttribute"
@@ -1199,41 +1208,36 @@ module Noir
             model_attribute_name = annotation_string_arg(ann, source)
           end
           pageable_default = ann if sn == "PageableDefault"
+          qualifier = ann if sn == "Qualifier"
           case sn
           when "PathVariable"
             ann_kind = :path
             ann_node = ann
-            break
           when "RequestBody"
             ann_kind = :body
             ann_node = ann
-            break
           when "RequestParam"
             ann_kind = :query
             ann_node = ann
-            break
           when "RequestHeader"
             ann_kind = :header
             ann_node = ann
-            break
           when "CookieValue"
             ann_kind = :cookie
             ann_node = ann
-            break
           when "RequestPart"
             # One multipart part: a file, or a value (usually JSON) a
             # message converter reads whole. Either way it is one body
             # input named after the part, never the DTO's fields.
             ann_kind = :part
             ann_node = ann
-            break
           end
         end
       end
 
       return parameter_format if ann_kind == :path # legacy: @PathVariable is not emitted
       # `HttpEntity<T>` / `RequestEntity<T>` hand the handler the body as T.
-      ann_kind = :body if ann_kind.nil? && type_name.matches?(ENTITY_BODY_TYPE) && !class_fields.has_key?(simple_type_name(type_name))
+      ann_kind = :body if ann_kind.nil? && type_name.includes?('<') && type_name.matches?(ENTITY_BODY_TYPE) && !class_fields.has_key?(simple_type_name(type_name))
 
       # An argument-resolver parameter (`@AuthenticationPrincipal`, …) with
       # no request-binding annotation is server-supplied, not a request
@@ -1242,7 +1246,7 @@ module Noir
       return parameter_format if ann_kind.nil? && injected_param
       # A resolver keyed on the parameter's type supplies it too, unless
       # `@ModelAttribute`, whose resolver runs first, claims it.
-      return parameter_format if ann_kind.nil? && !model_attribute && injected_types.includes?(simple_type_name(type_name))
+      return parameter_format if ann_kind.nil? && !model_attribute && !injected_types.empty? && injected_types.includes?(simple_type_name(type_name))
       if ann_kind.nil? && !validated_param &&
          supplied_model_attribute_param?(arg_name, type_name, model_attribute_name, model_attributes)
         return parameter_format
@@ -1263,7 +1267,8 @@ module Noir
       # A command object, `HttpServletRequest` or `Pageable` takes no part in
       # that carry-over at all: its location depends on the verb and the
       # method's `consumes`, not on which argument happens to precede it.
-      simple_param = simple_bindable_param?(type_name)
+      unwrapped = unwrap_optional(type_name, class_fields)
+      simple_param, multipart = parameter_kind(unwrapped, class_fields)
       if simple_param && ann_kind == :body && !class_fields.empty?
         simple_param = !class_fields.has_key?(collection_element_type(type_name, class_fields))
       end
@@ -1309,58 +1314,35 @@ module Noir
       # Format handed to the next argument; see the carry-over note above.
       carry_format = ann_kind == :body || ann_kind == :part || (ann_kind.nil? && !simple_param) ? parameter_format : effective_format
       # Spring gives a String the whole body. The argument name is never a wire key.
-      if ann_kind == :body && simple_param && {"String", "java.lang.String"}.includes?(type_name) && !Noir::TreeSitter.field(fp, "dimensions")
+      if ann_kind == :body && simple_param && {"String", "java.lang.String"}.includes?(type_name)
         scan_string_body_keys(method, source, arg_name, sink) if effective_format == "json"
         return carry_format
       end
 
       # A multipart file is a body part even when `@RequestParam` names it.
-      effective_format = "form" if multipart_type?(type_name)
+      effective_format = "form" if multipart
 
-      default_value : String? = nil
-      required : Bool? = nil
-      parameter_name = arg_name
+      wire_name, default_value, required = binding_options(ann_node, source, constants, current_class, ann_kind != :body)
 
-      # Walk `@RequestParam(value = "x", defaultValue = "y")` / single-arg shorthand.
-      if ann_node
-        if args = Noir::TreeSitter.field(ann_node, "arguments")
-          Noir::TreeSitter.each_named_child(args) do |arg|
-            arg_type = Noir::TreeSitter.node_type(arg)
-            if annotation_string_value_node?(arg_type)
-              parameter_name = resolve_annotation_string_value(arg, source, constants, current_class) || parameter_name
-              next
-            end
-
-            case arg_type
-            when "element_value_pair"
-              key = Noir::TreeSitter.field(arg, "key")
-              val = Noir::TreeSitter.field(arg, "value")
-              next unless key && val
-              k = Noir::TreeSitter.node_text(key, source)
-              case k
-              when "value", "name"
-                parameter_name = resolve_annotation_string_value(val, source, constants, current_class) || parameter_name
-              when "defaultValue"
-                default_value = resolve_annotation_string_value(val, source, constants, current_class)
-              when "required"
-                case Noir::TreeSitter.node_text(val, source)
-                when "true"  then required = true
-                when "false" then required = false
-                end
-              end
-            end
-          end
-        end
+      # Spring converts a named query map from a single value. A header
+      # map always gathers every header, even when it specifies a name.
+      map_binding = false
+      if !simple_param && (ann_kind == :query || ann_kind == :header || ann_kind == :body)
+        binding = ann_kind == :body ? type_name : unwrapped
+        map_binding = !binding.ends_with?("[]") && MAP_LIKE_TYPES.includes?(simple_type_name(binding))
       end
-
-      # An explicit single-value annotation binds one request value whatever
-      # the type: Spring converts it (enum, `valueOf`/`from` value class).
-      single_value = (ann_kind == :query || ann_kind == :header || ann_kind == :cookie || ann_kind == :part) &&
-                     !MAP_LIKE_TYPES.includes?(simple_type_name(type_name))
+      single_value = case ann_kind
+                     when :part, :cookie then true
+                     when :query         then !map_binding || (wire_name && !wire_name.blank?)
+                     when :header        then !map_binding
+                     else                     false
+                     end
       if simple_param || single_value
+        parameter_name = wire_name && !wire_name.empty? ? wire_name : arg_name
         param = Param.new(parameter_name, default_value || "", effective_format)
         param.schema = json_schema(type_name, class_fields)
-        param.required = default_value ? false : required
+        optional = ann_kind && (nullable || unwrapped != type_name || optional_type?(type_name, class_fields))
+        param.required = default_value || optional ? false : required
         sink << param
       elsif SERVLET_REQUEST_TYPES.includes?(type_name)
         scan_accessor_calls(method, source, arg_name, {
@@ -1371,7 +1353,7 @@ module Noir
           "getIntHeader"       => "header",
           "getDateHeader"      => "header",
         }, sink)
-      elsif (ann_kind == :query || ann_kind == :header || ann_kind == :body) && MAP_LIKE_TYPES.includes?(simple_type_name(type_name))
+      elsif map_binding
         # A `@RequestParam Map` / `@RequestHeader HttpHeaders` / `@RequestBody
         # Map` holds every value; the ones the handler reads by literal key
         # are its inputs.
@@ -1382,8 +1364,11 @@ module Noir
           scan_accessor_calls(method, source, arg_name, MAP_ACCESSORS.to_h { |accessor| {accessor, map_format} }, sink)
         end
       elsif ann_kind.nil? && pageable_type?(type_name)
-        PAGEABLE_PARAMS.each do |name|
-          sink << Param.new(name, pageable_default_value(pageable_default, name, source, constants, current_class) || "", "query")
+        prefix = qualifier.try { |ann| annotation_value(ann, source) }.try { |val| resolve_annotation_string_value(val, source, constants, current_class) }
+        defaults = pageable_defaults(pageable_default, source, constants, current_class)
+        PAGEABLE_PARAMS.each_with_index do |name, i|
+          key = prefix && !prefix.empty? ? "#{prefix}_#{name}" : name
+          sink << Param.new(key, defaults[i], "query")
         end
       elsif ann_kind.nil? || ann_kind == :body
         return carry_format unless key = dto_key(class_fields, type_name) || dto_key(class_fields, collection_element_type(type_name, class_fields))
@@ -1409,8 +1394,13 @@ module Noir
           # (`pager.offset`), unless a registered `Formatter`/`Converter`
           # turns one value into it (`converted_types`). One level only;
           # JSON keeps the nested key.
-          unless json_body || simple_bindable_param?(field.type_name) || converted_types.includes?(field.type_name)
-            nested = dto_key(class_fields, field.type_name, qualified_only: true).try { |nested_key| class_fields[nested_key] }
+          field_multipart = false
+          nested = nil
+          unless json_body
+            scalar, field_multipart = parameter_kind(unwrap_optional(field.type_name, class_fields), class_fields)
+            unless scalar || converted_types.includes?(field.type_name)
+              nested = dto_key(class_fields, field.type_name, qualified_only: true).try { |nested_key| class_fields[nested_key] }
+            end
           end
           if nested
             nested.each do |sub|
@@ -1422,7 +1412,7 @@ module Noir
           else
             # `WebDataBinder#setDisallowedFields` drops the property from binding.
             next if !json_body && disallowed_field?(field.name_for(effective_format), disallowed_fields)
-            field_format = !json_body && multipart_type?(field.type_name) ? "form" : effective_format
+            field_format = field_multipart ? "form" : effective_format
             param = Param.new(field.name_for(effective_format), expanded_default, field_format)
             param.schema = json_schema(field.type_name, class_fields, schema_path) if schema_path
             sink << param
@@ -1431,6 +1421,77 @@ module Noir
       end
 
       carry_format
+    end
+
+    # A comment can precede a positional argument or appear between pairs.
+    private def each_binding_argument(ann : LibTreeSitter::TSNode?, source : String, &)
+      return unless ann && (args = Noir::TreeSitter.field(ann, "arguments"))
+      Noir::TreeSitter.each_named_child(args) do |arg|
+        case Noir::TreeSitter.node_type(arg)
+        when "line_comment", "block_comment"
+          next
+        when "element_value_pair"
+          key = Noir::TreeSitter.field(arg, "key") || next
+          val = Noir::TreeSitter.field(arg, "value") || next
+          yield Noir::TreeSitter.node_text(key, source), val
+        else
+          yield "value", arg
+        end
+      end
+    end
+
+    private NO_DEFAULT = {"ValueConstants.DEFAULT_NONE", "org.springframework.web.bind.annotation.ValueConstants.DEFAULT_NONE", "DEFAULT_NONE"}
+
+    # A default (even "") overrides required=true. Keep unknown flags or
+    # defaults unknown unless another option establishes optionality.
+    private def binding_options(ann : LibTreeSitter::TSNode?, source : String, constants : Hash(String, String),
+                                current_class : String, named : Bool) : Tuple(String?, String?, Bool?)
+      return {nil, nil, nil} unless ann
+      name = default = nil
+      required : Bool? = named ? true : nil
+      unknown_default = false
+      each_binding_argument(ann, source) do |key, val|
+        case key
+        when "name", "value"
+          name = resolve_annotation_string_value(val, source, constants, current_class)
+        when "defaultValue"
+          default = resolve_annotation_string_value(val, source, constants, current_class)
+          unknown_default = default.nil? && !NO_DEFAULT.includes?(Noir::TreeSitter.node_text(val, source))
+        when "required"
+          required = binding_boolean(val, source)
+        end
+      end
+      required = nil if unknown_default && required
+      {name, default, required}
+    end
+
+    private def binding_boolean(node : LibTreeSitter::TSNode, source : String, depth = 0) : Bool?
+      return if depth > 16
+      case Noir::TreeSitter.node_type(node)
+      when "true"  then true
+      when "false" then false
+      when "unary_expression"
+        operator = Noir::TreeSitter.field(node, "operator") || return
+        return unless Noir::TreeSitter.node_type(operator) == "!"
+        operand = Noir::TreeSitter.field(node, "operand") || return
+        value = binding_boolean(operand, source, depth + 1)
+        !value unless value.nil?
+      when "parenthesized_expression"
+        child = Noir::TreeSitter.first_named_arg(node) || return
+        binding_boolean(child, source, depth + 1)
+      end
+    end
+
+    private def optional_type?(name : String, class_fields : Hash(String, Array(FieldInfo))) : Bool
+      name == "java.util.Optional" || (name == "Optional" && !class_fields.has_key?(name))
+    end
+
+    private def unwrap_optional(type_name : String, class_fields : Hash(String, Array(FieldInfo))) : String
+      return type_name unless type_name.starts_with?("Optional") || type_name.starts_with?("java.util.Optional")
+      return type_name unless type_name.ends_with?('>') && (open = type_name.index('<'))
+      wrapper = type_name[...open].rstrip
+      return type_name unless optional_type?(wrapper, class_fields)
+      type_name[(open + 1)...-1].strip
     end
 
     private def literal_default(field : FieldInfo) : String
@@ -1444,32 +1505,54 @@ module Noir
       end
     end
 
-    private def multipart_type?(type_name : String) : Bool
-      MULTIPART_TYPES.includes?(simple_param_base(type_name))
+    private def multipart_element?(element : String, class_fields : Hash(String, Array(FieldInfo))) : Bool
+      case element
+      when "Part", "MultipartFile" then !class_fields.has_key?(element)
+      else                              MULTIPART_TYPES.includes?(element)
+      end
     end
 
     private def pageable_type?(type_name : String) : Bool
-      simple_type_name(type_name) == "Pageable"
+      type_name == "Pageable" || type_name == "org.springframework.data.domain.Pageable"
     end
 
-    # `@PageableDefault(size = 20, sort = "id")` default for one Pageable
-    # request parameter (`value` aliases `size`).
-    private def pageable_default_value(ann : LibTreeSitter::TSNode?, name : String, source : String,
-                                       constants : Hash(String, String), current_class : String) : String?
-      return unless ann
-      return unless args = Noir::TreeSitter.field(ann, "arguments")
-      Noir::TreeSitter.each_named_child(args) do |arg|
-        if Noir::TreeSitter.node_type(arg) == "element_value_pair"
-          key = Noir::TreeSitter.field(arg, "key").try { |node| Noir::TreeSitter.node_text(node, source) }
-          next unless key == name || (name == "size" && key == "value")
-          next unless val = Noir::TreeSitter.field(arg, "value")
-          value = resolve_annotation_string_value(val, source, constants, current_class)
-          value ||= Noir::TreeSitter.node_text(val, source) if Noir::TreeSitter.node_type(val).ends_with?("_literal")
-          return value
-        elsif name == "size"
-          return Noir::TreeSitter.node_text(arg, source) # `@PageableDefault(20)`
+    # Read the annotation once. Its positional value aliases size.
+    private def pageable_defaults(ann : LibTreeSitter::TSNode?, source : String, constants : Hash(String, String), current_class : String)
+      page = size = sort = ""
+      descending = false
+      each_binding_argument(ann, source) do |name, val|
+        case name
+        when "size", "value" then size = page_number(val, source)
+        when "page"          then page = page_number(val, source)
+        when "direction"     then descending = enum_constant(val, source) == "DESC"
+        when "sort"          then sort = pageable_sort(val, source, constants, current_class)
         end
       end
+      sort += ",desc" if descending && !sort.empty?
+      {page, size, sort}
+    end
+
+    private def pageable_sort(node : LibTreeSitter::TSNode, source : String, constants : Hash(String, String), current_class : String) : String
+      unless Noir::TreeSitter.node_type(node) == "element_value_array_initializer"
+        return resolve_annotation_string_value(node, source, constants, current_class) || ""
+      end
+      fields = [] of String
+      Noir::TreeSitter.each_named_arg(node) do |field|
+        fields << (resolve_annotation_string_value(field, source, constants, current_class) || return "")
+      end
+      fields.join(',')
+    end
+
+    private def page_number(node : LibTreeSitter::TSNode, source : String) : String
+      kind = Noir::TreeSitter.node_type(node)
+      while kind == "parenthesized_expression"
+        node = Noir::TreeSitter.first_named_arg(node) || return ""
+        kind = Noir::TreeSitter.node_type(node)
+      end
+      return "" unless kind.ends_with?("_integer_literal")
+      text = Noir::TreeSitter.node_text(node, source)
+      return text if kind == "decimal_integer_literal" && !text.includes?('_')
+      text.to_i?(underscore: true, prefix: true, leading_zero_is_octal: true).try(&.to_s) || ""
     end
 
     private def supplied_model_attribute_param?(arg_name : String,
@@ -1485,30 +1568,16 @@ module Noir
       end
     end
 
-    # True when `type_name` is a scalar Spring binds from one request
-    # value, including its array (`Integer[]`), varargs, and
-    # single-argument collection (`List<Long>`, `Optional<String>`)
-    # forms. Drives both the un-annotated implicit-binding gate and the
-    # final emit dispatch, so an annotated `@RequestParam Integer[] ids`
-    # surfaces too (the bare `PRIMITIVE_TYPES` lookup missed array forms).
-    private def simple_bindable_param?(type_name : String) : Bool
-      SIMPLE_PARAM_TYPES.includes?(simple_param_base(type_name))
-    end
-
-    # Reduce a parameter type to its lower-cased element-type simple name:
-    # strip a single-argument collection/`Optional` wrapper, array
-    # brackets and varargs, then drop any package/outer-class qualifier.
-    private def simple_param_base(type_name : String) : String
+    # Return whether Spring binds one value and whether it is a multipart
+    # upload. Keep qualification until servlet parts are distinct from DTOs.
+    private def parameter_kind(type_name : String, class_fields : Hash(String, Array(FieldInfo))) : Tuple(Bool, Bool)
       base = type_name.strip
-      if match = base.match(/\A(?:java\.util\.)?(?:List|Set|Collection|Iterable|Optional)\s*<\s*(.+?)\s*>\z/)
-        base = match[1].strip
+      if base.ends_with?('>') && (open = base.index('<')) && collection_type?(base[...open].rstrip)
+        base = base[(open + 1)...-1].strip
       end
-      base = base.gsub(/\[\s*\]/, "")
-      base = base.rstrip(". ")
-      if idx = base.rindex('.')
-        base = base[(idx + 1)..]
-      end
-      base.downcase
+      base = base.gsub(/\[\s*\]/, "") if base.includes?('[')
+      multipart = multipart_element?(base, class_fields)
+      {multipart || SIMPLE_PARAM_TYPES.includes?(simple_name(base).downcase), multipart}
     end
 
     # Request accessors use the same literal expressions as annotations.
@@ -1526,6 +1595,9 @@ module Noir
       when "identifier", "field_access", "scoped_identifier"
         return unless constants
         text = Noir::TreeSitter.node_text(node, source)
+        if text.starts_with?("org.springframework.http.HttpHeaders.")
+          return normalise_http_header_constant(text.lchop("org.springframework.http."))
+        end
         return normalise_http_header_constant(text) if text.starts_with?("HttpHeaders.")
 
         resolve_constant_reference(text, constants, current_class)
@@ -1560,15 +1632,6 @@ module Noir
       end
 
       constants[name]?
-    end
-
-    private def annotation_string_value_node?(node_type : String) : Bool
-      node_type == "string_literal" ||
-        node_type == "identifier" ||
-        node_type == "field_access" ||
-        node_type == "scoped_identifier" ||
-        node_type == "binary_expression" ||
-        node_type == "parenthesized_expression"
     end
 
     # `HttpHeaders.X_FRAME_OPTIONS` → `X-Frame-Options`.
