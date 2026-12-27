@@ -177,6 +177,8 @@ module Noir
         consequence = TS.field(node, "consequence").try { |branch| visit(branch) }
         alternative = TS.field(node, "alternative").try { |branch| visit(branch) }
         return consequence if consequence == alternative
+      when "await_expression"
+        return TS.first_named_arg(node).try { |argument| visit(argument) }
       when "augmented_assignment_expression"
         target = TS.field(node, "left") || return
         value = visit(target)

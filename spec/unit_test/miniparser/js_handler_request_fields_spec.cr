@@ -2,7 +2,7 @@ require "spec"
 require "../../../src/miniparsers/js_handler_request_fields"
 
 private def ast_request_fields(body : String)
-  source = "function handler(req) { #{body} }"
+  source = "async function handler(req) { #{body} }"
   fields = nil.as(Noir::JSHandlerRequestFields?)
   Noir::TreeSitter.parse_js_family(source, "handler.ts") do |root|
     handler = Noir::TreeSitter.first_named_child(root)
@@ -13,6 +13,16 @@ private def ast_request_fields(body : String)
 end
 
 describe Noir::JSHandlerRequestFields do
+  it "follows awaited containers through TypeScript wrappers without promoting scalar results" do
+    fields = ast_request_fields(<<-TS)
+      const q = await (req.query as Query); q.page;
+      const { term } = await req.query;
+      const scalar = await req.query.user; scalar.fake;
+      const unknown = await load(); unknown.fake;
+      TS
+    fields.query_params.should eq(["page", "term", "user"])
+  end
+
   it "keeps a conditional alias only when both alternatives name the same input kind" do
     fields = ast_request_fields(<<-JS)
       const q = flag ? req.query : req.query; q.page;
