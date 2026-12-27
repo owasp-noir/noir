@@ -158,6 +158,7 @@ module Noir
         return false unless @code.byte_at?(pos) == ')'.ord
         pos = skip_space(pos + 1)
       end
+      return true if pos == @code.bytesize || @code.byte_at(pos).unsafe_chr.in?(';', ',', ')', '}')
       !DERIVED_VALUE.match_at_byte_index(@code, pos, @options)
     end
 
