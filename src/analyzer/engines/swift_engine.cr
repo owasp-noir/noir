@@ -267,7 +267,10 @@ module Analyzer::Swift
         lexer = Noir::SwiftLexer.for(body[0])
         parameters = declaration.try(&.parameter_names) || index.closure_parameters(open.not_nil!)
         parameters = ["$0", "$1"] if parameters.empty?
-        Noir::SwiftRequestExtractor.extract(body[0], swift_request_rules, parameters, lexer).each do |name, kind|
+        visible = ->(name : String, relative : Int32) do
+          index.request_parameter_visible?(name, open.not_nil!, open.not_nil! + 1 + relative)
+        end
+        Noir::SwiftRequestExtractor.extract(body[0], swift_request_rules, parameters, lexer, visible).each do |name, kind|
           endpoint.push_param(Param.new(name, "", kind))
         end
         if callees_needed?

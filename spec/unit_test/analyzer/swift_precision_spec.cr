@@ -13,6 +13,27 @@ ensure
 end
 
 describe "Swift route precision" do
+  it "expires request shadows in nested closures and local blocks" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
+      func routes(_ app: Application) {
+        app.get("named") { req in
+          let a = req.query["before"]
+          values.map { req in req.query["closure-shadow"] }
+          do { let req = Client(); let q = req.query["local-shadow"] }
+          let b = req.query["after"]
+          return "ok"
+        }
+        app.get("implicit") {
+          values.map { $0.query["implicit-shadow"] }
+          return $0.query["real"]
+        }
+      }
+      SWIFT
+    endpoints.map { |ep| {ep.url, ep.params.map(&.name)} }.should eq([
+      {"/named", ["before", "after"]}, {"/implicit", ["real"]},
+    ])
+  end
+
   it "reads inline handler arguments with Unicode and labels" do
     endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
       func routes(_ app: Application) {

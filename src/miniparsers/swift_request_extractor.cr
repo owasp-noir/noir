@@ -11,7 +11,8 @@ module Noir::SwiftRequestExtractor
   # Rules describe accessor syntax and parameter kinds. Receiver names come
   # from the handler signature, rather than assuming req or request.
   def extract(source : String, rules : Rules, parameters : Array(String),
-              lexer : Noir::SwiftLexer? = nil) : Array(Field)
+              lexer : Noir::SwiftLexer? = nil,
+              visible : Proc(String, Int32, Bool)? = nil) : Array(Field)
     view = lexer || Noir::SwiftLexer.for(source)
     fields = [] of Field
     view.code_source.scan(ACCESSOR) do |match|
@@ -22,6 +23,7 @@ module Noir::SwiftRequestExtractor
       delimiter = match[3]?.try(&.[0]) || '\0'
       kind = rules[{position, member, delimiter}]? || rules[{position, member.split('.').first, '\0'}]?
       next unless kind
+      next if visible && !visible.call(receiver, match.begin(1))
       if kind == "json"
         fields << {"body", kind}
         next

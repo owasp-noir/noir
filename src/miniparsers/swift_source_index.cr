@@ -1,3 +1,4 @@
+require "set"
 require "../minilexers/swift_lexer"
 require "../utils/top_level_split"
 
@@ -163,6 +164,10 @@ module Noir
     @scopes = [] of Int32
     @handler_calls : Hash(Tuple(Int32?, String), Array(Call))?
     @qualified_handlers : Hash(String, Array(Call))?
+    @closure_parameters = {} of Int32 => Array(String)
+    record RequestBindings, variables : Hash(Tuple(Int32?, String), Int32),
+      functions : Hash(Int32, Array(String)), closures : Set(Int32)
+    @request_bindings : RequestBindings?
 
     def initialize(source : String)
       @lexer = SwiftLexer.for(source)
@@ -233,11 +238,91 @@ module Noir
       {@code[(open + 1)...finish].join, row(open) + 1}
     end
 
+    private def request_bindings : RequestBindings
+      @request_bindings ||= begin
+        variables = {} of Tuple(Int32?, String) => Int32
+        functions = {} of Int32 => Array(String)
+        closures = Set(Int32).new
+        calls.each do |call|
+          next unless open = call.body
+          if call.declaration
+            functions[open] = call.parameter_names
+          else
+            closures << open
+          end
+        end
+        skips = {} of Int32 => Tuple(Symbol, Int32)
+        @lexer.spans.each { |kind, start, finish| skips[start] = {kind, finish} }
+        @lexer.code_source.scan(/\b(?:let|var)\s+([A-Za-z_]\w*)/) do |match|
+          next unless @masked[match.begin]? == @code[match.begin]?
+          key = {scope_at(match.begin), match[1]}
+          variables[key] ||= binding_end(match.end, skips)
+        end
+        RequestBindings.new(variables, functions, closures)
+      end
+    end
+
+    # A local name takes effect after its initializer. Skip whole literals,
+    # comments and balanced expressions, including multiline initializers.
+    private def binding_end(start : Int32, skips : Hash(Int32, Tuple(Symbol, Int32))) : Int32
+      i = start
+      previous = '\0'
+      while i < @masked.size
+        if skip = skips[i]?
+          kind, finish = skip
+          if kind != :comment
+            previous = '"'
+            finish = (@close[finish - 1]? || finish - 1) + 1 if @masked[finish - 1]? == '('
+          end
+          i = finish
+          next
+        end
+        char = @masked[i]
+        if char.in?('(', '[', '{') && (finish = @close[i]?)
+          previous = @masked[finish]
+          i = finish + 1
+          next
+        end
+        return i if char.in?(';', '}')
+        if char == '\n' && !previous.in?('=', '.', ',', '+', '-', '*', '/', '?', ':', '&', '|')
+          return i
+        end
+        previous = char unless char.whitespace?
+        i += 1
+      end
+      i
+    end
+
+    def request_parameter_visible?(name : String, root : Int32, offset : Int32) : Bool
+      bindings = request_bindings
+      scope = scope_at(offset)
+      loop do
+        if finish = bindings.variables[{scope, name}]?
+          return false if finish < offset
+        end
+        if scope && scope != root
+          return false if bindings.functions[scope]?.try(&.includes?(name))
+          return false if closure_parameters(scope).includes?(name)
+          previous = previous_token(scope - 1)
+          implicit = bindings.closures.includes?(scope) ||
+                     (previous >= 0 && @masked[previous].in?('=', '[', ',', '(', ':'))
+          return false if name.starts_with?('$') && implicit
+        end
+        break if scope == root || scope.nil?
+        scope = parents[scope]?
+      end
+      true
+    end
+
     def closure_at(open : Int32, length : Int32) : Int32?
       open if @masked[open]? == '{' && @close[open]? == open + length - 1
     end
 
     def closure_parameters(open : Int32) : Array(String)
+      @closure_parameters[open] ||= read_closure_parameters(open)
+    end
+
+    private def read_closure_parameters(open : Int32) : Array(String)
       start = open + 1
       while @code[start]?.try(&.whitespace?)
         start += 1
