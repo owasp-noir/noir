@@ -584,6 +584,7 @@ module Noir
         return unless first.unsafe_chr.ascii_letter? || first.unsafe_chr.in?('_', '$')
         stop = identifier_end(pos)
         name = @source.byte_slice(pos, stop - pos)
+        return if name.in?("true", "false", "null", "undefined", "this", "super")
         unresolved = true
       end
       stop = skip_space(stop, @source)

@@ -26,4 +26,12 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"header", "x-tag"}, {"cookie", "x-tag"}, {"query", "x-tag"}])
   end
+
+  it "does not label primitive arguments or receivers as symbolic keys" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      req.headers[true]; req.cookies[null]; req.get(undefined);
+      getCookie(c, false); req.get(this); req.headers['true']; req.get(KEY);
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"header", "true"}, {"header", "KEY"}])
+  end
 end
