@@ -6,6 +6,7 @@ require "../../../utils/top_level_split"
 require "../../../miniparsers/python_route_extractor_ts"
 require "./python_helper"
 require "./fastapi_pagination"
+require "./fastapi_dependency_factories"
 require "../../../miniparsers/python_declarations"
 require "../../../miniparsers/python_factory_call"
 
@@ -59,8 +60,9 @@ module Analyzer::Python
           custom_router_name_present = custom_router_names.any? { |name| source.includes?(name) }
           next unless source.includes?("FastAPI") || source.includes?("Router") || custom_router_name_present
 
-          import_modules = find_fastapi_imported_modules(current_base_path, path, source)
-          codelines = source.split("\n")
+          # Most modules need neither split lines nor resolved imports
+          # until the emission pass, after project roots are known.
+          codelines = nil.as(Array(::String)?)
           syntax = Noir::PythonSourceIndex.parse(source)
           # Keep project-defined application classes local to their module:
           # a class with the same name elsewhere may be unrelated.
@@ -79,7 +81,12 @@ module Analyzer::Python
             else
               module_level_routers << {path, name} if instance.module_level
               prefix = instance.call.try(&.keyword("prefix"))
-              definition = prefix ? router_prefix(prefix, source, import_modules, instance.call) : Router.new("")
+              definition = if prefix
+                             imports = find_fastapi_imported_modules(current_base_path, path, source)
+                             router_prefix(prefix, source, imports, instance.call)
+                           else
+                             Router.new("")
+                           end
               if owner = instance.call.try(&.scope)
                 (local_definitions[name] ||= Hash(Int32, Router).new)[owner] = definition
                 next if module_level_routers.includes?({path, name})
@@ -96,6 +103,7 @@ module Analyzer::Python
               next if definitions.size == 1 && !module_level_routers.includes?({path, name})
               definitions.each do |owner, definition|
                 fn = syntax.function_rows[owner]? || next
+                codelines ||= source.split("\n")
                 lines = Noir::PythonFactoryCall.owned_ranges(codelines, fn.body_row...(fn.end_row + 1), name)
                 routers[name].local_definitions[owner] = Router.new(definition.prefix, definition.guessed?, scope: lines)
               end
@@ -106,6 +114,7 @@ module Analyzer::Python
           # again, its routes and includes belong to that local.
           include_router_map[path]?.try &.each do |name, registered|
             next unless module_level_routers.includes?({path, name}) && Noir::PythonFactoryCall.rebound_in_function?(source, name)
+            codelines ||= source.split("\n")
             registered.module_scope = Noir::PythonFactoryCall.owned_ranges(codelines, 0...codelines.size, name)
           end
         end
@@ -224,7 +233,7 @@ module Analyzer::Python
                 full_path = Noir::URLPath.strip_type_converters(router_class.join(http_route_path))
                 params = extract_fastapi_handler_params(codelines, def_line, full_path, source, import_modules, path, import_base_path)
                 (class_view_params(codelines, registration, full_path, source, path, import_base_path) +
-                  decorator_dependency_params(registration.arguments, full_path, source, path, import_base_path)).each do |param|
+                  decorator_dependency_params(registration.arguments, full_path, source, path, import_base_path, index)).each do |param|
                   params << param unless params.any? { |known| known.name == param.name && known.param_type == param.param_type }
                 end
 
@@ -249,8 +258,7 @@ module Analyzer::Python
 
                 # `parse_code_block(codelines[def_line..])` keeps the
                 # def line, so body row 0 lives at file line `def_line`.
-                handler_codeblock = parse_code_block(codelines[def_line..])
-                if handler_codeblock
+                if callees_needed? && (handler_codeblock = parse_code_block(codelines[def_line..]))
                   push_callees_from(
                     base_endpoint,
                     handler_codeblock,
@@ -302,16 +310,16 @@ module Analyzer::Python
                 end
                 # Factory closures often all have the same name. Use the
                 # exact returned declaration before any name-based lookup.
-                handler = handler_site ? {handler_site.path, ""} : resolve_programmatic_handler(prog_tail, path, source, import_modules)
+                handler = handler_site ? {handler_site.path, ""} : resolve_programmatic_handler(prog_tail, path, codelines, import_modules)
                 if handler
                   handler_path, handler_name = handler
                   handler_source = handler_path == path ? source : read_file_content(handler_path)
-                  handler_lines = handler_source.split("\n")
+                  handler_lines = handler_path == path ? codelines : dependency_lines(handler_path, handler_source)
                   handler_imports = handler_path == path ? import_modules : find_fastapi_imported_modules(import_base_path, handler_path, handler_source)
                   if handler_def_line = handler_site.try(&.row) || find_function_def_line(handler_lines, handler_name)
                     prog_handler = handler_at(handler_lines, handler_def_line, handler_path)
                     prog_params = extract_fastapi_handler_params(handler_lines, handler_def_line, prog_full, handler_source, handler_imports, handler_path, import_base_path, factory: handler_site)
-                    if handler_codeblock = parse_code_block(handler_lines[handler_def_line..])
+                    if callees_needed? && (handler_codeblock = parse_code_block(handler_lines[handler_def_line..]))
                       prog_callees.concat(build_callees_from(
                         handler_codeblock,
                         handler_def_line,
@@ -1625,7 +1633,7 @@ module Analyzer::Python
 
     private def resolve_programmatic_handler(args : ::String,
                                              current_path : ::String,
-                                             source : ::String,
+                                             lines : Array(::String),
                                              import_modules : Hash(::String, Tuple(::String, Int32))) : Tuple(::String, ::String)?
       handler_reference = extract_programmatic_handler_reference(args)
       return unless handler_reference
@@ -1643,7 +1651,7 @@ module Analyzer::Python
         return
       end
 
-      return {current_path, handler_reference} if find_function_def_line(source.split("\n"), handler_reference)
+      return {current_path, handler_reference} if find_function_def_line(lines, handler_reference)
 
       if import_info = import_modules[handler_reference]?
         import_path = import_info.first
@@ -1723,7 +1731,8 @@ module Analyzer::Python
                                                handler_path : ::String,
                                                base_path : ::String,
                                                depth : Int32 = 0, factory : HandlerSite? = nil,
-                                               signature : Array(FunctionParameter)? = nil) : Array(Param)
+                                               signature : Array(FunctionParameter)? = nil,
+                                               wire_names : Hash(::String, ::String)? = nil) : Array(Param)
       params = [] of Param
       signature ||= parse_function_def(codelines, def_line).try(&.params)
       return params unless signature
@@ -1764,10 +1773,11 @@ module Analyzer::Python
           file, row = dependency
           code = read_file_content(file)
           imports = find_fastapi_imported_modules(base_path, file, code)
-          params.concat(extract_fastapi_handler_params(code.split("\n"), row, route_path, code, imports, file, base_path, depth + 1))
+          params.concat(extract_fastapi_handler_params(dependency_lines(file, code), row, route_path, code, imports, file, base_path, depth + 1))
           next
         end
         source, path = handler_source, handler_path
+        dependency_row = def_line
         expanded_annotation = false
         receiver, _, attribute = param.type.rpartition('.')
         binding = receiver.empty? ? attribute : receiver
@@ -1775,7 +1785,7 @@ module Analyzer::Python
            (import_modules.has_key?(binding) || source.includes?("Annotated") || source.includes?("import *")) &&
            (alias_site = annotated_alias(param.type, source, path, base_path))
           expanded_annotation = true
-          expression, source, path = alias_site
+          expression, source, path, dependency_row = alias_site
           param = FunctionParameter.new(param.name, expression, param.default)
         end
         # `Depends()` on a password-flow form model reads the two
@@ -1795,7 +1805,7 @@ module Analyzer::Python
         if fastapi_dependency_param?(param)
           # A dependency function's own parameters are request parameters
           # too: FastAPI resolves them for the route.
-          params.concat(dependency_function_params(param, route_path, source, path, base_path, depth)) if depth < 3
+          params.concat(dependency_function_params(param, route_path, source, path, base_path, depth, dependency_row)) if depth < 3
           next
         end
 
@@ -1882,10 +1892,11 @@ module Analyzer::Python
           end
         end
 
-        if param.default.includes?("alias") || (!expanded_annotation && param.type.includes?("alias"))
+        if !wire_names.try(&.has_key?(param.name)) && (param.default.includes?("alias") || (!expanded_annotation && param.type.includes?("alias")))
           alias_syntax ||= python_syntax(codelines)
         end
-        result = Param.new(fastapi_wire_name(param, param_type, alias_syntax, alias_row), default_value, param_type)
+        wire_name = wire_names.try(&.[param.name]?) || fastapi_wire_name(param, param_type, alias_syntax, alias_row)
+        result = Param.new(wire_name, default_value, param_type)
         if param_type == "json"
           embedded = fastapi_param_declaration(param).matches?(BODY_EMBED_RE)
           bodies[params.size] = embedded ? [] of Param : fields
@@ -2397,7 +2408,7 @@ module Analyzer::Python
       nil
     end
 
-    @annotated_aliases = Hash(Tuple(::String, ::String), Tuple(::String, ::String, ::String)?).new
+    @annotated_aliases = Hash(Tuple(::String, ::String), Tuple(::String, ::String, ::String, Int32)?).new
 
     private record ParameterDefault, name : ::String, binding : Noir::PythonSourceIndex::Assignment, syntax : Noir::PythonSourceIndex
 
@@ -2455,7 +2466,7 @@ module Analyzer::Python
     # several lines), with the source and path of the file assigning it,
     # followed through imports.
     private def annotated_alias(name : ::String, source : ::String, path : ::String,
-                                base_path : ::String) : Tuple(::String, ::String, ::String)?
+                                base_path : ::String) : Tuple(::String, ::String, ::String, Int32)?
       @annotated_aliases.fetch({path, name}) do
         receiver, _, attribute = name.rpartition('.')
         unless receiver.empty?
@@ -2464,13 +2475,29 @@ module Analyzer::Python
             annotated_alias(attribute, read_file_content(file), file, base_path)
           end
         end
-        defined = /^#{Regex.escape(name)}\s*(?::[^=\n]+)?=\s*(?:[A-Za-z_]\w*\.)?Annotated\s*\[/m
-        @annotated_aliases[{path, name}] = if site = model_site(name, source, path, base_path, defined: defined)
-                                             fold_python_continuations(site[0].split("\n")).find(&.matches?(defined)).try do |line|
-                                               {line.split('=', 2)[1].strip, site[0], site[1]}
-                                             end
-                                           end
+        # The index already owns the complete RHS, including multiline
+        # annotations. Avoid folding the full module again for each alias.
+        @annotated_aliases[{path, name}] = annotated_binding(name, source, path, base_path)
       end
+    end
+
+    private def annotated_binding(name, source, path, base_path) : Tuple(::String, ::String, ::String, Int32)?
+      binding = Noir::PythonSourceIndex.parse(source).visible_binding(name, nil, Int32::MAX)
+      if binding.is_a?(Noir::PythonSourceIndex::Import) || (!binding && source.includes?("import *"))
+        if binding.is_a?(Noir::PythonSourceIndex::Import)
+          file, _ = fastapi_import(name, path, source, base_path) || return
+          name = binding.target.rpartition('.').last
+          source = read_file_content(file)
+          path = file
+        end
+        defined = /^#{Regex.escape(name)}\s*(?::[^=\n]+)?=\s*(?:[A-Za-z_]\w*\.)?Annotated\s*\[/m
+        source, path = model_site(name, source, path, base_path, defined: defined) || return
+        binding = Noir::PythonSourceIndex.parse(source).visible_binding(name, nil, Int32::MAX)
+      end
+      return unless binding.is_a?(Noir::PythonSourceIndex::Assignment)
+      return if binding.conditional
+      return unless binding.value.matches?(/\A(?:[A-Za-z_]\w*\.)?Annotated\s*\[/)
+      {binding.value, source, path, binding.row}
     end
 
     DEPENDS_CALLEE_RE = /\b(?:Depends|Security)\s*\(\s*(?:dependency\s*=\s*)?(#{PYTHON_VAR_NAME_REGEX}(?:\.#{PYTHON_VAR_NAME_REGEX})?)\s*[,)]/
@@ -2478,7 +2505,11 @@ module Analyzer::Python
     # The request parameters of the function a `Depends(func)` /
     # `Depends(module.func)` parameter calls, read from its definition.
     private def dependency_function_params(param : FunctionParameter, route_path : ::String, source : ::String,
-                                           path : ::String, base_path : ::String, depth : Int32) : Array(Param)
+                                           path : ::String, base_path : ::String, depth : Int32, row : Int32) : Array(Param)
+      expression = fastapi_dependency_expression?(param.default) ? param.default : param.type
+      if expression.matches?(DEPENDENCY_FACTORY_RE)
+        return dependency_factory_params(expression, row, route_path, source, path, base_path, depth)
+      end
       callee = param.default.match(DEPENDS_CALLEE_RE).try(&.[1]) || param.type.match(DEPENDS_CALLEE_RE).try(&.[1])
       return [] of Param unless callee
       dependency_callee_params(callee, route_path, source, path, base_path, depth)
@@ -2489,13 +2520,17 @@ module Analyzer::Python
     # parameter's `Depends(...)`. An item may be a name bound to one in the
     # same file (`internal = Depends(require_internal)`).
     private def decorator_dependency_params(decorator : ::String, route_path : ::String, source : ::String,
-                                            path : ::String, base_path : ::String) : Array(Param)
+                                            path : ::String, base_path : ::String, row : Int32) : Array(Param)
       params = [] of Param
       list = extract_python_keyword_expression(decorator, "dependencies") || return params
       list = list.strip
       return params unless list.starts_with?('[') && list.ends_with?(']')
       split_python_arguments(list[1...-1]).each do |item|
         item = item.strip
+        if item.matches?(DEPENDENCY_FACTORY_RE)
+          params.concat(dependency_factory_params(item, row, route_path, source, path, base_path, 0))
+          next
+        end
         callee = item.match(DEPENDS_CALLEE_RE).try(&.[1])
         if callee.nil? && item.matches?(VAR_NAME_FULL_RE)
           callee = source.match(/^[ \t]*#{Regex.escape(item)}[ \t]*(?::[^=\n]+)?=[ \t]*([^\n]*)/m).try(&.[1].match(DEPENDS_CALLEE_RE)).try(&.[1])
@@ -2539,7 +2574,7 @@ module Analyzer::Python
       signature = member.params.map { |param| FunctionParameter.new(param.name, param.type, param.default) }
       signature.shift? if decorators.includes?("classmethod")
       imports = find_fastapi_imported_modules(base_path, path, source)
-      extract_fastapi_handler_params(source.split("\n"), member.row, route_path, source, imports, path, base_path,
+      extract_fastapi_handler_params(dependency_lines(path, source), member.row, route_path, source, imports, path, base_path,
         depth + 1, signature: signature)
     end
 
@@ -2557,7 +2592,7 @@ module Analyzer::Python
                model_site(name, read_file_content(info[0]), info[0], base_path, function: true)
              end
       return [] of Param unless site
-      lines = site[0].split("\n")
+      lines = dependency_lines(site[1], site[0])
       def_re = /^(?:async\s+)?def\s+#{Regex.escape(name)}\s*\(/
       nested_re = /^\s+(?:async\s+)?def\s+#{Regex.escape(name)}\s*\(/
       return [] of Param unless def_idx = lines.index(&.matches?(def_re)) || lines.index(&.matches?(nested_re))

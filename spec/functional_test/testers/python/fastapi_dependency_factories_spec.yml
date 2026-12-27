@@ -1,0 +1,83 @@
+fixture: fixtures/python/fastapi_dependency_factories/
+counts: {techs: 1, endpoints: 18}
+endpoints:
+  - url: "/factory/local"
+    method: GET
+    params:
+      - {name: "local", type: query}
+  - url: "/factory/aliased"
+    method: GET
+    params:
+      - {name: "size", type: query}
+  - url: "/factory/module"
+    method: GET
+    params:
+      - {name: "cursor", type: query}
+  - url: "/factory/keyword"
+    method: GET
+    params:
+      - {name: "total", type: query}
+  - url: "/factory/default"
+    method: GET
+    params:
+      - {name: "limit", type: query}
+  - url: "/factory/constant"
+    method: GET
+    params:
+      - {name: "count", type: query}
+  - url: "/factory/repeated"
+    method: GET
+    params:
+      - {name: "one", type: query}
+      - {name: "two", type: query}
+  - url: "/factory/interval"
+    method: GET
+    params:
+      - {name: "duration_min", type: query}
+      - {name: "duration_max", type: query}
+  - url: "/factory/annotations"
+    method: GET
+    params:
+      - {name: "page", type: query}
+      - {name: "age_min", type: query}
+      - {name: "age_max", type: query}
+  - url: "/factory/header"
+    method: GET
+    params:
+      - {name: "X-Tenant", type: header}
+  - url: "/factory/cookie"
+    method: GET
+    params:
+      - {name: "lang", type: cookie}
+  - url: "/factory/conditional"
+    method: GET
+    params:
+      - {name: "price", type: query}
+  - url: "/factory/sort"
+    method: GET
+    params:
+      - {name: "sort", type: query}
+  - url: "/factory/decorator"
+    method: GET
+    params:
+      - {name: "visible", type: query}
+  - url: "/factory/group/{group}"
+    method: GET
+    params:
+      - {name: "group", type: path}
+      - {name: "term", type: query}
+  - url: "/factory/all"
+    method: GET
+    params:
+      - {name: "group", type: query}
+      - {name: "term", type: query}
+  - url: "/factory/nested"
+    method: GET
+    params:
+      - {name: "main", type: query}
+      - {name: "extra", type: query}
+  - url: "/factory/owner"
+    method: GET
+    params:
+      - {name: "term", type: header}
+      - {name: "session", type: cookie}
