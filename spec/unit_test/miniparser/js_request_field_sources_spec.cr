@@ -154,4 +154,13 @@ describe "JavaScript request field sources" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "term"}, {"query", "tag"}, {"query", "visible"}, {"query", "id"}])
   end
+
+  it "reads Fetch headers from Hono raw requests" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      c.req.raw.headers.get('x-token'); const h = c?.req?.raw?.headers;
+      h.has('x-id'); h.set('x-generated', value); h.size; h.getAll('fake');
+      cache.raw.headers.get('fake');
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"header", "x-token"}, {"header", "x-id"}])
+  end
 end

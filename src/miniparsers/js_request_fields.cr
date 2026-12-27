@@ -230,7 +230,7 @@ module Noir
       end
 
       if object
-        return if type == "searchParams"
+        return if type.in?("searchParams", "Headers")
         @pattern_end = last
         destructure(@source.byte_slice(pos, last - pos), type, skip_body: !!response_body, koa: !!koa)
       elsif type
@@ -250,6 +250,11 @@ module Noir
       else
         return unless group == "req"
         method, pos = property_at(pos) || return
+        if method == "raw"
+          method, pos = property_at(pos) || return
+          return "Headers" if method == "headers" && container_end?(pos, wrappers)
+          return
+        end
       end
       if method == "valid"
         type, stop = validated_reader(pos) || return
@@ -384,6 +389,9 @@ module Noir
         when "query", "queries" then accessor("query", pos, whole: true, deletion: deletion)
         when "header"           then accessor("header", pos, whole: true, deletion: deletion)
         when "param"            then accessor("path", pos, whole: true, deletion: deletion)
+        when "raw"
+          _, pos = property_at(pos, "headers") || return
+          collection("header", pos)
         when "valid"
           if validated = validated_reader(pos)
             member(validated[0], validated[1], deletion)
@@ -451,11 +459,12 @@ module Noir
 
     private def collection(type, pos)
       method, pos = property_at(pos) || return
-      accessor(type, pos) if method.in?("getAll", "get", "has")
+      accessor(type, pos) if method.in?("get", "has") || (type != "header" && method == "getAll")
     end
 
     private def member(type, pos, deletion = 0)
       return collection("query", pos) if type == "searchParams"
+      return collection("header", pos) if type == "Headers"
       if property = property_at(pos)
         name, stop = property
         stop = skip_assertion(stop)
