@@ -145,4 +145,12 @@ describe "Fastify route values" do
   it "bounds cyclic method aliases" do
     fastify_methods("const a = b; const b = a; route(a)").should be_empty
   end
+
+  it "keeps auxiliary syntax only for registrations and options that need it" do
+    extractor = Noir::FastifyContractExtractor
+    extractor.needs_facts?("app.get('/items', handler)").should be_false
+    {"app.get('/', opts, handler)", "app.get(`/`, opts, handler)", "app.get('/items', {schema}, handler)", "app.route(opts)", "register(fn)", "app.query('/items', handler)"}.each do |source|
+      extractor.needs_facts?(source).should be_true
+    end
+  end
 end

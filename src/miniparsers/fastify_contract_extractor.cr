@@ -16,6 +16,13 @@ module Noir::FastifyContractExtractor
     source.matches?(/\b(?:register|route|query)\s*(?:\?\.\s*)?(?:[(<)!]|as\b|satisfies\b)/)
   end
 
+  # The shared parser owns plain shorthand routes. The auxiliary reader
+  # contributes plugin registrations, route configs, QUERY, schemas and
+  # slash handling for a literal root with options.
+  def self.needs_facts?(source : String) : Bool
+    auxiliary_call?(source) || source.matches?(%r{\bschema\b|['"`]/['"`]})
+  end
+
   # Only AST values are inspected. The caller supplies imported bindings
   # and keeps the extracted facts after the tree is closed.
   class Syntax

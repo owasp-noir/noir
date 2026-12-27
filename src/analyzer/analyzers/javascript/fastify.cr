@@ -56,7 +56,7 @@ module Analyzer::Javascript
           collect_static_paths(path, content, static_dirs, :fastify)
           next
         end
-        facts = fastify_file_facts(path, content, include_callee)
+        facts = fastify_file_facts(path, content, include_callee) if Contract.needs_facts?(content)
         autoload_prefixes = autoload_prefixes_for(path, autoload_roots, content)
         route_sites = [] of Tuple(Int32, Bool)
         parser_endpoints = Noir::JSRouteExtractor.extract_routes(path, content, @is_debug,
@@ -97,21 +97,23 @@ module Analyzer::Javascript
             # Parse path parameters from the URL path itself
             Noir::URLPath.add_params(endpoint, endpoint.url, Noir::URLPath::COLON_WORD)
 
-            facts.schema_params_by_site[site]?.try &.each do |param|
+            facts.try(&.schema_params_by_site[site]?).try &.each do |param|
               endpoint.push_param(param)
             end
 
-            mode = root ? (facts.root_modes[site]? || "both") : nil
+            mode = root ? (facts.try(&.root_modes[site]?) || "both") : nil
             emit_route(result, endpoint, mode)
             recorded << "#{endpoint.method} #{endpoint.url}"
           end
         end
 
-        contracts[path] = facts unless facts.contract_configs.empty?
-        autoload_prefixes.each do |autoload_prefix|
-          extract_route_configs(path, content, result, recorded, include_callee, autoload_prefix, facts)
-          if has_query_method
-            extract_query_shorthand_routes(path, content, result, recorded, include_callee, autoload_prefix, facts)
+        if facts
+          contracts[path] = facts unless facts.contract_configs.empty?
+          autoload_prefixes.each do |autoload_prefix|
+            extract_route_configs(path, content, result, recorded, include_callee, autoload_prefix, facts)
+            if has_query_method
+              extract_query_shorthand_routes(path, content, result, recorded, include_callee, autoload_prefix, facts)
+            end
           end
         end
 
