@@ -100,4 +100,12 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "항목"}, {"json", "user"}, {"header", "x-é"}])
   end
+
+  it "combines surrogate pairs and rejects broken pairs" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      req.body['go\\uD83D\\uDE80']; req.query['\\ud800\\u0041'];
+      req.headers['a\\udc00']; req.params['\\ud83d'];
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"json", "go🚀"}])
+  end
 end

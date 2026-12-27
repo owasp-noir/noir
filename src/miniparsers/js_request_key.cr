@@ -40,6 +40,22 @@ module Noir
       value
     end
 
+    private def self.codepoint(bytes, pos, kind)
+      width = kind == 'x'.ord ? 2 : 4
+      value = hex(bytes, pos, width) || return
+      pos += width
+      if (0xd800..0xdbff).includes?(value)
+        return unless bytes[pos]? == '\\'.ord && bytes[pos + 1]? == 'u'.ord
+        low = hex(bytes, pos + 2, 4) || return
+        return unless (0xdc00..0xdfff).includes?(low)
+        value = 0x10000 + (value - 0xd800) * 1024 + low - 0xdc00
+        pos += 6
+      elsif (0xdc00..0xdfff).includes?(value)
+        return
+      end
+      {value, pos}
+    end
+
     # Allocate a builder only on the first escape. Never accept a
     # partially decoded name or a template with live substitutions.
     private def self.escaped(bytes, start, pos, quote)
@@ -58,12 +74,9 @@ module Noir
           byte = bytes[pos]? || return
           pos += 1
           if byte.in?('x'.ord, 'u'.ord)
-            width = byte == 'x'.ord ? 2 : 4
-            value = hex(bytes, pos, width) || return
-            return if (0xd800..0xdfff).includes?(value)
+            value, pos = codepoint(bytes, pos, byte) || return
             return if value < 32 || value == 127
             io << value.chr
-            pos += width
             next
           end
           if byte.in?(10, 13)
