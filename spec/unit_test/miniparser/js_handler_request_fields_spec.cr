@@ -258,4 +258,16 @@ describe Noir::JSHandlerRequestFields do
     fields.cookie_params.should be_empty
     fields.has_body?.should be_false
   end
+
+  it "invalidates wrapped update targets and retains member updates" do
+    fields = ast_request_fields(<<-JS)
+      let q = req.query; (q)++; q.fake;
+      let h = req.headers; --(h); h.fake;
+      (req.query.count)++;
+      JS
+    fields.query_params.should eq(["count"])
+    fields.header_params.should be_empty
+    fields.cookie_params.should be_empty
+    fields.has_body?.should be_false
+  end
 end

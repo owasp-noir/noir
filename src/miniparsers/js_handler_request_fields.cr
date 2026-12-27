@@ -264,6 +264,7 @@ module Noir
         end
       when "update_expression"
         argument = TS.field(node, "argument") || return
+        argument = TS.unwrap_expression(argument)
         visit(argument)
         bind(argument, nil, declaration: false) if TS.node_type(argument) == "identifier"
       when "call_expression"
