@@ -510,7 +510,7 @@ module Noir
                 apply_handler_facts(endpoint, handler_facts)
                 push_callees(endpoint, chain_callees)
 
-                route_sites.try { |sites| sites << {start_byte, pattern.raw_path == "/"} }
+                route_sites << {start_byte, pattern.raw_path == "/"} if route_sites
                 endpoints << JSMountPrefix.finish(endpoint)
               end
             else
@@ -529,7 +529,7 @@ module Noir
               apply_handler_facts(endpoint, handler_facts)
               push_callees(endpoint, chain_callees)
 
-              route_sites.try { |sites| sites << {start_byte, pattern.raw_path == "/"} }
+              route_sites << {start_byte, pattern.raw_path == "/"} if route_sites
               endpoints << JSMountPrefix.finish(endpoint)
             end
           end

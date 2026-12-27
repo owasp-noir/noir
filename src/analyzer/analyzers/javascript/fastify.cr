@@ -159,8 +159,8 @@ module Analyzer::Javascript
       call_start : Int32,
       body_params : Array(Param),
       callees : Array(Noir::JSCalleeExtractor::Entry),
-      # The config's `handler` as written, and the line it starts on.
-      handler : Tuple(String, Int32) | Handler | Nil,
+      # A lexically resolved local handler, or the step and its source line.
+      handler : (Tuple(String, Int32) | Handler)?,
       # The module declaring the config, when another file registers it.
       file : String? = nil,
       location_file : String? = nil,
@@ -405,11 +405,11 @@ module Analyzer::Javascript
                 site = LibTreeSitter.ts_node_start_byte(node).to_i
                 if obj = Noir::TreeSitter.field(callee, "object")
                   if Noir::TreeSitter.node_type(obj) == "call_expression"
-                    Noir::TreeSitter.field(callee, "property").try { |prop| site = LibTreeSitter.ts_node_start_byte(prop).to_i }
+                    Noir::TreeSitter.field(callee, "property").try { |verb| site = LibTreeSitter.ts_node_start_byte(verb).to_i }
                   end
                 end
                 if decode_string(args[0], source) == "/"
-                  root_modes[site] = root_mode(resolve_decl_or_expr(options_node, declarations, source), source)
+                  root_modes[site] = root_mode(options_node, source)
                 end
                 if s_val = extract_prop_value(options_node, "schema", source)
                   s_params = extract_schema_params_from_node(s_val, declarations, source, path)
