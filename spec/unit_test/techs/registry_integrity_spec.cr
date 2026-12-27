@@ -152,7 +152,7 @@ describe "tagger registry integrity" do
     fail "tagger classes with no Noir::TaggerFor annotation (they will never run): #{sorted(missing)}" unless missing.empty?
     # `RuleTagger` is the one class behind every YAML rule; those register
     # by their own key instead.
-    (declared.size + NoirTagRules::BUILTIN.size).should eq annotated.size
+    (declared.size + NoirTagRules::CATALOG.size).should eq annotated.size
   end
 
   it "gives each tagger a unique key that is not the 'all' sentinel" do
