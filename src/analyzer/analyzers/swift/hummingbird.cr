@@ -118,11 +118,9 @@ module Analyzer::Swift
     # Parse route path from route arguments. The path is the first quoted
     # string; `{id}`-style segments are normalized to `:id`.
     def parse_route_path(route_args : String) : String
-      if match = route_args.match(/["']([^"']+)["']/)
-        path = match[1]
+      if path = Noir::SwiftSourceIndex.arguments(route_args).first?.try(&.literal)
         path = path.gsub(/\{(\w+)\}/, ":\\1")
-        path = "/" + path unless path.starts_with?("/")
-        return path
+        return path.starts_with?("/") ? path : "/#{path}"
       end
 
       "/"

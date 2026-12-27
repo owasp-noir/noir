@@ -80,4 +80,8 @@ describe "Swift route precision" do
     endpoints = swift_precision_scan(Analyzer::Swift::Kitura.new(create_test_options), %q(let router = Router(); router.get(#"/it's/"quoted""#) { request, response, next in next() }))
     endpoints.map(&.url).should eq([%q(/it's/"quoted")])
   end
+  it "reads raw Hummingbird path literals and normalizes placeholders" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Hummingbird.new(create_test_options), %q(let router = Router(); router.get(#"/it's/{id}"#) { request, context in "ok" }))
+    endpoints.map(&.url).should eq(["/it's/:id"])
+  end
 end
