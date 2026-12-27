@@ -34,4 +34,13 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"header", "true"}, {"header", "KEY"}])
   end
+
+  it "retains Unicode symbolic keys and their resolution state" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      req.headers[헤더]; req.get(鍵); getCookie(c, 이름);
+      req.headers['헤더']; req.headers[🚲];
+      JS
+    fields.map(&.unresolved).should eq([true, true, true, false])
+    fields.map { |field| {field.type, field.name} }.should eq([{"header", "헤더"}, {"header", "鍵"}, {"cookie", "이름"}, {"header", "헤더"}])
+  end
 end

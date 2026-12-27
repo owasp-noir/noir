@@ -581,9 +581,10 @@ module Noir
       else
         return unless type.in?("cookie", "header")
         first = @source.byte_at?(pos) || return
-        return unless first.unsafe_chr.ascii_letter? || first.unsafe_chr.in?('_', '$')
+        return unless first.unsafe_chr.ascii_letter? || first.unsafe_chr.in?('_', '$') || first >= 128
         stop = identifier_end(pos)
         name = @source.byte_slice(pos, stop - pos)
+        return if !name.ascii_only? && !name.matches?(/\A[\p{L}\p{Nl}_$][\p{L}\p{Nl}\p{M}\p{Nd}\p{Pc}$\x{200c}\x{200d}]*\z/)
         return if name.in?("true", "false", "null", "undefined", "this", "super")
         unresolved = true
       end
