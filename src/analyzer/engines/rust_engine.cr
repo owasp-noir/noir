@@ -56,6 +56,26 @@ module Analyzer::Rust
       @accepted_rust_files ||= scan_target_files.select { |path| scan_accepts?(path) }
     end
 
+    # Indexing adapters have already filtered the snapshot. Reuse that
+    # order rather than repeating the Cargo and file-role checks in workers.
+    protected def ordered_file_scan(&block : String -> T?) : Array(T) forall T
+      files = @accepted_rust_files
+      return super(&block) unless files
+      ordered_parallel_analyze(files) do |path|
+        value = nil.as(T?)
+        isolating_file_errors(path) { value = block.call(path) }
+        value
+      end
+    end
+
+    # Rocket and Actix require one of these attribute names. Comments can
+    # separate tokens, so fall through to the parser on ambiguous trivia.
+    ROUTE_ATTRIBUTE = /\[\s*(?:\/|::|(?:r#)?\w+\s*(?:::|\/)|(?:get|post|put|patch|delete|head|options|route)\s*[(\[{])/i
+
+    protected def route_attribute_candidate?(source : String) : Bool
+      source.includes?('#') && source.matches?(ROUTE_ATTRIBUTE)
+    end
+
     # The Cargo dependencies that identify this analyzer's framework. An
     # analyzer that declares them is only shown files inside a crate that
     # actually depends on one — without that, every Rust analyzer sees every
@@ -98,14 +118,19 @@ module Analyzer::Rust
 
       roots = Set(String).new
       package_directories = cargo_package_dirs
-      workspace_manifests = manifests.to_h { |candidate| {candidate.root, candidate} }
+      # Parse each workspace once, even when hundreds of crates inherit
+      # the same dependency. Keep aliases local to this scan and workspace.
+      aliases = {} of String => Hash(String, String)
+      manifests.each do |candidate|
+        next unless cargo_manifest_dirs[candidate.root]?
+        aliases[candidate.root] = Noir::CargoDependency.workspace_aliases(candidate.content)
+      end
       manifests.each do |manifest|
         # A virtual workspace can declare shared dependencies, but it is not
         # a crate and must not make every source beneath it analyzer-owned.
         next unless package_directories.includes?(manifest.root)
         scope = crate_scope_for(manifest.path)
-        workspace = cargo_manifest_dirs[scope]? == true ? workspace_manifests[scope]?.try(&.content) : nil
-        next unless dependencies.any? { |name| Noir::CargoDependency.declares_package_dependency?(manifest.content, name, workspace) }
+        next unless dependencies.any? { |name| Noir::CargoDependency.package_uses?(manifest.content, name, aliases[scope]?) }
         roots << manifest.root
       end
       roots
@@ -735,7 +760,22 @@ module Analyzer::Rust
     protected def resolve_rust_fn(ref : String, from_path : String) : Tuple(String, String, Int32)?
       found = resolve_rust_item(ref, from_path, RustItemKind::Fn) || return
       file, leaf = found
-      {file, leaf, rust_imports(file).fns[leaf]}
+      {file, leaf, rust_imports(file).fns[leaf].line}
+    end
+
+    # The imports pass already located this unambiguous top-level item.
+    # Parse only that function, even if a module contains hundreds of
+    # handlers. Keep all borrowed nodes inside the parse callback.
+    protected def with_rust_function(file : String, name : String, line : Int32, &)
+      span = rust_imports(file).fns[name]? || return
+      return unless span.line == line
+      source = read_file_content(file).byte_slice(span.start, span.size)
+      Noir::TreeSitter.parse_rust(source) do |root|
+        item = top_level_fn_at(root, line - span.row) || next
+        ident = Noir::TreeSitter.field(item, "name") || next
+        next unless Noir::TreeSitter.node_text(ident, source).lchop("r#") == name
+        yield item, source, span.row
+      end
     end
 
     # Whether `from_path` brings `name` in with an explicit `use`. A type
@@ -750,7 +790,8 @@ module Analyzer::Rust
     private def struct_fields_of_file(file : String) : Hash(String, Noir::RustStructFields::Shape)
       cached = @struct_index_mutex.synchronize { @struct_fields_by_file[file]? }
       return cached if cached
-      fields = Noir::RustStructFields.parse(read_file_content(file))
+      source = read_file_content(file)
+      fields = source.includes?("struct") ? Noir::RustStructFields.parse(source) : {} of String => Noir::RustStructFields::Shape
       @struct_index_mutex.synchronize { @struct_fields_by_file[file] ||= fields }
     end
 
@@ -765,6 +806,9 @@ module Analyzer::Rust
       targets = {} of String => String
       ambiguous = Set(String).new
       source = read_file_content(file)
+      unless source.includes?("type")
+        return @struct_index_mutex.synchronize { @rust_type_aliases_by_file[file] ||= RustTypeAliases.new(names, targets) }
+      end
       Noir::TreeSitter.parse_rust(source) do |root|
         crate_is_test_only = false
         Noir::TreeSitter.each_named_child(root) do |item|

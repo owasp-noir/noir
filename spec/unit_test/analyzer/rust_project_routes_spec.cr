@@ -1,23 +1,74 @@
 require "../../spec_helper"
 require "../../../src/utils/http_symbols"
+require "../../../src/analyzer/analyzers/rust/actix_web"
 require "../../../src/analyzer/analyzers/rust/axum"
 require "../../../src/analyzer/analyzers/rust/rocket"
 require "../../../src/analyzer/analyzers/rust/salvo"
 require "../../../src/analyzer/analyzers/rust/warp"
 
-private def rust_project_routes(klass, source : String, other : String? = nil)
+private def rust_project_routes(klass, source : String, other : String? = nil, *, callees = false)
   root = File.expand_path("virtual-rust-app")
   CodeLocator.instance.clear_all
   CodeLocator.instance.register_file(File.join(root, "src/main.rs"), source)
   CodeLocator.instance.register_file(File.join(root, "src/users.rs"), other) if other
   options = create_test_options
   options["base"] = YAML::Any.new([YAML::Any.new(root)])
+  options["include_callee"] = YAML::Any.new(callees)
   klass.new(options).analyze
 ensure
   CodeLocator.instance.clear_all
 end
 
 describe "Rust project route composition", tags: "functional" do
+  it "uses the requested Axum function when handlers share a line" do
+    routes = rust_project_routes(Analyzer::Rust::Axum,
+      %(mod users; fn app() { Router::new().route("/me", get(users::me)); }),
+      <<-RUST, callees: true)
+        // 사용자
+        pub fn other() { unrelated(); } pub fn me(agent: TypedHeader<UserAgent>) {
+            load_user();
+        }
+        RUST
+    route = routes.first
+    route.handler.try(&.name).should eq("me")
+    route.handler.try(&.line).should eq(2)
+    route.params.map(&.name).should eq(["User-Agent"])
+    route.callees.map { |call| {call.name, call.line} }.should eq([{"load_user", 3}])
+  end
+
+  it "keeps raw Axum handler spelling after resolving an import alias" do
+    routes = rust_project_routes(Analyzer::Rust::Axum,
+      %(mod users; use users::r#match as lookup; fn app() { Router::new().route("/me", get(lookup)); }),
+      "// a raw identifier\npub fn r#match() {}")
+    routes.first.handler.try(&.name).should eq("r#match")
+    routes.first.handler.try(&.line).should eq(2)
+  end
+
+  it "keeps Actix handler and callee lines across multiline declarations" do
+    routes = rust_project_routes(Analyzer::Rust::ActixWeb,
+      %(mod users; fn app() { App::new().route("/me", web::get().to(users::show)); }),
+      <<-RUST, callees: true)
+        pub fn other() {}
+        pub async fn
+        show() {
+            load_user();
+        }
+        RUST
+    routes.first.handler.try(&.line).should eq(3)
+    routes.first.callees.map { |call| {call.name, call.line} }.should eq([{"load_user", 4}])
+  end
+
+  it "keeps commented and qualified attributes and spaced builder arguments" do
+    rocket = rust_project_routes(Analyzer::Rust::Rocket,
+      %(#[rocket::get /* note */ ("/live")] fn live() {}))
+    rocket.map(&.url).should eq(["/live"])
+    actix = rust_project_routes(Analyzer::Rust::ActixWeb, <<-RUST)
+      #[actix_web::get("/live")] fn live() {}
+      fn app() { App::new().route /* page */ ("/page", web::post().to(save)); }
+      RUST
+    actix.map(&.url).sort!.should eq(["/live", "/page"])
+  end
+
   it "keeps local Axum handlers separate through forwarding, nesting and merging" do
     routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
       fn mount(p: &str, methods: MethodRouter<()>) -> Router {

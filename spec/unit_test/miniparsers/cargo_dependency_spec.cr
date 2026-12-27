@@ -57,6 +57,35 @@ describe Noir::CargoDependency do
       Noir::CargoDependency.declares_package_dependency?(package, "axum", workspace).should be_false
     end
 
+    it "does not mistake an inherited alias for a second package" do
+      workspace = %([workspace.dependencies]\naxum = { package = "actix-web", version = "4" })
+      member = %([dependencies]\naxum.workspace = true)
+      Noir::CargoDependency.declares_package_dependency?(member, "actix-web", workspace).should be_true
+      Noir::CargoDependency.declares_package_dependency?(member, "axum", workspace).should be_false
+      direct = %([dependencies]\naxum = "0.8")
+      Noir::CargoDependency.declares_package_dependency?(direct, "axum", workspace).should be_true
+    end
+
+    it "resolves escaped workspace keys and ignores dev-only inheritance" do
+      workspace = %([workspace.dependencies]\nweb = { package = "axum" })
+      member = %([dependencies]\n"we\\u0062".workspace = true)
+      Noir::CargoDependency.declares_package_dependency?(member, "axum", workspace).should be_true
+      escaped = %([workspace.dependencies]\n"we\\u0062" = { package = "axum" })
+      plain = %([dependencies]\nweb.workspace = true)
+      Noir::CargoDependency.declares_package_dependency?(plain, "axum", escaped).should be_true
+      dev = %([dev-dependencies]\nweb.workspace = true)
+      Noir::CargoDependency.declares_package_dependency?(dev, "axum", workspace).should be_false
+    end
+
+    it "keeps a hex digit following a four-digit escape in an inherited key" do
+      workspace = %([workspace.dependencies]\n"w\\u0065b" = { package = "axum" })
+      member = %([dependencies]\n"w\\u0065b".workspace = true)
+      Noir::CargoDependency.declares_package_dependency?(member, "axum", workspace).should be_true
+      Noir::CargoDependency.declares_package_dependency?(member, "web", workspace).should be_false
+      invalid = %([dependencies]\n"w\\u006" = "1")
+      Noir::CargoDependency.declares_package_dependency?(invalid, "web").should be_false
+    end
+
     it "resolves target-specific workspace dependency aliases" do
       workspace = <<-TOML
         [workspace.dependencies]
