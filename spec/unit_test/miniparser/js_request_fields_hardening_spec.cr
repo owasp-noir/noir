@@ -6,6 +6,16 @@ private def hardened_js_reads(source : String)
 end
 
 describe "JavaScript request field syntax" do
+  it "reads validated Hono inputs without guessing dynamic targets or scalar aliases" do
+    hardened_js_reads(<<-JS).should eq([{"query", "page"}, {"json", "name"}, {"form", "upload"}, {"header", "x-id"}, {"query", "single"}])
+      const query = c.req.valid('query'); query.page;
+      const { name } = c.req.valid('json');
+      c.req.valid('form').upload; c.req.valid('header')['x-id'];
+      const unknown = c.req.valid(target); unknown.fake;
+      const scalar = c.req.valid('query').single; scalar.fake;
+      JS
+  end
+
   it "tracks whole Hono readers with optional access and keeps scalar reads separate" do
     hardened_js_reads(<<-JS).should eq([{"query", "page"}, {"header", "x-id"}, {"path", "id"}, {"query", "one"}])
       const q = c?.req?.query(); q.page;

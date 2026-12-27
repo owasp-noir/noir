@@ -18,9 +18,10 @@ module Noir
       (@fields ||= [] of Field) << field
     end
 
-    TYPES        = {"body" => "json", "query" => "query", "headers" => "header", "cookies" => "cookie", "params" => "path"}
-    HONO_READERS = {"json" => "json", "parseBody" => "form", "query" => "query", "header" => "header", "param" => "path"}
-    TYPE_ARGS    = /\G\s*<[^()]*?>\s*(?=\()/
+    TYPES           = {"body" => "json", "query" => "query", "headers" => "header", "cookies" => "cookie", "params" => "path"}
+    HONO_READERS    = {"json" => "json", "parseBody" => "form", "query" => "query", "header" => "header", "param" => "path"}
+    VALIDATED_TYPES = {"json" => "json", "form" => "form", "query" => "query", "header" => "header", "cookie" => "cookie", "param" => "path"}
+    TYPE_ARGS       = /\G\s*<[^()]*?>\s*(?=\()/
 
     # Only the first parameter of a handler can stand for the request.
     # A call like res.json({query: ...}) is not a parameter list.
@@ -183,6 +184,11 @@ module Noir
       group, pos = property_at(stop) || return
       return unless group == "req"
       method, pos = property_at(pos) || return
+      if method == "valid"
+        type, stop = validated_reader(pos) || return
+        return type unless CONTINUATION.match_at_byte_index(@code, stop, @options)
+        return
+      end
       type = HONO_READERS[method]? || return
       pos = TYPE_ARGS.match_at_byte_index(@code, pos, @options).try(&.byte_end(0)) || pos
       args = opening(pos, '(') || return
@@ -192,6 +198,14 @@ module Noir
         return unless @source.byte_slice(args, close - args).strip.empty?
       end
       type
+    end
+
+    private def validated_reader(pos)
+      args = opening(pos, '(') || return
+      match = KEY.match_at_byte_index(@source, args, @options) || return
+      return unless match[5] == ")" && !match[4]?
+      type = VALIDATED_TYPES[match[1]? || match[2]? || match[3]]? || return
+      {type, match.byte_end(0)}
     end
 
     private def bind(name, type)
@@ -276,6 +290,10 @@ module Noir
         when "query", "queries" then accessor("query", pos)
         when "header"           then accessor("header", pos)
         when "param"            then accessor("path", pos)
+        when "valid"
+          if validated = validated_reader(pos)
+            member(validated[0], validated[1], deleting)
+          end
         end
         return
       end
