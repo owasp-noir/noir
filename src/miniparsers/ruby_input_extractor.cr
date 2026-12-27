@@ -8,11 +8,13 @@ module Noir
     alias AST = EntryPointSyntax
     alias Node = LibTreeSitter::TSNode
     alias Bindings = Hash(String, String)
+    alias Changes = Hash(String, String?)
 
     record Parameter, name : String, type : String
     # Distinguish an unknown local value from a not-yet-initialized local.
     UNKNOWN          = "\0"
     FALSEY           = "\0falsey"
+    TRUTHY           = "\0truthy"
     ACCESSORS        = {"[]", "fetch", "dig", "fetch_values", "values_at", "slice", "slice!", "key?", "has_key?", "include?", "member?"}
     PLURAL_ACCESSORS = {"fetch_values", "values_at", "slice", "slice!"}
 
@@ -20,19 +22,24 @@ module Noir
     @calls = [] of Parameter
     @descendants = {} of String => Set(String)
     @track_unknown = false
+    @track_truth = false
+    @recording = false
+    @changes : Changes?
+    @helpers : Array(String)?
 
-    def initialize(@bindings : Bindings, @body : Bool = false, @separate_calls : Bool = false)
-      rebuild_descendants
+    def initialize(@bindings : Bindings, @body : Bool = false, @separate_calls : Bool = false, @helpers : Array(String)? = nil)
+      @bindings.each { |receiver, type| register_descendants(receiver) if input_type?(type) }
     end
 
     def extract(source : String) : Array(Parameter)
-      @track_unknown = source.includes?("||=")
+      @track_unknown = source.includes?("||=") || source.includes?("&&=")
+      @track_truth = @track_unknown || source.includes?("||") || source.includes?("&&") || source.includes?(" or ") || source.includes?(" and ")
       TS.parse_ruby(source) { |root| visit(root, source) }
       @reads.concat(@calls).uniq!
     end
 
     private def visit(node : Node, source : String) : Nil
-      kind = TS.node_type(node)
+      kind = TS.ruby_node_type(node)
       case kind
       when "method", "singleton_method", "class", "module", "singleton_class"
         return
@@ -46,35 +53,40 @@ module Noir
         alternatives(node, source)
         return
       when "rescue_modifier"
-        before = @bindings.dup
-        descend(TS.field(node, "body"), source)
-        completed = @bindings
-        @bindings = before
-        rebuild_descendants
-        descend(TS.field(node, "handler"), source)
-        intersect!(completed)
+        completed = branch { descend(TS.field(node, "body"), source) }
+        fallback = branch { descend(TS.field(node, "handler"), source) }
+        apply(join(completed, fallback))
         return
       when "while", "until", "while_modifier", "until_modifier", "for", "rescue"
-        before = @bindings.dup
-        if variable = TS.field(node, "variable").try { |part| TS.first_named_arg(part) }
-          mark_unknown(TS.node_text(variable, source))
+        changes = branch do
+          if variable = TS.field(node, "variable").try { |part| TS.first_named_arg(part) }
+            mark_unknown(TS.node_text(variable, source))
+          end
+          if kind == "for" && (pattern = TS.field(node, "pattern"))
+            invalidate_targets(pattern, source)
+          end
+          TS.each_named_child(node) { |child| visit(child, source) }
         end
-        if kind == "for" && (pattern = TS.field(node, "pattern"))
-          invalidate_targets(pattern, source)
-        end
-        TS.each_named_child(node) { |child| visit(child, source) }
-        intersect!(before)
+        apply(join(changes, nil))
+        return
+      when "in_clause"
+        capture_pattern(node, source)
+      when "match_pattern", "test_pattern"
+        descend(TS.field(node, "value"), source)
+        capture_pattern(node, source)
         return
       when "binary"
-        if AST.field_text(node, "operator", source).in?("&&", "||", "and", "or")
-          descend(TS.field(node, "left"), source)
-          before = @bindings.dup
-          descend(TS.field(node, "right"), source)
-          intersect!(before)
+        op = AST.field_text(node, "operator", source)
+        if op.in?("&&", "||", "and", "or")
+          left = TS.field(node, "left")
+          descend(left, source)
+          logical(left.try { |part| truth(part, source) }, op.in?("&&", "and")) do
+            descend(TS.field(node, "right"), source)
+          end
           return
         end
       when "assignment", "operator_assignment"
-        return if literal_assignment(node, source, kind == "operator_assignment")
+        return if assignment(node, source, kind == "operator_assignment")
       when "element_reference"
         unless RubySourceIndex.write_only?(node)
           if object = TS.field(node, "object")
@@ -94,68 +106,136 @@ module Noir
         end
       end
       TS.each_named_child(node) { |child| visit(child, source) }
-      assign(node, source) if kind.in?("assignment", "operator_assignment")
+      assign_multiple(node, source) if kind.in?("assignment", "operator_assignment")
     end
 
     private def descend(node : Node?, source : String) : Nil
       TS.descend { visit(node, source) } if node
     end
 
-    # Blocks may run zero times, and new locals do not escape their block.
-    # Explicit parameters/local declarations restore the outer value exactly.
-    private def scoped(node : Node, source : String) : Nil
-      before = @bindings.dup
-      names = RubyParameterBindings.names(TS.field(node, "parameters"), source)
-      names.each { |name| mark_unknown(name) }
-      TS.each_named_child(node) { |child| visit(child, source) }
-      intersect!(before)
-      @bindings.reject! { |receiver, _| !before.has_key?(receiver) || names.any? { |name| rooted?(receiver, name) } }
-      before.each do |receiver, type|
-        @bindings[receiver] = type if names.any? { |name| rooted?(receiver, name) }
+    # Save only the first old value of each changed name. Read-only paths
+    # allocate no log. Roll back before evaluating a sibling, reusing the log
+    # for the outgoing values. Only committed changes enter the outer log.
+    private def branch(&) : Changes?
+      outer = @changes
+      recording = @recording
+      @recording = true
+      @changes = nil
+      yield
+      changes = @changes
+      if changes
+        changes.each do |name, previous|
+          changes[name] = @bindings[name]?
+          replace(name, previous)
+        end
       end
-      rebuild_descendants
+      @changes = outer
+      @recording = recording
+      changes
+    end
+
+    private def put(name : String, value : String?) : Nil
+      previous = @bindings[name]?
+      return if value == previous
+      if @recording
+        log = @changes ||= Changes.new
+        log[name] = previous unless log.has_key?(name)
+      end
+      replace(name, value)
+    end
+
+    private def replace(name : String, value : String?) : Nil
+      if value
+        @bindings[name] = value
+        register_descendants(name) if name.includes?('.')
+      else
+        @bindings.delete(name)
+        offset = name.byte_index('.')
+        while offset
+          @descendants[name.byte_slice(0, offset)]?.try(&.delete(name))
+          offset = name.byte_index('.', offset + 1)
+        end
+      end
+    end
+
+    private def apply(changes : Changes?) : Nil
+      changes.try &.each { |name, value| put(name, value) }
+    end
+
+    # Absence from a log means the incoming value survived on that path.
+    # A present nil means an explicit deletion.
+    private def join(left : Changes?, right : Changes?) : Changes?
+      left, right = right, nil unless left
+      return unless left
+      left.each do |name, value|
+        other = right && right.has_key?(name) ? right[name] : @bindings[name]?
+        left[name] = common(value, other)
+      end
+      right.try &.each do |name, value|
+        left[name] = common(value, @bindings[name]?) unless left.has_key?(name)
+      end
+      left
+    end
+
+    private def common(a : String?, b : String?) : String?
+      return a if a == b
+      return FALSEY if (a == FALSEY && b.nil?) || (b == FALSEY && a.nil?)
+      UNKNOWN
+    end
+
+    private def scoped(node : Node, source : String) : Nil
+      names = RubyParameterBindings.names(TS.field(node, "parameters"), source)
+      changes = branch do
+        names.each { |name| mark_unknown(name) }
+        TS.each_named_child(node) { |child| visit(child, source) }
+      end
+      changes.try &.reject! do |receiver, _|
+        !@bindings.has_key?(receiver) || names.any? { |name| rooted?(receiver, name) }
+      end
+      apply(join(changes, nil))
     end
 
     private def conditional(node : Node, source : String) : Nil
       descend(TS.field(node, "condition"), source)
-      before = @bindings.dup
-      descend(TS.field(node, "consequence") || TS.field(node, "body"), source)
-      consequence = @bindings
-      @bindings = before
-      rebuild_descendants
-      descend(TS.field(node, "alternative"), source)
-      intersect!(consequence)
+      consequence = branch { descend(TS.field(node, "consequence") || TS.field(node, "body"), source) }
+      alternative = branch { descend(TS.field(node, "alternative"), source) }
+      apply(join(consequence, alternative))
     end
 
     private def alternatives(node : Node, source : String) : Nil
       descend(TS.field(node, "value"), source)
-      before = @bindings.dup
-      merged = nil.as(Bindings?)
+      merged = nil.as(Changes?)
+      first = true
       has_else = false
       TS.each_named_child(node) do |child|
-        kind = TS.node_type(child)
+        kind = TS.ruby_node_type(child)
         next unless kind.in?("when", "in", "in_clause", "else")
         has_else ||= kind == "else"
-        @bindings = before.dup
-        rebuild_descendants
-        visit(child, source)
-        intersect!(merged) if merged
-        merged = @bindings
+        changes = branch { visit(child, source) }
+        merged = first ? changes : join(merged, changes)
+        first = false
       end
-      @bindings = merged || before
-      intersect!(before) unless has_else
+      apply(has_else ? merged : join(merged, nil))
     end
 
-    # A provenance is certain after a join only when every path agrees.
-    private def intersect!(other : Bindings) : Nil
-      @bindings.each do |receiver, type|
-        incoming = other[receiver]?
-        @bindings[receiver] = UNKNOWN unless incoming == type || (type == FALSEY && incoming.nil?)
+    private def capture_pattern(node : Node, source : String) : Nil
+      pattern = TS.field(node, "pattern") || return
+      capture(pattern, source)
+    end
+
+    private def capture(node : Node, source : String) : Nil
+      case TS.ruby_node_type(node)
+      when "identifier"
+        mark_unknown(TS.node_text(node, source))
+      when "keyword_pattern"
+        if value = TS.field(node, "value")
+          TS.descend { capture(value, source) }
+        elsif key = TS.field(node, "key")
+          mark_unknown(TS.node_text(key, source))
+        end
+      when "hash_pattern", "array_pattern", "find_pattern", "as_pattern", "alternative_pattern", "splat_parameter", "hash_splat_parameter"
+        TS.each_named_child(node) { |child| capture(child, source) }
       end
-      other.each do |receiver, type|
-        @bindings[receiver] = type == FALSEY ? FALSEY : UNKNOWN unless @bindings.has_key?(receiver)
-      end
-      rebuild_descendants
     end
 
     private def rooted?(receiver : String, name : String) : Bool
@@ -163,8 +243,8 @@ module Noir
     end
 
     private def invalidate(name : String) : Nil
-      @bindings.delete(name)
-      @descendants.delete(name).try(&.each { |receiver| @bindings.delete(receiver) })
+      put(name, nil)
+      @descendants.delete(name).try(&.each { |receiver| put(receiver, nil) })
     end
 
     # Index only dotted receivers. Ordinary locals never require a scan of
@@ -178,96 +258,152 @@ module Noir
       end
     end
 
-    private def rebuild_descendants : Nil
-      @descendants.clear
-      @bindings.each do |receiver, type|
-        register_descendants(receiver) if input_type?(type)
+    private def input_type?(type : String?) : Bool
+      !!(type && type != UNKNOWN && type != FALSEY && type != TRUTHY)
+    end
+
+    private def truth(name : String) : Bool?
+      type = @bindings[name]?
+      return false if type == FALSEY
+      return true if type == TRUTHY
+      # JSON can decode to false or nil. Request collections are truthy.
+      return true if input_type?(type) && type != "json"
+      true if @descendants[name]?.try(&.any? { |receiver| input_type?(@bindings[receiver]?) })
+    end
+
+    private def truth(node : Node, source : String) : Bool?
+      case TS.ruby_node_type(node)
+      when "nil", "false"                                                         then false
+      when "true", "integer", "float", "string", "simple_symbol", "array", "hash" then true
+      when "identifier", "call", "parenthesized_statements"
+        truth(receiver_name(node, source))
       end
     end
 
-    private def input_type?(type : String?) : Bool
-      !!(type && type != UNKNOWN && type != FALSEY)
+    # An uncertain RHS may contribute reads but cannot unconditionally
+    # change any binding, including a different variable assigned inside it.
+    private def logical(value : Bool?, run_when : Bool, &) : Nil
+      if value.nil?
+        changes = branch { yield }
+        apply(join(changes, nil))
+      elsif value == run_when
+        yield
+      end
     end
 
-    private def proven?(name : String) : Bool
-      type = @bindings[name]?
-      return true if input_type?(type)
-      @descendants[name]?.try(&.any? do |receiver|
-        value = @bindings[receiver]?
-        input_type?(value)
-      end) || false
-    end
-
-    # Primitive RHS values cannot carry a request. Avoid walking two leaf
-    # nodes, constructing empty alias maps, and decoding their text twice.
-    private def literal_assignment(node : Node, source : String, compound : Bool) : Bool
+    private def assignment(node : Node, source : String, compound : Bool) : Bool
       left = TS.field(node, "left") || return false
-      return false unless TS.node_type(left) == "identifier"
       right = TS.field(node, "right") || return false
-      kind = TS.node_type(right)
-      return false unless kind.in?("integer", "float", "nil", "true", "false", "simple_symbol")
+      op = compound ? AST.field_text(node, "operator", source) : "="
+      unless TS.ruby_node_type(left) == "identifier"
+        return false unless op.in?("||=", "&&=")
+        descend(left, source)
+        changes = branch { descend(right, source) }
+        apply(join(changes, nil))
+        return true
+      end
       name = TS.node_text(left, source)
-      operator = compound ? AST.field_text(node, "operator", source) : "="
-      return true if operator == "||=" && proven?(name)
-      uncertain = operator == "||=" && @bindings.has_key?(name) && @bindings[name]? != FALSEY
-      mark_unknown(name)
-      if @track_unknown && !uncertain && kind.in?("nil", "false") && operator.in?("=", "||=", "&&=")
-        @bindings[name] = FALSEY
+      if @helpers.try(&.includes?(name)) && !@bindings.has_key?(name)
+        put(name, FALSEY)
+      end
+      if compound
+        if op.in?("||=", "&&=")
+          # Assignment syntax declares a local even when a helper method
+          # with the same spelling is in scope.
+          initialized = @bindings.has_key?(name) || @descendants[name]?.try(&.present?)
+          value = initialized ? truth(name) : false
+          logical(value, op == "&&=") { assign_local(name, right, source) }
+        else
+          descend(right, source)
+          mark_unknown(name)
+        end
+      else
+        assign_local(name, right, source)
       end
       true
     end
 
+    private def assign_local(name : String, right : Node, source : String) : Nil
+      kind = TS.ruby_node_type(right)
+      if kind.in?("integer", "float", "nil", "true", "false", "simple_symbol")
+        invalidate(name)
+        if @track_truth || @helpers.try(&.includes?(name))
+          put(name, kind.in?("nil", "false") ? FALSEY : TRUTHY)
+        end
+        return
+      end
+      descend(right, source)
+      if kind.in?("array", "hash", "string")
+        invalidate(name)
+        put(name, TRUTHY) if @track_truth || @helpers.try(&.includes?(name))
+        return
+      end
+      additions = assigned(right, name, source)
+      mark_unknown(name)
+      additions.each { |receiver, type| put(receiver, type) }
+    end
+
     private def mark_unknown(name : String) : Nil
       invalidate(name)
-      @bindings[name] = UNKNOWN if @track_unknown
+      put(name, UNKNOWN) if @track_unknown || @helpers.try(&.includes?(name))
     end
 
     private def invalidate_targets(node : Node, source : String) : Nil
-      if TS.node_type(node) == "identifier"
+      if TS.ruby_node_type(node) == "identifier"
         mark_unknown(TS.node_text(node, source))
-      elsif TS.node_type(node).in?("left_assignment_list", "rest_assignment", "destructured_left_assignment")
+      elsif TS.ruby_node_type(node).in?("left_assignment_list", "rest_assignment", "destructured_left_assignment")
         TS.each_named_arg(node) { |child| invalidate_targets(child, source) }
       end
     end
 
+    private def receiver_name(node : Node, source : String) : String
+      name = RubySourceIndex.receiver_name(node, source, explicit_calls: !@helpers.nil?)
+      if helpers = @helpers
+        root = name.includes?('.') ? name.partition('.').first : name
+        return "self.#{name}" if helpers.includes?(root) && !@bindings.has_key?(root)
+      end
+      name
+    end
+
     private def assigned(node : Node, name : String, source : String) : Bindings
+      if TS.ruby_node_type(node) == "parenthesized_statements" && (inner = RubySourceIndex.wrapped_expression(node))
+        return TS.descend { assigned(inner, name, source) } || Bindings.new
+      end
       result = Bindings.new
-      receiver = RubySourceIndex.receiver_name(node, source)
+      # A nested assignment evaluates to the value now held by its target.
+      if TS.ruby_node_type(node) == "assignment" && (target = TS.field(node, "left")) && TS.ruby_node_type(target) == "identifier"
+        node = target
+      end
+      receiver = receiver_name(node, source)
       @descendants[receiver]?.try(&.each do |path|
         type = @bindings[path]?
         result["#{name}#{path.byte_slice(receiver.bytesize)}"] = type if type && input_type?(type)
       end)
-      if @bindings[receiver]? == FALSEY
-        result[name] = FALSEY
-      elsif type = binding(node, source)
+      if (state = @bindings[receiver]?) && state.in?(FALSEY, TRUTHY)
+        result[name] = state
+      elsif type = binding(node, source, receiver)
         result[name] = type
       end
       result
     end
 
-    private def assign(node : Node, source : String) : Nil
+    private def assign_multiple(node : Node, source : String) : Nil
       left = TS.field(node, "left") || return
+      return unless TS.ruby_node_type(left) == "left_assignment_list"
       right = TS.field(node, "right") || return
-      operator = AST.field_text(node, "operator", source)
-      name = TS.node_text(left, source)
-      return if operator == "||=" && proven?(name)
       additions = Bindings.new
-      if operator.empty? || operator == "=" || (operator == "||=" && (!@bindings.has_key?(name) || @bindings[name]? == FALSEY))
-        if TS.node_type(left) == "identifier"
-          additions = assigned(right, name, source)
-        elsif TS.node_type(left) == "left_assignment_list" && TS.node_type(right) == "right_assignment_list"
-          targets = [] of Node
-          values = [] of Node
-          TS.each_named_arg(left) { |part| targets << part }
-          TS.each_named_arg(right) { |part| values << part }
-          if targets.size == values.size && targets.all? { |part| TS.node_type(part) == "identifier" }
-            targets.each_with_index { |part, at| additions.merge!(assigned(values[at], TS.node_text(part, source), source)) }
-          end
+      if TS.ruby_node_type(right).in?("right_assignment_list", "array")
+        targets = [] of Node
+        values = [] of Node
+        TS.each_named_arg(left) { |part| targets << part }
+        TS.each_named_arg(right) { |part| values << part }
+        if targets.size == values.size && targets.all? { |part| TS.ruby_node_type(part) == "identifier" } &&
+           values.none? { |part| TS.ruby_node_type(part) == "splat_argument" }
+          targets.each_with_index { |part, at| additions.merge!(assigned(values[at], TS.node_text(part, source), source)) }
         end
       end
       invalidate_targets(left, source)
-      @bindings.merge!(additions)
-      additions.each { |receiver, type| register_descendants(receiver) if input_type?(type) }
+      additions.each { |receiver, type| put(receiver, type) }
     end
 
     private def add(key : Node, type : String?, source : String, result : Array(Parameter)) : Nil
@@ -282,16 +418,16 @@ module Noir
       result << Parameter.new(name, type)
     end
 
-    private def binding(node : Node, source : String) : String?
-      if TS.node_type(node) == "parenthesized_statements"
+    private def binding(node : Node, source : String, known_receiver : String? = nil) : String?
+      if TS.ruby_node_type(node) == "parenthesized_statements"
         inner = RubySourceIndex.wrapped_expression(node) || return
         return TS.descend { binding(inner, source) }
       end
-      receiver = RubySourceIndex.receiver_name(node, source)
+      receiver = known_receiver || receiver_name(node, source)
       if type = @bindings[receiver]?
         return input_type?(type) ? type : nil
       end
-      return unless @body && TS.node_type(node) == "call"
+      return unless @body && TS.ruby_node_type(node) == "call"
       method = AST.field_text(node, "method", source)
       object = TS.field(node, "receiver") || return
       arguments = TS.field(node, "arguments")

@@ -493,13 +493,21 @@ module Noir::TreeSitter
   end
 
   # The grammar owns a small, fixed vocabulary. Copy each name once so
-  # Python index walks can reuse Crystal strings without retaining AST nodes.
-  private PYTHON_NODE_TYPES = begin
-    language = LibTreeSitter.tree_sitter_python
+  # index walks can reuse Crystal strings without retaining AST nodes.
+  private def self.node_types(language : LibTreeSitter::TSLanguage)
     Array(String?).new(LibTreeSitter.ts_language_symbol_count(language).to_i) do |i|
       ptr = LibTreeSitter.ts_language_symbol_name(language, i.to_u16)
       String.new(ptr) unless ptr.null?
     end
+  end
+
+  private PYTHON_NODE_TYPES = node_types(LibTreeSitter.tree_sitter_python)
+  private RUBY_NODE_TYPES   = node_types(LibTreeSitter.tree_sitter_ruby)
+
+  # The symbol table is specific to the Ruby grammar.
+  @[AlwaysInline]
+  def self.ruby_node_type(node : LibTreeSitter::TSNode) : String
+    RUBY_NODE_TYPES[LibTreeSitter.ts_node_symbol(node).to_i]? || node_type(node)
   end
 
   # Call only for nodes from parse_python. Error symbols are outside the

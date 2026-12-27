@@ -6,6 +6,8 @@ endpoints:
     params:
       - {name: page, type: query}
       - {name: X-Trace, type: header}
+      - {name: cursor, type: query}
+      - {name: sid, type: cookie}
   - url: /payload
     method: POST
     params:

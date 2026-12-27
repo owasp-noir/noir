@@ -21,7 +21,7 @@ module Analyzer::Ruby
           mount = rack_mount_prefix(rack_mounts, path, route.owner) || ""
           prefixes = route.prefixes.map { |prefix| {depth: 0, path: prefix} }
           url = sinatra_prefixed_path(prefixes, route.path, mount)
-          params = Noir::RubyRequestExtractor.extract(route.body, shadowed: route.parameters, body_request: "request").compact_map do |param|
+          params = Noir::RubyRequestExtractor.extract_rack(route.body, route.parameters).compact_map do |param|
             next if param.type == "query" && SINATRA_RESERVED_PARAMS.includes?(param.name)
             Param.new(param.name, "", param.type)
           end

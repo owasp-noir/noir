@@ -175,16 +175,20 @@ module Noir
     end
 
     # Normalize wrapped receiver chains without touching literal contents.
-    def self.receiver_name(node : LibTreeSitter::TSNode, source : String) : String
+    def self.receiver_name(node : LibTreeSitter::TSNode, source : String, *, explicit_calls : Bool = false) : String
       if TS.node_type(node) == "parenthesized_statements" && (inner = wrapped_expression(node))
         if TS.node_type(inner).in?("identifier", "constant", "self", "scope_resolution", "call", "parenthesized_statements")
-          return TS.descend { receiver_name(inner, source) } || TS.node_text(node, source)
+          return TS.descend { receiver_name(inner, source, explicit_calls: explicit_calls) } || TS.node_text(node, source)
         end
       end
-      if TS.node_type(node) == "call" && !TS.field(node, "block") && (receiver = TS.field(node, "receiver"))
+      if TS.node_type(node) == "call" && !TS.field(node, "block")
         arguments = TS.field(node, "arguments")
         if arguments.nil? || TS.named_arg_count(arguments) == 0
-          return TS.descend { "#{receiver_name(receiver, source)}.#{AST.field_text(node, "method", source)}" } || TS.node_text(node, source)
+          if receiver = TS.field(node, "receiver")
+            return TS.descend { "#{receiver_name(receiver, source, explicit_calls: explicit_calls)}.#{AST.field_text(node, "method", source)}" } || TS.node_text(node, source)
+          elsif explicit_calls
+            return "self.#{AST.field_text(node, "method", source)}"
+          end
         end
       end
       TS.node_text(node, source)

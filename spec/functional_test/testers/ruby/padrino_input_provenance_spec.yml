@@ -6,4 +6,9 @@ endpoints:
     params:
       - {name: page, type: query}
       - {name: name, type: json}
-  - {url: /shadowed, method: POST, params: [{name: sid, type: cookie}]}
+  - url: /shadowed
+    method: POST
+    params:
+      - {name: sid, type: cookie}
+      - {name: lang, type: query}
+      - {name: entry, type: json}

@@ -8,6 +8,8 @@ server.mount_proc('/inputs') do |req, res|
     incoming = req
     fields = incoming.query
     fields[:page]
+    fields ||= (incoming = nil)
+    incoming.query['cursor']
   when 'POST'
     data = Rack::Utils.parse_nested_query(req.body)
     data.fetch(:user)
