@@ -124,7 +124,7 @@ module Analyzer::Swift
     # The same receiver can be rebound by a nested group. Resolve it in
     # lexical order and let the binding expire with its owning closure.
     private def receiver_prefix(index : Noir::SwiftSourceIndex, bindings : Bindings, call : SwiftCall) : String?
-      variable = call.receiver.rchop(".routes").lchop("self.")
+      variable = call.receiver.empty? ? "self" : call.receiver.rchop(".routes").lchop("self.")
       scope = call.scope
       loop do
         if found = bindings[{scope, variable}]?
@@ -196,7 +196,7 @@ module Analyzer::Swift
 
         prefix = call.previous.try { |previous| chains[previous]? } || receiver_prefix(index, bindings, call)
         if groups.includes?(call.name)
-          next unless prefix || (call.receiver.empty? && call.name == "grouped")
+          next unless prefix
           joined = normalized_route_join(prefix || "", parse_route_path(call.arguments))
           chains[id] = joined
           if variable = call.assignment || call.previous.try { |prev| assignments[prev]? }

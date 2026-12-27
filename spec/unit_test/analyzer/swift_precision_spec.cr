@@ -39,4 +39,11 @@ describe "Swift route precision" do
       SWIFT
     endpoints.map(&.url).should eq(["/real"])
   end
+  it "keeps self router bindings inside router extensions" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
+      extension RoutesBuilder { func routes() { self.get("real") { req in "ok" } } }
+      struct Client { func fetch() { self.get("fake") } }
+      SWIFT
+    endpoints.map(&.url).should eq(["/real"])
+  end
 end
