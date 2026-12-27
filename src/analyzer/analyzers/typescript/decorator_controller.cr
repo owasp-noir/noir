@@ -19,7 +19,7 @@ module Analyzer::Typescript
     # which Express (non-strict routing) also serves as `/users`; report
     # the bare form, as Midway does.
     def analyze
-      strip_trailing_slashes(analyze_with_extensions([".ts"]))
+      strip_trailing_slashes(analyze_with_extensions(TYPESCRIPT_EXTENSIONS))
     end
 
     # Nest's `app.setGlobalPrefix` belongs to a Nest app, never to these;

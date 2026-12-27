@@ -20,6 +20,7 @@ module Analyzer::Javascript
     # elysia, feathers, ...) already spelled `.mjs`/`.cjs` out by hand;
     # the six that relied on this default (express, fastify, hono,
     # restify, apollo, graphql_yoga, plus socketio) silently did not.
+    TYPESCRIPT_EXTENSIONS   = [".ts", ".tsx", ".mts", ".cts"]
     DEFAULT_EXTENSIONS      = [".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"]
     JS_PROJECT_ROOT_MARKERS = [
       "package.json",

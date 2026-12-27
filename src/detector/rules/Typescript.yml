@@ -40,11 +40,14 @@ Encore:
 
 Inversify:
   key: ts_inversify
-  gate: {extensions: [.ts], basenames: [package.json]}
+  gate: {extensions: [.ts, .tsx, .mts, .cts], basenames: [package.json]}
   match:
     package_json_or_ts_import: {package: '"inversify-express-utils"\s*:', import: '(?:\bfrom|\brequire\s*\()\s*[''"]inversify-express-utils[''"]'}
   examples:
     match:
+      - {path: controller.mts, content: "import { controller } from 'inversify-express-utils';"}
+      - {path: controller.cts, content: "import { controller } from 'inversify-express-utils';"}
+      - {path: controller.tsx, content: "import { controller } from 'inversify-express-utils';"}
       - {path: UserController.ts, content: "import { controller, httpGet } from \"inversify-express-utils\";"}
       - {path: package.json, content: "{\"dependencies\": {\"inversify-express-utils\": \"^6.4.6\"}}"}
     no_match:
@@ -102,17 +105,20 @@ Loopback:
 
 Midway:
   key: ts_midway
-  gate: {extensions: [.ts], basenames: [package.json]}
+  gate: {extensions: [.ts, .tsx, .mts, .cts], basenames: [package.json]}
   match:
     any:
       - all:
           - files: {basenames: [package.json]}
           - json_path: [[dependencies, devDependencies, peerDependencies, optionalDependencies], ['@midwayjs/core', '@midwayjs/decorator']]
       - all:
-          - files: {extensions: [.ts]}
+          - files: {extensions: [.ts, .tsx, .mts, .cts]}
           - regex: '(?:from\s*|require\(\s*)[''"]@midwayjs/'
   examples:
     match:
+      - {path: controller.mts, content: "import { Controller } from '@midwayjs/core';"}
+      - {path: controller.cts, content: "import { Controller } from '@midwayjs/core';"}
+      - {path: controller.tsx, content: "import { Controller } from '@midwayjs/core';"}
       - {path: 'user.controller.ts', content: "import { Controller, Get } from '@midwayjs/core';"}
       - {path: 'home.controller.ts', content: "import { Controller, Get, Provide } from \"@midwayjs/decorator\";"}
       - path: 'user.controller.ts'
@@ -135,11 +141,14 @@ Midway:
 
 N8n:
   key: ts_n8n
-  gate: {extensions: [.ts], basenames: [package.json]}
+  gate: {extensions: [.ts, .tsx, .mts, .cts], basenames: [package.json]}
   match:
     package_json_or_ts_import: {package: '"@n8n/decorators"\s*:', import: '(?:\bfrom|\brequire\s*\()\s*[''"]@n8n/decorators[''"]'}
   examples:
     match:
+      - {path: controller.mts, content: "import { RestController } from '@n8n/decorators';"}
+      - {path: controller.cts, content: "import { RestController } from '@n8n/decorators';"}
+      - {path: controller.tsx, content: "import { RestController } from '@n8n/decorators';"}
       - {path: auth.controller.ts, content: "import { Get, RestController } from '@n8n/decorators';"}
       - {path: package.json, content: "{\"dependencies\": {\"@n8n/decorators\": \"workspace:*\"}}"}
     no_match:
@@ -247,11 +256,14 @@ Orpc:
 
 RoutingControllers:
   key: ts_routing_controllers
-  gate: {extensions: [.ts], basenames: [package.json]}
+  gate: {extensions: [.ts, .tsx, .mts, .cts], basenames: [package.json]}
   match:
     package_json_or_ts_import: {package: '"routing-controllers"\s*:', import: '(?:\bfrom|\brequire\s*\()\s*[''"]routing-controllers[''"]'}
   examples:
     match:
+      - {path: controller.mts, content: "import { JsonController } from 'routing-controllers';"}
+      - {path: controller.cts, content: "import { JsonController } from 'routing-controllers';"}
+      - {path: controller.tsx, content: "import { JsonController } from 'routing-controllers';"}
       - {path: UserController.ts, content: "import { JsonController, Get } from 'routing-controllers';"}
       - path: app.ts
         content: |-
@@ -382,11 +394,14 @@ TsRest:
 
 Tsed:
   key: ts_tsed
-  gate: {extensions: [.ts], basenames: [package.json]}
+  gate: {extensions: [.ts, .tsx, .mts, .cts], basenames: [package.json]}
   match:
     package_json_or_ts_import: {package: '"@tsed/(?:common|schema|di|platform-[\w-]+)"\s*:', import: '(?:\bfrom|\brequire\s*\()\s*[''"]@tsed/(?:common|schema|di|platform-[\w-]+)[''"]'}
   examples:
     match:
+      - {path: controller.mts, content: "import { Controller } from '@tsed/di';"}
+      - {path: controller.cts, content: "import { Controller } from '@tsed/di';"}
+      - {path: controller.tsx, content: "import { Controller } from '@tsed/di';"}
       - {path: CalendarsController.ts, content: "import { Controller } from \"@tsed/di\";"}
       - {path: CalendarsController.ts, content: "import { Get } from '@tsed/schema';"}
       - {path: Server.ts, content: "import { Controller, Get } from \"@tsed/common\";"}
@@ -401,11 +416,14 @@ Tsed:
 
 Tsoa:
   key: ts_tsoa
-  gate: {extensions: [.ts], basenames: [package.json]}
+  gate: {extensions: [.ts, .tsx, .mts, .cts], basenames: [package.json]}
   match:
     package_json_or_ts_import: {package: '"(?:tsoa|@tsoa/runtime)"\s*:', import: '(?:\bfrom|\brequire\s*\()\s*[''"](?:tsoa|@tsoa/runtime)[''"]'}
   examples:
     match:
+      - {path: controller.mts, content: "import { Controller } from 'tsoa';"}
+      - {path: controller.cts, content: "import { Controller } from 'tsoa';"}
+      - {path: controller.tsx, content: "import { Controller } from 'tsoa';"}
       - {path: usersController.ts, content: "import { Controller, Get, Route } from \"tsoa\";"}
       - {path: routes.ts, content: "import { fetchMiddlewares } from '@tsoa/runtime';"}
       - {path: package.json, content: "{\"dependencies\": {\"tsoa\": \"^6.4.0\"}}"}

@@ -1,0 +1,13 @@
+fixture: fixtures/typescript/tsoa_source_extensions/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: /esm
+    method: GET
+    params:
+      - {name: q, type: query}
+  - url: /common
+    method: GET
+    params:
+      - {name: q, type: query}
+  - url: /view
+    method: GET

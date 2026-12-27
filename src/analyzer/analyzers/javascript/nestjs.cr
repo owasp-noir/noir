@@ -81,7 +81,7 @@ module Analyzer::Javascript
     # Extensions worth scanning for cross-file enum/object constants —
     # the enum may live in a `.ts` file even when the route-scan pass only
     # walks `.js`, so cast a wide net here.
-    GLOBAL_LITERAL_EXTENSIONS    = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"]
+    GLOBAL_LITERAL_EXTENSIONS    = DEFAULT_EXTENSIONS
     GLOBAL_LITERAL_EXTENSION_SET = GLOBAL_LITERAL_EXTENSIONS.map(&.downcase).to_set
 
     # Keep the original scan order because colliding project constants use
