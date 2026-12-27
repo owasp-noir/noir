@@ -132,6 +132,16 @@ class AmebaCheckTest(unittest.TestCase):
                                 capture_output=True, check=True)
         self.assertIn("Inspecting 2 files", result.stdout)
 
+    def test_lint_skips_compiler_copy_during_compact_builds(self):
+        shutil.copy(ROOT / ".ameba.yml", self.config)
+        copy = self.root / "bin/tmp123/stdlib/compiler/crystal/example.cr"
+        copy.parent.mkdir(parents=True)
+        copy.write_text("puts nil.not_nil!\n")
+        self.source.write_text("puts nil.not_nil!\n")
+        output = self.check(False)
+        self.assertIn("sample.cr", output)
+        self.assertNotIn("example.cr", output)
+
     def test_formatter_still_checks_files_excluded_from_lint(self):
         self.config.write_text("Excluded: [excluded.cr]\n")
         self.check()

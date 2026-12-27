@@ -1,5 +1,14 @@
 # Linux build driver for memory-constrained CLI and spec builds. Import only
 # the compiler libraries used here. The command line tools require extra shards.
+# Declare the binding flag before the compiler adds pointer fields so
+# it fits in the padding after the type ID on x86-64. Crystal still
+# initializes the flag in semantic/bindings.cr.
+module Crystal
+  abstract class ASTNode
+    @dirty : Bool
+  end
+end
+
 require "compiler/crystal/formatter"
 require "compiler/crystal/annotatable"
 require "compiler/crystal/program"
@@ -68,6 +77,17 @@ class Crystal::Program
   end
 end
 
+# Most calls resolve to exactly one typed definition. Crystal reads
+# the result array and replaces it on re-resolution. Share that array
+# between calls to the same definition, leaving dispatch lists alone.
+class Crystal::Def
+  @single_target : Array(Def)?
+
+  def single_target(matches : Array(Def))
+    @single_target ||= matches
+  end
+end
+
 # Record calls during the compiler's existing walk. The parent visitor and
 # variable snapshots are needed until inference and cleanup have both
 # finished. Code generation uses the resolved target definitions.
@@ -88,6 +108,12 @@ class Crystal::CleanupTransformer
 end
 
 class Crystal::Call
+  def lookup_matches
+    matches = previous_def
+    return matches unless matches && matches.size == 1
+    matches.first.single_target(matches)
+  end
+
   def release_inference_state
     @parent_visitor = nil
     @before_vars = nil
