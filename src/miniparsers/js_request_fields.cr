@@ -114,10 +114,18 @@ module Noir
             key(cookie.byte_end(0), "cookie", call: true)
           end
         else
-          next unless bytes[skip_space(pos)]?.try(&.unsafe_chr.in?('.', '?', '[', '=', ')'))
+          next unless bytes[skip_space(pos)]?.try(&.unsafe_chr.in?('.', '?', '[', '=', ')', '!'))
           receiver(word, pos, delete_target)
         end
       end
+    end
+
+    private def skip_assertion(pos)
+      pos = skip_space(pos)
+      if @code.byte_at?(pos) == '!'.ord && @code.byte_at?(pos + 1) != '='.ord
+        pos = skip_space(pos + 1)
+      end
+      pos
     end
 
     private def write_at?(pos)
@@ -154,10 +162,10 @@ module Noir
     DERIVED_VALUE = /\G(?:[.\[(=<>+*\/%&^~-]|!(?==)|\?(?!\?)|\|(?!\|)|(?:in|instanceof)\b)/
 
     private def container_end?(pos, wrappers)
-      pos = skip_space(pos)
+      pos = skip_assertion(pos)
       wrappers.times do
         return false unless @code.byte_at?(pos) == ')'.ord
-        pos = skip_space(pos + 1)
+        pos = skip_assertion(pos + 1)
       end
       return true if pos == @code.bytesize || @code.byte_at(pos).unsafe_chr.in?(';', ',', ')', '}')
       !DERIVED_VALUE.match_at_byte_index(@code, pos, @options)
@@ -296,7 +304,7 @@ module Noir
     # instead of allocating regex match data for each dot in the chain.
     private def property_at(pos, expected : String? = nil)
       bytes = @code.to_slice
-      pos = skip_space(pos)
+      pos = skip_assertion(pos)
       if bytes[pos]? == '?'.ord && bytes[pos + 1]? == '.'.ord
         pos = skip_space(pos + 2)
       elsif bytes[pos]? == '.'.ord

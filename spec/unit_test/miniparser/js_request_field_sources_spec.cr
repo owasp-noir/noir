@@ -108,4 +108,13 @@ describe "JavaScript request field sources" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "omit"}, {"query", "page"}, {"header", "ignored"}, {"header", "token"}])
   end
+
+  it "follows TypeScript non-null map assertions without promoting scalar results" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      req!.query!.page; const h = request.headers!; h!['x-id'];
+      const scalar = req.query!.user; scalar.fake;
+      const check = req.headers !== other; check.fake;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "page"}, {"header", "x-id"}, {"query", "user"}])
+  end
 end
