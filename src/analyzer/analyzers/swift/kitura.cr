@@ -11,12 +11,6 @@ module Analyzer::Swift
       swift_routes(path, ROUTER_PARAM_PATTERN, [] of String)
     end
 
-    protected def initial_bindings(index : Noir::SwiftSourceIndex, bindings : Bindings) : Nil
-      source = index.lexer.masked_source
-      source.scan(ROUTER_PARAM_PATTERN) { |match| bindings[{index.scope_at(match.begin), match[1]}] = "" }
-      bindings[{nil, "router"}] = "" if source.matches?(/\.router\b/)
-    end
-
     private def swift_methods(call : SwiftCall) : Tuple(Array(String), String)
       methods = case call.name
                 when "all"                                                                          then ANY_ROUTE_HTTP_METHODS

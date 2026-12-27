@@ -32,4 +32,11 @@ describe "Swift route precision" do
       SWIFT
     endpoints.map(&.url).should eq(["/real"])
   end
+  it "keeps router parameters inside their declaring function" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
+      func routes(_ app: Application) { app.get("real") { req in "ok" } }
+      func fetch(_ app: HTTPClient) { app.get("fake") }
+      SWIFT
+    endpoints.map(&.url).should eq(["/real"])
+  end
 end

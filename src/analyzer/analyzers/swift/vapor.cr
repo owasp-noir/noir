@@ -6,7 +6,6 @@ module Analyzer::Swift
     analyzer_for "swift_vapor"
 
     ROUTER_PARAM_PATTERN     = /(?<!\w)(?:_\s+)?([A-Za-z_]\w*)\s*:\s*(?:some\s+|any\s+|inout\s+)*(?:RoutesBuilder|Router|Application)\b/
-    ROUTER_BINDING_PATTERN   = /\b(?:let|var)\s+([A-Za-z_]\w*)\s*=\s*(?:try\s+|await\s+)*Application\b/
     ROUTER_EXTENSION_PATTERN = /\bextension\s+(?:RoutesBuilder|Router)\b/
 
     def analyze_file(path : String) : Array(Endpoint)
@@ -15,8 +14,6 @@ module Analyzer::Swift
 
     protected def initial_bindings(index : Noir::SwiftSourceIndex, bindings : Bindings) : Nil
       source = index.lexer.masked_source
-      source.scan(ROUTER_BINDING_PATTERN) { |match| bindings[{index.scope_at(match.begin), match[1]}] = "" }
-      source.scan(ROUTER_PARAM_PATTERN) { |match| bindings[{index.scope_at(match.begin), match[1]}] = "" }
       bindings[{nil, "self"}] = "" if source.matches?(ROUTER_EXTENSION_PATTERN)
     end
 

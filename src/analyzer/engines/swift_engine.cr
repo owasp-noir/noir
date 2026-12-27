@@ -146,6 +146,10 @@ module Analyzer::Swift
       index = Noir::SwiftSourceIndex.new(read_file_content(path))
       base = configured_base_for(path)
       bindings = Bindings.new
+      typed_variables = Regex.new("\\b(?:let|var)\\s+#{parameter.source}")
+      index.lexer.masked_source.scan(typed_variables) do |match|
+        bindings[{index.scope_at(match.begin), match[1]}] = ""
+      end
       initial_bindings(index, bindings)
       chains = {} of Int32 => String
       assignments = {} of Int32 => String
