@@ -80,6 +80,13 @@ elif args[0] == "build" and "scripts/spec_compiler.cr" in args:
         print("compiled", file=log)
 elif args[0] == "tool":
     assert "--verbose" in args
+    if os.environ.get("DIRECT_ANALYZER"):
+        print('  "spec/unit_test/tagger/auth_spec.cr" -> "src/analyzer/analyzers/javascript/express.cr"')
+        print('  "spec/unit_test/optimizer_spec.cr" -> "src/optimizer/optimizer.cr"')
+        print('  "spec/unit_test/tagger/auth_spec.cr" -> "spec/unit_test/helper_spec.cr"')
+        print('  "spec/unit_test/shared_spec.cr" -> "src/analyzer/analyzers/javascript/express.cr"')
+        print('  "spec/unit_test/plain_spec.cr" -> "src/util.cr"')
+        print('  "src/util.cr" -> "src/analyzer/analyzers/javascript/express.cr"')
     if os.environ.get("HELPERS"):
         print('  "spec/unit_test/cli/inspect_spec.cr" -> "src/shared.cr"')
         print('  "spec/unit_test/cli/router_spec.cr" -> "src/shared.cr"')
@@ -193,6 +200,23 @@ echo {group} >> runs
         self.assertEqual(len(self.lines("compilers")), 2)
         self.assertEqual(self.lines("builds")[7:], self.lines("builds")[:3])
         self.execute(False, staged=True, CRYSTAL_OPTS="--debug")
+
+    @unittest.skipUnless(sys.platform == "linux" and os.uname().machine == "x86_64", "staged builds need x86-64")
+    def test_staged_components_include_direct_imports_and_linked_specs(self):
+        units = self.root / "spec/unit_test"
+        (units / "tagger").mkdir()
+        (units / "tagger/auth_spec.cr").touch()
+        (units / "helper_spec.cr").touch()
+        (units / "optimizer_spec.cr").touch()
+        for staged in (False, True):
+            self.execute(staged=staged, DIRECT_ANALYZER="1")
+            target = "components" if staged else "core"
+            groups = ("runner", "core", "components" if staged else "cli")
+            expected = {"tagger/auth": target, "helper": target, "optimizer": target,
+                        "plain": "core", "shared": "runner"}
+            for name, group in expected.items():
+                line = f'require "./unit_test/{name}_spec.cr"'
+                self.assertEqual([g for g in groups if line in self.lines(g + ".cr")], [group], name)
 
     @unittest.skipUnless(sys.platform == "linux" and os.uname().machine == "x86_64", "staged builds need x86-64")
     def test_staged_components_only_move_independent_helpers(self):
