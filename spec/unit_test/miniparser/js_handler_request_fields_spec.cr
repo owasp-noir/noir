@@ -13,6 +13,14 @@ private def ast_request_fields(body : String)
 end
 
 describe Noir::JSHandlerRequestFields do
+  it "reads canonical safe integer keys without guessing computed numeric expressions" do
+    fields = ast_request_fields(<<-JS)
+      req.query[0]; const {2: second} = req.query; req.query[12];
+      req.query[index]; req.query[1 + 1]; req.query[9007199254740993];
+      JS
+    fields.query_params.should eq(["0", "2", "12"])
+  end
+
   it "propagates block assignments while restoring lexical shadows and isolating closures" do
     fields = ast_request_fields(<<-JS)
       let q = req.query; { q = other; } q.fake;
