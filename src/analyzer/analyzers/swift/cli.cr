@@ -35,7 +35,7 @@ module Analyzer::Swift
           content = read_file_content(path)
           lexer = Noir::SwiftLexer.for(content)
           next unless cli_evidence?(lexer.masked_source)
-          index = Noir::SwiftSourceIndex.new(content)
+          index = Noir::SwiftSourceIndex.for(content)
           scan(index, path, endpoints, !lexer.masked_source.matches?(WEB_FRAMEWORK_RE))
         rescue e
           logger.debug "Error analyzing #{path}: #{e}"

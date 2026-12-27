@@ -147,7 +147,7 @@ module Analyzer::Swift
     end
 
     protected def swift_routes(path : String, parameter : Regex, groups : Array(String), builder : Bool = false) : Array(Endpoint)
-      index = Noir::SwiftSourceIndex.new(read_file_content(path))
+      index = Noir::SwiftSourceIndex.for(read_file_content(path))
       base = configured_base_for(path)
       bindings = Bindings.new
       typed_variables = Regex.new("\\b(?:let|var)\\s+#{parameter.source}")

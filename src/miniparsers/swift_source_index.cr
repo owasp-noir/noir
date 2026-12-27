@@ -6,6 +6,46 @@ module Noir
   # closure. Index them by character position in SwiftLexer's aligned views
   # so a chain can continue after either closing delimiter.
   class SwiftSourceIndex
+    MAX_MEMO_ENTRIES = 128
+    MAX_MEMO_BYTES   = 2 * 1024 * 1024
+    @@memo = {} of UInt64 => SwiftSourceIndex
+    @@memo_bytes = 0_i64
+    @@memo_mutex = Mutex.new
+
+    ExtractionResultCache.register_clearer do
+      @@memo_mutex.synchronize do
+        @@memo.clear
+        @@memo_bytes = 0_i64
+      end
+    end
+
+    # Reuse structural parsing across framework passes, with explicit bounds
+    # on retained source size and entries for large monorepos.
+    def self.for(source : String) : SwiftSourceIndex
+      return new(source) if source.bytesize > MAX_MEMO_BYTES
+      key = ExtractionResultCache.source_fingerprint(source)
+      @@memo_mutex.synchronize do
+        if (hit = @@memo[key]?) && hit.lexer.source == source
+          return hit
+        end
+      end
+      value = new(source)
+      @@memo_mutex.synchronize do
+        if hit = @@memo[key]?
+          return hit if hit.lexer.source == source
+          @@memo_bytes -= hit.lexer.source.bytesize
+          @@memo.delete(key)
+        end
+        while @@memo.size >= MAX_MEMO_ENTRIES || @@memo_bytes + source.bytesize > MAX_MEMO_BYTES
+          _, oldest = @@memo.shift
+          @@memo_bytes -= oldest.lexer.source.bytesize
+        end
+        @@memo[key] = value
+        @@memo_bytes += source.bytesize
+      end
+      value
+    end
+
     record Argument, label : String?, text : String, offset : Int32 = 0 do
       def literal : String?
         SwiftSourceIndex.string_literal(text)

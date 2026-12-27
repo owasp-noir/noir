@@ -2,6 +2,26 @@ require "spec"
 require "../../../src/miniparsers/swift_source_index"
 
 describe Noir::SwiftSourceIndex do
+  it "shares structural indexes across passes and clears them between scans" do
+    source = %q(router.get("cached", use: show))
+    first = Noir::SwiftSourceIndex.for(source)
+    Noir::SwiftSourceIndex.for(source.dup).should be(first)
+    first.calls.first.args.first.literal.should eq("cached")
+    Noir::ExtractionResultCache.clear_all
+    Noir::SwiftSourceIndex.for(source).should_not be(first)
+  ensure
+    Noir::ExtractionResultCache.clear_all
+  end
+
+  it "evicts old structural indexes within the entry budget" do
+    source = %q(router.get("oldest"))
+    first = Noir::SwiftSourceIndex.for(source)
+    Noir::SwiftSourceIndex::MAX_MEMO_ENTRIES.times { |i| Noir::SwiftSourceIndex.for(%(router.get("#{i}"))) }
+    Noir::SwiftSourceIndex.for(source).should_not be(first)
+    Noir::SwiftSourceIndex.for(source).calls.first.args.first.literal.should eq("oldest")
+  ensure
+    Noir::ExtractionResultCache.clear_all
+  end
   it "leaves ambiguous overloaded handlers unresolved" do
     syntax = Noir::SwiftSourceIndex.new(%q(func show(req: Request) {}; func show(value: Int) {}))
     syntax.handler("show").should be_nil
