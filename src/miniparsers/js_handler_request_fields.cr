@@ -160,6 +160,10 @@ module Noir
         if TS.node_type(target) == "identifier" && !(value && operator.in?("||=", "??="))
           bind(target, nil)
         end
+      when "update_expression"
+        argument = TS.field(node, "argument") || return
+        visit(argument)
+        bind(argument, nil) if TS.node_type(argument) == "identifier"
       when "call_expression"
         TS.field(node, "function").try { |callee| visit(callee, skip_key: true) }
         TS.field(node, "arguments").try { |args| visit(args) }

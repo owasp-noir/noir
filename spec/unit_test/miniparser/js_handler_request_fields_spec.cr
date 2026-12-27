@@ -13,6 +13,16 @@ private def ast_request_fields(body : String)
 end
 
 describe Noir::JSHandlerRequestFields do
+  it "stops following incremented aliases and retains updated input fields" do
+    fields = ast_request_fields(<<-JS)
+      let q = req.query; q++; q.fake;
+      let h = req.headers; --h; h.fake;
+      req.query.count++; --req.query.remaining; req.query.real;
+      JS
+    fields.query_params.should eq(["count", "remaining", "real"])
+    fields.header_params.should be_empty
+  end
+
   it "invalidates aliases after compound assignments while keeping member operand reads" do
     fields = ast_request_fields(<<-JS)
       let q = req.query; q += ''; q.fake;
