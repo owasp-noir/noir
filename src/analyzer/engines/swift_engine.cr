@@ -147,7 +147,6 @@ module Analyzer::Swift
     protected def swift_routes(path : String, parameter : Regex, groups : Array(String), builder : Bool = false) : Array(Endpoint)
       index = Noir::SwiftSourceIndex.new(read_file_content(path))
       base = configured_base_for(path)
-      handlers = index.handlers
       bindings = Bindings.new
       initial_bindings(index, bindings)
       chains = {} of Int32 => String
@@ -188,7 +187,7 @@ module Analyzer::Swift
           if call.name == "RouteGroup" && (open = call.body)
             builders[open] = normalized_route_join(prefix, parse_route_path(call.arguments))
           elsif call.name.in?("Get", "Post", "Put", "Patch", "Delete", "Head")
-            add_swift_route(endpoints, index, handlers, path, call, prefix, call.name.upcase, call.arguments)
+            add_swift_route(endpoints, index, path, call, prefix, call.name.upcase, call.arguments)
           end
           next
         end
@@ -214,13 +213,13 @@ module Analyzer::Swift
         next unless prefix
         chains[id] = prefix
         methods, args = swift_methods(call)
-        methods.each { |method| add_swift_route(endpoints, index, handlers, path, call, prefix, method, args) }
+        methods.each { |method| add_swift_route(endpoints, index, path, call, prefix, method, args) }
       end
       endpoints
     end
 
     private def add_swift_route(endpoints : Array(Endpoint), index : Noir::SwiftSourceIndex,
-                                handlers : Hash(String, Tuple(String, Int32)), path : String, call : SwiftCall,
+                                path : String, call : SwiftCall,
                                 prefix : String, method : String, args : String) : Nil
       url = normalized_route_join(prefix, parse_route_path(args))
       endpoint = Endpoint.new(url, method, Details.new(PathInfo.new(path, call.row + 1)))
@@ -228,7 +227,9 @@ module Analyzer::Swift
       handler = call.argument("use") || call.argument("handler")
       body = if handler
                name = handler.lchop("self.")
-               handlers[name]? || handlers[name.split('.').last]?
+               if declaration = index.handler(name) || index.handler(name.split('.').last)
+                 index.body(declaration.body.not_nil!)
+               end
              elsif open = call.body
                index.body(open)
              end

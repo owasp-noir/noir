@@ -109,6 +109,7 @@ module Noir
     @close = {} of Int32 => Int32
     @by_end = {} of Int32 => Int32
     @scopes = [] of Int32
+    @handler_calls : Hash(String, Call)?
 
     def initialize(source : String)
       @lexer = SwiftLexer.for(source)
@@ -206,6 +207,22 @@ module Noir
         result << Property.new(match[1], args, member[1], scope_at(match.begin), row(finish + member.begin(1)))
       end
       result
+    end
+
+    # Resolve declarations without copying every function body in the file.
+    def handler(name : String) : Call?
+      declarations = @handler_calls ||= begin
+        result = {} of String => Call
+        calls.each do |call|
+          next unless call.declaration && call.body
+          result[call.name] ||= call
+          if type = enclosing_type(call.scope)
+            result["#{type}.#{call.name}"] = call
+          end
+        end
+        result
+      end
+      declarations[name]?
     end
 
     def handlers : Hash(String, Tuple(String, Int32))

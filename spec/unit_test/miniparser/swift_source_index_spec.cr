@@ -2,6 +2,14 @@ require "spec"
 require "../../../src/miniparsers/swift_source_index"
 
 describe Noir::SwiftSourceIndex do
+  it "resolves declarations without mixing their bodies" do
+    syntax = Noir::SwiftSourceIndex.new(%q(func one(req: Request) { req.query["one"] }; struct C { func two(req: Request) { req.headers["two"] } }))
+    declaration = syntax.handler("C.two").not_nil!
+    syntax.body(declaration.body.not_nil!)[0].should contain(%q(req.headers["two"]))
+    syntax.handler("missing").should be_nil
+    syntax.handler("one").not_nil!.name.should eq("one")
+  end
+
   it "preserves aligned code buffers with nested comments and Unicode strings" do
     source = "// 한글\r\nlet value = \"메뉴\" /* outer /* inner */ end */; use(value)"
     lexer = Noir::SwiftLexer.new(source)
