@@ -82,7 +82,7 @@ describe "JavaScript request keys" do
 
   it "decodes hexadecimal units and skips incomplete or control escapes" do
     js_key_reads(<<-'JS').should eq([{"header", "x-id"}, {"query", "café"}, {"query", "term"}])
-      req.get('x\x2Did'); req.query['caf\xe9']; req['qu\x65ry'].term;
+      req.get('x\x2Did'); req.query['\x63\x61\x66\xe9']; req['qu\x65ry'].term;
       req.get('x\x0d'); req.body['bad\xZZ']; req.params['\xA'];
       JS
   end
