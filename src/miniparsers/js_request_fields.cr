@@ -55,7 +55,8 @@ module Noir
       # Both views must use the same offsets, including around non-ASCII
       # comments between a bracket and its literal key.
       @source = JSLiteralScanner.blank_comments(@source) if @source.includes?("/*") || @source.includes?("//")
-      @code = @source.matches?(/['"\x60\/]/) ? JSLiteralScanner.blank_literals(@source, preserve_template_expressions: true) : @source
+      literals = @source.includes?('\'') || @source.includes?('"') || @source.includes?('`') || @source.includes?('/')
+      @code = literals ? JSLiteralScanner.blank_literals(@source, preserve_template_expressions: true) : @source
       @options = @source.valid_encoding? ? Regex::MatchOptions::NO_UTF_CHECK : Regex::MatchOptions::None
       signature if @code.includes?('{')
       scan_reads
