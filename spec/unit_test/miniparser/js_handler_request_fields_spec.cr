@@ -13,6 +13,20 @@ private def ast_request_fields(body : String)
 end
 
 describe Noir::JSHandlerRequestFields do
+  it "propagates block assignments while restoring lexical shadows and isolating closures" do
+    fields = ast_request_fields(<<-JS)
+      let q = req.query; { q = other; } q.fake;
+      let input; { input = req.query; } input.page;
+      const h = req.headers; { const h = other; h.fake; } h['x-id'];
+      var cookies = req.state; { var cookies = other; } cookies.fake;
+      const later = () => { req = other; };
+      req.query.real;
+      JS
+    fields.query_params.should eq(["page", "real"])
+    fields.header_params.should eq(["x-id"])
+    fields.cookie_params.should be_empty
+  end
+
   it "stops following incremented aliases and retains updated input fields" do
     fields = ast_request_fields(<<-JS)
       let q = req.query; q++; q.fake;

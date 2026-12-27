@@ -16,6 +16,7 @@ module Noir
     getter? has_body = false
 
     @bindings = {} of String => Symbol
+    @declarations = [] of Set(String)
 
     def initialize(@source : String, @groups : Hash(String, Symbol), handler : Node?)
       return unless handler
@@ -71,16 +72,17 @@ module Noir
 
     # A nil value shadows any outer binding of the same name, including
     # parameters of callbacks nested inside the handler.
-    private def bind(pattern, value) : Nil
+    private def bind(pattern, value, declaration = true) : Nil
       TS.descend do
         case TS.node_type(pattern)
         when "required_parameter", "optional_parameter", "assignment_pattern", "object_assignment_pattern"
           inner = TS.field(pattern, "pattern") || TS.field(pattern, "left")
           default = TS.field(pattern, "right") || TS.field(pattern, "value")
           visit(default) if default
-          bind(inner, value) if inner
+          bind(inner, value, declaration) if inner
         when "identifier", "type_identifier", "shorthand_property_identifier_pattern"
           name = text(pattern)
+          @declarations.last?.try &.add(name) if declaration
           if value
             @bindings[name] = value
           else
@@ -92,7 +94,7 @@ module Noir
               # A copied field container still has input keys. A whole
               # request rest object needs excluded-group tracking first.
               rest = value.in?(:query, :header, :cookie) ? value : nil
-              TS.each_named_arg(entry) { |item| bind(item, rest) }
+              TS.each_named_arg(entry) { |item| bind(item, rest, declaration) }
               next
             end
             key = TS.field(entry, "key") || TS.field(entry, "left") || entry
@@ -101,21 +103,28 @@ module Noir
               visit(key)
             end
             target = TS.field(entry, "value") || entry
-            bind(target, member(value, literal_key(key)))
+            bind(target, member(value, literal_key(key)), declaration)
           end
         when "array_pattern", "rest_pattern"
-          TS.each_named_arg(pattern) { |item| bind(item, nil) }
+          TS.each_named_arg(pattern) { |item| bind(item, nil, declaration) }
         end
       end
     end
 
-    private def scoped(&)
+    private def scoped(preserve_writes = false, &)
       outer = @bindings
+      declared = Set(String).new
+      @declarations << declared
       begin
         @bindings = outer.dup
         yield
       ensure
+        if preserve_writes
+          outer.reject! { |name, _| !declared.includes?(name) && !@bindings.has_key?(name) }
+          @bindings.each { |name, value| outer[name] = value unless declared.includes?(name) }
+        end
         @bindings = outer
+        @declarations.pop
       end
     end
 
@@ -146,7 +155,9 @@ module Noir
         if TS.node_type(target).in?("member_expression", "subscript_expression")
           visit(target, skip_key: true)
         else
-          bind(target, value)
+          declaration = TS.node_type(node) == "variable_declarator" &&
+                        TS.parent(node).try { |parent| TS.node_type(parent) } != "variable_declaration"
+          bind(target, value, declaration)
         end
       when "binary_expression"
         left = TS.field(node, "left").try { |lhs| visit(lhs) }
@@ -158,12 +169,12 @@ module Noir
         TS.field(node, "right").try { |rhs| visit(rhs) }
         operator = TS.field(node, "operator").try { |op| text(op) }
         if TS.node_type(target) == "identifier" && !(value && operator.in?("||=", "??="))
-          bind(target, nil)
+          bind(target, nil, declaration: false)
         end
       when "update_expression"
         argument = TS.field(node, "argument") || return
         visit(argument)
-        bind(argument, nil) if TS.node_type(argument) == "identifier"
+        bind(argument, nil, declaration: false) if TS.node_type(argument) == "identifier"
       when "call_expression"
         TS.field(node, "function").try { |callee| visit(callee, skip_key: true) }
         TS.field(node, "arguments").try { |args| visit(args) }
@@ -179,7 +190,7 @@ module Noir
           TS.each_named_child(node) { |child| visit(child) }
         end
       when "catch_clause"
-        scoped { function(node) }
+        scoped(preserve_writes: true) { function(node) }
       when "for_in_statement"
         TS.field(node, "right").try { |rhs| visit(rhs) }
         scoped do
@@ -189,12 +200,12 @@ module Noir
       when "for_statement"
         initializer = TS.field(node, "initializer")
         if initializer && TS.node_type(initializer) == "lexical_declaration"
-          scoped { for_loop(node) }
+          scoped(preserve_writes: true) { for_loop(node) }
         else
           for_loop(node)
         end
       when "statement_block"
-        scoped do
+        scoped(preserve_writes: true) do
           # Function and class names shadow outer bindings throughout the
           # block, including before a class leaves its temporal dead zone.
           TS.each_named_child(node) do |child|
