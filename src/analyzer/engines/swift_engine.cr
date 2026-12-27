@@ -252,7 +252,7 @@ module Analyzer::Swift
       handler = call.argument("use") || call.argument("handler")
       body = if handler
                name = handler.lchop("self.")
-               if declaration = index.handler(name) || index.handler(name.split('.').last)
+               if declaration = index.handler(handler, call.scope) || index.handler(name.split('.').last)
                  index.body(declaration.body.not_nil!)
                end
              elsif open = call.body

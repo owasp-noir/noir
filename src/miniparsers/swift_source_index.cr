@@ -257,6 +257,19 @@ module Noir
       declarations[name]?
     end
 
+    def handler(name : String, scope : Int32?) : Call?
+      return unless name.matches?(/\A(?:[A-Za-z_]\w*\s*\.\s*)*[A-Za-z_]\w*\z/)
+      reference = name.gsub(/\s+/, "")
+      owner = enclosing_type(scope)
+      if reference.starts_with?("self.")
+        owner ? handler("#{owner}.#{reference.lchop("self.")}") : nil
+      elsif owner && !reference.includes?('.')
+        handler("#{owner}.#{reference}") || handler(reference)
+      else
+        handler(reference)
+      end
+    end
+
     def handlers : Hash(String, Tuple(String, Int32))
       handlers = {} of String => Tuple(String, Int32)
       calls.each do |call|

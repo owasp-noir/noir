@@ -111,4 +111,16 @@ describe "Swift route precision" do
       SWIFT
     endpoints.map { |ep| {ep.method, ep.url} }.should eq([{"GET", "/real"}, {"POST", "/real"}])
   end
+  it "resolves self handlers against the route's enclosing controller" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
+      struct First {
+        func show(req: Request) { req.query["wrong"] }
+      }
+      struct Second {
+        func show(req: Request) { req.query["right"] }
+        func boot(routes: RoutesBuilder) { routes.get("ok", use: self.show) }
+      }
+      SWIFT
+    endpoints.first.params.map(&.name).should eq(["right"])
+  end
 end
