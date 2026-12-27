@@ -411,4 +411,19 @@ describe Noir::JSHandlerRequestFields do
     fields.cookie_params.should eq(["sid", "kept"])
     fields.has_body?.should be_false
   end
+
+  it "follows sole object spreads without guessing overridden fields" do
+    fields = ast_request_fields(<<-JS)
+      const q = { ...req.query }; q.page;
+      const h = { /* copy */ ...req.headers }; h.token;
+      const c = { ...req.state }; c.sid;
+      const local = { ...req.query, fake: req.query.defaultValue }; local.fake;
+      const scalar = { ...req.query.user }; scalar.fake;
+      const request = { ...req }; request.query.fake;
+      JS
+    fields.query_params.should eq(["page", "defaultValue", "user"])
+    fields.header_params.should eq(["token"])
+    fields.cookie_params.should eq(["sid"])
+    fields.has_body?.should be_false
+  end
 end

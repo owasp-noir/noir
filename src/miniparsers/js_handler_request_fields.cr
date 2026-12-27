@@ -306,6 +306,20 @@ module Noir
         argument = TS.unwrap_expression(argument)
         visit(argument)
         bind(argument, nil, declaration: false) if TS.node_type(argument) == "identifier"
+      when "object"
+        # Only a single spread preserves the entire set of input keys.
+        # With additional entries a local value might override a key.
+        copied = nil.as(Symbol?)
+        count = 0
+        TS.each_named_arg(node) do |entry|
+          count += 1
+          if TS.node_type(entry) == "spread_element"
+            copied = TS.first_named_arg(entry).try { |item| visit(item) }
+          else
+            visit(entry)
+          end
+        end
+        return copied if count == 1 && copied.in?(:query, :header, :cookie)
       when "call_expression"
         TS.field(node, "function").try { |callee| visit(callee, skip_key: true) }
         TS.field(node, "arguments").try { |args| visit(args) }
