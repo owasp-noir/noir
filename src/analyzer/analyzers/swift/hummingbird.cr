@@ -32,7 +32,14 @@ module Analyzer::Swift
       if call.name == "on"
         methods = [] of String
         if argument = call.argument("method")
-          Noir::SwiftLexer.for(argument).masked_source.scan(/\.([A-Za-z]+)/) do |match|
+          text = argument.strip
+          values = if text.starts_with?('[') && text.ends_with?(']')
+                     Noir::SwiftSourceIndex.arguments(text[1...-1])
+                   else
+                     [Noir::SwiftSourceIndex::Argument.new(nil, text)]
+                   end
+          values.each do |value|
+            match = value.text.match(/\A(?:(?:HTTPMethod|HTTPRequest\.Method))?\.([A-Za-z]+)\z/) || next
             verb = match[1].downcase
             methods << verb.upcase if HTTP_METHODS.includes?(verb) || verb.in?("options", "trace", "connect")
           end

@@ -103,4 +103,12 @@ describe "Swift route precision" do
       endpoints.map(&.url).should eq(["/real"])
     end
   end
+  it "accepts only complete Hummingbird HTTP method values" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Hummingbird.new(create_test_options), <<-SWIFT)
+      let router = Router()
+      router.on("fake", method: options.GET) { _, _ in "ok" }
+      router.on("real", method: [.GET, .POST]) { _, _ in "ok" }
+      SWIFT
+    endpoints.map { |ep| {ep.method, ep.url} }.should eq([{"GET", "/real"}, {"POST", "/real"}])
+  end
 end
