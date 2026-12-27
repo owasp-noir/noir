@@ -169,7 +169,7 @@ describe "Go request read accuracy" do
   end
 
   it "decodes escaped request keys as Go string bytes and code points" do
-    request_keys(%(r.Header.Get("X-\\u03a9"); r.URL.Query().Get("caf\\xc3\\xa9"))).should eq([{"X-Ω", "header"}, {"café", "query"}])
+    request_keys(%(r.Header.Get("X-\\u03a9"); r.URL.Query().Get("key-\\xc3\\xa9"))).should eq([{"X-Ω", "header"}, {"key-é", "query"}])
   end
 
   it "drops carriage returns from raw string keys" do
