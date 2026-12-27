@@ -15,7 +15,144 @@ private def java_body_params(source : String, type_name = "Input")
   method_params(handler, "Example", "save", "POST", "json", fields)
 end
 
+private def java_binding_params(args : String, body = "")
+  source = "class Example { void find(#{args}) { #{body} } }"
+  fields = Hash(String, Array(Noir::TreeSitterJavaParameterExtractor::FieldInfo)).new
+  method_params(source, "Example", "find", "GET", nil, fields)
+end
+
 describe Noir::TreeSitterJavaParameterExtractor do
+  describe "Spring MVC argument binding" do
+    it "uses the Java name for empty aliases and respects named-value defaults" do
+      params = java_binding_params(<<-JAVA)
+        @RequestParam("") String term, @RequestHeader(name = "") String lang,
+        @CookieValue("prefs") String cookie, @RequestPart("meta") String part,
+        @RequestParam(defaultValue = "", required = true) String blank,
+        @RequestParam(required = true, defaultValue = "blue") String theme, String implicit
+        JAVA
+      params.map(&.name).should eq(%w[term lang prefs meta blank theme implicit])
+      params.map(&.required).should eq([true, true, true, true, false, false, nil])
+      params[5].value.should eq("blue")
+    end
+
+    it "distinguishes required flags, unknown expressions and the no-default sentinel" do
+      params = java_binding_params(<<-JAVA)
+        @RequestHeader(required = (/* flag */ false)) String a,
+        @CookieValue(required = !false) String b, @RequestParam(required = FLAG) String c,
+        @RequestParam(defaultValue = ValueConstants.DEFAULT_NONE) String d,
+        @RequestParam(defaultValue = Config.VALUE) String e,
+        @RequestParam(required = false, defaultValue = Config.VALUE) String f
+        JAVA
+      params.map(&.required).should eq([false, true, nil, true, nil, false])
+      params.all?(&.value.empty?).should be_true
+    end
+
+    it "recognizes nullable parameters in either order and only unwraps outer optionals" do
+      params = java_binding_params(<<-JAVA)
+        @Nullable @RequestHeader String a, @RequestParam(required = true) @org.springframework.lang.Nullable String b,
+        @RequestPart @Nullable String c, @RequestParam(required = true) java.util.Optional<Integer> d,
+        @RequestParam List<Optional<String>> e, @RequestParam Optional<String>[] f
+        JAVA
+      params.map(&.required).should eq([false, false, false, false, true, true])
+      params[3].schema.try(&.data_type).should eq("integer")
+    end
+
+    it "respects a locally declared Optional type" do
+      source = <<-JAVA
+        class Optional<T> { T data; }
+        class Example {
+          void find(@RequestParam Optional<String> selection, @RequestParam java.util.Optional<String> text) {}
+        }
+        JAVA
+      fields = Noir::TreeSitterJavaParameterExtractor.extract_class_fields(source)
+      method_params(source, "Example", "find", "GET", nil, fields).map(&.required).should eq([true, false])
+    end
+
+    it "converts named query maps, cookies and parts as single values" do
+      params = java_binding_params(<<-JAVA, %q(values.get("internal"); part.get("nested");))
+        @RequestParam(name = "filter") Map<String,String> values,
+        @CookieValue("prefs") Map<String,String> cookie, @RequestPart("meta") Map<String,Object> part,
+        @RequestParam("settings") Optional<Map<String,String>> settings
+        JAVA
+      params.map(&.name).should eq(%w[filter prefs meta settings])
+      params.map(&.param_type).should eq(%w[query cookie form query])
+      params.map(&.required).should eq([true, true, true, false])
+      params.all? { |param| param.schema.try(&.data_type) == "object" }.should be_true
+    end
+
+    it "only includes accessed keys for catch-all maps" do
+      params = java_binding_params(<<-JAVA, %q(rows.get("page"); headers.getFirst("X-Trace");))
+        @RequestParam SortedMap<String,String> rows, @RequestHeader("ignored") HttpHeaders headers,
+        @RequestParam Optional<Map<String,String>> other
+        JAVA
+      params.map(&.name).should eq(%w[page X-Trace])
+      params.map(&.param_type).should eq(%w[query header])
+      params.map(&.required).should eq([nil, nil])
+    end
+
+    it "normalizes fully qualified Spring header constants" do
+      params = java_binding_params(<<-JAVA)
+        @RequestHeader(org.springframework.http.HttpHeaders.ETAG) String tag,
+        @RequestHeader(name = org.springframework.http.HttpHeaders.IF_NONE_MATCH) String condition
+        JAVA
+      params.map(&.name).should eq(%w[ETag If-None-Match])
+    end
+
+    it "reads declarator dimensions and varargs without losing aliases or array rank" do
+      params = java_binding_params(<<-JAVA)
+        @RequestHeader Long counts[][], @RequestParam Map<String,String> entries[],
+        @RequestParam("tag") String /* repeated */ ... values
+        JAVA
+      params.map(&.name).should eq(%w[counts entries tag])
+      params.map(&.schema.try(&.data_type)).should eq(%w[array array array])
+      params.map(&.schema.try(&.items.try(&.data_type))).should eq(%w[array object string])
+    end
+
+    it "binds optional multipart lists and servlet parts as form inputs" do
+      params = java_binding_params(<<-JAVA)
+        @RequestParam Optional<List<MultipartFile>> files, jakarta.servlet.http.Part file,
+        javax.servlet.http.Part... attachments
+        JAVA
+      params.map(&.name).should eq(%w[files file attachments])
+      params.map(&.param_type).should eq(%w[form form form])
+      params.first.required.should be_false
+    end
+
+    it "distinguishes local DTOs from servlet types" do
+      source = <<-JAVA
+        class Part { public String title; }
+        class Example {
+          void find(Part model, jakarta.servlet.http.Part upload, other.Part ignored,
+                    javax.servlet.http.HttpServletRequest request) {
+            request.getHeader("X-Id");
+          }
+        }
+        JAVA
+      fields = Noir::TreeSitterJavaParameterExtractor.extract_class_fields(source)
+      params = method_params(source, "Example", "find", "GET", nil, fields)
+      params.map(&.name).should eq(%w[title upload X-Id])
+      params.map(&.param_type).should eq(%w[query form header])
+    end
+
+    it "keeps qualified pagination groups distinct and serializes sort order" do
+      params = java_binding_params(<<-JAVA)
+        @Qualifier("pets") @PageableDefault(size = 25, direction = Sort.Direction.DESC, sort = {"title", /* tie */ "id"}) Pageable a,
+        @PageableDefault(/* rows */ 12) @Qualifier(value = "owners") Pageable b
+        JAVA
+      params.map(&.name).should eq(%w[pets_page pets_size pets_sort owners_page owners_size owners_sort])
+      params.map(&.value).should eq(["", "25", "title,id,desc", "", "12", ""])
+    end
+
+    it "normalizes Java integer literals without emitting expressions or partial defaults" do
+      params = java_binding_params(<<-JAVA)
+        @Qualifier("a") @PageableDefault(page = (0xA), value = 1_024) Pageable a,
+        @Qualifier("b") @PageableDefault(page = 0, size = 010, sort = {UNKNOWN, "id"}) Pageable b,
+        @Qualifier("c") @PageableDefault(Settings.SIZE) Pageable c
+        JAVA
+      params.map(&.value).should eq(["10", "1024", "", "0", "8", "", "", "", ""])
+    end
+  end
+
   describe "Java JSON schemas" do
     it "distinguishes Jackson character and byte buffers from ordinary arrays" do
       params = java_body_params(<<-JAVA)
