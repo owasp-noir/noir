@@ -9,6 +9,7 @@ require "../utils/jvm_literal"
 require "../utils/jackson_naming"
 require "./jvm_ts_helpers"
 require "./java_json_schema"
+require "./java_form_binding"
 
 module Noir
   # Tree-sitter-backed parameter extractor for Java/Spring.
@@ -48,10 +49,10 @@ module Noir
     # Spring, not bound from one request value. (`HttpServletRequest` and
     # `Pageable` still surface what they read; see `emit_param_for`.)
     SIMPLE_PARAM_TYPES = Set{
-      "long", "int", "integer", "short", "byte", "double", "float",
-      "boolean", "char", "character", "string", "bigdecimal", "biginteger",
-      "number", "uuid", "date", "localdate", "localdatetime", "localtime",
-      "instant",
+      "long", "int", "short", "byte", "double", "float", "boolean", "char",
+      "Long", "Integer", "Short", "Byte", "Double", "Float", "Boolean", "Character",
+      "String", "BigDecimal", "BigInteger", "Number", "UUID", "Date", "LocalDate",
+      "LocalDateTime", "LocalTime", "Instant",
     }
 
     # Parameter annotations whose value is supplied by a Spring argument
@@ -136,9 +137,10 @@ module Noir
       # `transient` field nothing else names: a JSON body never binds it. Form/query binding (`WebDataBinder`) ignores
       # Jackson annotations, so it still binds there.
       property? json_ignored : Bool
+      getter? record_component : Bool
 
       def initialize(@name, @access_modifier, @has_setter, @init_value, json_name : String? = nil, @type_name = "",
-                     @unwrap = nil, @json_ignored = false, field_name : String? = nil)
+                     @unwrap = nil, @json_ignored = false, field_name : String? = nil, @record_component = false)
         @field_name = field_name || @name
         @json_name = json_name || @name
         @json_name_fixed = !json_name.nil?
@@ -316,7 +318,7 @@ module Noir
         name, type_name = declaration
         next if name.empty?
         info = dto_modifiers(component, source)
-        fields << FieldInfo.new(name, "public", true, "", info.json_name, type_name, info.unwrap, info.ignored? || info.read_only?)
+        fields << FieldInfo.new(name, "public", true, "", info.json_name, type_name, info.unwrap, info.ignored? || info.read_only?, record_component: true)
       end
       fields
     end
@@ -534,7 +536,8 @@ module Noir
                                        injected_annotations : Set(String)? = nil,
                                        converted_types : Set(String)? = nil,
                                        disallowed_fields : Array(String)? = nil,
-                                       injected_types : Set(String)? = nil) : Array(Param)
+                                       injected_types : Set(String)? = nil,
+                                       binders : Array(BinderRule)? = nil) : Array(Param)
       index ||= build_file_index(root, source)
       method = find_method(index, class_name, method_name, target_line)
       return [] of Param unless method
@@ -543,9 +546,16 @@ module Noir
       # once and pass it in; the nil default keeps every other analyzer's
       # call site working by recomputing it here.
       resolved_constants = constants || TreeSitterJavaRouteExtractor.extract_string_constants_from(root, source)
+      # Single-file callers may have no project advice index. Keep the
+      # parsed local rules alongside the method lookup in that case.
+      binders ||= index.local_binders ||= binder_rules_from(root, source, resolved_constants)
+      if disallowed_fields && !disallowed_fields.empty?
+        denied = FieldPatterns.new(disallowed_fields.map(&.downcase))
+        binders = binders + [BinderRule.new(class_name, nil, [] of String, denied: denied)]
+      end
       model_attributes = index.suppliers[class_name] ||= model_attribute_suppliers(root, source, class_name)
       collect_method_params(method, source, verb, parameter_format, class_fields, resolved_constants, class_name, model_attributes,
-        injected_annotations || Set(String).new, converted_types || Set(String).new, disallowed_fields || [] of String,
+        injected_annotations || Set(String).new, converted_types || Set(String).new, binders,
         injected_types || Set(String).new)
     end
 
@@ -557,6 +567,7 @@ module Noir
       # "Class#method" -> every same-named method, in tree order.
       getter methods = Hash(String, Array(LibTreeSitter::TSNode)).new { |hash, key| hash[key] = [] of LibTreeSitter::TSNode }
       getter suppliers = Hash(String, Array(ModelAttributeSupplier)).new
+      property local_binders : Array(BinderRule)?
     end
 
     def build_file_index(root : LibTreeSitter::TSNode, source : String) : FileIndex
@@ -889,6 +900,7 @@ module Noir
       simple = simple_type_name(type_name)
       return "" if simple.empty?
 
+      return simple if simple.size > 1 && simple[0].uppercase? && simple[1].uppercase?
       simple[0].downcase.to_s + simple[1..]
     end
 
@@ -1123,7 +1135,7 @@ module Noir
                                       model_attributes = [] of ModelAttributeSupplier,
                                       injected_annotations = Set(String).new,
                                       converted_types = Set(String).new,
-                                      disallowed_fields = [] of String,
+                                      binders : Array(BinderRule)? = nil,
                                       injected_types = Set(String).new) : Array(Param)
       params = [] of Param
       fparams = Noir::TreeSitter.field(method, "parameters")
@@ -1136,7 +1148,7 @@ module Noir
       current_format = parameter_format
 
       Noir::TreeSitter.each_named_child(fparams) do |fp|
-        current_format = emit_param_for(fp, method, source, verb, current_format, parameter_format, class_fields, constants, current_class, params, model_attributes, injected_annotations, converted_types, disallowed_fields, injected_types)
+        current_format = emit_param_for(fp, method, source, verb, current_format, parameter_format, class_fields, constants, current_class, params, model_attributes, injected_annotations, converted_types, binders, injected_types)
       end
 
       return params if params.size < 2
@@ -1174,7 +1186,7 @@ module Noir
                                model_attributes = [] of ModelAttributeSupplier,
                                injected_annotations = Set(String).new,
                                converted_types = Set(String).new,
-                               disallowed_fields = [] of String,
+                               binders : Array(BinderRule)? = nil,
                                injected_types = Set(String).new) : String?
       declaration = parameter_declaration(fp, source) || return parameter_format
       arg_name, type_name = declaration
@@ -1188,8 +1200,10 @@ module Noir
       nullable = false
       injected_param = false
       validated_param = false
+      binding_disabled = false
       model_attribute = false
       model_attribute_name : String? = nil
+      unknown_attribute = false
       pageable_default : LibTreeSitter::TSNode? = nil
       qualifier : LibTreeSitter::TSNode? = nil
       if mods = find_modifiers(fp)
@@ -1205,7 +1219,15 @@ module Noir
           validated_param = true if sn == "Valid" || sn == "Validated"
           if sn == "ModelAttribute"
             model_attribute = true
-            model_attribute_name = annotation_string_arg(ann, source)
+            each_binding_argument(ann, source) do |attr, val|
+              case attr
+              when "value", "name"
+                model_attribute_name = resolve_annotation_string_value(val, source, constants, current_class)
+                unknown_attribute = model_attribute_name.nil?
+              when "binding"
+                binding_disabled = binding_boolean(val, source) == false
+              end
+            end
           end
           pageable_default = ann if sn == "PageableDefault"
           qualifier = ann if sn == "Qualifier"
@@ -1319,6 +1341,8 @@ module Noir
         return carry_format
       end
 
+      return carry_format if binding_disabled && simple_param
+
       # A multipart file is a body part even when `@RequestParam` names it.
       effective_format = "form" if multipart
 
@@ -1378,18 +1402,20 @@ module Noir
         # all-args/`@Builder` constructors) regardless of setter
         # visibility — so a Lombok `@Getter`-only or constructor-bound DTO
         # still binds all its fields. Form/model-attribute binding goes
-        # through Spring's `WebDataBinder`, which needs a public field or a
-        # setter, so keep that stricter gate for non-JSON formats.
+        # through Spring's WebDataBinder. Direct field access also
+        # includes private fields, using their declared names.
         json_body = effective_format == "json"
         schema_path = SchemaPath.new([key]) if json_body
+        binding = json_body ? FormBinding.new : form_binding(binders, current_class, model_attribute_name, type_name, unknown_attribute)
+        direct = binding.direct?
+        binding_disabled ||= binding.disabled?
         fields.each do |field|
-          next unless json_body || field.access_modifier == "public" || field.has_setter?
+          # Constructor binding runs before Spring filters property values.
+          filter_properties = !json_body && !field.record_component?
+          next if filter_properties && binding_disabled
+          next unless json_body || direct || field.access_modifier == "public" || field.has_setter?
           next if json_body && field.json_ignored?
-          next if !json_body && JvmTsHelpers::PAGING_TYPES.includes?(simple_type_name(field.type_name))
-          # `default_value` comes from an annotation and is already literal;
-          # `init_value` is raw Java source and only becomes a value when it
-          # is one. See `Noir::JvmLiteral`.
-          expanded_default = default_value || literal_default(field)
+          next if !json_body && paging_property?(field.type_name)
           # `WebDataBinder` binds a nested bean's properties by dotted path
           # (`pager.offset`), unless a registered `Formatter`/`Converter`
           # turns one value into it (`converted_types`). One level only;
@@ -1404,16 +1430,17 @@ module Noir
           end
           if nested
             nested.each do |sub|
-              next unless sub.access_modifier == "public" || sub.has_setter?
-              next if JvmTsHelpers::PAGING_TYPES.includes?(simple_type_name(sub.type_name))
-              next if disallowed_field?("#{field.name}.#{sub.name}", disallowed_fields)
-              sink << Param.new("#{field.name}.#{sub.name}", Noir::JvmLiteral.value_of(sub.init_value), effective_format)
+              next unless direct || sub.access_modifier == "public" || sub.has_setter?
+              next if paging_property?(sub.type_name)
+              path = direct ? "#{field.field_name}.#{sub.field_name}" : "#{field.name}.#{sub.name}"
+              next if filter_properties && binding.excludes?(path)
+              sink << Param.new(path, literal_default(sub), effective_format)
             end
           else
-            # `WebDataBinder#setDisallowedFields` drops the property from binding.
-            next if !json_body && disallowed_field?(field.name_for(effective_format), disallowed_fields)
+            property = direct ? field.field_name : field.name_for(effective_format)
+            next if filter_properties && binding.excludes?(property)
             field_format = field_multipart ? "form" : effective_format
-            param = Param.new(field.name_for(effective_format), expanded_default, field_format)
+            param = Param.new(property, default_value || literal_default(field), field_format)
             param.schema = json_schema(field.type_name, class_fields, schema_path) if schema_path
             sink << param
           end
@@ -1498,18 +1525,17 @@ module Noir
       field.init_value.empty? ? "" : Noir::JvmLiteral.value_of(field.init_value)
     end
 
-    # Spring `PatternMatchUtils.simpleMatch`: `*` matches any run of characters.
-    private def disallowed_field?(name : String, patterns : Array(String)) : Bool
-      patterns.any? do |pattern|
-        pattern.includes?('*') ? name.matches?(Regex.new("\\A#{pattern.split('*').map { |part| Regex.escape(part) }.join(".*")}\\z")) : name == pattern
-      end
-    end
-
     private def multipart_element?(element : String, class_fields : Hash(String, Array(FieldInfo))) : Bool
       case element
       when "Part", "MultipartFile" then !class_fields.has_key?(element)
       else                              MULTIPART_TYPES.includes?(element)
       end
+    end
+
+    # Field types have already had modifiers and type annotations removed.
+    private def paging_property?(type_name : String) : Bool
+      return JvmTsHelpers::PAGING_TYPES.includes?(simple_name(type_name)) unless type_name.ends_with?('>') || type_name.ends_with?(']')
+      JvmTsHelpers::PAGING_TYPES.includes?(simple_type_name(type_name))
     end
 
     private def pageable_type?(type_name : String) : Bool
@@ -1577,7 +1603,7 @@ module Noir
       end
       base = base.gsub(/\[\s*\]/, "") if base.includes?('[')
       multipart = multipart_element?(base, class_fields)
-      {multipart || SIMPLE_PARAM_TYPES.includes?(simple_name(base).downcase), multipart}
+      {multipart || SIMPLE_PARAM_TYPES.includes?(simple_name(base)), multipart}
     end
 
     # Request accessors use the same literal expressions as annotations.
@@ -1962,7 +1988,7 @@ module Noir
         inner_fields = unwrapped_fields(target_file, target, scopes, path) || next
         inner_fields.each do |inner|
           inlined = TreeSitterJavaParameterExtractor::FieldInfo.new("#{field.name}.#{inner.name}", inner.access_modifier,
-            inner.has_setter?, inner.init_value, "#{prefix}#{inner.json_name}#{suffix}", inner.type_name, json_ignored: field.json_ignored? || inner.json_ignored?)
+            inner.has_setter?, inner.init_value, "#{prefix}#{inner.json_name}#{suffix}", inner.type_name, json_ignored: field.json_ignored? || inner.json_ignored?, record_component: field.record_component?)
           # Inlined into this class, so under this class's root.
           inlined.json_root = field.json_root
           flat << inlined

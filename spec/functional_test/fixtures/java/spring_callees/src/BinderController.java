@@ -4,6 +4,7 @@ import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.WebDataBinder;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.InitBinder;
+import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -12,13 +13,18 @@ import org.springframework.web.bind.annotation.RequestParam;
 @RequestMapping("/binder")
 public class BinderController {
     // spring-petclinic shape: a submitted `id` is never bound.
-    @InitBinder
+    @InitBinder("pet")
     public void setAllowedFields(WebDataBinder dataBinder) {
         dataBinder.setDisallowedFields("id", "*.id");
     }
 
     @PostMapping("/pets")
     public String create(Pet pet) {
+        return "ok";
+    }
+
+    @PostMapping("/others")
+    public String other(@ModelAttribute("other") Pet pet) {
         return "ok";
     }
 

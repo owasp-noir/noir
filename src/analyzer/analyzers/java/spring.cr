@@ -77,9 +77,6 @@ module Analyzer::Java
     INJECTED_META_RE          = Regex.union(Noir::TreeSitterJavaParameterExtractor::INJECTED_PARAM_ANNOTATIONS.map { |name| "@#{name}" })
     # `implements Formatter<PetType>` / `Converter<String, PetType>`: the target type.
     CONVERTER_TARGET_RE = /\b(?:Formatter|Converter)\s*<\s*(?:[\w.]+\s*,\s*)?(?:[\w]+\.)*(\w+)\s*>/
-    # `dataBinder.setDisallowedFields("id", "*.id")` in an `@InitBinder`.
-    DISALLOWED_FIELDS_RE = /\bsetDisallowedFields\s*\(([^)]*)\)/
-
     # `collect_interface_route_index` gates.
     INTERFACE_OR_ABSTRACT_RE  = Regex.union("interface", "abstract")
     INTERFACE_ROUTE_MARKER_RE = Regex.union(
@@ -90,6 +87,7 @@ module Analyzer::Java
       "@RequestMapping", "@GetMapping", "@PostMapping",
     )
 
+    alias SpringBinder = Noir::TreeSitterJavaParameterExtractor::BinderRule
     alias SpringRouteMapping = Noir::TreeSitterJavaRouteExtractor::ClassMapping
     alias SpringRoute = Noir::TreeSitterJavaRouteExtractor::Route
     alias PackageScopeKey = Tuple(String, String)
@@ -164,7 +162,7 @@ module Analyzer::Java
       # servlet paths come from `spring_path_config` (application.yml
       # / .properties under each project root).
       java_files = get_files_by_extension(".java").reject { |path| JavaEngine.test_path?(base_relative_path(path)) }
-      path_configs, spring_property_maps, stomp_prefixes, meta_annotation_index, interface_route_index, injected_annotation_index, converted_type_index, advice_disallowed_index, path_prefix_rules =
+      path_configs, spring_property_maps, stomp_prefixes, meta_annotation_index, interface_route_index, injected_annotation_index, converted_type_index, advice_binders, path_prefix_rules =
         build_spring_indexes(java_files)
       # Class facts for `addPathPrefix` predicates, read only when a rule exists.
       prefix_types = Noir::SpringPathPrefix::TypeIndex.new
@@ -188,8 +186,6 @@ module Analyzer::Java
         injected_types = resolver_injected_types(path)
         converted_types = converted_type_index[project_root]?
         content = read_file_content(path)
-        # Binders apply file-wide. `@InitBinder` targets and advice selectors are ignored.
-        disallowed_fields = disallowed_binder_fields(content) + (advice_disallowed_index[project_root]? || [] of String)
         @result.concat(spring_security_endpoints(path, path_config.filter_base_path))
 
         # Only files that mention Spring MVC / Feign bindings carry
@@ -225,6 +221,9 @@ module Analyzer::Java
             # — on every emitted route.
             file_constants = Noir::TreeSitterJavaRouteExtractor.extract_string_constants_from(root, content, java_project_constants(path))
 
+            local_binders = Noir::TreeSitterJavaParameterExtractor.binder_rules_from(root, content, file_constants)
+            binders = Noir::TreeSitterJavaParameterExtractor.binders_for_file(advice_binders[project_root]?, package_name, local_binders)
+
             # Callee lookups share the file's method and declaration
             # indexes across every route, built on the first route that
             # needs them.
@@ -250,7 +249,7 @@ module Analyzer::Java
               parameters = Noir::TreeSitterJavaParameterExtractor.extract_method_parameters_from(
                 root, content, route.class_name, route.method_name, route.verb, parameter_format, dto_index, route.line,
                 constants: file_constants, index: param_index, injected_annotations: injected_annotations,
-                converted_types: converted_types, disallowed_fields: disallowed_fields, injected_types: injected_types
+                converted_types: converted_types, binders: binders, injected_types: injected_types
               )
               merge_route_condition_params(parameters, Noir::TreeSitterJavaRouteExtractor.request_params(route.params))
 
@@ -531,7 +530,7 @@ module Analyzer::Java
       SpringInterfaceRouteIndex,
       Hash(String, Set(String)),
       Hash(String, Set(String)),
-      Hash(String, Array(String)),
+      Hash(String, Array(SpringBinder)),
       Hash(String, Array(Noir::SpringPathPrefix::Rule)),
     )
       path_configs = Hash(String, SpringPathConfig).new
@@ -545,8 +544,8 @@ module Analyzer::Java
       # Per project root: types a registered `Formatter`/`Converter` builds
       # from one request value, so a nested field of that type stays scalar.
       converted_types = Hash(String, Set(String)).new
-      # Per project root: fields a `@ControllerAdvice` `@InitBinder` disallows for every controller.
-      advice_disallowed = Hash(String, Array(String)).new
+      # Advice is applied before controller-local binders.
+      advice_binders = Hash(String, Array(SpringBinder)).new
       # Per project root: `addPathPrefix` rules in registration order.
       path_prefix_rules = Hash(String, Array(Noir::SpringPathPrefix::Rule)).new
       project_roots = Set(String).new
@@ -559,21 +558,23 @@ module Analyzer::Java
         if content.includes?("implements")
           content.scan(CONVERTER_TARGET_RE) { |match| (converted_types[project_root] ||= Set(String).new) << match[1] }
         end
-        if content.includes?("ControllerAdvice")
-          fields = disallowed_binder_fields(content)
-          (advice_disallowed[project_root] ||= [] of String).concat(fields) unless fields.empty?
-        end
+        needs_advice = content.includes?("ControllerAdvice") && content.includes?("InitBinder")
         # One union pass rejects the files that can feed neither index
         # before the two individual scans run.
         needs_injected = content_matches?(content, META_ANNOTATION_RE) && content_matches?(content, INJECTED_META_RE)
-        next unless needs_injected || content_matches?(content, SPRING_INDEX_PRESCREEN_RE)
+        next unless needs_advice || needs_injected || content_matches?(content, SPRING_INDEX_PRESCREEN_RE)
         needs_stomp = content_matches?(content, STOMP_PREFIX_RE)
         needs_meta = content_matches?(content, SPRING_WEB_BIND_RE) && content_matches?(content, META_ANNOTATION_RE)
         needs_prefix = content_matches?(content, PATH_PREFIX_RE)
-        next unless needs_stomp || needs_meta || needs_injected || needs_prefix
+        next unless needs_stomp || needs_meta || needs_injected || needs_prefix || needs_advice
 
         Noir::TreeSitter.parse_java(content) do |root|
           constants = Noir::TreeSitterJavaRouteExtractor.extract_string_constants_from(root, content, java_project_constants(path))
+
+          if needs_advice
+            rules = Noir::TreeSitterJavaParameterExtractor.binder_rules_from(root, content, constants, advice: true)
+            (advice_binders[project_root] ||= [] of SpringBinder).concat(rules) unless rules.empty?
+          end
 
           if needs_stomp
             collected = collect_stomp_application_prefixes(content, constants)
@@ -606,7 +607,7 @@ module Analyzer::Java
       end
 
       interface_index = collect_interface_route_index(java_files, meta_index)
-      {path_configs, spring_property_maps, stomp_prefixes, meta_index, interface_index, injected_annotations, converted_types, advice_disallowed, path_prefix_rules}
+      {path_configs, spring_property_maps, stomp_prefixes, meta_index, interface_index, injected_annotations, converted_types, advice_binders, path_prefix_rules}
     end
 
     private def collect_interface_route_index(java_files : Array(String),
@@ -925,15 +926,6 @@ module Analyzer::Java
         after_idx += 1
       end
       after_idx < code.size && code[after_idx] == '('
-    end
-
-    private def disallowed_binder_fields(content : String) : Array(String)
-      fields = [] of String
-      return fields unless content.includes?("setDisallowedFields")
-      content.scan(DISALLOWED_FIELDS_RE) do |call|
-        call[1].scan(/"([^"]*)"/) { |literal| fields << literal[1] }
-      end
-      fields
     end
 
     # The method-level `@ModelAttribute` methods of every class in the
