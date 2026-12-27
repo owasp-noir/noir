@@ -54,4 +54,12 @@ describe Noir::JSRouteImports do
       const router = require('./admin')["default"];
       JS
   end
+
+  it "rejects unresolved member chains instead of mounting the whole file" do
+    router_bindings(<<-JS).should eq(["api:./index:"])
+      const dynamic = require('./data')[name];
+      const nested = require('./catalog').group.child;
+      const api = require('./index');
+      JS
+  end
 end

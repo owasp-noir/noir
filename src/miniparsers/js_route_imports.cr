@@ -8,11 +8,15 @@ module Noir::JSRouteImports
 
   REQUIRE = /(?<![\w$.])(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)(?:\s*\.\s*([A-Za-z_$][\w$]*)|\s*\[\s*['"]([A-Za-z_$][\w$]*)['"]\s*\])?/
 
+  UNKNOWN_MEMBER = /\G\s*(?:\[|\.|\?\.)/
+
   def self.each(source : String, code : String? = nil, &)
     if source.includes?("require")
       source.scan(REQUIRE) do |m|
         mask = code ||= JSLiteralScanner.blank_literals(source)
         next if mask.byte_at(m.byte_begin(0)) == ' '.ord
+        # A computed member or a second hop is not the module itself.
+        next if UNKNOWN_MEMBER.match_at_byte_index(source, m.byte_end(0))
         exported = m[3]? || m[4]?
         yield m[1], m[2], exported == "default" ? nil : exported
       end
