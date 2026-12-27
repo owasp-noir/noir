@@ -34,6 +34,20 @@ module Noir
           target = i + hashes + 1
           escaped = chars[target]? || return
           return if escaped == '(' || escaped.in?('\n', '\r')
+          if escaped == 'u' && hashes == 0
+            return unless chars[target + 1]? == '{'
+            finish = target + 2
+            while finish < chars.size && finish < target + 11 && chars[finish] != '}'
+              finish += 1
+            end
+            hex = chars[(target + 2)...finish].join
+            return unless chars[finish]? == '}' && hex.matches?(/\A[0-9a-fA-F]{1,8}\z/)
+            scalar = hex.to_u32?(16) || return
+            return if scalar > 0x10ffff || (0xd800..0xdfff).includes?(scalar)
+            result << scalar.chr
+            i = finish + 1
+            next
+          end
           if hashes == 0
             decoded = case escaped
                       when '0'             then '\0'
