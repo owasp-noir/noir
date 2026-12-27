@@ -259,15 +259,11 @@ module Analyzer::Swift
       open = handler ? declaration.try(&.body) : call.body
       body = open.try { |start| index.body(start) }
       if body
-        existing = endpoint.params.select(&.param_type.==("path")).map(&.name).to_set
         lexer = Noir::SwiftLexer.for(body[0])
         parameters = declaration.try(&.parameter_names) || index.closure_parameters(open.not_nil!)
         parameters = ["$0", "$1"] if parameters.empty?
         Noir::SwiftRequestExtractor.extract(body[0], swift_request_rules, parameters, lexer).each do |name, kind|
           endpoint.push_param(Param.new(name, "", kind))
-        end
-        lexer.code_lines.each_with_index do |line, row|
-          extract_params_from_line(line, lexer.masked_lines[row]? || line, endpoint, existing)
         end
         if callees_needed?
           callees = Noir::SwiftCalleeExtractor.callees_for_body(body[0], path, body[1])
@@ -275,17 +271,6 @@ module Analyzer::Swift
         end
       end
       endpoints << endpoint
-    end
-
-    # Keep matches anchored to executable Swift code while parameter keys are
-    # read from the original line. The lexer keeps both views column-aligned.
-    protected def swift_call_in_code?(line : String,
-                                      masked_line : String,
-                                      match : Regex::MatchData,
-                                      receiver : String) : Bool
-      start = match.begin(0) || 0
-      finish = start + receiver.size
-      line[start...finish] == masked_line[start...finish]
     end
   end
 end

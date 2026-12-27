@@ -43,50 +43,5 @@ module Analyzer::Swift
 
       nil
     end
-
-    # Check if a line contains a route definition
-    private def extract_params_from_line(line : String,
-                                         masked_line : String,
-                                         endpoint : Endpoint,
-                                         existing_path_params : Set(String))
-      # Extract query parameters from request.queryParameters
-      if masked_line.includes?("request.queryParameters[")
-        line.scan(/request\.queryParameters\[["']([^"']+)["']\]/) do |match|
-          next unless swift_call_in_code?(line, masked_line, match, "request.queryParameters")
-          query_name = match[1]
-          endpoint.push_param(Param.new(query_name, "", "query"))
-        end
-      end
-
-      # Extract headers from request.headers
-      if masked_line.includes?("request.headers[")
-        line.scan(/request\.headers\[["']([^"']+)["']\]/) do |match|
-          next unless swift_call_in_code?(line, masked_line, match, "request.headers")
-          header_name = match[1]
-          endpoint.push_param(Param.new(header_name, "", "header"))
-        end
-      end
-
-      # Extract cookies from request.cookies
-      if masked_line.includes?("request.cookies[")
-        line.scan(/request\.cookies\[["']([^"']+)["']\]/) do |match|
-          next unless swift_call_in_code?(line, masked_line, match, "request.cookies")
-          cookie_name = match[1]
-          endpoint.push_param(Param.new(cookie_name, "", "cookie"))
-        end
-      end
-
-      # Extract path parameters from request.parameters
-      if masked_line.includes?("request.parameters[")
-        line.scan(/request\.parameters\[["']([^"']+)["']\]/) do |match|
-          next unless swift_call_in_code?(line, masked_line, match, "request.parameters")
-          param_name = match[1]
-          if !existing_path_params.includes?(param_name)
-            endpoint.push_param(Param.new(param_name, "", "path"))
-            existing_path_params.add(param_name)
-          end
-        end
-      end
-    end
   end
 end

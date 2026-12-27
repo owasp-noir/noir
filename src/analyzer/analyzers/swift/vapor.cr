@@ -97,54 +97,5 @@ module Analyzer::Swift
       # `.fragment(.logoPng)` and does not match an arbitrary request.
       seg if seg.starts_with?(".")
     end
-
-    private def extract_params_from_line(line : String,
-                                         masked_line : String,
-                                         endpoint : Endpoint,
-                                         existing_path_params : Set(String))
-      # Extract query parameters from req.query
-      if masked_line.includes?("req.query[") || masked_line.includes?("req.query.get(")
-        line.scan(/req\.query\[["']([^"']+)["']\]/) do |match|
-          next unless swift_call_in_code?(line, masked_line, match, "req.query")
-          query_name = match[1]
-          endpoint.push_param(Param.new(query_name, "", "query"))
-        end
-        line.scan(/req\.query\.get\(["']([^"']+)["']\)/) do |match|
-          next unless swift_call_in_code?(line, masked_line, match, "req.query")
-          query_name = match[1]
-          endpoint.push_param(Param.new(query_name, "", "query"))
-        end
-      end
-
-      # Extract headers from req.headers
-      if masked_line.includes?("req.headers[")
-        line.scan(/req\.headers\[["']([^"']+)["']\]/) do |match|
-          next unless swift_call_in_code?(line, masked_line, match, "req.headers")
-          header_name = match[1]
-          endpoint.push_param(Param.new(header_name, "", "header"))
-        end
-      end
-
-      # Extract cookies from req.cookies
-      if masked_line.includes?("req.cookies[")
-        line.scan(/req\.cookies\[["']([^"']+)["']\]/) do |match|
-          next unless swift_call_in_code?(line, masked_line, match, "req.cookies")
-          cookie_name = match[1]
-          endpoint.push_param(Param.new(cookie_name, "", "cookie"))
-        end
-      end
-
-      # Extract path parameters from req.parameters.get
-      if masked_line.includes?("req.parameters.get(")
-        line.scan(/req\.parameters\.get\(["']([^"']+)["']\)/) do |match|
-          next unless swift_call_in_code?(line, masked_line, match, "req.parameters")
-          param_name = match[1]
-          if !existing_path_params.includes?(param_name)
-            endpoint.push_param(Param.new(param_name, "", "path"))
-            existing_path_params.add(param_name)
-          end
-        end
-      end
-    end
   end
 end

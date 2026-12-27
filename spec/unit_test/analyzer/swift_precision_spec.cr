@@ -13,6 +13,34 @@ ensure
 end
 
 describe "Swift route precision" do
+  it "binds renamed Hummingbird context parameters with typed reads" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Hummingbird.new(create_test_options), <<-SWIFT)
+      let router = Router()
+      router.get("users/:id") { incoming, ctx in
+        let id = ctx.parameters.require("id", as: UUID.self)
+        let slug = ctx.parameters.get("slug", as: String.self)
+        let q = incoming.uri.queryParameters.get("q")
+        return "ok"
+      }
+      SWIFT
+    endpoints.first.params.map { |p| {p.name, p.param_type} }.sort.should eq([
+      {"id", "path"}, {"slug", "path"}, {"q", "query"},
+    ].sort)
+  end
+
+  it "does not read fields from similarly named or qualified receivers" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
+      func routes(_ app: Application) {
+        app.get("fake") { req in
+          let a = otherreq.query["wrong"]
+          let b = service.req.headers["X-Wrong"]
+          return "req.query[\\"example\\"]"
+        }
+      }
+      SWIFT
+    endpoints.first.params.should be_empty
+  end
+
   it "requires an exact incoming receiver and accessor for request bodies" do
     cases = [
       {Analyzer::Swift::Vapor.new(create_test_options), %q(let router = Router(); router.post("fake") { req in otherreq.content.decode(Data.self) }; router.post("real") { incoming in incoming.content.decode(Data.self) })},
