@@ -6,6 +6,8 @@
 # and rule-level globs below must stay narrow enough not to walk them.
 # Listing `lib` keeps Ameba's default, which this key replaces.
 Excluded:
+  # Compact builds temporarily copy the Crystal compiler sources here.
+  - bin
   - lib
   - spec/functional_test/fixtures
 
