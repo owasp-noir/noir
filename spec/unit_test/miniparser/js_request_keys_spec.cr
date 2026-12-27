@@ -166,4 +166,14 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"json", "이름"}, {"json", "도시"}, {"json", "prénom"}, {"json", "$値"}, {"json", "2"}])
   end
+
+  it "binds renamed Unicode request groups in signatures and declarations" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      ({query: 검색, body: 내용}) => {
+        const { headers: 헤더 } = req;
+        return [검색.page, 내용.제목, 헤더.accept];
+      }
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "page"}, {"json", "제목"}, {"header", "accept"}])
+  end
 end

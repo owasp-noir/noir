@@ -45,7 +45,7 @@ module Noir
     LOCAL         = /\G([A-Za-z_$][\w$]*)(?![\w$]|\s*(?:[.\[(]|\?\.))/
     IDENTIFIER    = /[\p{L}\p{Nl}_$][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}$\x{200c}\x{200d}]*/
     BINDING       = /\A\s*(#{IDENTIFIER}|\d+)\s*(?=[:=]|\z)/
-    RENAMED       = /\G:\s*(\{|[A-Za-z_$][\w$]*)/
+    RENAMED       = /\G:\s*(\{|#{IDENTIFIER})/
     REST          = /\A\s*\.\.\.\s*([A-Za-z_$][\w$]*)\s*\z/
     OVERWRITE     = /\G(?:\+\+|--|(?:\*\*|>>>?|<<|&&|[-+*\/%&|^])=)/
     @pattern_end = 0
