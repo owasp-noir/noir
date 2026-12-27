@@ -373,4 +373,16 @@ describe Noir::JSHandlerRequestFields do
     fields.cookie_params.should eq(["sid"])
     fields.has_body?.should be_false
   end
+
+  it "evaluates computed assignment targets in patterns and loops" do
+    fields = ast_request_fields(<<-JS)
+      ({name: cache[req.query.key]} = data);
+      [req.query.user.name, req.headers.generated] = values;
+      for (out[req.state.sid] of items) log(out);
+      JS
+    fields.query_params.should eq(["key", "user"])
+    fields.header_params.should be_empty
+    fields.cookie_params.should eq(["sid"])
+    fields.has_body?.should be_false
+  end
 end

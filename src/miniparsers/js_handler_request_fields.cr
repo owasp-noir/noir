@@ -148,6 +148,9 @@ module Noir
             target = TS.field(entry, "value") || entry
             bind(target, member(value, literal_key(key)), declaration)
           end
+        when "member_expression", "subscript_expression"
+          # Destructuring writes the leaf, but evaluates its base and index.
+          visit(pattern, skip_key: true)
         when "array_pattern", "rest_pattern"
           TS.each_named_arg(pattern) { |item| bind(item, nil, declaration) }
         end
