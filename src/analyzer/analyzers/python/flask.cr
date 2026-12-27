@@ -1896,7 +1896,8 @@ module Analyzer::Python
     # different parser. Resolve only imports visible at this call site.
     private def fab_mapping_function(syntax, path, call)
       source = python_syntax(fetch_file_lines(path))
-      local = syntax.imports.reverse_each.find { |item| item.scope == call.scope && item.name == call.name && item.row <= call.row }
+      scope = syntax.non_comprehension_scope(call.scope)
+      local = syntax.imports.reverse_each.find { |item| item.scope == scope && item.name == call.name && item.row <= call.row }
       imported = local || source.imports.reverse_each.find { |item| item.scope.nil? && item.name == call.name }
       if imported
         mod, _, name = imported.target.rpartition('.')
@@ -1922,7 +1923,21 @@ module Analyzer::Python
         bindings: bindings, forwarded: forwarded).map { |key, type| Param.new(key, "", type) }
       return fields unless forwarded && (function = syntax.functions.first?)
       syntax.calls.each_with_index do |call, index|
-        next unless call.scope == function.row
+        scope = syntax.non_comprehension_scope(call.scope)
+        next unless scope == function.row
+        # Comprehensions run in the handler, but their targets can hide a
+        # parser or `self`. A lambda still belongs to a different callable.
+        if call.scope != scope
+          callee_name = call.receiver.empty? ? call.name : call.receiver.partition('.').first
+          expression_scope = call.scope
+          shadowed = false
+          while expression_scope && expression_scope != scope
+            declaration = syntax.scope_declaration(expression_scope) || break
+            shadowed ||= declaration.params.any?(&.name.==(callee_name))
+            expression_scope = declaration.scope
+          end
+          next if shadowed
+        end
         if owner && call.receiver == "self" && function.params.first?.try(&.name) == "self"
           methods = python_syntax(fetch_file_lines(path)).methods_by_scope[owner.line_index]?
           helper = methods.try(&.find { |decl| decl.name == call.name }) || next
@@ -1931,8 +1946,8 @@ module Analyzer::Python
           inputs = nil
         elsif args = forwarded[index]?
           next if function.params.any? { |param| param.name == call.name }
-          next if syntax.assignments.any? { |item| item.scope == call.scope && item.name == call.name }
-          next if syntax.functions.any? { |decl| decl.scope == call.scope && decl.name == call.name }
+          next if syntax.assignments.any? { |item| item.scope == scope && item.name == call.name }
+          next if syntax.functions.any? { |decl| decl.scope == scope && decl.name == call.name }
           file, helper = fab_mapping_function(syntax, path, call) || next
           inputs = {} of ::String => ::String
           args.each do |position, kind|

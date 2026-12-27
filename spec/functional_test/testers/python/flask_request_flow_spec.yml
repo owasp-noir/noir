@@ -1,0 +1,23 @@
+fixture: fixtures/python/flask_request_flow/
+counts: {techs: 1, endpoints: 5}
+endpoints:
+  - url: /flow/branches
+    method: GET
+    params:
+      - {name: term, type: query}
+  - url: /flow/alternatives
+    method: GET
+    params:
+      - {name: token, type: query}
+      - {name: token, type: header}
+  - url: /flow/scopes
+    method: GET
+    params:
+      - {name: page, type: query}
+  - url: /flow/rebinding
+    method: GET
+    params: []
+  - url: /flow/targets
+    method: GET
+    params:
+      - {name: limit, type: query}

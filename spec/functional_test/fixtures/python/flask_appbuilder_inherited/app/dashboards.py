@@ -16,11 +16,11 @@ class DashboardRestApi(BaseResourceApi):
         from app.filters import activity_page as render
 
         values = request.args
-        return render(self, filters=values)
+        return [render(self, filters=values) for item in items]
 
     @expose("/columns/")
     def columns(self):
-        return self._columns()
+        return [self._columns() for item in items]
 
     def _columns(self):
         return request.args.get("search")
@@ -33,6 +33,7 @@ class DashboardRestApi(BaseResourceApi):
         values = request.args
         values = {}
         other._columns()
+        [self._columns() for self in others]
         return render(self, filters=values)
 
 
