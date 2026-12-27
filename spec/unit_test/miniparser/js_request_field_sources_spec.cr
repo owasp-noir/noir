@@ -45,4 +45,12 @@ describe "JavaScript request field sources" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "page"}])
   end
+  it "checks copied aliases before promoting local values" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      const q = req.query; const same = q === data;
+      const text = q + suffix; const copy = q;
+      same.fake; text.fake; copy.page;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "page"}])
+  end
 end

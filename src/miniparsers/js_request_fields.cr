@@ -187,7 +187,11 @@ module Noir
       elsif reader_type = reader_source(rhs)
         type = reader_type
       elsif (aliases = @aliases) && (local = LOCAL.match_at_byte_index(@code, rhs, @options))
-        type = aliases[local[1]]? || return
+        type = aliases[local[1]]?
+        unless type && container_end?(local.byte_end(0))
+          @aliases.try &.delete(target)
+          return
+        end
       else
         @aliases.try &.delete(target)
         return
