@@ -843,6 +843,7 @@ module Analyzer::Rust
       if parts.size == 1
         leaf = parts[0]
         return {from, leaf} if rust_defines?(kind, from, leaf)
+        return if kind.fn? && imports.ambiguous_fns.includes?(leaf)
         if (full = imports.names[leaf]?) && full != leaf
           return resolve_rust_path(full.split("::"), from, kind, visited)
         end
@@ -894,6 +895,7 @@ module Analyzer::Rust
 
       # `pub use x::leaf;` / `pub use x::*;` re-exports from that module.
       imports = rust_imports(module_file)
+      return if kind.fn? && imports.ambiguous_fns.includes?(leaf)
       if imports.pub_names.includes?(leaf) && (full = imports.names[leaf]?)
         if found = resolve_rust_ref(full, module_file, kind, visited)
           return found
