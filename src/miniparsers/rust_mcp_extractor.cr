@@ -13,11 +13,11 @@ module Noir::RustMcpExtractor
   def extract(source : String,
               test_regions : Array(Tuple(Int32, Int32)) = [] of Tuple(Int32, Int32)) : Array(McpSdkCapability)
     capabilities = [] of McpSdkCapability
-    imports = RustUseImports.parse(source)
-    return capabilities unless imports.names.values.any?(&.starts_with?("rmcp::")) ||
-                               imports.globs.any?(&.starts_with?("rmcp")) || source.includes?("#[rmcp::")
-    structs = RustStructFields.parse(source)
     TS.parse_rust(source) do |root|
+      imports = RustUseImports.parse(root, source)
+      next unless imports.names.values.any?(&.starts_with?("rmcp::")) ||
+                  imports.globs.any?(&.starts_with?("rmcp")) || source.includes?("#[rmcp::")
+      structs = RustStructFields.parse(root, source)
       TS.walk(root) do |node|
         next unless TS.node_type(node) == "impl_item" && (body = TS.field(node, "body"))
         server = AST.field_text(node, "type", source).split('<', 2)[0].split("::").last.presence
