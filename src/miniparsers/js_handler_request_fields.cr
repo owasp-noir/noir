@@ -238,6 +238,7 @@ module Noir
         else
           bind(target, value, declaration: false)
         end
+        return value
       when "binary_expression"
         left = TS.field(node, "left").try { |lhs| visit(lhs) }
         TS.field(node, "right").try { |rhs| visit(rhs) }

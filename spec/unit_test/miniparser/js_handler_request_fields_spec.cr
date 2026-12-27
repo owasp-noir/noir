@@ -221,4 +221,16 @@ describe Noir::JSHandlerRequestFields do
     fields.cookie_params.should be_empty
     fields.has_body?.should be_false
   end
+
+  it "tracks the value returned by chained and inline assignments" do
+    fields = ast_request_fields(<<-JS)
+      let a, b; a = b = req.query;
+      a.first; b.second; (a = req.headers).token;
+      const scalar = (b = req.query.page); scalar.fake; b.fake;
+      JS
+    fields.query_params.should eq(["first", "second", "page"])
+    fields.header_params.should eq(["token"])
+    fields.cookie_params.should be_empty
+    fields.has_body?.should be_false
+  end
 end
