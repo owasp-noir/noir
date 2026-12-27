@@ -58,8 +58,8 @@ module Noir::PythonRegistrationExtractor
     qualified.lchop("#{module_name}.")
   end
 
-  # Retain immediate URL entries, leaving inline include lists for recursion.
-  def django_mappings(fragment : String, source : String) : Array(Mapping)
+  # Every list in a urlconf shares the module's imports.
+  def django_route_aliases(source : String) : Set(String)
     aliases = Set(String).new
     if source.includes?(" as ")
       Index.parse(source).imports.each do |item|
@@ -67,6 +67,15 @@ module Noir::PythonRegistrationExtractor
         aliases << item.name if item.target.in?("django.urls.path", "django.urls.re_path", "django.conf.urls.url")
       end
     end
+    aliases
+  end
+
+  # Retain immediate URL entries, leaving inline include lists for recursion.
+  def django_mappings(fragment : String, source : String) : Array(Mapping)
+    django_mappings(fragment, django_route_aliases(source))
+  end
+
+  def django_mappings(fragment : String, aliases : Set(String)) : Array(Mapping)
     result = [] of Mapping
     through = -1
     Index.parse(fragment).calls.each do |call|

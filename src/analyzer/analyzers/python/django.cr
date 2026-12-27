@@ -600,7 +600,7 @@ module Analyzer::Python
       unresolved = [] of ::String
       # Another list of the module: only the lines binding it are read.
       candidates = own_urlpatterns ? nil : (parse.assigned[django_urls.list_name]? || [] of Int32)
-      urlpatterns_contents = extract_url_list_contents(original_content, urlpattern_lists, [django_urls.list_name], unresolved, parse.lines, candidates)
+      urlpatterns_contents = extract_url_list_contents(original_content, urlpattern_lists, [django_urls.list_name], unresolved, parse.lines, candidates, parse.route_aliases)
       # `urlpatterns = common_patterns + ...` naming a list imported from
       # another urlconf: that list, read in its own file.
       imported_endpoints = unresolved.uniq.flat_map do |name|
@@ -609,13 +609,20 @@ module Analyzer::Python
       return direct_router_endpoints + imported_endpoints if urlpatterns_contents.empty?
 
       urlpatterns_contents.each do |urlpatterns_content|
-        list_line = list_start_line(original_content, urlpatterns_content)
+        # A single-line imported list already has an indexed position.
+        # Searching from the top for every list also picks the wrong line
+        # when two bindings have identical bodies.
+        list_line = if candidates && candidates.size == 1 && parse.lines[candidates.first].includes?(urlpatterns_content)
+                      candidates.first + 1
+                    else
+                      list_start_line(original_content, urlpatterns_content)
+                    end
         urlpatterns_content = route_comprehension(django_urls.filepath, urlpatterns_content) || urlpatterns_content
         splatted_router_names(urlpatterns_content).each do |router_name|
           endpoints.concat extract_drf_router_endpoints_for_router(django_urls, "", router_name, drf_router_registrations,
             package_map, import_aliases, route_path)
         end
-        extract_route_mappings(urlpatterns_content, original_content).each do |route_mapping|
+        extract_route_mappings(urlpatterns_content, parse.route_aliases).each do |route_mapping|
           route, view, offset, verb = route_mapping
           entry_path = route_entry_path(route_path, list_line, offset)
           route = normalize_django_route(route)
@@ -786,7 +793,8 @@ module Analyzer::Python
       import_aliases : Hash(::String, ::String),
       app_config_refs : Hash(::String, ::String),
       drf_router_registrations : Hash(::String, Array(DjangoDrfRegistration)),
-      urlpattern_lists : Hash(::String, ::String)
+      urlpattern_lists : Hash(::String, ::String),
+      route_aliases : Set(::String)
 
     ASSIGNED_NAME_RE = /\A\s*([A-Za-z_]\w*)\s*(?::[^=\n]+)?(?:\+?=|\.\s*extend\s*\()/
     @urlconf_parses = Hash(Tuple(::String, ::String), UrlconfParse).new
@@ -805,7 +813,8 @@ module Analyzer::Python
           extract_python_import_aliases(content),
           extract_django_app_config_refs(content),
           extract_drf_router_registrations(content, path),
-          extract_urlpattern_lists(content))
+          extract_urlpattern_lists(content),
+          Noir::PythonRegistrationExtractor.django_route_aliases(content))
       end
     end
 
@@ -908,7 +917,8 @@ module Analyzer::Python
                                           list_names : Array(::String),
                                           unresolved : Array(::String)? = nil,
                                           lines : Array(::String) = content.split("\n"),
-                                          candidates : Array(Int32)? = nil) : Array(::String)
+                                          candidates : Array(Int32)? = nil,
+                                          route_aliases : Set(::String) = Noir::PythonRegistrationExtractor.django_route_aliases(content)) : Array(::String)
       contents = [] of ::String
       # Compile once per call; interpolated regex literals inside the
       # per-line loop would be recompiled on every line.
@@ -929,17 +939,17 @@ module Analyzer::Python
             name = assignment_match[1]
             expression = inline_previous_binding(assignment_match[2], name, bindings[name]?)
             bindings[name] = expression if expression.lstrip.starts_with?('[')
-            add_urlpattern_expression_contents(contents, expression, urlpattern_lists, lines, unresolved)
+            add_urlpattern_expression_contents(contents, expression, urlpattern_lists, lines, route_aliases, unresolved)
           end
         elsif line.matches?(append_check_re)
           logical_line = collect_python_expression(lines, index, line)
           if append_match = logical_line.match(append_capture_re)
-            add_urlpattern_expression_contents(contents, append_match[1], urlpattern_lists, lines, unresolved)
+            add_urlpattern_expression_contents(contents, append_match[1], urlpattern_lists, lines, route_aliases, unresolved)
           end
         elsif line.matches?(extend_check_re)
           logical_line = collect_python_expression(lines, index, line)
           if extend_match = logical_line.match(extend_capture_re)
-            add_urlpattern_expression_contents(contents, extend_match[1], urlpattern_lists, lines, unresolved)
+            add_urlpattern_expression_contents(contents, extend_match[1], urlpattern_lists, lines, route_aliases, unresolved)
           end
         end
       end
@@ -964,6 +974,7 @@ module Analyzer::Python
                                                    expression : ::String,
                                                    urlpattern_lists : Hash(::String, ::String),
                                                    lines : Array(::String),
+                                                   route_aliases : Set(::String),
                                                    unresolved : Array(::String)? = nil) : Nil
       split_python_expression_terms(expression).each do |term|
         term = term.strip
@@ -975,12 +986,12 @@ module Analyzer::Python
         if group = term.match(URL_GROUP_FLATTEN_RE)
           group_name = group[1]? || group[2]
           url_group_members(lines, group_name).each do |member|
-            add_urlpattern_expression_contents(contents, member, urlpattern_lists, lines, unresolved) unless member == group_name
+            add_urlpattern_expression_contents(contents, member, urlpattern_lists, lines, route_aliases, unresolved) unless member == group_name
           end
           next
         end
 
-        if term.includes?('(') && !Noir::PythonRegistrationExtractor.django_mappings(term, lines.join('\n')).empty?
+        if term.includes?('(') && !Noir::PythonRegistrationExtractor.django_mappings(term, route_aliases).empty?
           contents << term
           next
         end
@@ -1488,10 +1499,10 @@ module Analyzer::Python
     # `{route, view, line offset}` per `path|re_path|url(...)` entry in
     # `content`; the offset is the entry's 0-based line within `content`,
     # for `route_entry_path` to turn into a file line.
-    private def extract_route_mappings(content : ::String, source : ::String = content) : Array(Tuple(::String, ::String, Int32, ::String?))
+    private def extract_route_mappings(content : ::String, source_or_aliases : ::String | Set(::String)) : Array(Tuple(::String, ::String, Int32, ::String?))
       mappings = [] of Tuple(::String, ::String, Int32, ::String?)
       i18n = content.lstrip.starts_with?("i18n_patterns")
-      Noir::PythonRegistrationExtractor.django_mappings(content, source).each do |mapping|
+      Noir::PythonRegistrationExtractor.django_mappings(content, source_or_aliases).each do |mapping|
         args = mapping.call.args.map(&.text)
         index = mapping.call.row
         wrapper = mapping.wrapper
