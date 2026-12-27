@@ -152,6 +152,14 @@ module Noir
         left = TS.field(node, "left").try { |lhs| visit(lhs) }
         TS.field(node, "right").try { |rhs| visit(rhs) }
         return left if TS.field(node, "operator").try { |op| text(op) }.in?("??", "||")
+      when "augmented_assignment_expression"
+        target = TS.field(node, "left") || return
+        value = visit(target)
+        TS.field(node, "right").try { |rhs| visit(rhs) }
+        operator = TS.field(node, "operator").try { |op| text(op) }
+        if TS.node_type(target) == "identifier" && !(value && operator.in?("||=", "??="))
+          bind(target, nil)
+        end
       when "call_expression"
         TS.field(node, "function").try { |callee| visit(callee, skip_key: true) }
         TS.field(node, "arguments").try { |args| visit(args) }

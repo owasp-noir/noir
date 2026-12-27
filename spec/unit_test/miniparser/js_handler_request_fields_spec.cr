@@ -13,6 +13,18 @@ private def ast_request_fields(body : String)
 end
 
 describe Noir::JSHandlerRequestFields do
+  it "invalidates aliases after compound assignments while keeping member operand reads" do
+    fields = ast_request_fields(<<-JS)
+      let q = req.query; q += ''; q.fake;
+      let h = req.headers; h &&= other; h.fake;
+      let keep = req.query; keep ||= {}; keep.still; keep ??= {}; keep.also;
+      req.query.count += req.query.step;
+      req.query.real;
+      JS
+    fields.query_params.should eq(["still", "also", "count", "step", "real"])
+    fields.header_params.should be_empty
+  end
+
   it "limits class expression names to their class and shadows class declarations" do
     fields = ast_request_fields(<<-JS)
       const Local = class req { value = req.query.fake; method() { return req.query.fake; } };
