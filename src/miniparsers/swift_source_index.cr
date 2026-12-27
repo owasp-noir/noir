@@ -6,7 +6,7 @@ module Noir
   # closure. Index them by character position in SwiftLexer's aligned views
   # so a chain can continue after either closing delimiter.
   class SwiftSourceIndex
-    record Argument, label : String?, text : String do
+    record Argument, label : String?, text : String, offset : Int32 = 0 do
       def literal : String?
         SwiftSourceIndex.string_literal(text)
       end
@@ -92,6 +92,12 @@ module Noir
 
       def args : Array(Argument)
         @args ||= SwiftSourceIndex.arguments(arguments, @index.masked_slice(@arguments_start, @arguments_finish))
+      end
+
+      def argument_body(label : String) : Int32?
+        arg = args.find { |item| item.label == label } || return
+        return unless arg.text.starts_with?('{') && arg.text.ends_with?('}')
+        @index.closure_at(@arguments_start + arg.offset, arg.text.size)
       end
 
       def parameter_names : Array(String)
@@ -185,6 +191,10 @@ module Noir
     def body(open : Int32) : Tuple(String, Int32)
       finish = @close[open]? || @code.size
       {@code[(open + 1)...finish].join, row(open) + 1}
+    end
+
+    def closure_at(open : Int32, length : Int32) : Int32?
+      open if @masked[open]? == '{' && @close[open]? == open + length - 1
     end
 
     def closure_parameters(open : Int32) : Array(String)
@@ -351,12 +361,16 @@ module Noir
       chars = lexer ? lexer.code_chars : text.chars
       mask ||= lexer.not_nil!.masked_source
       TopLevelSplit.split_spans(mask, ',', ARGUMENTS).compact_map do |part, start|
-        source = chars[start, part.size].join.strip
+        raw = chars[start, part.size].join
+        leading = raw.size - raw.lstrip.size
+        source = raw.strip
         next if source.empty?
         if match = source.match(/\A(\w+)\s*:/)
-          Argument.new(match[1], source[match.end..].strip)
+          tail = source[match.end..]
+          offset = start + leading + match.end + tail.size - tail.lstrip.size
+          Argument.new(match[1], tail.strip, offset)
         else
-          Argument.new(nil, source)
+          Argument.new(nil, source, start + leading)
         end
       end
     end

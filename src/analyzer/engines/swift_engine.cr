@@ -255,8 +255,13 @@ module Analyzer::Swift
       endpoint = Endpoint.new(url, method, Details.new(PathInfo.new(path, call.row + 1)))
       extract_path_params(url, endpoint)
       handler = call.argument("use") || call.argument("handler")
-      declaration = handler.try { |name| index.handler(name, call.scope) }
-      open = handler ? declaration.try(&.body) : call.body
+      inline = call.argument_body("use") || call.argument_body("handler")
+      if call.name == "webSocket"
+        handler ||= call.argument("onUpgrade")
+        inline ||= call.argument_body("onUpgrade")
+      end
+      declaration = handler.try { |name| index.handler(name, call.scope) } unless inline
+      open = inline || (handler ? declaration.try(&.body) : call.body)
       body = open.try { |start| index.body(start) }
       if body
         lexer = Noir::SwiftLexer.for(body[0])

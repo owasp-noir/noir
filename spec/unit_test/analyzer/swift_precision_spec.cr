@@ -13,6 +13,21 @@ ensure
 end
 
 describe "Swift route precision" do
+  it "reads inline handler arguments with Unicode and labels" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
+      func routes(_ app: Application) {
+        app.get("한글", use: /* handler */ { incoming in incoming.query["q"] })
+        app.webSocket("socket", onUpgrade: { incoming, socket in
+          let token = incoming.headers["X-Token"]
+          socket.send("ready")
+        })
+      }
+      SWIFT
+    endpoints.map { |ep| {ep.url, ep.params.map(&.name)} }.should eq([
+      {"/한글", ["q"]}, {"/socket", ["X-Token"]},
+    ])
+  end
+
   it "binds renamed Hummingbird context parameters with typed reads" do
     endpoints = swift_precision_scan(Analyzer::Swift::Hummingbird.new(create_test_options), <<-SWIFT)
       let router = Router()
