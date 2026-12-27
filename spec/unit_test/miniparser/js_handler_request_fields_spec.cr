@@ -206,6 +206,14 @@ describe Noir::JSHandlerRequestFields do
     fields.header_params.should eq(["unused", "x-id"])
   end
 
+  it "visits typed callback defaults before binding their parameters" do
+    expect_handler_fields(<<-TS, query: ["fallback", "page"], headers: ["token"])
+      const cb = (item: Item = req.query.fallback, h?: H) => [item.fake, h.fake, req.headers.token];
+      const local = (req: Other) => req.query.fake;
+      req.query.page;
+      TS
+  end
+
   it "bounds deep expressions and still visits later statements" do
     chain = "req.query" + ".next" * 3000
     blocks = "{" * 1500 + "work();" + "}" * 1500
