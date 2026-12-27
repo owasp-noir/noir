@@ -733,7 +733,7 @@ module Analyzer::Javascript
       deferred_start = global_deferred_mounts.size
       # Parse imports
       @export_bindings[main_file] = Noir::JSRouteExtractor.export_bindings(content)
-      imports = parse_imports(content, main_file)
+      imports = parse_imports(content, main_file, code)
       require_map = imports[:require_map]
       function_map = imports[:function_map]
       var_to_function = imports[:var_to_function]
@@ -1414,7 +1414,7 @@ module Analyzer::Javascript
     end
 
     # Parse require/import statements from file content
-    private def parse_imports(content : String, main_file : String) : NamedTuple(require_map: Hash(String, String), function_map: Hash(String, String), var_to_function: Hash(String, String))
+    private def parse_imports(content : String, main_file : String, code : String? = nil) : NamedTuple(require_map: Hash(String, String), function_map: Hash(String, String), var_to_function: Hash(String, String))
       require_map = Hash(String, String).new
       function_map = Hash(String, String).new
       var_to_function = Hash(String, String).new
@@ -1422,6 +1422,8 @@ module Analyzer::Javascript
       # Pattern: const { funcA, funcB: aliasB } = require('./path/to/file')
       content.scan(/(?:const|let|var)\s*\{\s*((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*?)\s*\}\s*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |m|
         if m.size >= 3
+          mask = code ||= Noir::JSLiteralScanner.blank_literals(content)
+          next if mask.byte_at(m.byte_begin(0)) == ' '.ord
           names = m[1]
           require_path = m[2]
           resolved_path = resolve_require_path(main_file, require_path)
@@ -1434,7 +1436,7 @@ module Analyzer::Javascript
         end
       end
 
-      Noir::JSRouteImports.each(content) do |local, specifier, exported|
+      Noir::JSRouteImports.each(content, code) do |local, specifier, exported|
         target = resolve_require_path(main_file, specifier) || next
         if exported
           function_map[local] = target

@@ -62,4 +62,12 @@ describe Noir::JSRouteImports do
       const api = require('./index');
       JS
   end
+
+  it "accepts an existing byte mask after multibyte text" do
+    source = "const note = `한글 import x from './x'`; import y from './y';"
+    mask = Noir::JSLiteralScanner.blank_literals(source)
+    locals = [] of String
+    Noir::JSRouteImports.each(source, mask) { |local, _, _| locals << local }
+    locals.should eq(["y"])
+  end
 end
