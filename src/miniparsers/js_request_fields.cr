@@ -318,7 +318,7 @@ module Noir
 
     private def validated_reader(pos)
       args = opening(pos, '(') || return
-      name, stop = JSRequestKey.read(@source, skip_space(args, @source)) || return
+      name, stop = literal_key(args) || return
       stop = skip_space(stop, @source)
       stop = skip_space(stop + 1, @source) if @source.byte_at?(stop) == ','.ord
       return unless @source.byte_at?(stop) == ')'.ord
@@ -573,7 +573,7 @@ module Noir
 
     private def key(pos, type, call)
       pos = skip_space(pos, @source)
-      if literal = JSRequestKey.read(@source, pos, reuse: @fields.try(&.last?.try(&.name)))
+      if literal = literal_key(pos, reuse: @fields.try(&.last?.try(&.name)))
         name, stop = literal
         unresolved = false
       else

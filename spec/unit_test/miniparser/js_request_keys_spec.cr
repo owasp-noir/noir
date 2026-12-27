@@ -132,4 +132,12 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "page"}, {"json", "title"}])
   end
+
+  it "requires closed literal arguments before accepting grouped readers" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      req.get((('x-tag'))); c.req.valid(('form')).title;
+      getCookie(c, ('sid')); req.get(('bad' + suffix)); req.get(fn('fake'));
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"header", "x-tag"}, {"form", "title"}, {"cookie", "sid"}])
+  end
 end
