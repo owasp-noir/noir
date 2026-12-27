@@ -1,0 +1,20 @@
+fixture: fixtures/go/gin_route_expressions/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - url: "/api/v1/admin/users/:id"
+    method: "PUT"
+    params:
+      - {name: "id", type: "path"}
+      - {name: "If-Match", type: "header"}
+  - url: "/api/v1/admin/users"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+  - url: "/api/v1/admin/users"
+    method: "POST"
+    params:
+      - {name: "page", type: "query"}
+  - url: "/api/v1/admin/v03/user"
+    method: "GET"
+    params:
+      - {name: "session", type: "cookie"}

@@ -92,7 +92,7 @@ module Noir
     def collect_route_helpers(root : LibTreeSitter::TSNode, source : String, prefix_method : String = "Route") : RouteHelperIndex
       index = RouteHelperIndex.new
       Noir::TreeSitter.walk(root) do |node|
-        case Noir::TreeSitter.node_type(node)
+        case Noir::TreeSitter.go_node_type(node)
         when "function_declaration"
           name_node = Noir::TreeSitter.field(node, "name")
           body = Noir::TreeSitter.field(node, "body")
@@ -118,7 +118,7 @@ module Noir
       end
       return index if index.empty?
       Noir::TreeSitter.walk(root) do |node|
-        next unless Noir::TreeSitter.node_type(node) == "call_expression"
+        next unless Noir::TreeSitter.go_node_type(node) == "call_expression"
         function = Noir::TreeSitter.field(node, "function")
         next unless function
         if Noir::TreeSitter.node_type(function) == "identifier"

@@ -504,6 +504,13 @@ module Noir::TreeSitter
 
   private PYTHON_NODE_TYPES = node_types(LibTreeSitter.tree_sitter_python)
   private RUBY_NODE_TYPES   = node_types(LibTreeSitter.tree_sitter_ruby)
+  private GO_NODE_TYPES     = node_types(LibTreeSitter.tree_sitter_go)
+
+  # Go-only walks. Fall back for error symbols outside the grammar table.
+  @[AlwaysInline]
+  def self.go_node_type(node : LibTreeSitter::TSNode) : String
+    GO_NODE_TYPES[LibTreeSitter.ts_node_symbol(node).to_i]? || node_type(node)
+  end
 
   # The symbol table is specific to the Ruby grammar.
   @[AlwaysInline]

@@ -36,13 +36,7 @@ module Analyzer::Go
       file_contents.group_by { |file, _| File.dirname(file) }.each_value do |entries|
         mounted_apps.merge!(Noir::TreeSitterGoRouteExtractor.sub_app_mounts(entries.to_h, IMPORT_MARKER, %w[Mount Use]))
       end
-      parallel_analyze(get_files_by_extension(".go")) do |path|
-        next if go_test_path?(path)
-        content = file_contents[path]?
-        next unless content
-        dir = File.dirname(path)
-        next unless framework_route_source_candidate?(content, dir, framework_dirs, ["Add", "Static"])
-
+      each_framework_route_file(file_contents, framework_dirs, ["Add", "Static"]) do |path, content, dir|
         # Tree-sitter pre-pass for Fiber's verb-method routes.
         # websocket.New(...) detection stays on the raw line text
         # because it's a sibling expression, not part of the route

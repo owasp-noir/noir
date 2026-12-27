@@ -9,7 +9,18 @@ module Noir::TreeSitterGoRouteExtractor
                                     top_level_only : Bool = false) : Hash(String, String)
     values = seed ? seed.dup : Hash(String, String).new
     collect_environment_defaults(root, source, values) if source.includes?("Getenv")
-    assignments = string_assignments(root, source, top_level_only, values.has_key?(UNREAD_WRAPPERS))
+    return values unless source.includes?('=')
+    if top_level_only && !values.has_key?(UNREAD_WRAPPERS) && !Noir::TreeSitter.node_has_error?(root)
+      # Locals cannot contribute package facts. Keep the full walk for
+      # wrapper evidence and error recovery.
+      assignments = [] of StringAssignment
+      Noir::TreeSitter.each_named_child(root) do |decl|
+        next unless Noir::TreeSitter.go_node_type(decl).in?("const_declaration", "var_declaration")
+        assignments.concat(string_assignments(decl, source, top_level_only: true))
+      end
+    else
+      assignments = string_assignments(root, source, top_level_only, values.has_key?(UNREAD_WRAPPERS))
+    end
     resolve_string_assignments(assignments, source, values)
   end
 
@@ -17,7 +28,7 @@ module Noir::TreeSitterGoRouteExtractor
     assignments = [] of StringAssignment
     previous = Hash(UInt32, LibTreeSitter::TSNode).new
     Noir::TreeSitter.walk(root) do |node|
-      type = Noir::TreeSitter.node_type(node)
+      type = Noir::TreeSitter.go_node_type(node)
       next unless {"const_spec", "var_spec", "short_var_declaration", "assignment_statement"}.includes?(type)
       local = top_level_only && !package_level?(node)
       next if local && !wrappers
@@ -71,6 +82,12 @@ module Noir::TreeSitterGoRouteExtractor
       end
       if args = Noir::TreeSitter.field(node, "arguments")
         Noir::TreeSitter.each_named_arg(args) { |arg| string_dependencies(arg, source, names) }
+      end
+    when "composite_literal"
+      if Noir::GoBinding.node_field(node, "type", source) == "[]string" && (body = Noir::TreeSitter.field(node, "body"))
+        Noir::TreeSitter.each_named_arg(body) do |element|
+          Noir::TreeSitter.first_named_arg(element).try { |arg| string_dependencies(arg, source, names) }
+        end
       end
     when "binary_expression", "parenthesized_expression"
       Noir::TreeSitter.each_named_child(node) { |child| string_dependencies(child, source, names) }
