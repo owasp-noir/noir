@@ -256,6 +256,7 @@ module Noir
         return value
       when "augmented_assignment_expression"
         target = TS.field(node, "left") || return
+        target = TS.unwrap_expression(target)
         value = visit(target)
         TS.field(node, "right").try { |rhs| visit(rhs) }
         operator = TS.field(node, "operator").try { |op| text(op) }

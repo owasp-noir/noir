@@ -270,4 +270,15 @@ describe Noir::JSHandlerRequestFields do
     fields.cookie_params.should be_empty
     fields.has_body?.should be_false
   end
+
+  it "invalidates wrapped compound targets and retains member reads" do
+    fields = ast_request_fields(<<-JS)
+      let q = req.query; (q) += 1; q.fake;
+      (req.query.total) += req.query.step;
+      JS
+    fields.query_params.should eq(["total", "step"])
+    fields.header_params.should be_empty
+    fields.cookie_params.should be_empty
+    fields.has_body?.should be_false
+  end
 end
