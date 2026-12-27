@@ -210,4 +210,13 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"json", "user"}, {"json", "title"}])
   end
+
+  it "keeps signatures with leading comments and spaced object patterns" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      /* docs */ export default async function handler( /* arg */ { body: data }) {
+        return data.title;
+      }
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"json", "title"}])
+  end
 end

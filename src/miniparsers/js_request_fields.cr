@@ -171,10 +171,11 @@ module Noir
     end
 
     private def signature
+      paren = @code.byte_index('(') || return
+      return unless @code.byte_at?(skip_space(paren + 1)) == '{'.ord
       match = @code.match(SIGNATURE) || return
       open = match.byte_end(0) - 1
       unless match[1]?
-        paren = @code.byte_index('(') || return
         close = JSLiteralScanner.find_matching_paren_at_byte(@code, paren) || return
         return unless ARROW.match_at_byte_index(@code, close + 1, @options)
       end
