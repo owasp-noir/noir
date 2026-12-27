@@ -53,6 +53,24 @@ describe "Hapi handler request bindings" do
     Noir::TreeSitterHapiExtractor.extract_routes(source, path: "routes.ts").first.query_params.should eq(["page"])
   end
 
+  it "keeps request fields through copies and chained assignments in JavaScript" do
+    source = <<-JS
+      server.route({method: 'POST', path: '/update', handler(req) {
+        let q, alias; q = alias = req.query;
+        const headers = {...req.headers};
+        if (req.state.preview) q = local;
+        if ('page' in q) return [alias.sort, headers['x-id'], req.payload];
+        (alias) = other;
+        return alias.fake;
+      }});
+      JS
+    route = Noir::TreeSitterHapiExtractor.extract_routes(source).first
+    route.query_params.should eq(["page", "sort"])
+    route.header_params.should eq(["x-id"])
+    route.cookie_params.should eq(["preview"])
+    route.has_body?.should be_true
+  end
+
   it "preserves a defaulted request argument" do
     source = "server.route({ method: 'GET', path: '/default', handler: (request = {}) => request.query.term });"
     Noir::TreeSitterHapiExtractor.extract_routes(source).first.query_params.should eq(["term"])
