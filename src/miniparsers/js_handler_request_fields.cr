@@ -310,6 +310,9 @@ module Noir
           TS.field(node, "left").try { |lhs| bind(lhs, nil, declaration: declaration.in?("let", "const")) }
           TS.field(node, "body").try { |body| visit(body) }
         end
+      when "while_statement"
+        TS.field(node, "condition").try { |condition| visit(condition) }
+        TS.field(node, "body").try { |body| branch(body) }
       when "for_statement"
         initializer = TS.field(node, "initializer")
         if initializer && TS.node_type(initializer) == "lexical_declaration"

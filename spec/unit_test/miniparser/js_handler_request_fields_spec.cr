@@ -308,4 +308,15 @@ describe Noir::JSHandlerRequestFields do
     fields.cookie_params.should be_empty
     fields.has_body?.should be_false
   end
+
+  it "keeps zero-iteration paths for unbraced while loops" do
+    fields = ast_request_fields(<<-JS)
+      let q = req.query; while (req.headers.more) q = other; q.page;
+      let h; while (ready) h = req.headers; h.fake;
+      JS
+    fields.query_params.should eq(["page"])
+    fields.header_params.should eq(["more"])
+    fields.cookie_params.should be_empty
+    fields.has_body?.should be_false
+  end
 end
