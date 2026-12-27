@@ -84,18 +84,6 @@ module Noir
     # Request parameters `PageableHandlerMethodArgumentResolver` reads.
     PAGEABLE_PARAMS = {"page", "size", "sort"}
 
-    # Lombok class-level annotations that synthesise setters (or an
-    # all-args constructor) for every instance field at compile time.
-    # The generated members never appear in source, so a DTO annotated
-    # with one of these binds its fields from a request body even though
-    # no explicit `setX(...)` method is visible. Treat every non-static
-    # field on such a class as settable — otherwise the extremely common
-    # `@Data`-annotated Spring DTO yields zero body parameters.
-    LOMBOK_FIELD_BINDING_ANNOTATIONS = Set{"Data", "Setter", "Value"}
-    # The subset that writes bean setters (`setFoo` for `boolean isFoo`);
-    # `@Value` binds through its constructor, by field name.
-    LOMBOK_SETTER_ANNOTATIONS = Set{"Data", "Setter"}
-
     # Spring `HttpHeaders` constant → canonical header name. Matches
     # the table the legacy analyzer maintained; necessary because
     # tree-sitter reports the constant as a `field_access` node
@@ -170,7 +158,7 @@ module Noir
       end
     end
 
-    # Scan every `class_declaration` / `interface_declaration` in
+    # Scan top-level and member classes and records in
     # `source` and return `{class_name => [FieldInfo]}`. Only classes
     # with at least one field appear; setter detection walks sibling
     # `method_declaration`s looking for `setFoo(...)`.
@@ -192,34 +180,23 @@ module Noir
     # staying inside the `parse_java` block while these are invoked).
     def extract_class_fields_from(root : LibTreeSitter::TSNode, source : String) : Hash(String, Array(FieldInfo))
       results = Hash(String, Array(FieldInfo)).new
-      walk_class_containers(root) do |decl|
-        next if Noir::TreeSitter.node_type(decl) == "record_declaration"
-        name_node = Noir::TreeSitter.field(decl, "name")
-        next unless name_node
-        class_name = Noir::TreeSitter.node_text(name_node, source)
-        body = Noir::TreeSitter.field(decl, "body")
-        next unless body
-        lombok_setters = lombok_annotated?(decl, source, LOMBOK_FIELD_BINDING_ANNOTATIONS)
-        bean_setters = lombok_annotated?(decl, source, LOMBOK_SETTER_ANNOTATIONS)
-        fields = apply_json_naming(collect_class_fields(body, source, lombok_setters, bean_setters), json_naming_of(decl, source), json_root_of(decl, source))
+      walk_dto_types(root) do |decl|
+        next unless name_node = Noir::TreeSitter.field(decl, "name")
+        record = Noir::TreeSitter.node_type(decl) == "record_declaration"
+        if record
+          fields = collect_record_fields(decl, source)
+        else
+          next unless body = Noir::TreeSitter.field(decl, "body")
+          constructor = !!annotation_node_on(decl, source, "Value")
+          setter = annotation_node_on(decl, source, "Setter")
+          bean_setters = setter ? public_setter?(setter, source) : !!annotation_node_on(decl, source, "Data")
+          fields = collect_class_fields(body, source, constructor, bean_setters)
+        end
+        next if fields.empty?
+        fields = apply_json_naming(fields, json_naming_of(decl, source), json_root_of(decl, source))
         fields = apply_json_ignore_properties(fields, decl, source)
-        type_keys(decl, class_name, source).each { |key| results[key] = fields } unless fields.empty?
-      end
-      # Java records: the header components ARE the bindable fields (a
-      # record can't declare extra instance state), bound through the
-      # canonical constructor for both JSON and form requests. Records are
-      # an increasingly common request-DTO shape, so index their
-      # components too. Walked separately from `walk_class_containers` so
-      # the shared class/interface walker's callers stay record-free.
-      if source.matches?(/\brecord\b/)
-        walk_record_declarations(root) do |decl|
-          name_node = Noir::TreeSitter.field(decl, "name")
-          next unless name_node
-          class_name = Noir::TreeSitter.node_text(name_node, source)
-          fields = apply_json_naming(collect_record_fields(decl, source), json_naming_of(decl, source), json_root_of(decl, source))
-          fields = apply_json_ignore_properties(fields, decl, source)
-          next if fields.empty?
-          type_keys(decl, class_name, source).each { |key| results[key] ||= fields }
+        type_keys(decl, Noir::TreeSitter.node_text(name_node, source), source).each do |key|
+          results[key] = fields unless record && results.has_key?(key)
         end
       end
       results
@@ -244,8 +221,8 @@ module Noir
     # never binds. Matched against the wire name, after any `@JsonNaming`.
     private def apply_json_ignore_properties(fields : Array(FieldInfo), decl : LibTreeSitter::TSNode, source : String) : Array(FieldInfo)
       ignored = json_ignored_properties(decl, source)
-      return fields if ignored.empty?
-      fields.map do |field|
+      return fields if ignored.nil? || ignored.empty?
+      fields.map! do |field|
         field.json_ignored = true if ignored.includes?(field.json_name)
         field
       end
@@ -254,36 +231,52 @@ module Noir
     # The keys of a `@JsonIgnoreProperties` on a class: every string literal
     # in its arguments, the only String-valued attribute being `value`.
     # `allowSetters = true` still reads them from a request body.
-    private def json_ignored_properties(decl : LibTreeSitter::TSNode, source : String) : Set(String)
+    private def json_ignored_properties(decl : LibTreeSitter::TSNode, source : String) : Set(String)?
+      return unless ann = annotation_node_on(decl, source, "JsonIgnoreProperties")
+      return if annotation_value(ann, source, "allowSetters").try { |value| Noir::TreeSitter.node_type(value) == "true" }
+      return unless args = annotation_value(ann, source)
       names = Set(String).new
-      return names unless ann = annotation_node_on(decl, source, "JsonIgnoreProperties")
-      return names if annotation_text(ann, source).matches?(/\ballowSetters\s*=\s*true\b/)
-      return names unless args = Noir::TreeSitter.field(ann, "arguments")
-      Noir::TreeSitter.walk(args) do |node|
-        names << decode_string_literal(node, source) if Noir::TreeSitter.node_type(node) == "string_literal"
+      case Noir::TreeSitter.node_type(args)
+      when "string_literal"
+        names << decode_string_literal(args, source)
+      when "element_value_array_initializer"
+        Noir::TreeSitter.each_named_child(args) do |node|
+          names << decode_string_literal(node, source) if Noir::TreeSitter.node_type(node) == "string_literal"
+        end
       end
       names
     end
 
     private def json_naming_of(decl : LibTreeSitter::TSNode, source : String) : String?
       return unless ann = annotation_node_on(decl, source, "JsonNaming")
-      Noir::JacksonNaming.annotation_strategy(Noir::TreeSitter.node_text(ann, source))
+      value = annotation_value(ann, source) || return
+      return unless Noir::TreeSitter.node_type(value) == "class_literal"
+      type = Noir::TreeSitter.first_named_child(value) || return
+      Noir::JacksonNaming.strategy(Noir::TreeSitter.node_text(type, source))
     end
 
     private def json_root_of(decl : LibTreeSitter::TSNode, source : String) : String?
       return unless ann = annotation_node_on(decl, source, "JsonRootName")
-      Noir::JacksonNaming.annotation_root_name(Noir::TreeSitter.node_text(ann, source))
+      annotation_string_arg(ann, source).presence
     end
 
-    private def walk_record_declarations(node : LibTreeSitter::TSNode, &block : LibTreeSitter::TSNode ->)
-      block.call(node) if Noir::TreeSitter.node_type(node) == "record_declaration"
+    # Only top-level and member types are visible to other declarations.
+    # Skip method bodies, initializers and anonymous classes entirely.
+    private def walk_dto_types(node : LibTreeSitter::TSNode, &block : LibTreeSitter::TSNode ->)
       Noir::TreeSitter.each_named_child(node) do |child|
-        walk_record_declarations(child, &block)
+        case kind = Noir::TreeSitter.node_type(child)
+        when .in?(TYPE_DECLARATIONS)
+          block.call(child) if kind == "class_declaration" || kind == "record_declaration"
+          if body = Noir::TreeSitter.field(child, "body")
+            walk_dto_types(body, &block)
+          end
+        when "enum_body_declarations", "ERROR"
+          walk_dto_types(child, &block)
+        end
       end
     end
 
-    # Collect a record's component list as bindable fields. Each component
-    # is a `formal_parameter` (`record Foo(String a, int b)`); the
+    # Record components include a possible trailing varargs array. The
     # canonical constructor makes every one settable from a request, so
     # they bind regardless of HTTP method or content type.
     private def collect_record_fields(decl : LibTreeSitter::TSNode, source : String) : Array(FieldInfo)
@@ -291,43 +284,122 @@ module Noir
       params = Noir::TreeSitter.field(decl, "parameters")
       return fields unless params
       Noir::TreeSitter.each_named_child(params) do |component|
-        next unless Noir::TreeSitter.node_type(component) == "formal_parameter"
-        name_node = Noir::TreeSitter.field(component, "name")
+        case Noir::TreeSitter.node_type(component)
+        when "formal_parameter"
+          name_node = Noir::TreeSitter.field(component, "name")
+          type_name = Noir::TreeSitter.field(component, "type").try { |node| Noir::TreeSitter.node_text(node, source) } || ""
+        when "spread_parameter"
+          name_node = nil
+          type_name = ""
+          Noir::TreeSitter.each_named_child(component) do |child|
+            case Noir::TreeSitter.node_type(child)
+            when "variable_declarator"
+              name_node = Noir::TreeSitter.field(child, "name")
+            when "modifiers", "line_comment", "block_comment", "annotation", "marker_annotation"
+              next
+            else
+              type_name = Noir::TreeSitter.node_text(child, source) + "[]"
+            end
+          end
+        else
+          next
+        end
         next unless name_node
         name = Noir::TreeSitter.node_text(name_node, source)
         next if name.empty?
-        type_name = Noir::TreeSitter.field(component, "type").try { |node| Noir::TreeSitter.node_text(node, source) } || ""
-        fields << FieldInfo.new(name, "public", true, "", json_property_name(component, source), type_name,
-          json_unwrap(component, source), json_ignore?(component, source) || json_read_only?(component, source))
+        info = dto_modifiers(component, source)
+        fields << FieldInfo.new(name, "public", true, "", info.json_name, type_name, info.unwrap, info.ignored? || info.read_only?)
       end
       fields
     end
 
-    # `@JsonProperty("wire_name")` / `@JsonProperty(value = "wire_name")` on
-    # a field or record component; nil when absent or nameless.
-    private def json_property_name(decl : LibTreeSitter::TSNode, source : String) : String?
-      return unless ann = annotation_node_on(decl, source, "JsonProperty")
-      annotation_string_arg(ann, source).presence
+    # Decode a declaration once, even when it has several declarators.
+    # A nil Lombok setter flag inherits the enclosing class default.
+    private struct DtoModifiers
+      property access = ""
+      property? static = false
+      property? final = false
+      property? transient = false
+      property setter : Bool?
+      property? explicit = false
+      property? ignored = false
+      property? read_only = false
+      property json_name : String?
+      property unwrap : {String?, String?}?
+
+      def generates_setter?(default : Bool) : Bool
+        return false if final?
+        @setter.nil? ? default : !!@setter
+      end
     end
 
-    # `@JsonProperty(access = READ_ONLY)`: serialized only, never read from a
-    # request body. `WRITE_ONLY` is the opposite and still binds.
-    private def json_read_only?(decl : LibTreeSitter::TSNode, source : String) : Bool
-      return false unless ann = annotation_node_on(decl, source, "JsonProperty")
-      annotation_text(ann, source).matches?(/\baccess\s*=\s*(?:[\w.]*\.)?READ_ONLY\b/)
+    private def dto_modifiers(decl : LibTreeSitter::TSNode, source : String) : DtoModifiers
+      info = DtoModifiers.new
+      mods = Noir::TreeSitter.first_named_child(decl)
+      return info unless mods && Noir::TreeSitter.node_type(mods) == "modifiers"
+
+      LibTreeSitter.ts_node_child_count(mods).times do |i|
+        child = LibTreeSitter.ts_node_child(mods, i.to_u32)
+        case kind = Noir::TreeSitter.node_type(child)
+        when "public", "private", "protected"
+          info.access = kind
+        when "static"
+          info.static = true
+        when "final"
+          info.final = true
+        when "transient"
+          info.transient = true
+        when "annotation", "marker_annotation"
+          next unless name = Noir::TreeSitter.field(child, "name")
+          case simple_name(Noir::TreeSitter.node_text(name, source))
+          when "Setter"
+            info.setter = public_setter?(child, source)
+          when "JsonSetter"
+            info.explicit = true
+            info.json_name = annotation_string_arg(child, source).presence || info.json_name
+          when "JsonProperty"
+            info.explicit = true
+            info.json_name ||= annotation_string_arg(child, source).presence
+            if access = annotation_value(child, source, "access")
+              info.read_only = enum_constant(access, source) == "READ_ONLY"
+            end
+          when "JsonIgnore"
+            info.ignored = !annotation_value(child, source).try { |value| Noir::TreeSitter.node_type(value) == "false" }
+          when "JsonUnwrapped"
+            info.unwrap = json_unwrap(child, source)
+          end
+        end
+      end
+      info
     end
 
-    # `@JsonIgnore` (not `@JsonIgnore(false)`) on a field or accessor.
-    private def json_ignore?(decl : LibTreeSitter::TSNode, source : String) : Bool
-      return false unless ann = annotation_node_on(decl, source, "JsonIgnore")
-      !annotation_text(ann, source).matches?(/\(\s*(?:value\s*=\s*)?false\s*\)/)
+    private def enum_constant(value : LibTreeSitter::TSNode, source : String) : String
+      name = Noir::TreeSitter.field(value, "field") || value
+      Noir::TreeSitter.node_text(name, source)
+    end
+
+    # Only the selected argument counts. A comment, wire name or default
+    # value may contain text that looks like another option.
+    private def annotation_value(ann : LibTreeSitter::TSNode, source : String, key : String = "value") : LibTreeSitter::TSNode?
+      return unless args = Noir::TreeSitter.field(ann, "arguments")
+      Noir::TreeSitter.each_named_child(args) do |arg|
+        case Noir::TreeSitter.node_type(arg)
+        when "element_value_pair"
+          next unless name = Noir::TreeSitter.field(arg, "key")
+          return Noir::TreeSitter.field(arg, "value") if Noir::TreeSitter.node_text(name, source) == key
+        when "line_comment", "block_comment"
+          next
+        else
+          return arg if key == "value"
+        end
+      end
+      nil
     end
 
     # `{prefix, suffix}` of a `@JsonUnwrapped` field or record component
     # (both "" by default, nil when not a string literal); nil when absent
     # or `enabled = false`.
-    private def json_unwrap(decl : LibTreeSitter::TSNode, source : String) : {String?, String?}?
-      return unless ann = annotation_node_on(decl, source, "JsonUnwrapped")
+    private def json_unwrap(ann : LibTreeSitter::TSNode, source : String) : {String?, String?}?
       prefix : String? = ""
       suffix : String? = ""
       if args = Noir::TreeSitter.field(ann, "arguments")
@@ -373,7 +445,7 @@ module Noir
     # single `extends` superclass carries bindable fields.
     def extract_class_supertypes_from(root : LibTreeSitter::TSNode, source : String) : Hash(String, String)
       results = Hash(String, String).new
-      walk_class_containers(root) do |decl|
+      walk_dto_types(root) do |decl|
         next unless Noir::TreeSitter.node_type(decl) == "class_declaration"
         name_node = Noir::TreeSitter.field(decl, "name")
         next unless name_node
@@ -386,7 +458,7 @@ module Noir
       results
     end
 
-    TYPE_DECLARATIONS = Set{"class_declaration", "interface_declaration", "enum_declaration", "record_declaration"}
+    TYPE_DECLARATIONS = Set{"class_declaration", "interface_declaration", "enum_declaration", "record_declaration", "annotation_type_declaration"}
 
     # Index keys for a type: its simple name, plus `Outer.Inner` when it is
     # nested, the name a parameter written `Outer.Inner` resolves to.
@@ -863,20 +935,17 @@ module Noir
 
     private def collect_class_fields(body : LibTreeSitter::TSNode,
                                      source : String,
-                                     lombok_setters : Bool = false,
+                                     constructor : Bool = false,
                                      bean_setters : Bool = false) : Array(FieldInfo)
-      # First pass: collect field declarations.
-      declared = [] of Tuple(String, String, String, String?, String, {String?, String?}?) # name, access, init_value, json_name, type, unwrap
+      declared = [] of Tuple(String, String, String, DtoModifiers) # name, type, initializer, modifiers
       setter_targets = Set(String).new
+      static_setters = Set(String).new
       # Jackson drops a property any accessor `@JsonIgnore`s, unless another
       # one names it with `@JsonProperty` (the write-only password idiom:
       # `@JsonIgnore` getter, `@JsonProperty` setter).
       json_ignored = Set(String).new
       json_kept = Set(String).new
       read_only = Set(String).new
-      # Jackson does not read a `transient` field as a property; a setter
-      # (written or Lombok) or `@JsonProperty` still binds it.
-      transient_fields = Set(String).new
       # `@JsonProperty("hh") setH(..)`: the accessor names the property's key.
       renamed = Hash(String, String).new
 
@@ -888,68 +957,53 @@ module Noir
           # request body populates — skip them. This also keeps Lombok
           # `@Data` from promoting constants to params, since Lombok
           # never synthesises accessors for static fields.
-          next if field_modifier?(member, source, "static")
-          access = modifier_access(member, source)
-          type_node = Noir::TreeSitter.field(member, "type")
-          type_name = type_node ? Noir::TreeSitter.node_text(type_node, source) : ""
-          dec = Noir::TreeSitter.field(member, "declarator")
-          next unless dec
-          name_node = Noir::TreeSitter.field(dec, "name")
-          next unless name_node
-          name = Noir::TreeSitter.node_text(name_node, source)
-          init = ""
-          if value_node = Noir::TreeSitter.field(dec, "value")
-            init = Noir::TreeSitter.node_text(value_node, source)
-          end
-          declared << {name, access, init, json_property_name(member, source), type_name, json_unwrap(member, source)}
-          json_ignored << name if json_ignore?(member, source)
-          if json_read_only?(member, source)
-            read_only << name
-          elsif annotation_node_on(member, source, "JsonProperty")
-            json_kept << name
-          end
-          if field_modifier?(member, source, "transient") && !annotation_node_on(member, source, "Setter")
-            transient_fields << name
+          info = dto_modifiers(member, source)
+          next if info.static?
+          type_name = Noir::TreeSitter.field(member, "type").try { |node| Noir::TreeSitter.node_text(node, source) } || ""
+          Noir::TreeSitter.each_named_child(member) do |dec|
+            next unless Noir::TreeSitter.node_type(dec) == "variable_declarator"
+            next unless name_node = Noir::TreeSitter.field(dec, "name")
+            name = Noir::TreeSitter.node_text(name_node, source)
+            init = Noir::TreeSitter.field(dec, "value").try { |value| Noir::TreeSitter.node_text(value, source) } || ""
+            field_type = declarator_type(dec, type_name)
+            declared << {name, field_type, init, info}
           end
         when "method_declaration"
           mn = Noir::TreeSitter.field(member, "name")
           next unless mn
           name = Noir::TreeSitter.node_text(mn, source)
-          accessor = name.match(/\A(?:get|set|is)([A-Z]\w*)\z/)
-          property = accessor.try { |found| found[1][0].downcase.to_s + found[1][1..] }
-          # `isMask(int bit)` is no getter: Jackson links a method to a
-          # property only when a getter takes nothing and a setter one value.
-          arity = 0
-          if parameters = Noir::TreeSitter.field(member, "parameters")
-            Noir::TreeSitter.each_named_child(parameters) { arity += 1 }
+          info = dto_modifiers(member, source)
+          setter = name.starts_with?("set")
+          property = bean_property(name)
+          next unless property || info.explicit?
+          is_getter = property && !setter
+          next unless accessor_arity(member) == (is_getter ? 0 : 1)
+          # Spring BeanWrapper accepts public static setters. Jackson
+          # ignores static accessors, including their annotations.
+          if info.static?
+            static_setters << property if property && setter && info.access == "public"
+            next
           end
-          read_only_member = false
-          if property && arity == (name.starts_with?("set") ? 1 : 0)
-            json_ignored << property if json_ignore?(member, source)
-            read_only_member = json_read_only?(member, source)
-            read_only << property if read_only_member
+          next if is_getter && !valid_getter?(member, source, name)
+          if property
+            json_ignored << property if info.ignored?
+            read_only << property if info.read_only?
+            setter_targets << property if setter && info.access == "public"
           end
-          # `@JsonSetter("encryptedValue") setEncryptedValueBase64(..)` binds
-          # the key it names, whatever the method is called. A READ_ONLY
-          # `@JsonProperty` binds nothing; its setter still serves form binding.
-          {"JsonProperty", "JsonSetter"}.each do |binding|
-            next if read_only_member
-            next unless ann = annotation_node_on(member, source, binding)
-            named = annotation_string_arg(ann, source).presence
-            json_kept << named if named
-            if property
-              json_kept << property
-              renamed[property] ||= named if named
+          # An explicitly named setter can bind a separately ignored field.
+          if info.explicit? && !info.read_only? && !info.ignored?
+            json_kept << property if property
+            if named = info.json_name
+              json_kept << named
+              renamed[property] ||= named if property
             end
           end
-          next unless name.starts_with?("set") && name.size > 3
-          # Convert `setFoo` → `foo` for field-name matching.
-          base = name[3].downcase.to_s + name[4..]
-          setter_targets << base
         end
       end
 
-      declared.map do |field_name, access, init, json_name, type_name, unwrap|
+      declared.map do |field_name, type_name, init, info|
+        generated = !constructor && info.generates_setter?(bean_setters)
+        json_name = info.json_name
         # Lombok and bean accessors for a primitive `boolean isFoo` are
         # `isFoo()` / `setFoo()`, so Jackson and `WebDataBinder` both bind
         # the property `foo`. A `Boolean isFoo` gets `setIsFoo()` and keeps
@@ -959,59 +1013,60 @@ module Noir
         name = field_name
         if !json_name && type_name == "boolean" && field_name.matches?(/\Ais[A-Z](?![A-Z])/) && !setter_targets.includes?(field_name)
           property = field_name[2].downcase.to_s + field_name[3..]
-          name = property if bean_setters || setter_targets.includes?(property)
+          name = property if generated || setter_targets.includes?(property)
         end
-        # Field annotations are keyed by the field, accessor ones by the property.
-        keys = {field_name, name}
-        has_setter = lombok_setters || setter_targets.includes?(name)
+        has_setter = (constructor && init.empty?) || generated || setter_targets.includes?(name)
         json_name ||= renamed[name]?
-        kept = keys.any? { |key| json_kept.includes?(key) }
-        ignored = keys.any? { |key| json_ignored.includes?(key) } && !kept && !(json_name && json_kept.includes?(json_name))
-        ignored ||= transient_fields.includes?(field_name) && !has_setter && !kept
-        ignored ||= keys.any? { |key| read_only.includes?(key) }
-        FieldInfo.new(name, access, has_setter, init, json_name, type_name, unwrap, ignored, field_name)
+        kept = (info.explicit? && !info.ignored?) || json_kept.includes?(name) || (json_name && json_kept.includes?(json_name))
+        ignored = info.read_only? || read_only.includes?(name)
+        ignored ||= (info.ignored? || json_ignored.includes?(name)) && !kept
+        ignored ||= info.transient? && !has_setter && !kept
+        FieldInfo.new(name, info.access, has_setter || static_setters.includes?(name), init, json_name, type_name, info.unwrap, ignored, field_name)
       end
     end
 
-    # True when `decl` carries one of the Lombok class annotations `names`.
-    # With `LOMBOK_FIELD_BINDING_ANNOTATIONS`, the class exposes every
-    # instance field to request-body binding even though no `setX(...)`
-    # method is written out in source.
-    private def lombok_annotated?(decl : LibTreeSitter::TSNode, source : String, names : Set(String)) : Bool
-      each_annotation_on(decl, source) do |name|
-        return true if names.includes?(name)
+    # Dimensions after the identifier belong only to that declarator.
+    private def declarator_type(dec : LibTreeSitter::TSNode, type_name : String) : String
+      dimensions = Noir::TreeSitter.field(dec, "dimensions") || return type_name
+      rank = 0
+      LibTreeSitter.ts_node_child_count(dimensions).times do |i|
+        child = LibTreeSitter.ts_node_child(dimensions, i.to_u32)
+        rank += 1 if Noir::TreeSitter.node_type(child) == "["
       end
-      false
+      type_name + "[]" * rank
     end
 
-    # True when a `field_declaration`'s modifier list includes `keyword`.
-    private def field_modifier?(decl : LibTreeSitter::TSNode, source : String, keyword : String) : Bool
-      mods = find_modifiers(decl)
-      return false unless mods
-      count = LibTreeSitter.ts_node_child_count(mods)
-      count.times do |i|
-        child = LibTreeSitter.ts_node_child(mods, i.to_u32)
-        return true if Noir::TreeSitter.node_text(child, source) == keyword
-      end
-      false
+    # JavaBeans Introspector.decapitalize preserves leading acronyms.
+    private def bean_property(name : String) : String?
+      suffix = name.lchop?("set") || name.lchop?("get") || name.lchop?("is")
+      return if suffix.nil? || suffix.empty?
+      return suffix if !suffix[0].uppercase? || (suffix.size > 1 && suffix[1].uppercase?)
+      suffix[0].downcase.to_s + suffix[1..]
     end
 
-    # Return the first access modifier keyword in `decl`'s modifiers,
-    # or "" when none. Spring's legacy analyzer compared this to
-    # "public" to decide whether a field is externally settable.
-    private def modifier_access(decl : LibTreeSitter::TSNode, source : String) : String
-      mods = find_modifiers(decl)
-      return "" unless mods
-      count = LibTreeSitter.ts_node_child_count(mods)
-      count.times do |i|
-        child = LibTreeSitter.ts_node_child(mods, i.to_u32)
-        text = Noir::TreeSitter.node_text(child, source)
-        case text
-        when "public", "private", "protected"
-          return text
+    private def accessor_arity(member : LibTreeSitter::TSNode) : Int32
+      arity = 0
+      if parameters = Noir::TreeSitter.field(member, "parameters")
+        Noir::TreeSitter.each_named_child(parameters) do |param|
+          case Noir::TreeSitter.node_type(param)
+          when "formal_parameter", "spread_parameter"
+            arity += 1
+          end
         end
       end
-      ""
+      arity
+    end
+
+    private def valid_getter?(member : LibTreeSitter::TSNode, source : String, name : String) : Bool
+      type = Noir::TreeSitter.field(member, "type") || return false
+      return_type = Noir::TreeSitter.node_text(type, source)
+      return false if return_type == "void"
+      !name.starts_with?("is") || {"boolean", "Boolean", "java.lang.Boolean"}.includes?(return_type)
+    end
+
+    private def public_setter?(ann : LibTreeSitter::TSNode, source : String) : Bool
+      level = annotation_value(ann, source) || return true
+      enum_constant(level, source) == "PUBLIC"
     end
 
     # ---- method parameter walk ----------------------------------------
@@ -1846,7 +1901,7 @@ module Noir
         inner_fields = unwrapped_fields(target_file, target, scopes, path) || next
         inner_fields.each do |inner|
           inlined = TreeSitterJavaParameterExtractor::FieldInfo.new("#{field.name}.#{inner.name}", inner.access_modifier,
-            inner.has_setter?, inner.init_value, "#{prefix}#{inner.json_name}#{suffix}", inner.type_name, json_ignored: inner.json_ignored?)
+            inner.has_setter?, inner.init_value, "#{prefix}#{inner.json_name}#{suffix}", inner.type_name, json_ignored: field.json_ignored? || inner.json_ignored?)
           # Inlined into this class, so under this class's root.
           inlined.json_root = field.json_root
           flat << inlined
