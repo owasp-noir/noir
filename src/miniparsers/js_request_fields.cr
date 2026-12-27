@@ -28,13 +28,13 @@ module Noir
     SIGNATURE    = /\A\s*(?:export\s+)?(?:default\s+)?(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:async\b\s*)?(function\b\s*[\w$]*\s*)?\(\s*\{/
     ARROW        = /\G(?:\s*:\s*[^{=;]+)?\s*=>/
     TARGET       = /\G\s*(\{|[A-Za-z_$][\w$]*)/
-    COOKIE       = /\G\s*\(\s*[\w$]+\s*,/
+    COOKIE       = /\G\s*(?:\?\.\s*)?\(\s*[\w$]+\s*,/
     ASSIGN       = /\G\s*(?::[^=;]+)?=\s*(?:await\s+)?/
     SOURCE       = /\G(request|req|(?:this\s*\??\.\s*)?ctx)(?![\w$])/
     CONTINUATION = /\G\s*(?:[.\[(]|\?\.)/
     LOCAL        = /\G([A-Za-z_$][\w$]*)(?![\w$]|\s*(?:[.\[(]|\?\.))/
     WRITE        = /\G\s*=(?![=>])/
-    KEY          = /\G\s*(?:'([^'\\]+)'|"([^"\\]+)"|`([^`\\]+)`|([A-Za-z_$][\w$]*))\s*([\])])/
+    KEY          = /\G\s*(?:'([^'\\]+)'|"([^"\\]+)"|`([^`\\]+)`|([A-Za-z_$][\w$]*))\s*([\]),])/
     BINDING      = /\A\s*(?:([A-Za-z_$][\w$]*|\d+)|'([^'\\]+)'|"([^"\\]+)"|\[\s*(?:'([^'\\]+)'|"([^"\\]+)")\s*\])\s*(?=[:=]|\z)/
     RENAMED      = /\G:\s*(\{|[A-Za-z_$][\w$]*)/
     @pattern_end = 0
@@ -357,7 +357,7 @@ module Noir
 
     private def key(pos, type, call)
       match = KEY.match_at_byte_index(@source, pos, @options) || return
-      return unless match[5] == (call ? ")" : "]")
+      return unless call ? match[5].in?(")", ",") : match[5] == "]"
       return if !call && (WRITE.match_at_byte_index(@code, match.byte_end(0), @options) || opening(match.byte_end(0), '('))
       return if match[3]?.try &.includes?("${")
       unresolved = !match[4]?.nil?

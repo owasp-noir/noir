@@ -6,6 +6,14 @@ private def hardened_js_reads(source : String)
 end
 
 describe "JavaScript request field syntax" do
+  it "keeps static cookie keys when calls have options or an optional helper" do
+    hardened_js_reads(<<-JS).should eq([{"cookie", "session"}, {"cookie", "locale"}])
+      ctx.cookies.get('session', { signed: true }); getCookie?.(c, 'locale');
+      ctx.cookies.get('prefix' + suffix, options); getCookie(c, dynamic());
+      req.query['not-a-key', expression];
+      JS
+  end
+
   it "reads optional Oak URL query accessors and skips other URL operations" do
     hardened_js_reads(<<-JS).should eq([{"query", "term"}, {"query", "tags"}, {"query", "preview"}])
       ctx?.request?.url?.searchParams?.get?.('term');
