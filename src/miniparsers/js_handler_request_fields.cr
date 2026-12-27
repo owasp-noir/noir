@@ -59,9 +59,12 @@ module Noir
         bind(single, first)
       elsif params = TS.field(node, "parameters")
         TS.each_named_arg(params) do |param|
-          bind(param, first)
           # A TypeScript this parameter is erased before invocation.
-          first = nil unless first && TS.field(param, "pattern").try { |pattern| TS.node_type(pattern) == "this" }
+          if first && (pattern = TS.field(param, "pattern"))
+            next if TS.node_type(pattern) == "this"
+          end
+          bind(param, first)
+          first = nil
         end
       end
       if body = TS.field(node, "body")
@@ -117,7 +120,7 @@ module Noir
         when "required_parameter", "optional_parameter", "assignment_pattern", "object_assignment_pattern"
           inner = TS.field(pattern, "pattern") || TS.field(pattern, "left")
           default = TS.field(pattern, "right") || TS.field(pattern, "value")
-          visit(default) if default
+          branch(default) if default
           bind(inner, value, declaration) if inner
         when "identifier", "type_identifier", "shorthand_property_identifier_pattern"
           name = text(pattern)

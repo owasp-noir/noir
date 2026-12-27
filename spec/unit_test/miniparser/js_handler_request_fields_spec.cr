@@ -503,4 +503,18 @@ describe Noir::JSHandlerRequestFields do
     fields.cookie_params.should eq(["sid"])
     fields.has_body?.should be_false
   end
+
+  it "preserves aliases when a destructuring default is skipped" do
+    fields = ast_request_fields(<<-JS)
+      let q = req.query;
+      const { name = (q = other) } = req.query;
+      q.page;
+      let h; const [item = (h = req.headers)] = values;
+      h.fake;
+      JS
+    fields.query_params.should eq(["name", "page"])
+    fields.header_params.should be_empty
+    fields.cookie_params.should be_empty
+    fields.has_body?.should be_false
+  end
 end
