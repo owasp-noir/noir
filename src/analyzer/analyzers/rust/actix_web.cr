@@ -967,6 +967,9 @@ module Analyzer::Rust
     # `web::resource(["/a", "/b"])` answers every listed pattern; `full` is
     # the first one under its composed scope prefix.
     private def resource_paths(res_node : LibTreeSitter::TSNode, full : String, source : String) : Array(String)
+      # Without an enclosing scope the prefix index is empty. Normalize
+      # the resource itself, including the explicit empty root path.
+      full = ensure_leading_slash(full)
       args = Noir::TreeSitter.field(res_node, "arguments")
       array = args.try { |a| named_children(a).first? }
       return [full] unless array && Noir::TreeSitter.node_type(array) == "array_expression"

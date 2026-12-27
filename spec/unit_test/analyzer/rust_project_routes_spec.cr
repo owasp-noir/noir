@@ -69,6 +69,16 @@ describe "Rust project route composition", tags: "functional" do
     actix.map(&.url).sort!.should eq(["/live", "/page"])
   end
 
+  it "normalizes relative and empty Actix resources without a scope index" do
+    routes = rust_project_routes(Analyzer::Rust::ActixWeb, <<-RUST)
+      fn register(cfg: &mut web::ServiceConfig) {
+          cfg.service(web::resource("stats").route(web::get().to(stats)));
+          cfg.service(web::resource("").route(web::get().to(index)));
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/", "/stats"])
+  end
+
   it "visits both ends of long Actix chains without losing their scope" do
     chain = String.build do |io|
       550.times { |i| io << %(.route("/p#{i}", web::get().to(index))) }
