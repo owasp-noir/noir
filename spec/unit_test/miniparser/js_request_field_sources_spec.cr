@@ -82,4 +82,12 @@ describe "JavaScript request field sources" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"cookie", "session"}, {"cookie", "lang"}, {"cookie", "theme"}])
   end
+
+  it "reads singular Koa request header maps without treating Express methods as maps" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      ctx.request.header.token; const h = this.ctx.request.header; h['x-other'];
+      req.header('accept'); req.header.fake; ctx.response.header.fake;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"header", "token"}, {"header", "x-other"}, {"header", "accept"}])
+  end
 end

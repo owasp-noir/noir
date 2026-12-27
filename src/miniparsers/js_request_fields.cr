@@ -168,6 +168,7 @@ module Noir
       context = root[1].ends_with?("ctx")
       pos = root.byte_end(0)
       property = property_at(pos)
+      koa = context
       if context && property && property[0] == "request"
         context = false
         pos = property[1]
@@ -176,7 +177,7 @@ module Noir
       if property
         name, pos = property
         return if context && name == "body"
-        name = "headers" if context && name == "header"
+        name = "headers" if koa && name == "header"
         type = TYPES[name]? || return
       end
       return unless container_end?(pos, wrappers)
@@ -367,6 +368,7 @@ module Noir
       return unless known
       if context && prop == "request"
         prop, pos = property_at(pos) || return
+        prop = "headers" if prop == "header"
         if prop == "url"
           search, pos = property_at(pos) || return
           return unless search == "searchParams"
