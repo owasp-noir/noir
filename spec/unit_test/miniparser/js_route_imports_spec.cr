@@ -38,4 +38,13 @@ describe Noir::JSRouteImports do
       import { ok } from './real';
       JS
   end
+
+  it "distinguishes a CommonJS property from the entire module" do
+    router_bindings(<<-JS).should eq(["$user:./api:users", "saved:./api:", "api:./index:"])
+      const $user = require('./api').users;
+      const saved = require('./api').default;
+      const sample = "const router = require('./fake')";
+      let api = require('./index');
+      JS
+  end
 end

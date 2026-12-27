@@ -1419,16 +1419,6 @@ module Analyzer::Javascript
       function_map = Hash(String, String).new
       var_to_function = Hash(String, String).new
 
-      # Pattern: const varName = require('./path/to/file')
-      content.scan(/(?:const|let|var)\s+(\w+)\s*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |m|
-        if m.size >= 3
-          var_name = m[1]
-          require_path = m[2]
-          resolved_path = resolve_require_path(main_file, require_path)
-          require_map[var_name] = resolved_path if resolved_path
-        end
-      end
-
       # Pattern: const { funcA, funcB: aliasB } = require('./path/to/file')
       content.scan(/(?:const|let|var)\s*\{\s*((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*?)\s*\}\s*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |m|
         if m.size >= 3
