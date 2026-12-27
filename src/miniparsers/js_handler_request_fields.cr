@@ -232,6 +232,7 @@ module Noir
         end
       when "assignment_expression"
         target = TS.field(node, "left") || return
+        target = TS.unwrap_expression(target)
         value = TS.field(node, "right").try { |rhs| visit(rhs) }
         if TS.node_type(target).in?("member_expression", "subscript_expression")
           visit(target, skip_key: true)

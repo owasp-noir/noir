@@ -233,4 +233,16 @@ describe Noir::JSHandlerRequestFields do
     fields.cookie_params.should be_empty
     fields.has_body?.should be_false
   end
+
+  it "unwraps parenthesized assignments without reading written keys" do
+    fields = ast_request_fields(<<-JS)
+      let q = req.query; (q) = other; q.fake;
+      let h; (h) = req.headers; h.token;
+      (req.query.generated) = req.query.page;
+      JS
+    fields.query_params.should eq(["page"])
+    fields.header_params.should eq(["token"])
+    fields.cookie_params.should be_empty
+    fields.has_body?.should be_false
+  end
 end
