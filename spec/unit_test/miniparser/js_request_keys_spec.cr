@@ -108,4 +108,13 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"json", "go🚀"}])
   end
+
+  it "bounds braced Unicode escapes before converting to a character" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      req.query['\\u{1f680}']; req.get('x-\\u{000000061}');
+      req.query['\\u{110000}']; req.body['\\u{FFFFFFFF}']; req.body['\\u{}'];
+      req.query['\\u{d800}']; req.get('x-\\u{ab');
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "🚀"}, {"header", "x-a"}])
+  end
 end

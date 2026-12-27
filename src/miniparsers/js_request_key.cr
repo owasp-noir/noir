@@ -41,6 +41,22 @@ module Noir
     end
 
     private def self.codepoint(bytes, pos, kind)
+      if kind == 'u'.ord && bytes[pos]? == '{'.ord
+        pos += 1
+        start = pos
+        while bytes[pos]? == '0'.ord
+          pos += 1
+        end
+        first = pos
+        while pos < bytes.size && bytes[pos] != '}'.ord
+          return if pos - first >= 6
+          pos += 1
+        end
+        return if pos == start || pos == bytes.size
+        value = hex(bytes, first, pos - first) || return
+        return if value > 0x10ffff || (0xd800..0xdfff).includes?(value)
+        return {value, pos + 1}
+      end
       width = kind == 'x'.ord ? 2 : 4
       value = hex(bytes, pos, width) || return
       pos += width
