@@ -13,6 +13,20 @@ ensure
 end
 
 describe "Swift route precision" do
+  it "keeps named handlers inside their lexical function" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
+      func show(req: Request) { req.query["global"] }
+      func routes(_ app: Application) {
+        func show(req: Request) { req.query["local"] }
+        app.get("local", use: show)
+      }
+      func other(_ app: Application) { app.get("global", use: show) }
+      SWIFT
+    endpoints.map { |ep| {ep.url, ep.params.map(&.name)} }.should eq([
+      {"/local", ["local"]}, {"/global", ["global"]},
+    ])
+  end
+
   it "does not propagate unresolved groups or unknown fluent calls" do
     endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
       func routes(_ app: Application) {
@@ -122,5 +136,12 @@ describe "Swift route precision" do
       }
       SWIFT
     endpoints.first.params.map(&.name).should eq(["right"])
+  end
+  it "does not resolve an unknown qualified handler to an unrelated method" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
+      func show(req: Request) { req.query["wrong"] }
+      func routes(_ app: Application) { app.get("ok", use: Missing.show) }
+      SWIFT
+    endpoints.first.params.should be_empty
   end
 end

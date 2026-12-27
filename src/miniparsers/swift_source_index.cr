@@ -115,7 +115,8 @@ module Noir
     @close = {} of Int32 => Int32
     @by_end = {} of Int32 => Int32
     @scopes = [] of Int32
-    @handler_calls : Hash(String, Call)?
+    @handler_calls : Hash(Tuple(Int32?, String), Array(Call))?
+    @qualified_handlers : Hash(String, Array(Call))?
 
     def initialize(source : String)
       @lexer = SwiftLexer.for(source)
@@ -241,33 +242,43 @@ module Noir
       result
     end
 
-    # Resolve declarations without copying every function body in the file.
-    def handler(name : String) : Call?
-      declarations = @handler_calls ||= begin
-        result = {} of String => Call
-        calls.each do |call|
-          next unless call.declaration && call.body
-          result[call.name] ||= call
-          if type = enclosing_type(call.scope)
-            result["#{type}.#{call.name}"] = call
-          end
+    # Index declaration locations only; bodies remain lazy. A bare name
+    # resolves in lexical scope, while a qualified name must match its owner.
+    private def index_handlers : Nil
+      return if @handler_calls
+      scoped = {} of Tuple(Int32?, String) => Array(Call)
+      qualified = {} of String => Array(Call)
+      calls.each do |call|
+        next unless call.declaration && call.body
+        (scoped[{call.scope, call.name}] ||= [] of Call) << call
+        if (scope = call.scope) && (owner = types[scope]?)
+          (qualified["#{owner}.#{call.name}"] ||= [] of Call) << call
         end
-        result
       end
-      declarations[name]?
+      @qualified_handlers = qualified
+      @handler_calls = scoped
     end
 
-    def handler(name : String, scope : Int32?) : Call?
+    def handler(name : String, scope : Int32? = nil) : Call?
       return unless name.matches?(/\A(?:[A-Za-z_]\w*\s*\.\s*)*[A-Za-z_]\w*\z/)
       reference = name.gsub(/\s+/, "")
-      owner = enclosing_type(scope)
       if reference.starts_with?("self.")
-        owner ? handler("#{owner}.#{reference.lchop("self.")}") : nil
-      elsif owner && !reference.includes?('.')
-        handler("#{owner}.#{reference}") || handler(reference)
-      else
-        handler(reference)
+        owner = enclosing_type(scope) || return
+        reference = "#{owner}.#{reference.lchop("self.")}"
       end
+      index_handlers
+      if reference.includes?('.')
+        candidates = @qualified_handlers.not_nil![reference]? || return
+        return candidates.size == 1 ? candidates.first : nil
+      end
+      loop do
+        if candidates = @handler_calls.not_nil![{scope, reference}]?
+          return candidates.size == 1 ? candidates.first : nil
+        end
+        break unless scope
+        scope = parents[scope]?
+      end
+      nil
     end
 
     def handlers : Hash(String, Tuple(String, Int32))

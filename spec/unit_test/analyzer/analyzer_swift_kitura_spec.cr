@@ -61,15 +61,27 @@ describe "swift kitura analyzer" do
           let q = request.queryParameters["leak"]
           next()
       }
-      router.post("/self", handler: self.unrelated)
-      router.post("/qualified", handler: Handlers.unrelated)
+      struct Handlers {
+          func register(router: Router) {
+              router.post("/self", handler: self.unrelated)
+          }
+          func unrelated(request: RouterRequest, response: RouterResponse, next: @escaping () -> Void) {
+              let q = request.queryParameters["owned"]
+              next()
+          }
+          static func qualified(request: RouterRequest, response: RouterResponse, next: @escaping () -> Void) {
+              let q = request.queryParameters["qualified"]
+              next()
+          }
+      }
+      router.post("/qualified", handler: Handlers.qualified)
       SWIFT
 
     params = instance.analyze_file(temp_file).to_h { |e| {e.url, e.params.map(&.name)} }
     params["/ping"].should eq([] of String)
     params["/live"].should eq(["live"])
-    params["/self"].should eq(["leak"])
-    params["/qualified"].should eq(["leak"])
+    params["/self"].should eq(["owned"])
+    params["/qualified"].should eq(["qualified"])
   ensure
     File.delete(temp_file) if temp_file && File.exists?(temp_file)
     Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)

@@ -2,6 +2,12 @@ require "spec"
 require "../../../src/miniparsers/swift_source_index"
 
 describe Noir::SwiftSourceIndex do
+  it "leaves ambiguous overloaded handlers unresolved" do
+    syntax = Noir::SwiftSourceIndex.new(%q(func show(req: Request) {}; func show(value: Int) {}))
+    syntax.handler("show").should be_nil
+    syntax.handler("Missing.show").should be_nil
+  end
+
   it "resolves declarations without mixing their bodies" do
     syntax = Noir::SwiftSourceIndex.new(%q(func one(req: Request) { req.query["one"] }; struct C { func two(req: Request) { req.headers["two"] } }))
     declaration = syntax.handler("C.two").not_nil!

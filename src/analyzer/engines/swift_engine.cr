@@ -251,8 +251,7 @@ module Analyzer::Swift
       extract_path_params(url, endpoint)
       handler = call.argument("use") || call.argument("handler")
       body = if handler
-               name = handler.lchop("self.")
-               if declaration = index.handler(handler, call.scope) || index.handler(name.split('.').last)
+               if declaration = index.handler(handler, call.scope)
                  index.body(declaration.body.not_nil!)
                end
              elsif open = call.body
