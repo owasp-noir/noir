@@ -67,10 +67,10 @@ describe "stdout purity" do
 
     it "is redirected to STDERR before the CLI does anything else" do
       # Order matters more than it looks: the redirect has to land before any
-      # code can log, so it is the first statement of `Router.dispatch` rather
+      # code can log, so it is the first statement of `Router.prepare` rather
       # than something a later subcommand opts into.
-      body = File.read("src/cli/router.cr")
-      after_signature = body.split("def self.dispatch", 2)[1]?
+      body = File.read("src/cli/startup.cr")
+      after_signature = body.split("def self.prepare", 2)[1]?
       after_signature.should_not be_nil
 
       # `[1..]` drops the remainder of the `def` line itself (the parameter
