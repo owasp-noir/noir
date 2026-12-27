@@ -13,6 +13,27 @@ ensure
 end
 
 describe "Swift route precision" do
+  it "binds renamed and implicit request parameters across frameworks" do
+    cases = [
+      {Analyzer::Swift::Vapor.new(create_test_options), %q(let router = Router(); router.get("q") { incoming in incoming.query["q"] }; router.get("implicit") { $0.query["q"] })},
+      {Analyzer::Swift::Kitura.new(create_test_options), %q(let router = Router(); router.get("q") { incoming, response, next in incoming.queryParameters["q"]; next() })},
+      {Analyzer::Swift::Hummingbird.new(create_test_options), %q(let router = Router(); router.get("q") { incoming, context in incoming.uri.queryParameters["q"] })},
+    ]
+    cases.each do |analyzer, source|
+      endpoints = swift_precision_scan(analyzer, source)
+      endpoints.should_not be_empty
+      endpoints.each { |ep| ep.params.map { |p| {p.name, p.param_type} }.should eq([{"q", "query"}]) }
+    end
+  end
+
+  it "binds the local name of a named handler's request argument" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
+      func show(_ incoming: Request) { incoming.query["q"] }
+      func routes(_ app: Application) { app.get("q", use: show) }
+      SWIFT
+    endpoints.first.params.map(&.name).should eq(["q"])
+  end
+
   it "keeps named handlers inside their lexical function" do
     endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
       func show(req: Request) { req.query["global"] }

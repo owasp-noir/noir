@@ -8,6 +8,16 @@ module Analyzer::Swift
     ROUTER_PARAM_PATTERN     = /(?<!\w)(?:_\s+)?([A-Za-z_]\w*)\s*:\s*(?:some\s+|any\s+|inout\s+)*(?:RoutesBuilder|Router|Application)\b/
     ROUTER_EXTENSION_PATTERN = /\bextension\s+(?:Vapor\.)?(?:RoutesBuilder|Router)\b[^{}]*\{/
 
+    PARAMETER_RULES = {
+      {0, "query", '['}   => "query",
+      {0, "headers", '['} => "header",
+      {0, "cookies", '['} => "cookie",
+    }
+
+    protected def swift_request_rules : Noir::SwiftRequestExtractor::Rules
+      PARAMETER_RULES
+    end
+
     def analyze_file(path : String) : Array(Endpoint)
       swift_routes(path, ROUTER_PARAM_PATTERN, %w[group grouped])
     end

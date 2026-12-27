@@ -1,4 +1,5 @@
 require "../../miniparsers/swift_source_index"
+require "../../miniparsers/swift_request_extractor"
 require "../../models/analyzer"
 
 require "./file_scan_engine"
@@ -242,6 +243,10 @@ module Analyzer::Swift
       endpoints
     end
 
+    protected def swift_request_rules : Noir::SwiftRequestExtractor::Rules
+      {} of Tuple(Int32, String, Char) => String
+    end
+
     private def add_swift_route(endpoints : Array(Endpoint), index : Noir::SwiftSourceIndex,
                                 path : String, call : SwiftCall,
                                 prefix : String, method : String, args : String) : Nil
@@ -250,16 +255,17 @@ module Analyzer::Swift
       endpoint = Endpoint.new(url, method, Details.new(PathInfo.new(path, call.row + 1)))
       extract_path_params(url, endpoint)
       handler = call.argument("use") || call.argument("handler")
-      body = if handler
-               if declaration = index.handler(handler, call.scope)
-                 index.body(declaration.body.not_nil!)
-               end
-             elsif open = call.body
-               index.body(open)
-             end
+      declaration = handler.try { |name| index.handler(name, call.scope) }
+      open = handler ? declaration.try(&.body) : call.body
+      body = open.try { |start| index.body(start) }
       if body
         existing = endpoint.params.select(&.param_type.==("path")).map(&.name).to_set
         lexer = Noir::SwiftLexer.for(body[0])
+        parameters = declaration.try(&.parameter_names) || index.closure_parameters(open.not_nil!)
+        parameters = ["$0", "$1"] if parameters.empty?
+        Noir::SwiftRequestExtractor.extract(body[0], swift_request_rules, parameters, lexer).each do |name, kind|
+          endpoint.push_param(Param.new(name, "", kind))
+        end
         lexer.code_lines.each_with_index do |line, row|
           extract_params_from_line(line, lexer.masked_lines[row]? || line, endpoint, existing)
         end
