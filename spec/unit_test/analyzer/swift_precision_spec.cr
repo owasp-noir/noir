@@ -130,7 +130,7 @@ describe "Swift route precision" do
         return "ok"
       }
       SWIFT
-    endpoints.first.params.map { |p| {p.name, p.param_type} }.sort.should eq([
+    endpoints.first.params.map { |p| {p.name, p.param_type} }.sort!.should eq([
       {"id", "path"}, {"slug", "path"}, {"q", "query"},
     ].sort)
   end
@@ -176,7 +176,7 @@ describe "Swift route precision" do
         }
       }
       SWIFT
-    endpoints.first.params.map { |p| {p.name, p.param_type} }.sort.should eq([
+    endpoints.first.params.map { |p| {p.name, p.param_type} }.sort!.should eq([
       {"q", "query"}, {"X-Token", "header"}, {"id", "path"},
     ].sort)
   end

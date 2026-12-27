@@ -31,7 +31,7 @@ module Noir::SwiftRequestExtractor
       open = match.end - 1
       finish = view.matching_delimiter(open) || next
       arguments = Noir::SwiftSourceIndex.arguments(view.code_chars[(open + 1)...finish].join)
-      selector = arguments.find { |arg| arg.label.in?("at", "name") } || arguments.find(&.label.nil?)
+      selector = arguments.find(&.label.in?("at", "name")) || arguments.find(&.label.nil?)
       key = selector.try(&.literal) || next
       fields << {key, kind}
     end

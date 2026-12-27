@@ -173,7 +173,7 @@ module Analyzer::Swift
       endpoints = [] of Endpoint
       index.calls.each_with_index do |call, id|
         owner = index.enclosing_type(call.scope)
-        if call.declaration
+        if call.declaration?
           if open = call.body
             call.parameter_names.each { |name| bindings[{open, name}] = nil }
             call.arguments.scan(parameter) { |m| bindings[{open, m[1]}] = controller_prefix(base, owner, call.name) }
@@ -267,13 +267,13 @@ module Analyzer::Swift
       end
       declaration = handler.try { |name| index.handler(name, call.scope) } unless inline
       open = inline || (handler ? declaration.try(&.body) : call.body)
-      body = open.try { |start| index.body(start) }
-      if body
+      if root = open
+        body = index.body(root)
         lexer = Noir::SwiftLexer.for(body[0])
-        parameters = declaration.try(&.parameter_names) || index.closure_parameters(open.not_nil!)
+        parameters = declaration.try(&.parameter_names) || index.closure_parameters(root)
         parameters = ["$0", "$1"] if parameters.empty?
         visible = ->(name : String, relative : Int32) do
-          index.request_parameter_visible?(name, open.not_nil!, open.not_nil! + 1 + relative)
+          index.request_parameter_visible?(name, root, root + 1 + relative)
         end
         Noir::SwiftRequestExtractor.extract(body[0], swift_request_rules, parameters, lexer, visible).each do |name, kind|
           endpoint.push_param(Param.new(name, "", kind))

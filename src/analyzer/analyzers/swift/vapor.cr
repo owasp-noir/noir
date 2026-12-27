@@ -68,7 +68,7 @@ module Analyzer::Swift
         elsif middleware && seg.matches?(/\A[A-Z]\w*(?:\.\w+)*\s*\(/)
           next
         else
-          return nil
+          return
         end
       end
 

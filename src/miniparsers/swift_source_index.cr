@@ -115,7 +115,8 @@ module Noir
     class Call
       getter name : String, receiver : String, start : Int32, row : Int32, scope : Int32?,
         previous : Int32?, assignment : String?, assignment_type : String?,
-        body : Int32?, finish : Int32, declaration : Bool
+        body : Int32?, finish : Int32
+      getter? declaration : Bool
       @arguments : String?
       @args : Array(Argument)?
 
@@ -162,8 +163,8 @@ module Noir
     @close = {} of Int32 => Int32
     @by_end = {} of Int32 => Int32
     @scopes = [] of Int32
-    @handler_calls : Hash(Tuple(Int32?, String), Array(Call))?
-    @qualified_handlers : Hash(String, Array(Call))?
+    record HandlerIndex, scoped : Hash(Tuple(Int32?, String), Array(Call)), qualified : Hash(String, Array(Call))
+    @handler_index : HandlerIndex?
     @closure_parameters = {} of Int32 => Array(String)
     @closure_header_ends = {} of Int32 => Int32
     record RequestBindings, variables : Hash(Tuple(Int32?, String), Int32),
@@ -193,7 +194,7 @@ module Noir
           end
         end
       end
-      @lexer.masked_source.scan(/\b(?:struct|class|actor|enum|extension)\s+([A-Za-z_]\w*)[^{};]*\{/) do |match|
+      @lexer.masked_source.scan(/\b(?:struct|class|actor|enum|extension)\s+(?!(?:func|var|let)\b)([A-Za-z_]\w*)(?=\s*(?:[<.:{]|\bwhere\b))[^{};]*\{/) do |match|
         @types[match.end - 1] = match[1]
       end
       @lexer.masked_source.scan(/\b([A-Za-z_]\w*)\s*(?:<[^{};()]*>\s*)?[(\{]/) do |match|
@@ -246,7 +247,7 @@ module Noir
         closures = Set(Int32).new
         calls.each do |call|
           next unless open = call.body
-          if call.declaration
+          if call.declaration?
             functions[open] = call.parameter_names
           else
             closures << open
@@ -397,19 +398,19 @@ module Noir
 
     # Index declaration locations only; bodies remain lazy. A bare name
     # resolves in lexical scope, while a qualified name must match its owner.
-    private def index_handlers : Nil
-      return if @handler_calls
-      scoped = {} of Tuple(Int32?, String) => Array(Call)
-      qualified = {} of String => Array(Call)
-      calls.each do |call|
-        next unless call.declaration && call.body
-        (scoped[{call.scope, call.name}] ||= [] of Call) << call
-        if (scope = call.scope) && (owner = types[scope]?)
-          (qualified["#{owner}.#{call.name}"] ||= [] of Call) << call
+    private def index_handlers : HandlerIndex
+      @handler_index ||= begin
+        scoped = {} of Tuple(Int32?, String) => Array(Call)
+        qualified = {} of String => Array(Call)
+        calls.each do |call|
+          next unless call.declaration? && call.body
+          (scoped[{call.scope, call.name}] ||= [] of Call) << call
+          if (scope = call.scope) && (owner = types[scope]?)
+            (qualified["#{owner}.#{call.name}"] ||= [] of Call) << call
+          end
         end
+        HandlerIndex.new(scoped, qualified)
       end
-      @qualified_handlers = qualified
-      @handler_calls = scoped
     end
 
     def handler(name : String, scope : Int32? = nil) : Call?
@@ -419,13 +420,13 @@ module Noir
         owner = enclosing_type(scope) || return
         reference = "#{owner}.#{reference.lchop("self.")}"
       end
-      index_handlers
+      handlers = index_handlers
       if reference.includes?('.')
-        candidates = @qualified_handlers.not_nil![reference]? || return
+        candidates = handlers.qualified[reference]? || return
         return candidates.size == 1 ? candidates.first : nil
       end
       loop do
-        if candidates = @handler_calls.not_nil![{scope, reference}]?
+        if candidates = handlers.scoped[{scope, reference}]?
           return candidates.size == 1 ? candidates.first : nil
         end
         break unless scope
@@ -437,7 +438,7 @@ module Noir
     def handlers : Hash(String, Tuple(String, Int32))
       handlers = {} of String => Tuple(String, Int32)
       calls.each do |call|
-        next unless call.declaration && (open = call.body)
+        next unless call.declaration? && (open = call.body)
         value = body(open)
         handlers[call.name] ||= value
         if type = enclosing_type(call.scope)
@@ -500,10 +501,13 @@ module Noir
 
     def self.arguments(text : String, mask : String? = nil) : Array(Argument)
       return [] of Argument if text.empty?
-      lexer = SwiftLexer.for(text) unless mask
-      chars = lexer ? lexer.code_chars : text.chars
-      mask ||= lexer.not_nil!.masked_source
-      TopLevelSplit.split_spans(mask, ',', ARGUMENTS).compact_map do |part, start|
+      chars, effective_mask = if mask
+                                {text.chars, mask}
+                              else
+                                lexer = SwiftLexer.for(text)
+                                {lexer.code_chars, lexer.masked_source}
+                              end
+      TopLevelSplit.split_spans(effective_mask, ',', ARGUMENTS).compact_map do |part, start|
         raw = chars[start, part.size].join
         leading = raw.size - raw.lstrip.size
         source = raw.strip

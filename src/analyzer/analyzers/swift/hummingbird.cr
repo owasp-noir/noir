@@ -80,7 +80,7 @@ module Analyzer::Swift
         base = configured_base_for(path)
         index = Noir::SwiftSourceIndex.for(read_file_content(path))
         index.calls.each do |call|
-          methods[base] << call.name if call.declaration && call.arguments.matches?(ROUTER_PARAM_PATTERN)
+          methods[base] << call.name if call.declaration? && call.arguments.matches?(ROUTER_PARAM_PATTERN)
           if variable = call.assignment
             assignments[{base, variable}] = call.name
           end
@@ -91,7 +91,7 @@ module Analyzer::Swift
         base = configured_base_for(path)
         index = Noir::SwiftSourceIndex.for(read_file_content(path))
         index.calls.each do |call|
-          next if call.declaration || !methods[base].includes?(call.name)
+          next if call.declaration? || !methods[base].includes?(call.name)
           previous = call.previous.try { |id| index.calls[id] }
           prefix = if at = call.argument("atPath")
                      parse_route_path(at)

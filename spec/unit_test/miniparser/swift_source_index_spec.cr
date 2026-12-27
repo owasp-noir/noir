@@ -2,6 +2,17 @@ require "spec"
 require "../../../src/miniparsers/swift_source_index"
 
 describe Noir::SwiftSourceIndex do
+  it "keeps class modifiers out of nominal type scopes" do
+    source = %q(class Controller { class func register(_ app: Application) { app.get("x", use: self.show) }; class func show(req: Request) {} })
+    index = Noir::SwiftSourceIndex.new(source)
+    route = index.calls.find(&.name.==("get")).not_nil!
+    index.enclosing_type(route.scope).should eq("Controller")
+    index.handler("self.show", route.scope).should_not be_nil
+    property = %q(class Controller { class var value: Int { return 1 } })
+    index = Noir::SwiftSourceIndex.new(property)
+    index.enclosing_type(index.scope_at(property.index!("return"))).should eq("Controller")
+  end
+
   it "bypasses structural caching for oversized sources" do
     source = " " * (Noir::SwiftSourceIndex::MAX_MEMO_BYTES + 1)
     first = Noir::SwiftSourceIndex.for(source)
