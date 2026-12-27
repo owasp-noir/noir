@@ -188,6 +188,9 @@ module Noir
       end
       if property
         name, pos = property
+        if name == "raw" && !koa
+          name, pos = property_at(pos, "headers") || return
+        end
         return if context && name == "body"
         name = "headers" if koa && name == "header"
         type = TYPES[name]? || return
@@ -393,6 +396,8 @@ module Noir
           accessor("query", pos) if method.in?("getAll", "get", "has")
           return
         end
+      elsif !context && prop == "raw"
+        prop, pos = property_at(pos, "headers") || return
       elsif context
         return if prop == "body"
         prop = "headers" if prop == "header"

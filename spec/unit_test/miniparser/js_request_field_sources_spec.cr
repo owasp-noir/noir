@@ -136,4 +136,12 @@ describe "JavaScript request field sources" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"path", "id"}, {"path", "slug"}])
   end
+
+  it "follows Fastify raw headers without promoting unrelated raw properties" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      request.raw.headers.accept; const h = req.raw?.headers; h['x-id'];
+      request.raw.body.fake; cache.raw.headers.fake; ctx.raw.headers.fake;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"header", "accept"}, {"header", "x-id"}])
+  end
 end
