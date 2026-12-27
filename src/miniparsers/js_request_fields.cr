@@ -39,7 +39,6 @@ module Noir
     COOKIE           = /\G\s*(?:\?\.\s*)?\(\s*[\w$]+\s*([,)])/
     SIGNED_COOKIE    = /\G\s*(?:\?\.\s*)?\(\s*[\w$]+\s*,\s*(?:[\w$]+(?:\s*\.\s*[\w$]+)*|'[^'\\]*'|"[^"\\]*")\s*([,)])/
     TYPED_ASSIGN     = /\G:[^=;]+=/
-    SOURCE           = /\G(request|req|(?:this\s*\??\.\s*)?ctx)(?![\w$])/
     CONTINUATION     = /\G\s*(?:[.\[(]|\?\.)/
     IDENTIFIER       = /[\p{L}\p{Nl}_$][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}$\x{200c}\x{200d}]*/
     WHOLE_IDENTIFIER = /\A#{IDENTIFIER}\z/
@@ -201,10 +200,18 @@ module Noir
 
     # An alias must point to a whole container, never to a field below it.
     private def request_source(rhs, wrappers)
-      root = SOURCE.match_at_byte_index(@code, rhs, @options) || return
-      # SOURCE accepts req/request and ctx/this.ctx.
-      context = @code.byte_at(rhs) != 'r'.ord
-      pos = root.byte_end(0)
+      pos = identifier_end(rhs)
+      case @code.to_slice[rhs...pos]
+      when "request".to_slice, "req".to_slice
+        context = false
+      when "ctx".to_slice
+        context = true
+      when "this".to_slice
+        _, pos = property_at(pos, "ctx") || return
+        context = true
+      else
+        return
+      end
       property = property_at(pos, group: true)
       koa = context
       if context && property && property[0] == "request"

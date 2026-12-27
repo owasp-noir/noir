@@ -238,4 +238,14 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"json", "name"}, {"form", "file"}, {"json", "title"}])
   end
+
+  it "identifies complete request roots with bracketed controller contexts" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      const q = this['ctx'].query; q.term;
+      const { title } = this?.['ctx'].request.body;
+      const { query: bad } = req값; bad.fake;
+      const { body: other } = request$; other.fake;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "term"}, {"json", "title"}])
+  end
 end
