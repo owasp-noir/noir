@@ -16,4 +16,10 @@ describe Noir::JSRouteImports do
       import base, * as api from './service';
       JS
   end
+
+  it "maps a renamed default to the module key" do
+    router_bindings(<<-JS).should eq(["$router:./routes.js:", "$users:./routes.js:users"])
+      import { default as $router, users as $users } from './routes.js';
+      JS
+  end
 end

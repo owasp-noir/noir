@@ -16,7 +16,7 @@ module Noir::JSRouteImports
         names.split(',').each do |item|
           entry = ITEM.match(item) || next
           exported = entry[1]
-          yield entry[2]? || exported, specifier, exported
+          yield entry[2]? || exported, specifier, exported == "default" ? nil : exported
         end
       end
     end
