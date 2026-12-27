@@ -1436,8 +1436,16 @@ module Analyzer::Javascript
         end
       end
 
+      # Consecutive bindings in a mixed or named import share a lookup,
+      # including a miss for a package outside the scan.
+      previous = nil.as(String?)
+      resolved = nil.as(String?)
       Noir::JSRouteImports.each(content, code) do |local, specifier, exported|
-        target = resolve_require_path(main_file, specifier) || next
+        if previous != specifier
+          previous = specifier
+          resolved = resolve_require_path(main_file, specifier)
+        end
+        target = resolved || next
         if exported
           function_map[local] = target
           if exported != local
@@ -1447,6 +1455,9 @@ module Analyzer::Javascript
           require_map[local] = target
         end
       end
+
+      maps = {require_map: require_map, function_map: function_map, var_to_function: var_to_function}
+      return maps if require_map.empty? && function_map.empty?
 
       # Pattern: const varName = functionName(...)
       content.scan(/(?:const|let|var)\s+(\w+)\s*=\s*(\w+)\s*\(/) do |m|
@@ -1461,7 +1472,7 @@ module Analyzer::Javascript
         end
       end
 
-      {require_map: require_map, function_map: function_map, var_to_function: var_to_function}
+      maps
     end
 
     # `withAuth(apiRouter)`, `wrap(ctrl)`: a call handed an imported binding
