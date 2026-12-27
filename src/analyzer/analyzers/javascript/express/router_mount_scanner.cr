@@ -10,6 +10,7 @@ require "../../../../miniparsers/js_mount_prefix"
 require "../../../../miniparsers/firebase_functions_extractor"
 require "../../../../miniparsers/fastify_plugin_encapsulation"
 require "./js_module_resolver"
+require "../../../../miniparsers/js_route_imports"
 require "../../../../miniparsers/express_middleware"
 require "../../../../miniparsers/express_route_class_mounts"
 
@@ -1428,29 +1429,15 @@ module Analyzer::Javascript
         end
       end
 
-      # Pattern: import varName from './path/to/file'
-      # (and `import * as routes from …`: `routes.users` is a named export)
-      content.scan(/import\s+(?:\*\s*as\s+)?(\w+)\s+from\s+['"]([^'"]+)['"]/) do |m|
-        if m.size >= 3
-          var_name = m[1]
-          require_path = m[2]
-          resolved_path = resolve_require_path(main_file, require_path)
-          require_map[var_name] = resolved_path if resolved_path
-        end
-      end
-
-      # Pattern: import { funcA, funcB as aliasB } from './path/to/file'
-      content.scan(/import\s*\{\s*([\s\S]*?)\s*\}\s*from\s*['"]([^'"]+)['"]/) do |m|
-        if m.size >= 3
-          names = m[1]
-          require_path = m[2]
-          resolved_path = resolve_require_path(main_file, require_path)
-          if resolved_path
-            parse_destructured_names(names).each do |name|
-              function_map[name] = resolved_path unless name.empty?
-            end
-            names.scan(RENAMED_IMPORT_RE) { |r| (@import_names[main_file] ||= {} of String => String)[r[2]] = r[1] }
+      Noir::JSRouteImports.each(content) do |local, specifier, exported|
+        target = resolve_require_path(main_file, specifier) || next
+        if exported
+          function_map[local] = target
+          if exported != local
+            (@import_names[main_file] ||= {} of String => String)[local] = exported
           end
+        else
+          require_map[local] = target
         end
       end
 

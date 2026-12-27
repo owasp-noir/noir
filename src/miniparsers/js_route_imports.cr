@@ -1,0 +1,24 @@
+require "../utils/js_literal_scanner"
+
+module Noir::JSRouteImports
+  # Match one ES import clause at a time. The default binding may be
+  # followed by a named list or namespace in the same statement.
+  IMPORT = /(?<![\w$.])import\s+(?:([A-Za-z_$][\w$]*)\s*(?:,\s*(?=[{*])|(?=from\b)))?(?:\{([^{}]*)\}|\*\s*as\s+([A-Za-z_$][\w$]*))?\s*from\s*['"]([^'"\r\n]+)['"]/
+  ITEM   = /\A\s*([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?\s*\z/
+
+  def self.each(source : String, &)
+    return unless source.includes?("import")
+    source.scan(IMPORT) do |m|
+      specifier = m[4]
+      yield m[1], specifier, nil if m[1]?
+      yield m[3], specifier, nil if m[3]?
+      if names = m[2]?
+        names.split(',').each do |item|
+          entry = ITEM.match(item) || next
+          exported = entry[1]
+          yield entry[2]? || exported, specifier, exported
+        end
+      end
+    end
+  end
+end
