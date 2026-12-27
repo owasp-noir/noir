@@ -1,5 +1,5 @@
 fixture: fixtures/python/flask_request_flow/
-counts: {techs: 1, endpoints: 10}
+counts: {techs: 1, endpoints: 16}
 endpoints:
   - url: /flow/branches
     method: GET
@@ -41,5 +41,30 @@ endpoints:
       - {name: tag, type: query}
       - {name: tag, type: form}
   - url: /flow/literals
+    method: GET
+    params: []
+  - url: /flow/constant
+    method: GET
+    params:
+      - {name: limit, type: query}
+  - url: /flow/dict
+    method: GET
+    params:
+      - {name: page, type: query}
+  - url: /flow/unpack
+    method: GET
+    params:
+      - {name: page, type: query}
+  - url: /flow/parallel
+    method: GET
+    params:
+      - {name: page, type: query}
+      - {name: X-Test, type: header}
+  - url: /flow/loop
+    method: GET
+    params:
+      - {name: sort, type: query}
+      - {name: limit, type: query}
+  - url: /flow/overwrite
     method: GET
     params: []

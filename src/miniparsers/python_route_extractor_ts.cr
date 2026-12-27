@@ -1054,17 +1054,22 @@ module Noir
 
     # Read quoted Python strings without treating f-strings or bytes as names.
     def string_literal(node : LibTreeSitter::TSNode, source : String) : String?
-      node = Noir::TreeSitter.unwrap_expression(node)
-      case Noir::TreeSitter.node_type(node)
+      kind = Noir::TreeSitter.python_node_type(node)
+      if kind == "parenthesized_expression"
+        node = Noir::TreeSitter.unwrap_expression(node)
+        kind = Noir::TreeSitter.python_node_type(node)
+      end
+      case kind
       when "string"
         start = Noir::TreeSitter.first_named_child(node) || return
         # Most keys have no prefix and just one content node. Check the
         # opener directly and avoid a regex split and a string builder.
-        opener = Noir::TreeSitter.node_text(start, source)
+        first = source.to_slice[LibTreeSitter.ts_node_start_byte(start).to_i]?
+        opener = first == '"'.ord || first == '\''.ord ? "" : Noir::TreeSitter.node_text(start, source)
         return if opener.includes?('f') || opener.includes?('F') || opener.includes?('b') || opener.includes?('B')
         if LibTreeSitter.ts_node_named_child_count(node) == 3
           content = LibTreeSitter.ts_node_named_child(node, 1_u32)
-          if Noir::TreeSitter.node_type(content) == "string_content"
+          if Noir::TreeSitter.python_node_type(content) == "string_content"
             return string_content(Noir::TreeSitter.node_text(content, source), opener)
           end
         end

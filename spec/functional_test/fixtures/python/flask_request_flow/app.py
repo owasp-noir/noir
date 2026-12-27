@@ -65,3 +65,42 @@ def literals():
     if 0:
         request.headers.get("dead")
     return ({"local": 1} or request.args).get("local")
+
+
+@app.get("/flow/constant")
+def constant():
+    key = "limit"
+    return request.args.get(key)
+
+
+@app.get("/flow/dict")
+def converted_dict():
+    data = dict(request.args)
+    return data.get("page")
+
+
+@app.get("/flow/unpack")
+def unpack():
+    data = {**request.args}
+    return data.get("page")
+
+
+@app.get("/flow/parallel")
+def parallel():
+    a, b = request.args, request.headers
+    return a.get("page"), b.get("X-Test")
+
+
+@app.get("/flow/loop")
+def loop():
+    for key in ("sort", "limit"):
+        if key in request.args:
+            return request.args[key]
+    return ""
+
+
+@app.get("/flow/overwrite")
+def overwrite():
+    values = request.args.copy()
+    values["server"] = "fixed"
+    return values.get("server")

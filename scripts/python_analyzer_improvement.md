@@ -341,3 +341,122 @@ require branch state, and these timings do not describe a whole project scan.
 - `just build`, `just check`, 486 Python fixture count checks and the complete
   serial `just test` passed. The full run had 13,625 unit and 43,811 functional
   examples, with no failures, errors or pending examples.
+
+## Request keys, dictionary copies and single writes
+
+Rounds 123–172 start from `1317c6360`. The initial 50 examples in
+`python_key_flow_spec.cr` produced 29 failures and 21 passes on that revision.
+The first six failed both in isolation and in the Flask CLI fixture. Five
+routes lacked inputs and the sixth reported a server-assigned value.
+
+| Round | Check | Expected behavior |
+| --- | --- | --- |
+| 123 | Reproduce the local getter case. | A variable bound to "limit" gives one query key. |
+| 124 | Replay dict construction. | The page key survives conversion. |
+| 125 | Replay dictionary unpacking. | The page key survives a splat. |
+| 126 | Replay parallel assignment. | The two fields retain different origins. |
+| 127 | Replay a loop with an early return. | Both sort and limit are possible. |
+| 128 | Replay a fixed write to a copy. | The server key disappears. |
+| 129 | Separate named keys from the public literal read list. | Other adapters cannot mistake variable names for inputs. |
+| 130 | Check aliases and later rebinding. | A saved alias retains the old key. |
+| 131 | Resolve keyword calls. | The getter accepts key by name. |
+| 132 | Exercise negated membership on a keys view. | The header key is retained. |
+| 133 | Decode adjacent string literals. | One complete header name is emitted. |
+| 134 | Reject unknown names. | Getter, membership and subscript reads stay empty. |
+| 135 | Replace and delete a key. | Neither path reuses a stale literal. |
+| 136 | Distinguish text from mapping provenance. | A string spelling request.args cannot act as a mapping. |
+| 137 | Join assignments across branches. | Both live key alternatives survive. |
+| 138 | Drop assignments from a returning arm. | Only the reachable key survives. |
+| 139 | Check lexical shadowing. | A nested parameter hides the outer key. |
+| 140 | Exercise unsupported key expressions. | Bytes, interpolation and tuple indices stay unresolved. |
+| 141 | Combine variable keys and mapping alternatives. | Both query and header carry the same key. |
+| 142 | Read an inline constructor. | A header survives dict conversion. |
+| 143 | Shadow dict with a variable and a parameter. | Neither call inherits built-in behavior. |
+| 144 | Test non-source arguments. | Keyword values and extra positional arguments give no fields. |
+| 145 | Copy a getter result. | Only the parent key is visible. |
+| 146 | Apply keyword overrides. | A fixed key disappears and a sibling remains. |
+| 147 | Use a keyword splat. | Its mapping is a source. |
+| 148 | Store a mapping in a plain pair. | It cannot supply outer keys. |
+| 149 | Merge two splats. | Both request types survive. |
+| 150 | Check literal pair order. | A later pair hides a key and a later splat can restore it. |
+| 151 | Read a dictionary display inline. | No intermediate variable is required. |
+| 152 | Swap two mappings. | Both RHS values are resolved before either binding changes. |
+| 153 | Vary target and source delimiters. | Parenthesized targets accept a list source. |
+| 154 | Unpack a mapping and a string together. | The mapping accepts the corresponding key. |
+| 155 | Check mismatched and starred assignments. | No positional source is guessed. |
+| 156 | Iterate a list containing duplicates. | Each distinct key is reported once. |
+| 157 | Reuse an outer loop variable. | The nonempty iterable hides its old value. |
+| 158 | Check unknown iterables and tuple targets. | Neither synthesizes string keys. |
+| 159 | Bound loop expansion. | A 65-item iterable is left unresolved as a whole. |
+| 160 | Compare the copy with its origin and siblings. | A fixed key affects only its copy. |
+| 161 | Evaluate a write RHS before excluding the key. | An earlier input read is retained. |
+| 162 | Compare conditional and exhaustive replacement. | Only replacement on every live arm hides a key. |
+| 163 | Write through an alias. | All direct aliases observe the write. |
+| 164 | Copy an existing copy. | The second copy has independent identity. |
+| 165 | Rebind a copy or write an unknown key. | Neither suppresses a later valid field. |
+| 166 | Apply the same rule to to_dict. | Converted mappings respect key writes. |
+| 167 | Reuse Python grammar symbols for literal decoding. | Ordinary, prefixed and concatenated keys remain distinct. |
+| 168 | Save one binding in a simple guard. | The arm sees the new type and the join sees both. |
+| 169 | Check else, exit and nested branches. | Complex control flow retains the general snapshot path. |
+| 170 | Compare exact endpoint fields. | Flask fixtures and generated Flask and Starlette handlers. |
+| 171 | Measure release builds. | Compare cold and pre-indexed time, GC bytes and process peak RSS. |
+| 172 | Review the changes and run the integration suite. | Check build, tests, lint and CLI smoke results. |
+
+The key analysis handles local strings and literal loops of up to 64 items.
+It does not evaluate runtime expressions. Parallel binding requires fixed,
+flat patterns. Tracking of overrides covers literal subscript writes on named
+copies and explicit keys in constructors. Calls to arbitrary mutating helpers,
+correlated branch conditions and the precise last iteration can remain
+unresolved. The regression counts describe selected cases, not overall rates.
+
+### Release comparison for rounds 123–172
+
+Build both revisions using this revision's benchmark scripts, Crystal 1.22.0
+and the flags below. Each of eight pairs alternated the order of the two
+binaries on one CPU. The table gives medians across the eight process medians
+of seven samples. Every sample returned 3,000 fields for the short handlers
+or 500 fields for the guard workloads. Cold samples include parsing.
+
+```sh
+scripts/compile_gate.sh crystal build scripts/benchmark_python_request_fields.cr --release --no-debug --link-flags=-Wl,--no-export-dynamic -o tmp/fields
+scripts/compile_gate.sh crystal build scripts/benchmark_python_guards.cr --release --no-debug --link-flags=-Wl,--no-export-dynamic -o tmp/guards
+taskset -c 2 tmp/fields 1000 7
+taskset -c 2 tmp/guards 500 7
+taskset -c 2 tmp/guards 500 7 write
+```
+
+| Workload | Base ms | Branch ms | Base GC bytes | Branch GC bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Short handlers, cold | 63.107 | 59.818 | 6,064,464 | 5,760,360 |
+| Short handlers, pre-indexed | 1.146 | 1.106 | 415,592 | 417,504 |
+| Read-only guards, cold | 12.007 | 11.762 | 1,117,424 | 1,060,800 |
+| Read-only guards, pre-indexed | 0.107 | 0.112 | 114,432 | 113,496 |
+| Single-write guards, cold | 39.083 | 16.104 | 8,576,656 | 1,303,680 |
+| Single-write guards, pre-indexed | 25.478 | 0.183 | 7,330,808 | 113,568 |
+
+The write workload rebinds one local in each of 500 branches with 500
+aliases in scope. Avoiding a whole-scope snapshot cut cold time by 58.8%
+and GC allocation by 84.8%. Short handlers took 5.2% less cold time and
+allocated 5.0% fewer bytes. Their pre-indexed allocations rose 0.46%.
+Pre-indexed read-only guards took about 5 microseconds more. Small timing
+differences varied between runs.
+
+Median process peak RSS (Linux wait4) rose from 15,308 to 15,690 KiB for
+short handlers and stayed at 11,520 KiB for both guard workloads. Median
+process CPU time (user plus system across both modes and setup) changed
+from 0.977 to 0.929 s, 0.179 to 0.176 s and 0.612 to 0.264 s respectively.
+These isolated results do not measure whole-project performance.
+
+### CLI validation for rounds 123–172
+
+The strict CLI matched all 16 Flask fixture endpoints. Generated POST
+handlers used each ordered pair from four Flask or three Starlette mapping
+sources with ten read, write, unpacking and branch patterns per pair. All
+160 Flask and 90 Starlette routes matched their expected field names and
+types. A separate comparison of 512 Flask routes (four sources or local
+values in three positions and eight branch shapes) found no change to
+existing literal reads. Both Crystal smoke scans returned 136 endpoints.
+
+The final run passed all 57 new unit examples, 486 Python fixture count
+checks and the full serial suite (13,794 unit and 43,882 functional examples,
+zero failures, errors or pending examples). Build, formatting and lint passed.
