@@ -13,6 +13,20 @@ private def ast_request_fields(body : String)
 end
 
 describe Noir::JSHandlerRequestFields do
+  it "restores nested aliases and unbound declarations without leaking closure writes" do
+    fields = ast_request_fields(<<-JS)
+      let q = req.query;
+      { let q; q = req.headers; q['x-local']; }
+      q.page;
+      const later = () => { q = other; }; q.kept;
+      { let q = req.query; { q = other; } q.fake; }
+      { let local; local = req.query; } local.fake;
+      q.after;
+      JS
+    fields.query_params.should eq(["page", "kept", "after"])
+    fields.header_params.should eq(["x-local"])
+  end
+
   it "reads computed method names before their parameters shadow the request" do
     fields = ast_request_fields(<<-JS)
       const object = { [req.query.selector](req) { return req.query.fake; } };

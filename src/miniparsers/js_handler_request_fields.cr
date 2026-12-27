@@ -15,8 +15,33 @@ module Noir
     getter cookie_params = [] of String
     getter? has_body = false
 
+    # Record only changed bindings. Most nested blocks do not declare an
+    # alias, so they need no hash allocation or copy of the outer bindings.
+    private class BindingScope
+      getter? isolate_writes : Bool
+      @previous : Hash(String, Symbol?)?
+
+      def initialize(@isolate_writes : Bool)
+      end
+
+      def remember(name : String, value : Symbol?) : Nil
+        previous = @previous ||= {} of String => Symbol?
+        previous[name] = value unless previous.has_key?(name)
+      end
+
+      def restore(bindings : Hash(String, Symbol)) : Nil
+        @previous.try &.each do |name, value|
+          if value
+            bindings[name] = value
+          else
+            bindings.delete(name)
+          end
+        end
+      end
+    end
+
     @bindings = {} of String => Symbol
-    @declarations = [] of Set(String)
+    @scopes = [] of BindingScope
 
     def initialize(@source : String, @groups : Hash(String, Symbol), handler : Node?)
       return unless handler
@@ -87,7 +112,12 @@ module Noir
           bind(inner, value, declaration) if inner
         when "identifier", "type_identifier", "shorthand_property_identifier_pattern"
           name = text(pattern)
-          @declarations.last?.try &.add(name) if declaration
+          current = @scopes.last?
+          @scopes.each do |scope|
+            if scope.isolate_writes? || (declaration && scope.same?(current))
+              scope.remember(name, @bindings[name]?)
+            end
+          end
           if value
             @bindings[name] = value
           else
@@ -117,19 +147,13 @@ module Noir
     end
 
     private def scoped(preserve_writes = false, &)
-      outer = @bindings
-      declared = Set(String).new
-      @declarations << declared
+      scope = BindingScope.new(!preserve_writes)
+      @scopes << scope
       begin
-        @bindings = outer.dup
         yield
       ensure
-        if preserve_writes
-          outer.reject! { |name, _| !declared.includes?(name) && !@bindings.has_key?(name) }
-          @bindings.each { |name, value| outer[name] = value unless declared.includes?(name) }
-        end
-        @bindings = outer
-        @declarations.pop
+        scope.restore(@bindings)
+        @scopes.pop
       end
     end
 
