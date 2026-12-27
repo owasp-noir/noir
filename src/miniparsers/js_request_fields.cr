@@ -83,24 +83,24 @@ module Noir
       bytes = @code.to_slice
       pos = 0
       deleting = false
-      delete_end = nil.as(Int32?)
+      delete_parens = 0
       while pos < bytes.size
         start = pos
         pos = identifier_end(start)
         if start == pos
           if deleting && bytes[pos] == '('.ord
-            delete_end ||= JSLiteralScanner.find_matching_paren_at_byte(@code, pos)
+            delete_parens += 1
           elsif !bytes[pos].unsafe_chr.ascii_whitespace?
             deleting = false
-            delete_end = nil
+            delete_parens = 0
           end
           pos += 1
           next
         end
         delete_target = deleting
-        target_end = delete_end
+        target_parens = delete_parens
         deleting = false
-        delete_end = nil
+        delete_parens = 0
         next if dotted?(start)
         word = bytes[start...pos]
         case word
@@ -117,7 +117,7 @@ module Noir
           end
         else
           next unless bytes[skip_space(pos)]?.try(&.unsafe_chr.in?('.', '?', '[', '='))
-          receiver(word, pos, delete_target, target_end)
+          receiver(word, pos, delete_target, target_parens)
         end
       end
     end
@@ -298,13 +298,13 @@ module Noir
       end
     end
 
-    private def receiver(word, pos, deleting, delete_end)
+    private def receiver(word, pos, deleting, delete_parens)
       if aliases = @aliases
         if (name = alias_name(word, aliases)) && (type = aliases[name]?)
           if WRITE.match_at_byte_index(@code, pos, @options)
             aliases.delete(name) if pos > @pattern_end
           else
-            member(type, pos, deleting, delete_end)
+            member(type, pos, deleting, delete_parens)
           end
           return
         end
@@ -325,12 +325,12 @@ module Noir
       if prop == "req"
         method, pos = property_at(pos) || return
         case method
-        when "query", "queries" then accessor("query", pos, whole: true, deleting: deleting, delete_end: delete_end)
-        when "header"           then accessor("header", pos, whole: true, deleting: deleting, delete_end: delete_end)
-        when "param"            then accessor("path", pos, whole: true, deleting: deleting, delete_end: delete_end)
+        when "query", "queries" then accessor("query", pos, whole: true, deleting: deleting, delete_parens: delete_parens)
+        when "header"           then accessor("header", pos, whole: true, deleting: deleting, delete_parens: delete_parens)
+        when "param"            then accessor("path", pos, whole: true, deleting: deleting, delete_parens: delete_parens)
         when "valid"
           if validated = validated_reader(pos)
-            member(validated[0], validated[1], deleting, delete_end)
+            member(validated[0], validated[1], deleting, delete_parens)
           end
         end
         return
@@ -350,30 +350,27 @@ module Noir
         prop = "headers" if prop == "header"
       end
       if type = TYPES[prop]?
-        member(type, pos, deleting, delete_end)
+        member(type, pos, deleting, delete_parens)
       elsif prop.in?("header", "get")
         accessor("header", pos)
       end
     end
 
-    private def deleted_leaf?(pos, delete_end)
+    private def deleted_leaf?(pos, delete_parens)
       pos = skip_space(pos)
-      if delete_end
-        while pos < delete_end && @code.byte_at?(pos) == ')'.ord
-          pos = skip_space(pos + 1)
-        end
-        # A binary/comma expression evaluates this field, as does a later
-        # member in the chain. Only the final reference is deleted.
-        return false if pos < delete_end
-        pos = delete_end + 1
+      # Count only wrappers before the receiver. Matching every outer span
+      # would repeatedly scan nested delete expressions over the same bytes.
+      delete_parens.times do
+        return false unless @code.byte_at?(pos) == ')'.ord
+        pos = skip_space(pos + 1)
       end
       !CONTINUATION.match_at_byte_index(@code, pos, @options)
     end
 
-    private def member(type, pos, deleting, delete_end = nil)
+    private def member(type, pos, deleting, delete_parens = 0)
       if property = property_at(pos)
         name, stop = property
-        return if deleting && deleted_leaf?(stop, delete_end)
+        return if deleting && deleted_leaf?(stop, delete_parens)
         return if WRITE.match_at_byte_index(@code, stop, @options)
         if call = opening(stop, '(')
           if type.in?("header", "cookie") && name.in?("get", "has")
@@ -398,12 +395,12 @@ module Noir
       pos + 1 if bytes[pos]? == delimiter.ord
     end
 
-    private def accessor(type, pos, whole = false, deleting = false, delete_end = nil)
+    private def accessor(type, pos, whole = false, deleting = false, delete_parens = 0)
       call = opening(pos, '(') || return
       if whole
         close = skip_space(call)
         if @code.byte_at?(close) == ')'.ord && @source.byte_slice(call, close - call).strip.empty?
-          member(type, close + 1, deleting, delete_end)
+          member(type, close + 1, deleting, delete_parens)
           return
         end
       end

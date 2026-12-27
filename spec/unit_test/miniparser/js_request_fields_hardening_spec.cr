@@ -6,6 +6,16 @@ private def hardened_js_reads(source : String)
 end
 
 describe "JavaScript request field syntax" do
+  it "handles deep delete wrappers and nested delete expressions without repeated rescans" do
+    wrappers = "(" * 2000
+    closes = ")" * 2000
+    deletes = "delete (" * 2000
+    hardened_js_reads("delete #{wrappers}req.query.removed#{closes};").should be_empty
+    hardened_js_reads("#{deletes}req.query.removed#{closes};").should be_empty
+    hardened_js_reads("delete (delete (req.query.removed) + req.query.value);")
+      .should eq([{"query", "value"}])
+  end
+
   it "retains evaluated delete operands and intermediate containers" do
     hardened_js_reads(<<-JS).should eq([{"query", "first"}, {"query", "second"}, {"query", "left"}, {"query", "right"}, {"query", "user"}, {"query", "profile"}, {"query", "nested"}])
       delete (req.query.first + req.query.second);
