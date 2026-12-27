@@ -312,6 +312,8 @@ module Noir
           TS.field(node, "left").try { |lhs| bind(lhs, nil, declaration: declaration.in?("let", "const")) }
           TS.field(node, "body").try { |body| visit(body) }
         end
+      when "switch_case", "switch_default"
+        scoped { TS.each_named_child(node) { |child| visit(child) } }
       when "while_statement"
         TS.field(node, "condition").try { |condition| visit(condition) }
         TS.field(node, "body").try { |body| branch(body) }

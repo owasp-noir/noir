@@ -331,4 +331,20 @@ describe Noir::JSHandlerRequestFields do
     fields.cookie_params.should be_empty
     fields.has_body?.should be_false
   end
+
+  it "visits each switch arm with the incoming bindings" do
+    fields = ast_request_fields(<<-JS)
+      let q = req.query;
+      switch (req.headers.mode) {
+        case "local": q = other; q.fake; break;
+        case "query": log(q.page); break;
+        default: log(q.fallback); q = other;
+      }
+      q.after;
+      JS
+    fields.query_params.should eq(["page", "fallback", "after"])
+    fields.header_params.should eq(["mode"])
+    fields.cookie_params.should be_empty
+    fields.has_body?.should be_false
+  end
 end
