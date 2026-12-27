@@ -252,4 +252,11 @@ describe "JavaScript request keys" do
     js_key_reads("req.query['\\u{#{zeros}61}']; req.query['\\u{#{zeros}110000}'];")
       .should eq([{"query", "a"}])
   end
+
+  it "keeps accessor names distinct from similarly named properties" do
+    js_key_reads(<<-JS).should eq([{"header", "x-id"}, {"header", "token"}, {"query", "get"}])
+      req.get('x-id'); req.getter('x-no'); req.header('token');
+      req.headerMap('ignored'); req.query.get;
+      JS
+  end
 end
