@@ -15,6 +15,28 @@ def rust_guard_verdicts_in(files : Hash(String, String)) : Hash(String, Bool)
 end
 
 describe Noir::RustRequestGuards do
+  it "recognizes required typed credentials even with a custom rejection" do
+    src = <<-RUST
+      impl<S> FromRequestParts<S> for Claims {
+          async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Error> {
+              let h = parts.extract::<TypedHeader<Authorization<Bearer>>>()
+                  .await.map_err(|_| Error::InvalidToken)?;
+              Ok(Self(h))
+          }
+      }
+      impl<S> FromRequestParts<S> for Visitor {
+          async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Error> {
+              let h = parts.extract::<TypedHeader<Authorization<Basic>>>().await.ok();
+              let agent = parts.extract::<TypedHeader<UserAgent>>().await?;
+              Ok(Self(h, agent))
+          }
+      }
+      RUST
+    verdicts = rust_guard_verdicts(src)
+    verdicts["Claims"].should be_true
+    verdicts["Visitor"].should be_false
+  end
+
   it "treats Self:: in an inherent status_code impl as that type" do
     source = <<-RUST
       pub enum Error { Unauthorized, NotFound }

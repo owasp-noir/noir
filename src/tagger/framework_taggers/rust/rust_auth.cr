@@ -262,6 +262,8 @@ class RustAuthTagger < FrameworkTagger
     end
   end
 
+  EXPLICIT_PARTS = /\A\w+\s*\.\s*extract_parts\s*::\s*<\s*(?:\w+::)*(\w+)\s*>\s*\(\s*\)\s*\.\s*await\s*\?\z/
+
   # All but `Option<X>`, and `Result<X, _>` only when the body `?`s it
   # (`ctx: Result<CtxW>` then `ctx?`).
   private def required_param_types(fn_node : LibTreeSitter::TSNode, body : String, source : String) : Array(String)
@@ -279,6 +281,19 @@ class RustAuthTagger < FrameworkTagger
         leaf = Noir::RustRequestGuards.type_leaf(type.partition('<')[2]) || next
       end
       types << leaf
+    end
+    # A middleware may explicitly run a rejecting extractor before next.
+    # Only an unconditional statement with ? propagates its rejection.
+    if body.includes?("extract_parts") && (block = Noir::TreeSitter.field(fn_node, "body"))
+      Noir::TreeSitter.each_named_arg(block) do |statement|
+        break if Noir::TreeSitter.node_text(statement, source).matches?(HANDED_ON)
+        next unless Noir::TreeSitter.node_type(statement) == "expression_statement"
+        expression = Noir::TreeSitter.first_named_arg(statement)
+        next unless expression && Noir::TreeSitter.node_type(expression) == "try_expression"
+        if match = Noir::TreeSitter.node_text(expression, source).match(EXPLICIT_PARTS)
+          types << match[1]
+        end
+      end
     end
     types
   end
@@ -373,6 +388,17 @@ class RustAuthTagger < FrameworkTagger
     crate_dirs.size == 1 ? nearest.first : nil
   end
 
+  private def enclosing_builder(node : LibTreeSitter::TSNode, source : String) : Tuple(Int32, String)?
+    while parent = Noir::TreeSitter.parent(node)
+      if Noir::TreeSitter.node_type(parent) == "function_item"
+        name = Noir::TreeSitter.field(parent, "name") || return
+        return {Noir::TreeSitter.node_start_row(parent) + 1, Noir::TreeSitter.node_text(name, source).lchop("r#")}
+      end
+      node = parent
+    end
+    nil
+  end
+
   private def scan_axum_layers(files : Array(String))
     files.each do |file|
       content = read_file(file) || next
@@ -380,12 +406,34 @@ class RustAuthTagger < FrameworkTagger
 
       begin
         Noir::TreeSitter.parse_rust(content) do |root|
+          # A local builder can be nested after its definition or before it.
+          # Record the actual mount before assigning scopes, so a guarded
+          # /admin/keys does not also guard a public /keys.
+          layers = [] of LibTreeSitter::TSNode
+          bases = {} of Tuple(Int32, String) => Set(String)
+          test_regions = Noir::RustCfg.test_regions(content)
           Noir::TreeSitter.walk(root) do |node|
             next unless Noir::TreeSitter.node_type(node) == "call_expression"
+            next if Noir::RustCfg.region_contains_byte?(LibTreeSitter.ts_node_start_byte(node).to_i, test_regions)
 
             field = field_call_name(node, content)
-            next unless field == "route_layer" || field == "layer"
+            case field
+            when "route_layer", "layer"
+              layers << node
+            when "nest", "merge"
+              args = named_call_args(node)
+              child = args[field == "nest" ? 1 : 0]?
+              next unless child && Noir::TreeSitter.node_type(child) == "call_expression"
+              fn = Noir::TreeSitter.field(child, "function")
+              next unless fn && Noir::TreeSitter.node_type(fn) == "identifier"
+              builder = lookup_function(Noir::TreeSitter.node_text(fn, content), file)
+              next unless builder && builder.file_path == file
+              prefix = field == "nest" ? string_literal_content(args[0], content) : ""
+              (bases[{builder.line, builder.name}] ||= Set(String).new) << prefix if prefix
+            end
+          end
 
+          layers.each do |node|
             args = named_call_args(node)
             next if args.empty?
 
@@ -393,6 +441,11 @@ class RustAuthTagger < FrameworkTagger
             next unless middleware_name
 
             mounts = collect_axum_layer_mounts(node, content, file)
+            if !bases.empty? && (key = enclosing_builder(node, content)) && (prefixes = bases[key]?)
+              mounts = prefixes.to_a.flat_map do |prefix|
+                mounts.map { |kind, path| {kind, prefix.empty? ? path : nest_join(prefix, path)} }
+              end
+            end
             except = layer_exemptions(args[0], content, file)
             mounts.each do |kind, path|
               @middleware_scopes << {
