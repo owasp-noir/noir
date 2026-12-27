@@ -191,4 +191,15 @@ describe "JavaScript request field sources" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"cookie", "sid"}, {"cookie", "theme"}, {"cookie", "locale"}, {"cookie", "name"}])
   end
+
+  it "takes signed cookie names from the third argument and skips secret values" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      await getSignedCookie(c, secret, 'sid');
+      await getSignedCookie?.(c, config.key, 'theme');
+      const jar = await getSignedCookie(c, 'demo'); jar.locale;
+      const one = await getSignedCookie(c, secret, 'user'); one.fake;
+      cache.getSignedCookie(c, key, 'fake');
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"cookie", "sid"}, {"cookie", "theme"}, {"cookie", "locale"}, {"cookie", "user"}])
+  end
 end

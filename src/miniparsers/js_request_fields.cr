@@ -33,19 +33,20 @@ module Noir
 
     # Only the first parameter of a handler can stand for the request.
     # A call like res.json({query: ...}) is not a parameter list.
-    SIGNATURE    = /\A\s*(?:export\s+)?(?:default\s+)?(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:async\b\s*)?(function\b\s*[\w$]*\s*)?\(\s*\{/
-    ARROW        = /\G(?:\s*:\s*[^{=;]+)?\s*=>/
-    TARGET       = /\G\s*(\{|[A-Za-z_$][\w$]*)/
-    COOKIE       = /\G\s*(?:\?\.\s*)?\(\s*[\w$]+\s*([,)])/
-    ASSIGN       = /\G\s*(?::[^=;]+)?=\s*(?:await\s+)?/
-    SOURCE       = /\G(request|req|(?:this\s*\??\.\s*)?ctx)(?![\w$])/
-    CONTINUATION = /\G\s*(?:[.\[(]|\?\.)/
-    LOCAL        = /\G([A-Za-z_$][\w$]*)(?![\w$]|\s*(?:[.\[(]|\?\.))/
-    KEY          = /\G\s*(?:'([^'\\]+)'|"([^"\\]+)"|`([^`\\]+)`|([A-Za-z_$][\w$]*))\s*([\]),])/
-    BINDING      = /\A\s*(?:([A-Za-z_$][\w$]*|\d+)|'([^'\\]+)'|"([^"\\]+)"|\[\s*(?:'([^'\\]+)'|"([^"\\]+)")\s*\])\s*(?=[:=]|\z)/
-    RENAMED      = /\G:\s*(\{|[A-Za-z_$][\w$]*)/
-    REST         = /\A\s*\.\.\.\s*([A-Za-z_$][\w$]*)\s*\z/
-    OVERWRITE    = /\G(?:\+\+|--|(?:\*\*|>>>?|<<|&&|[-+*\/%&|^])=)/
+    SIGNATURE     = /\A\s*(?:export\s+)?(?:default\s+)?(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:async\b\s*)?(function\b\s*[\w$]*\s*)?\(\s*\{/
+    ARROW         = /\G(?:\s*:\s*[^{=;]+)?\s*=>/
+    TARGET        = /\G\s*(\{|[A-Za-z_$][\w$]*)/
+    COOKIE        = /\G\s*(?:\?\.\s*)?\(\s*[\w$]+\s*([,)])/
+    SIGNED_COOKIE = /\G\s*(?:\?\.\s*)?\(\s*[\w$]+\s*,\s*(?:[\w$]+(?:\s*\.\s*[\w$]+)*|'[^'\\]*'|"[^"\\]*")\s*([,)])/
+    ASSIGN        = /\G\s*(?::[^=;]+)?=\s*(?:await\s+)?/
+    SOURCE        = /\G(request|req|(?:this\s*\??\.\s*)?ctx)(?![\w$])/
+    CONTINUATION  = /\G\s*(?:[.\[(]|\?\.)/
+    LOCAL         = /\G([A-Za-z_$][\w$]*)(?![\w$]|\s*(?:[.\[(]|\?\.))/
+    KEY           = /\G\s*(?:'([^'\\]+)'|"([^"\\]+)"|`([^`\\]+)`|([A-Za-z_$][\w$]*))\s*([\]),])/
+    BINDING       = /\A\s*(?:([A-Za-z_$][\w$]*|\d+)|'([^'\\]+)'|"([^"\\]+)"|\[\s*(?:'([^'\\]+)'|"([^"\\]+)")\s*\])\s*(?=[:=]|\z)/
+    RENAMED       = /\G:\s*(\{|[A-Za-z_$][\w$]*)/
+    REST          = /\A\s*\.\.\.\s*([A-Za-z_$][\w$]*)\s*\z/
+    OVERWRITE     = /\G(?:\+\+|--|(?:\*\*|>>>?|<<|&&|[-+*\/%&|^])=)/
     @pattern_end = 0
     @aliases : Hash(String, String)?
     @options : Regex::MatchOptions
@@ -110,8 +111,9 @@ module Noir
             pos = target.byte_end(0)
             declaration(target[1], pos)
           end
-        when "getCookie".to_slice
-          if cookie = COOKIE.match_at_byte_index(@source, pos, @options)
+        when "getCookie".to_slice, "getSignedCookie".to_slice
+          reader = word == "getCookie".to_slice ? COOKIE : SIGNED_COOKIE
+          if cookie = reader.match_at_byte_index(@source, pos, @options)
             if cookie[1] == ","
               key(cookie.byte_end(0), "cookie", call: true)
             else
@@ -245,8 +247,10 @@ module Noir
     private def reader_source(rhs, wrappers) : String?
       stop = identifier_end(rhs)
       return if stop == rhs
-      if @code.to_slice[rhs...stop] == "getCookie".to_slice
-        cookie = COOKIE.match_at_byte_index(@source, stop, @options) || return
+      word = @code.to_slice[rhs...stop]
+      if word == "getCookie".to_slice || word == "getSignedCookie".to_slice
+        reader = word == "getCookie".to_slice ? COOKIE : SIGNED_COOKIE
+        cookie = reader.match_at_byte_index(@source, stop, @options) || return
         return "cookie" if cookie[1] == ")" && container_end?(cookie.byte_end(0), wrappers)
         return
       end
