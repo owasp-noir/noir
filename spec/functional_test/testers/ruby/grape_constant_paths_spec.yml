@@ -1,0 +1,116 @@
+# Every argument that adds to a Grape path may be a constant, looked up the
+# way Ruby does: enclosing scopes, ancestors, top level, across files. One
+# without a certain value stays a `{NAME}` placeholder.
+fixture: fixtures/ruby/grape_constant_paths/
+counts: {techs: 1, endpoints: 67}
+endpoints:
+  # issue.rb: the reported case, with GET /status and GET /stats gone.
+  - {url: "/api/v2/status", method: "GET"}
+  - {url: "/backoffice/admin/stats", method: "GET"}
+  - {url: "/plain/literal", method: "GET"}
+  # scopes.rb
+  - {url: "/twin-one/a", method: "GET"}
+  - {url: "/lit/twin-one/b", method: "GET"}
+  - {url: "/twin-two/a", method: "GET"}
+  - {url: "/innerseg/lex", method: "GET"}
+  - {url: "/shopseg/lex", method: "GET"}
+  - {url: "/topseg/lexroot", method: "GET"}
+  - {url: "/topseg/lexcompact", method: "GET"}
+  - {url: "/inherited-seg/child", method: "GET"}
+  - {url: "/mixed-in/mixin", method: "GET"}
+  - {url: "/concern-seg/ping", method: "GET"}
+  - {url: "/p1/ch", method: "GET"}
+  - {url: "/blue/blue-users", method: "GET"}
+  - {url: "/green/green-users", method: "GET"}
+  # arguments.rb
+  - {url: "/leaf", method: "GET"}
+  - {url: "/stats-seg", method: "PUT"}
+  - {url: "/list-lit", method: "GET"}
+  - {url: "/deepsym", method: "GET"}
+  - {url: "/leaf-one", method: "POST"}
+  - {url: "/leaf-two", method: "POST"}
+  - {url: "/tpl/stats-seg/leaf", method: "GET"}
+  - {url: "/leaf-ns/tpl", method: "GET"}
+  - url: "/items/{item_id}/rp"
+    method: "GET"
+    params:
+      - {name: "item_id", type: "path"}
+  - {url: "/", method: "GET"}
+  - {url: "/pfx/v7/pv", method: "GET"}
+  - {url: "/mounted/here/pfx/v7/m1", method: "GET"}
+  - {url: "/hv", method: "GET"}
+  - {url: "/orders", method: "GET"}
+  # Not /v2/health, nor /vb/ma.
+  - {url: "/v1/users", method: "GET"}
+  - {url: "/v2/users", method: "GET"}
+  - {url: "/inner/v1/adm/in", method: "GET"}
+  - {url: "/health", method: "GET"}
+  - {url: "/va/ma", method: "GET"}
+  - {url: "/vb/mb", method: "GET"}
+  - {url: "/mc", method: "GET"}
+  - {url: "/own/v5/op", method: "GET"}
+  - {url: "/outer/v6/ov", method: "GET"}
+  # Not /v1/v2/x1, /api/v1/mp/leaf, /i nor /v1/x4.
+  - {url: "/v2/x1", method: "GET"}
+  - {url: "/mp/v1/mid", method: "GET"}
+  - {url: "/mp/v1/leaf", method: "GET"}
+  - {url: "/seg/i", method: "GET"}
+  - {url: "/v1/q/x4", method: "GET"}
+  # values.rb
+  - {url: "/root/frozen", method: "GET"}
+  - {url: "/root/derived/d", method: "GET"}
+  - {url: "/root/aliased", method: "GET"}
+  - {url: "/root/joined/j", method: "GET"}
+  - {url: "/deepsym/s", method: "GET"}
+  - {url: "/alphas/looped", method: "GET"}
+  - {url: "/betas/looped", method: "GET"}
+  - {url: "/alphas", method: "DELETE"}
+  - {url: "/betas", method: "DELETE"}
+  - url: "/{FROM_ENV}/dyn"
+    method: "GET"
+    params:
+      - {name: "FROM_ENV", type: "path"}
+  - url: "/{SWITCHED}/cond"
+    method: "GET"
+    params:
+      - {name: "SWITCHED", type: "path"}
+  - url: "/{SLUG}/conflict"
+    method: "GET"
+    params:
+      - {name: "SLUG", type: "path"}
+  - url: "/{BASE}/gem"
+    method: "GET"
+    params:
+      - {name: "BASE", type: "path"}
+  - url: "/stats-seg/{LOOP_A}/part"
+    method: "GET"
+    params:
+      - {name: "LOOP_A", type: "path"}
+  - url: "/{item}/partly"
+    method: "GET"
+    params:
+      - {name: "item", type: "path"}
+  - url: "/{entry}/swapped"
+    method: "GET"
+    params:
+      - {name: "entry", type: "path"}
+  - url: "/{SHARED}/shared"
+    method: "GET"
+    params:
+      - {name: "SHARED", type: "path"}
+  - url: "/{segment}/local"
+    method: "GET"
+    params:
+      - {name: "segment", type: "path"}
+  - {url: "/nil-prefix", method: "GET"}
+  - {url: "/nil-space", method: "GET"}
+  - url: "/maybe"
+    method: "GET"
+  - url: "/{ENV}/tern"
+    method: "GET"
+    params:
+      - {name: "ENV", type: "path"}
+  - url: "/left/{name}"
+    method: "GET"
+    params:
+      - {name: "name", type: "path"}
