@@ -238,3 +238,106 @@ binding and aiohttp graph checks passes 154 examples.
   arms (if, elif, else) with five choices per arm (query, header, cookie,
   empty map, early return). It matches the expected field sets inside the
   arms and after the join for all 125 endpoints.
+
+## Mapping expressions and read-only guards
+
+Rounds 83–122 use `a05a899b7259bce93477b439c423198c5e89c524`,
+the tip of `origin/main` when this series started. Related cases share
+focused runs in `python_mapping_expressions_spec.cr`. Replaying its 49
+examples against the original source index and request extractor produced
+34 failures and 15 passing controls. All 49 now pass.
+
+| Round | Change or investigation | Evidence |
+| --- | --- | --- |
+| 83 | Establish the expression baseline. | The first 24 of 30 cases fail on the original parser. |
+| 84 | Follow a conditional expression directly under a subscript. | Both query and header fields survive. |
+| 85 | Resolve inline choices against aliases at the read site. | A get call sees both mappings. |
+| 86 | Follow nested ternaries in assignments. | A third cookie mapping is retained. |
+| 87 | Resolve both operands of an unknown or expression. | Direct fallback lookup returns two field types. |
+| 88 | Preserve a request mapping after a local fallback. | An unknown default cannot hide the query alternative. |
+| 89 | Follow chained fallbacks. | Three possible sources preserve source order. |
+| 90 | Handle an and expression under an empty fallback. | A guarded query read is retained. |
+| 91 | Select the right operand of a true and expression. | The query key survives. |
+| 92 | Select the fallback after None. | The header key survives. |
+| 93 | Exclude unreachable qualified mappings. | `True or ...` and `False and ...` both exclude ghost fields. |
+| 94 | Check qualified receiver boundaries. | Comparisons and negation ending in a request attribute cannot supply a mapping. |
+| 95 | Apply alternatives to membership. | Both direct membership and a negated keys view retain the possible types. |
+| 96 | Follow copies of alternative mappings. | Both types survive a shallow copy. |
+| 97 | Follow conversions with keyword options. | A to_dict call with flat disabled preserves both mappings. |
+| 98 | Separate a mapping from the result of its getter. | Only the outer key survives. |
+| 99 | Distinguish a request alias from its copy. | A fallback request is live, a copied request is not promoted. |
+| 100 | Follow awaited body factories in a conditional. | A decoder option does not hide the JSON type. |
+| 101 | Deduplicate repeated sources. | Repeated query alternatives yield one field. |
+| 102 | Preserve aliases at assignment time. | Later reassignment cannot rewrite a previous fallback. |
+| 103 | Filter constant inner alternatives. | A dead cookie branch is excluded. |
+| 104 | Retain a read in the condition itself. | Both the mode cookie and query key are present. |
+| 105 | Check false positives from text and unrelated factories. | String examples and wrapper results remain local. |
+| 106 | Separate expression sites on the same line. | No options leak to another read or alias. |
+| 107 | Evaluate empty and nonempty literal containers. | Empty containers with `and` and a nonempty one with `or` skip the right operand. |
+| 108 | Keep unpack-only container truth unknown. | Dictionary and iterable splats preserve possible fallbacks. |
+| 109 | Evaluate decimal integer and constant string truth. | Zero, one, empty, escaped and adjacent text cases. |
+| 110 | Leave formatted string truth unresolved. | An interpolated string can still reach its fallback. |
+| 111 | Check repeated extraction on the same cached input. | Changing the attribute table changes the output independently. |
+| 112 | Check copy and conversion chains. | An unexpected copy argument blocks propagation. |
+| 113 | Resolve helper inputs within the supplied bindings. | Forwarded and direct mappings coexist. |
+| 114 | Remove redundant branch events for read-only decisions. | Nested guards keep reads in order without a split event. |
+| 115 | Check surrounding writes and invalidations. | Outer assignment, deletion, named expression and declaration controls. |
+| 116 | Reuse grammar symbol names during Python indexing. | Lookup agrees with the ordinary API on valid and recovered syntax. |
+| 117 | Resolve frequent field IDs once from the active grammar. | Field lookup agrees for both present and missing fields. |
+| 118 | Skip plain string contents and simple attribute leaves. | Existing interpolated string and nested receiver checks stay green. |
+| 119 | Compare the two grammar APIs across all Python fixtures. | 1,017 files, 100,449 named nodes and 904,041 field comparisons, no discrepancies. |
+| 120 | Exercise actual Flask endpoint extraction. | Four additional routes cover fallback, inline, conversion and dead fields. |
+| 121 | Measure the original short handlers and a new guard-heavy workload. | Release comparison below. |
+| 122 | Review compatibility and integration. | Parser replay, strict CLI, build, tests, formatting and lint. |
+
+The source index stores alternatives only for affected reads and assignments.
+It never caches native tree nodes. Expression descent is bounded at 32 levels.
+Unknown conditions can contribute several field types. Qualified implicit
+receivers use dotted names. Computed receivers and dynamic keys can remain
+unresolved. Overall FP/FN rates remain unmeasured.
+
+### Release comparison for rounds 83–122
+
+Use the same scripts on both revisions with the Crystal 1.22.0 release flags
+above. The guard workload creates one handler with 500 aliases followed by
+500 read-only conditions. A split previously copied all 500 bindings for each
+guard. The new index omits those snapshots while retaining the reads.
+
+```sh
+scripts/compile_gate.sh crystal build scripts/benchmark_python_request_fields.cr --release --no-debug --link-flags=-Wl,--no-export-dynamic -o tmp/fields
+scripts/compile_gate.sh crystal build scripts/benchmark_python_guards.cr --release --no-debug --link-flags=-Wl,--no-export-dynamic -o tmp/guards
+taskset -c 2 tmp/fields 1000 7
+taskset -c 2 tmp/guards 500 7
+```
+
+Eight pairs of fresh processes alternated order on one core without concurrent
+builds or tests. Results are medians of process medians. Every sample returned
+3,000 fields for the short handlers or 500 fields for the guard workload.
+
+| Workload | Base ms | Branch ms | Base GC bytes | Branch GC bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Short handlers, cold | 65.387 | 58.803 | 7,472,384 | 6,064,640 |
+| Short handlers, pre-indexed | 1.345 | 0.920 | 415,776 | 415,792 |
+| Read-only guards, cold | 34.822 | 11.598 | 8,721,040 | 1,119,920 |
+| Read-only guards, pre-indexed | 22.359 | 0.104 | 7,330,896 | 114,400 |
+
+Cold time fell 10.1% on short handlers and 66.7% on read-only guards.
+Cold GC allocations fell 18.8% and 87.2% respectively. Median process peak
+RSS was similar (15,454 vs 15,490 KiB on short handlers and 11,520 KiB on
+both guard runs). Pre-indexed short-handler allocations were effectively flat.
+The guard workload isolates one scaling problem. Files with writes still
+require branch state, and these timings do not describe a whole project scan.
+
+### Integration checks for rounds 83–122
+
+- The focused run passed 205 examples, including 49 expression and guard
+  cases and two grammar lookup checks. The original parser replay excludes
+  the two checks that require the new grammar API.
+- Strict CLI comparisons matched 29 endpoints across four fixtures,
+  125 generated Starlette cases and 350 generated Flask method/route pairs.
+  The Flask comparison covers five mapping sources, seven expression forms
+  and both GET and POST. The converted form field appears only on POST,
+  following the engine's method filter. The Crystal smoke scan found 136 endpoints.
+- `just build`, `just check`, 486 Python fixture count checks and the complete
+  serial `just test` passed. The full run had 13,625 unit and 43,811 functional
+  examples, with no failures, errors or pending examples.

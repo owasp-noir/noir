@@ -42,3 +42,26 @@ def targets():
     with manager() as values:
         values.get("manager_local")
     return request.args["limit"]
+
+
+@app.get("/flow/fallback")
+def fallback():
+    values = request.args or request.headers
+    return values.get("token")
+
+
+@app.get("/flow/inline")
+def inline():
+    return (request.args if configured else request.cookies).get("term")
+
+
+@app.route("/flow/converted", methods=["GET", "POST"])
+def converted():
+    return (request.args or request.form).to_dict(flat=False)["tag"]
+
+
+@app.get("/flow/literals")
+def literals():
+    if 0:
+        request.headers.get("dead")
+    return ({"local": 1} or request.args).get("local")

@@ -41,7 +41,10 @@ module Noir::PythonRequestFields
       return true if !name.empty? && receiver == name
       return receiver == alternate if alternate
       offset = receiver.bytesize - name.bytesize
-      offset > 0 && receiver.byte_at(offset - 1) == '.'.ord && receiver.ends_with?(name)
+      return false unless offset > 0 && receiver.byte_at(offset - 1) == '.'.ord && receiver.ends_with?(name)
+      # The suffix also occurs in non-receiver expressions such as
+      # "not app.request". Only accept a dotted identifier chain here.
+      receiver.each_char.all? { |char| char == '.' || char == '_' || char.alphanumeric? }
     end
   end
 
@@ -101,11 +104,7 @@ module Noir::PythonRequestFields
         next if bindings && index.non_comprehension_scope(assignment.scope) != root_scope
         evaluation_scope = index.assignment_evaluation_scope(event.index) || assignment.scope
         state = state_for(index, evaluation_scope, states, accessor)
-        type = binding_type(assignment.receiver, state, readers, attrs)
-        if choices = assignment.choices
-          type = merge_bindings(binding_type(choices[0], state, readers, attrs),
-            binding_type(choices[1], state, readers, attrs))
-        end
+        type = mapping_type(assignment.receiver, index.mapping_options.try(&.[~event.index]?), state, readers, attrs)
         state = state_for(index, assignment.scope, states, accessor) if evaluation_scope != assignment.scope
         if assignment.targets.empty?
           if assignment.conditional_in_arm
@@ -120,7 +119,7 @@ module Noir::PythonRequestFields
         # An uncalled inner function can close over the outer argument.
         next if bindings && index.non_comprehension_scope(read.scope) != root_scope
         state = state_for(index, read.scope, states, accessor)
-        type = binding_type(read.receiver, state, readers, attrs)
+        type = mapping_type(read.receiver, index.mapping_options.try(&.[event.index]?), state, readers, attrs)
         each_type(type) { |kind| result << {read.key, kind} unless kind.in?(REQUEST, REL_URL) }
       when .call?
         next if getters.empty? && !json_helpers && !forwarded && !body_methods
@@ -256,6 +255,16 @@ module Noir::PythonRequestFields
   private def reader?(receiver : String, state : State, readers : Readers) : Bool
     type = state.fetch(receiver) { return readers.matches?(receiver) }
     type.is_a?(Array) ? type.includes?(REQUEST) : type == REQUEST
+  end
+
+  private def mapping_type(receiver : String, options : Array(String)?, state : State, readers : Readers,
+                           attrs : Hash(String, String)) : Binding
+    return binding_type(receiver, state, readers, attrs) unless options
+    result = nil.as(Binding)
+    options.each do |option|
+      result = merge_bindings(result, binding_type(option, state, readers, attrs))
+    end
+    result
   end
 
   private def binding_type(receiver : String, state : State, readers : Readers,
