@@ -42,7 +42,6 @@ module Noir
     SOURCE        = /\G(request|req|(?:this\s*\??\.\s*)?ctx)(?![\w$])/
     CONTINUATION  = /\G\s*(?:[.\[(]|\?\.)/
     LOCAL         = /\G([A-Za-z_$][\w$]*)(?![\w$]|\s*(?:[.\[(]|\?\.))/
-    KEY           = /\G\s*(?:'([^'\\]+)'|"([^"\\]+)"|`([^`\\]+)`|([A-Za-z_$][\w$]*))\s*([\]),])/
     BINDING       = /\A\s*(?:([A-Za-z_$][\w$]*|\d+)|'([^'\\]+)'|"([^"\\]+)"|\[\s*(?:'([^'\\]+)'|"([^"\\]+)")\s*\])\s*(?=[:=]|\z)/
     RENAMED       = /\G:\s*(\{|[A-Za-z_$][\w$]*)/
     REST          = /\A\s*\.\.\.\s*([A-Za-z_$][\w$]*)\s*\z/
@@ -575,13 +574,23 @@ module Noir
     end
 
     private def key(pos, type, call)
-      match = KEY.match_at_byte_index(@source, pos, @options) || return
-      return unless call ? match[5].in?(")", ",") : match[5] == "]"
-      return if !call && (write_at?(match.byte_end(0)) || opening(match.byte_end(0), '('))
-      return if match[3]?.try &.includes?("${")
-      unresolved = !match[4]?.nil?
-      return if unresolved && !type.in?("cookie", "header")
-      add Field.new(match[1]? || match[2]? || match[3]? || match[4], type, unresolved)
+      pos = skip_space(pos, @source)
+      if literal = quoted_key(pos, reuse: @fields.try(&.last?.try(&.name)))
+        name, stop = literal
+        unresolved = false
+      else
+        return unless type.in?("cookie", "header")
+        first = @source.byte_at?(pos) || return
+        return unless first.unsafe_chr.ascii_letter? || first.unsafe_chr.in?('_', '$')
+        stop = identifier_end(pos)
+        name = @source.byte_slice(pos, stop - pos)
+        unresolved = true
+      end
+      stop = skip_space(stop, @source)
+      delimiter = @source.byte_at?(stop)
+      return unless call ? delimiter.in?(')'.ord, ','.ord) : delimiter == ']'.ord
+      return if !call && (write_at?(stop + 1) || opening(stop + 1, '('))
+      add Field.new(name, type, unresolved)
     end
   end
 end

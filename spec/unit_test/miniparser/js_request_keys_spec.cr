@@ -18,4 +18,12 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "a]b"}, {"json", "title,slug"}, {"json", "ok"}])
   end
+
+  it "keeps repeated call keys distinct across input types" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      req.get('x-tag'); req.get('x-tag'); getCookie(c, 'x-tag');
+      c.req.query('x-tag'); req.get('x-tag' + suffix); req.get(123);
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"header", "x-tag"}, {"cookie", "x-tag"}, {"query", "x-tag"}])
+  end
 end
