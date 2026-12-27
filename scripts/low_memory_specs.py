@@ -33,6 +33,12 @@ COMPONENT_SPECS = {f"spec/unit_test/{name}_spec.cr" for name in (
     "policy/document", "policy/evaluator",
 )}
 FLAGS = ["--no-debug", "--link-flags=-Wl,--no-export-dynamic"]
+# Include the overlay edits in the compiler cache key. A try block would
+# mutate a copy of the struct when removing one of its first two entries.
+BINDING_EDITS = (
+    (": SmallNodeList = SmallNodeList.new", ": CompactNodeList = CompactNodeList.new", 2),
+    ("@observers.try &.reject!", "@observers.reject!", 1),
+)
 EDGE = re.compile(r'^\s*("(?:[^"\\]|\\.)*") -> ("(?:[^"\\]|\\.)*")')
 
 
@@ -95,13 +101,14 @@ def compiler_path(tmp, search_path):
     if root is None or not (root / "VERSION").is_file():
         sys.exit("Staged builds need Crystal compiler sources and VERSION")
     source = (root / bindings).read_text()
-    original = ": SmallNodeList = SmallNodeList.new"
-    if source.count(original) != 2:
-        sys.exit("Unsupported Crystal binding layout for staged builds")
+    for original, replacement, count in BINDING_EDITS:
+        source = source.replace(original, replacement)
+        if source.count(replacement) != count:
+            sys.exit("Unsupported Crystal binding layout for staged builds")
     overlay = Path(tmp).absolute() / "stdlib"
     shutil.copytree(root / "compiler/crystal", overlay / "compiler/crystal")
     shutil.copyfile(root / "VERSION", overlay / "VERSION")
-    (overlay / bindings).write_text(source.replace(original, ": CompactNodeList = CompactNodeList.new"))
+    (overlay / bindings).write_text(source)
     return os.pathsep.join((str(overlay), search_path))
 
 
@@ -118,7 +125,8 @@ def ensure_compiler(tmp):
     allocator = subprocess.check_output([*cc, "-print-file-name=libjemalloc.so.2"], text=True).strip()
     if Path(allocator).is_file():
         toolchain["LLVM_LDFLAGS"] = "-Wl,--no-as-needed -l:libjemalloc.so.2 -Wl,--as-needed -lLLVM-19"
-    key = fingerprint(str(COMPILER_SOURCE), [flags, toolchain], paths=[COMPILER_SOURCE])
+    compiler_inputs = [flags, toolchain, BINDING_EDITS]
+    key = fingerprint(str(COMPILER_SOURCE), compiler_inputs, paths=[COMPILER_SOURCE])
     record = COMPILER.with_suffix(".stamp")
     if key and record.is_file() and record.read_text() == stamp(COMPILER, key):
         return
@@ -140,7 +148,7 @@ def ensure_compiler(tmp):
     print("Building spec compiler (requires libLLVM-19)", flush=True)
     output = Path(tmp) / COMPILER.name
     subprocess.run([*GATE, "build", COMPILER_SOURCE, *flags, "-o", output], check=True, env=env)
-    if key and key != fingerprint(str(COMPILER_SOURCE), [flags, toolchain], paths=[COMPILER_SOURCE]):
+    if key and key != fingerprint(str(COMPILER_SOURCE), compiler_inputs, paths=[COMPILER_SOURCE]):
         sys.exit("Compiler inputs changed during compilation. Run the recipe again.")
     output.replace(COMPILER)
     record.write_text(stamp(COMPILER, key) if key else "")
@@ -148,7 +156,9 @@ def ensure_compiler(tmp):
 
 def compile_env(name, staged):
     env = os.environ.copy()
-    env.setdefault("GC_MARKERS", "1")
+    # The staged spec front end runs on one thread. Let a second marker help
+    # trace the typed program before the native workers start.
+    env.setdefault("GC_MARKERS", "2" if staged and name != "app" else "1")
     if staged:
         env.setdefault("MALLOC_CONF", "dirty_decay_ms:100,muzzy_decay_ms:0")
         # Keep the unoptimized macro executables out of the regular Crystal cache.
