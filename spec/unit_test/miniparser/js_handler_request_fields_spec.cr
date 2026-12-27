@@ -13,6 +13,17 @@ private def ast_request_fields(body : String)
 end
 
 describe Noir::JSHandlerRequestFields do
+  it "keeps a conditional alias only when both alternatives name the same input kind" do
+    fields = ast_request_fields(<<-JS)
+      const q = flag ? req.query : req.query; q.page;
+      const mixed = flag ? req.query : req.headers; mixed.fake;
+      const unknown = flag ? req.query : other; unknown.fake;
+      req.query.enabled ? req.query.yes : req.query.no;
+      JS
+    fields.query_params.should eq(["page", "enabled", "yes", "no"])
+    fields.header_params.should be_empty
+  end
+
   it "ignores TypeScript type queries but keeps runtime typeof operands" do
     fields = ast_request_fields(<<-TS)
       type Query = typeof req.query.phantom;

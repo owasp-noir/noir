@@ -172,6 +172,11 @@ module Noir
         left = TS.field(node, "left").try { |lhs| visit(lhs) }
         TS.field(node, "right").try { |rhs| visit(rhs) }
         return left if TS.field(node, "operator").try { |op| text(op) }.in?("??", "||")
+      when "ternary_expression"
+        TS.field(node, "condition").try { |condition| visit(condition) }
+        consequence = TS.field(node, "consequence").try { |branch| visit(branch) }
+        alternative = TS.field(node, "alternative").try { |branch| visit(branch) }
+        return consequence if consequence == alternative
       when "augmented_assignment_expression"
         target = TS.field(node, "left") || return
         value = visit(target)
