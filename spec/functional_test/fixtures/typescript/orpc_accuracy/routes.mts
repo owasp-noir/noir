@@ -1,0 +1,10 @@
+import { pub } from './base';
+import { z } from 'zod';
+
+const config = { method: 'GET', path: '/items/{id}' };
+export const read = pub.route (config).input(z.object({ id: z.string(), q: z.string() }));
+const hapi = { handler: () => null };
+server.route ({ ...hapi, method: 'GET', path: '/hapi-decoy' });
+export const create = pub.route ({ path: '/items' }).input(
+  z.intersection(z.object({ name: z.string() }), z.object({ enabled: z.boolean() })),
+);

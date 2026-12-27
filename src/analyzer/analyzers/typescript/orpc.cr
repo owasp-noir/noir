@@ -14,13 +14,14 @@ module Analyzer::Typescript
   class Orpc < TSContractEngine
     analyzer_for "ts_orpc"
 
-    MARKER = /['"]@orpc\/(?:server|contract)['"]/
+    ROUTE_CALL = /\.\s*route\s*\(/
+    MARKER     = /['"]@orpc\/(?:server|contract)['"]/
 
     # Procedures are usually built on a base exported from a local module
     # (`import { pub } from './orpc'`), so the file itself need not import
     # oRPC; any `.route(` call is worth a look.
     def candidate?(content : String) : Bool
-      content.includes?(".route(") || content.matches?(MARKER)
+      content.matches?(ROUTE_CALL) || content.matches?(MARKER)
     end
 
     def routes(content : String, path : String) : Array(Noir::TSContractExtractor::Route)

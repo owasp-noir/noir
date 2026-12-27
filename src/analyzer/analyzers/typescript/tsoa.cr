@@ -28,7 +28,7 @@ module Analyzer::Typescript
     end
 
     def analyze
-      endpoints = analyze_with_extensions([".ts"])
+      endpoints = analyze_with_extensions(TYPESCRIPT_EXTENSIONS)
       configs = get_files_by_basename("tsoa.json").compact_map do |path|
         base_path_config(path).try { |config| {path, config} }
       end

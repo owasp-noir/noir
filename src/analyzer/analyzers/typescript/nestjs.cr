@@ -9,7 +9,7 @@ module Analyzer::Typescript
     FOREIGN_CONTROLLER_RE = /@midwayjs\/|(?:\bfrom|\brequire\s*\()\s*['"](?:routing-controllers['"]|@tsed\/(?:common|schema|di|platform-))/
 
     def analyze
-      analyze_with_extensions([".ts", ".tsx", ".mts", ".cts"])
+      analyze_with_extensions(TYPESCRIPT_EXTENSIONS)
     end
 
     protected def owns_source?(content : String) : Bool

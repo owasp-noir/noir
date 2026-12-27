@@ -1,0 +1,23 @@
+fixture: fixtures/typescript/ts_rest_accuracy/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - url: "/v1/api/items/:id"
+    method: GET
+    params:
+      - {name: id, type: path}
+      - {name: q, type: query}
+      - {name: id, type: header}
+  - url: "/v1/api/items"
+    method: POST
+    params:
+      - {name: kind, type: json}
+      - {name: name, type: json}
+      - {name: count, type: json}
+  - url: "/v1/items/:id"
+    method: PATCH
+    params:
+      - {name: id, type: path}
+      - {name: name, type: json}
+      - {name: enabled, type: json}
+  - url: /computed
+    method: GET

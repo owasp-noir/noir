@@ -46,7 +46,9 @@ module Noir::TsDecoratorExtractor
   # handler needs TSX, a safe superset where no `<T>x` cast can appear.
   def self.extract(source : String, path : String) : Array(ClassDecl)
     classes = [] of ClassDecl
-    language = path.ends_with?(".ts") || path.ends_with?(".mts") || path.ends_with?(".cts") ? LibTreeSitter.tree_sitter_typescript : LibTreeSitter.tree_sitter_tsx
+    return classes unless source.includes?('@')
+    extension = File.extname(path).downcase
+    language = extension.in?(".ts", ".mts", ".cts") ? LibTreeSitter.tree_sitter_typescript : LibTreeSitter.tree_sitter_tsx
     Noir::TreeSitter.parse(source, language) do |root|
       Noir::TreeSitter.walk(root) do |node|
         next unless CLASS_TYPES.includes?(Noir::TreeSitter.node_type(node))
