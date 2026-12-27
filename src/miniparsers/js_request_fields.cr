@@ -1,5 +1,6 @@
 require "../utils/js_literal_scanner"
 require "../utils/top_level_split"
+require "./js_request_key"
 
 module Noir
   # Collect the reads once in source order. The route extractor emits them in
@@ -33,20 +34,18 @@ module Noir
 
     # Only the first parameter of a handler can stand for the request.
     # A call like res.json({query: ...}) is not a parameter list.
-    SIGNATURE     = /\A\s*(?:export\s+)?(?:default\s+)?(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:async\b\s*)?(function\b\s*[\w$]*\s*)?\(\s*\{/
-    ARROW         = /\G(?:\s*:\s*[^{=;]+)?\s*=>/
-    TARGET        = /\G\s*(\{|[A-Za-z_$][\w$]*)/
-    COOKIE        = /\G\s*(?:\?\.\s*)?\(\s*[\w$]+\s*([,)])/
-    SIGNED_COOKIE = /\G\s*(?:\?\.\s*)?\(\s*[\w$]+\s*,\s*(?:[\w$]+(?:\s*\.\s*[\w$]+)*|'[^'\\]*'|"[^"\\]*")\s*([,)])/
-    ASSIGN        = /\G\s*(?::[^=;]+)?=\s*(?:await\s+)?/
-    SOURCE        = /\G(request|req|(?:this\s*\??\.\s*)?ctx)(?![\w$])/
-    CONTINUATION  = /\G\s*(?:[.\[(]|\?\.)/
-    LOCAL         = /\G([A-Za-z_$][\w$]*)(?![\w$]|\s*(?:[.\[(]|\?\.))/
-    KEY           = /\G\s*(?:'([^'\\]+)'|"([^"\\]+)"|`([^`\\]+)`|([A-Za-z_$][\w$]*))\s*([\]),])/
-    BINDING       = /\A\s*(?:([A-Za-z_$][\w$]*|\d+)|'([^'\\]+)'|"([^"\\]+)"|\[\s*(?:'([^'\\]+)'|"([^"\\]+)")\s*\])\s*(?=[:=]|\z)/
-    RENAMED       = /\G:\s*(\{|[A-Za-z_$][\w$]*)/
-    REST          = /\A\s*\.\.\.\s*([A-Za-z_$][\w$]*)\s*\z/
-    OVERWRITE     = /\G(?:\+\+|--|(?:\*\*|>>>?|<<|&&|[-+*\/%&|^])=)/
+    SIGNATURE        = /\A\s*(?:export\s+)?(?:default\s+)?(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:async\b\s*)?(function\b\s*[\w$]*\s*)?\(\s*\{/
+    ARROW            = /\G(?:\s*:\s*[^{=;]+)?\s*=>/
+    COOKIE           = /\G\s*(?:\?\.\s*)?\(\s*[\w$]+\s*([,)])/
+    SIGNED_COOKIE    = /\G\s*(?:\?\.\s*)?\(\s*[\w$]+\s*,\s*(?:[\w$]+(?:\s*\.\s*[\w$]+)*|'[^'\\]*'|"[^"\\]*")\s*([,)])/
+    TYPED_ASSIGN     = /\G:[^=;]+=/
+    CONTINUATION     = /\G\s*(?:[.\[(]|\?\.)/
+    IDENTIFIER       = /[\p{L}\p{Nl}_$][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}$\x{200c}\x{200d}]*/
+    WHOLE_IDENTIFIER = /\A#{IDENTIFIER}\z/
+    BINDING          = /\A\s*(#{IDENTIFIER}|\d+)\s*(?=[:=]|\z)/
+    RENAMED          = /\G:\s*(\{|#{IDENTIFIER})/
+    REST             = /\A\s*\.\.\.\s*(#{IDENTIFIER})\s*\z/
+    OVERWRITE        = /\G(?:\+\+|--|(?:\*\*|>>>?|<<|&&|[-+*\/%&|^])=)/
     @pattern_end = 0
     @aliases : Hash(String, String)?
     @options : Regex::MatchOptions
@@ -62,11 +61,17 @@ module Noir
       scan_reads
     end
 
+    private def identifier_start?(byte)
+      byte.unsafe_chr.ascii_letter? || byte.unsafe_chr.in?('_', '$') || byte >= 128
+    end
+
+    private def identifier_byte?(byte)
+      byte.unsafe_chr.ascii_alphanumeric? || byte.unsafe_chr.in?('_', '$') || byte >= 128
+    end
+
     private def identifier_end(pos)
       bytes = @code.to_slice
-      while pos < bytes.size
-        char = bytes[pos].unsafe_chr
-        break unless char.ascii_alphanumeric? || char.in?('_', '$') || bytes[pos] >= 128
+      while pos < bytes.size && identifier_byte?(bytes[pos])
         pos += 1
       end
       pos
@@ -89,17 +94,19 @@ module Noir
       # count, keeping one argument on the ordinary member-read call path.
       deletion = 0
       while pos < bytes.size
-        start = pos
-        pos = identifier_end(start)
-        if start == pos
-          if deletion > 0 && bytes[pos] == '('.ord
-            deletion += 1
-          elsif !bytes[pos].unsafe_chr.ascii_whitespace?
-            deletion = 0
+        while pos < bytes.size && !identifier_byte?(bytes[pos])
+          if deletion > 0
+            if bytes[pos] == '('.ord
+              deletion += 1
+            elsif !bytes[pos].unsafe_chr.ascii_whitespace?
+              deletion = 0
+            end
           end
           pos += 1
-          next
         end
+        break if pos == bytes.size
+        start = pos
+        pos = identifier_end(start + 1)
         delete_target = deletion
         deletion = 0
         next if dotted?(start)
@@ -108,9 +115,14 @@ module Noir
         when "delete".to_slice
           deletion = 1
         when "const".to_slice, "let".to_slice, "var".to_slice
-          if target = TARGET.match_at_byte_index(@code, pos, @options)
-            pos = target.byte_end(0)
-            declaration(target[1], pos)
+          target = skip_space(pos)
+          if bytes[target]? == '{'.ord
+            pos = target + 1
+            declaration("{", pos)
+          elsif (first = bytes[target]?) && identifier_start?(first)
+            pos = identifier_end(target)
+            name = @code.byte_slice(target, pos - target)
+            declaration(name, pos) if name.ascii_only? || name.matches?(WHOLE_IDENTIFIER)
           end
         when "getCookie".to_slice, "getSignedCookie".to_slice
           reader = word == "getCookie".to_slice ? COOKIE : SIGNED_COOKIE
@@ -162,10 +174,11 @@ module Noir
     end
 
     private def signature
+      paren = @code.byte_index('(') || return
+      return unless @code.byte_at?(skip_space(paren + 1)) == '{'.ord
       match = @code.match(SIGNATURE) || return
       open = match.byte_end(0) - 1
       unless match[1]?
-        paren = @code.byte_index('(') || return
         close = JSLiteralScanner.find_matching_paren_at_byte(@code, paren) || return
         return unless ARROW.match_at_byte_index(@code, close + 1, @options)
       end
@@ -190,11 +203,18 @@ module Noir
     end
 
     # An alias must point to a whole container, never to a field below it.
-    private def request_source(rhs, wrappers)
-      root = SOURCE.match_at_byte_index(@code, rhs, @options) || return
-      # SOURCE accepts req/request and ctx/this.ctx.
-      context = @code.byte_at(rhs) != 'r'.ord
-      pos = root.byte_end(0)
+    private def request_source(rhs, pos, wrappers)
+      case @code.to_slice[rhs...pos]
+      when "request".to_slice, "req".to_slice
+        context = false
+      when "ctx".to_slice
+        context = true
+      when "this".to_slice
+        _, pos = property_at(pos, "ctx") || return
+        context = true
+      else
+        return
+      end
       property = property_at(pos, group: true)
       koa = context
       if context && property && property[0] == "request"
@@ -223,25 +243,41 @@ module Noir
     private def declaration(target, pos)
       object = target == "{"
       last = object ? (JSLiteralScanner.find_matching_brace_at_byte(@code, pos - 1) || return) : pos - 1
-      assignment = ASSIGN.match_at_byte_index(@code, last + 1, @options) || return
-      rhs = assignment.byte_end(0)
-      wrappers = 0
-      while @code.byte_at?(rhs) == '('.ord
-        wrappers += 1
-        rhs = skip_space(rhs + 1)
+      offset = skip_space(last + 1)
+      case @code.byte_at?(offset)
+      when '='.ord
+        rhs = skip_space(offset + 1)
+      when ':'.ord
+        assignment = TYPED_ASSIGN.match_at_byte_index(@code, offset, @options) || return
+        rhs = skip_space(assignment.byte_end(0))
+      else
+        return
       end
-      if source = request_source(rhs, wrappers)
+      wrappers = 0
+      loop do
+        if @code.byte_at?(rhs) == '('.ord
+          wrappers += 1
+          rhs = skip_space(rhs + 1)
+        elsif @code.byte_at?(rhs) == 'a'.ord && @code.byte_at?(rhs + 5).try { |b| b == '('.ord || b.unsafe_chr.ascii_whitespace? } &&
+              @code.to_slice[rhs, 5] == "await".to_slice
+          rhs = skip_space(rhs + 5)
+        else
+          break
+        end
+      end
+      stop = identifier_end(rhs)
+      if source = request_source(rhs, stop, wrappers)
         type, response_body, koa = source
-      elsif reader_type = reader_source(rhs, wrappers)
+      elsif reader_type = reader_source(rhs, stop, wrappers)
         type = reader_type
-      elsif (aliases = @aliases) && (local = LOCAL.match_at_byte_index(@code, rhs, @options))
-        type = aliases[local[1]]?
-        unless type && container_end?(local.byte_end(0), wrappers)
-          @aliases.try &.delete(target)
+      elsif aliases = @aliases
+        local = alias_name(@code.to_slice[rhs...stop], aliases)
+        type = aliases[local]? if local
+        unless type && container_end?(stop, wrappers)
+          aliases.delete(target)
           return
         end
       else
-        @aliases.try &.delete(target)
         return
       end
 
@@ -254,8 +290,7 @@ module Noir
       end
     end
 
-    private def reader_source(rhs, wrappers) : String?
-      stop = identifier_end(rhs)
+    private def reader_source(rhs, stop, wrappers) : String?
       return if stop == rhs
       word = @code.to_slice[rhs...stop]
       if word == "getCookie".to_slice || word == "getSignedCookie".to_slice
@@ -265,7 +300,7 @@ module Noir
         return
       end
       group, pos = property_at(stop) || return
-      if group == "request" && @code.byte_slice(rhs, stop - rhs) == "ctx"
+      if group == "request" && word == "ctx".to_slice
         body, pos = property_at(pos) || return
         return unless body == "body"
         method, pos = property_at(pos) || return
@@ -298,34 +333,79 @@ module Noir
       type
     end
 
+    CONST_ASSERTION = /\Gas\s+const\b/
+
+    private def key_suffix(pos, source)
+      pos = skip_space(pos, source)
+      if source.byte_at?(pos) == 'a'.ord && (match = CONST_ASSERTION.match_at_byte_index(source, pos, @options))
+        pos = skip_space(match.byte_end(0), source)
+      end
+      pos
+    end
+
+    # Grouping is transparent only when every wrapper closes before
+    # the key delimiter. Never reduce a call or a binary expression.
+    private def literal_key(pos, source = @source, reuse : String? = nil)
+      pos = skip_space(pos, source)
+      depth = 0
+      while source.byte_at?(pos) == '('.ord
+        depth += 1
+        pos = skip_space(pos + 1, source)
+      end
+      name, stop = JSRequestKey.read(source, pos, reuse) || return
+      depth.times do
+        stop = key_suffix(stop, source)
+        return unless source.byte_at?(stop) == ')'.ord
+        stop += 1
+      end
+      {name, key_suffix(stop, source)}
+    end
+
     private def validated_reader(pos)
       args = opening(pos, '(') || return
-      match = KEY.match_at_byte_index(@source, args, @options) || return
-      return if match[5] != ")" || match[4]?
-      type = VALIDATED_TYPES[match[1]? || match[2]? || match[3]]? || return
-      {type, match.byte_end(0)}
+      name, stop = literal_key(args) || return
+      stop = skip_space(stop + 1, @source) if @source.byte_at?(stop) == ','.ord
+      return unless @source.byte_at?(stop) == ')'.ord
+      type = VALIDATED_TYPES[name]? || return
+      {type, stop + 1}
     end
 
     private def bind(name, type)
       (@aliases ||= {} of String => String)[name] = type
     end
 
+    private def binding_key(part)
+      pos = skip_space(0, part)
+      case part.byte_at?(pos)
+      when '['.ord
+        name, stop = literal_key(pos + 1, part) || return
+        return unless part.byte_at?(stop) == ']'.ord
+        stop += 1
+      when '\''.ord, '"'.ord
+        name, stop = JSRequestKey.read(part, pos) || return
+      else
+        match = part.match(BINDING) || return
+        return {match[1], match.byte_end(0)}
+      end
+      stop = skip_space(stop, part)
+      {name, stop} if part.byte_at?(stop) == ':'.ord
+    end
+
     # Split only the top level. A nested pattern reads its outer key, while
     # a rest binding names a new local and supplies no input key of its own.
     private def destructure(pattern : String, type : String?, skip_body = false, koa = false) : Nil
       TopLevelSplit.split(pattern, ',', TopLevelSplit::Rules::JS_POSITIONAL_ARGS).each do |part|
-        if type && (rest = part.match(REST))
+        if type && part.byte_at?(skip_space(0, part)) == '.'.ord && (rest = part.match(REST))
           bind(rest[1], type)
           next
         end
-        match = part.match(BINDING) || next
-        name = match[1]? || match[2]? || match[3]? || match[4]? || match[5]
+        name, stop = binding_key(part) || next
         next if skip_body && name == "body"
         group = koa && name == "header" ? "headers" : name
         if type
           add Field.new(name, type)
         elsif container = TYPES[group]?
-          if local = RENAMED.match_at_byte_index(part, match.byte_end(0))
+          if part.byte_at?(stop) == ':'.ord && (local = RENAMED.match_at_byte_index(part, stop))
             if local[1] == "{"
               start = local.byte_end(0)
               last = JSLiteralScanner.find_matching_brace_at_byte(part, start - 1) || next
@@ -333,7 +413,7 @@ module Noir
             else
               bind(local[1], container)
             end
-          elsif match[1]?
+          elsif part.byte_at?(stop) != ':'.ord
             bind(name, container)
           end
         end
@@ -353,13 +433,13 @@ module Noir
         return
       end
       if bytes[pos]? == '['.ord
-        match = KEY.match_at_byte_index(@source, pos + 1, @options) || return
-        return if match[5] != "]" || match[4]? || match[3]?.try &.includes?("${")
-        name = match[1]? || match[2]? || match[3]
+        name, stop = literal_key(pos + 1, reuse: reuse || expected) || return
+        return unless @source.byte_at?(stop) == ']'.ord
         return if expected && name != expected
-        return {name, match.byte_end(0)}
+        return {name, stop + 1}
       end
       start = pos
+      return if expected && bytes[start]? != expected.byte_at(0)
       pos = identifier_end(start)
       return if start == pos
       if expected
@@ -369,6 +449,8 @@ module Noir
       # Reuse the common group strings across repeated request reads.
       if group
         case bytes[start...pos]
+        when "get".to_slice     then return {"get", pos}
+        when "header".to_slice  then return {"header", pos}
         when "query".to_slice   then return {"query", pos}
         when "body".to_slice    then return {"body", pos}
         when "headers".to_slice then return {"headers", pos}
@@ -552,13 +634,28 @@ module Noir
     end
 
     private def key(pos, type, call)
-      match = KEY.match_at_byte_index(@source, pos, @options) || return
-      return unless call ? match[5].in?(")", ",") : match[5] == "]"
-      return if !call && (write_at?(match.byte_end(0)) || opening(match.byte_end(0), '('))
-      return if match[3]?.try &.includes?("${")
-      unresolved = !match[4]?.nil?
-      return if unresolved && !type.in?("cookie", "header")
-      add Field.new(match[1]? || match[2]? || match[3]? || match[4], type, unresolved)
+      pos = skip_space(pos, @source)
+      if literal = literal_key(pos, reuse: @fields.try(&.last?.try(&.name)))
+        name, stop = literal
+        unresolved = false
+      else
+        return unless type.in?("cookie", "header")
+        first = @source.byte_at?(pos) || return
+        return unless identifier_start?(first)
+        stop = identifier_end(pos)
+        name = @source.byte_slice(pos, stop - pos)
+        return if !name.ascii_only? && !name.matches?(WHOLE_IDENTIFIER)
+        return if name.in?("true", "false", "null", "undefined", "this", "super")
+        unresolved = true
+        stop = skip_space(stop, @source)
+      end
+      delimiter = @source.byte_at?(stop)
+      return unless call ? delimiter.in?(')'.ord, ','.ord) : delimiter == ']'.ord
+      unless call
+        suffix = skip_assertion(stop + 1)
+        return if write_at?(suffix) || opening(suffix, '(')
+      end
+      add Field.new(name, type, unresolved)
     end
   end
 end
