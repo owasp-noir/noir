@@ -6,11 +6,18 @@ count = (ARGV[0]? || "500").to_i
 runs = (ARGV[1]? || "7").to_i
 abort "use 1 to 4000 guards and a positive run count" unless (1..4000).includes?(count) && runs > 0
 
+# Pass "write" as the third argument to rebind one alias per guard.
+write = ARGV[2]? == "write"
 attrs = {"args" => "query"}
 source = String.build do |io|
   io << "def handler(request):\n"
   count.times { |i| io << "    alias_#{i} = request.args\n" }
-  count.times { |i| io << "    if enabled_#{i}:\n        alias_#{i}.get('q_#{i}')\n" }
+  count.times do |i|
+    io << "    if enabled_#{i}:\n"
+    io << "        active = alias_#{i}\n" if write
+    receiver = write ? "active" : "alias_#{i}"
+    io << "        #{receiver}.get('q_#{i}')\n"
+  end
 end
 
 {"cold" => false, "warm" => true}.each do |mode, warm|
