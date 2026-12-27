@@ -60,4 +60,12 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"form", "item"}, {"query", "term"}])
   end
+
+  it "decodes escaped quotes without losing adjacent UTF-8 bytes" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      req.query['user\\'s']; req.get('x\\/tag'); req.body['한\\'글'];
+      req.query['user\\'s' + suffix];
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "user's"}, {"header", "x/tag"}, {"json", "한'글"}])
+  end
 end

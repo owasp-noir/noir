@@ -1,5 +1,6 @@
 require "../utils/js_literal_scanner"
 require "../utils/top_level_split"
+require "./js_request_key"
 
 module Noir
   # Collect the reads once in source order. The route extractor emits them in
@@ -297,31 +298,9 @@ module Noir
       type
     end
 
-    # Read the original source since the masked view hides the literal.
-    # Return the byte offset immediately after its closing quote.
-    private def quoted_key(pos, source = @source, reuse : String? = nil)
-      bytes = source.to_slice
-      quote = bytes[pos]? || return
-      return unless quote.unsafe_chr.in?('\'', '"', '`')
-      pos += 1
-      start = pos
-      while pos < bytes.size
-        byte = bytes[pos]
-        if byte == quote
-          return if pos == start
-          name = reuse && bytes[start...pos] == reuse.to_slice ? reuse : source.byte_slice(start, pos - start)
-          return {name, pos + 1}
-        end
-        return if byte == '\\'.ord || byte.in?(10, 13)
-        return if quote == '`'.ord && byte == '$'.ord && bytes[pos + 1]? == '{'.ord
-        pos += 1
-      end
-      nil
-    end
-
     private def validated_reader(pos)
       args = opening(pos, '(') || return
-      name, stop = quoted_key(skip_space(args, @source)) || return
+      name, stop = JSRequestKey.read(@source, skip_space(args, @source)) || return
       stop = skip_space(stop, @source)
       stop = skip_space(stop + 1, @source) if @source.byte_at?(stop) == ','.ord
       return unless @source.byte_at?(stop) == ')'.ord
@@ -376,7 +355,7 @@ module Noir
         return
       end
       if bytes[pos]? == '['.ord
-        name, stop = quoted_key(skip_space(pos + 1, @source), reuse: reuse || expected) || return
+        name, stop = JSRequestKey.read(@source, skip_space(pos + 1, @source), reuse: reuse || expected) || return
         stop = skip_space(stop, @source)
         return unless @source.byte_at?(stop) == ']'.ord
         return if expected && name != expected
@@ -576,7 +555,7 @@ module Noir
 
     private def key(pos, type, call)
       pos = skip_space(pos, @source)
-      if literal = quoted_key(pos, reuse: @fields.try(&.last?.try(&.name)))
+      if literal = JSRequestKey.read(@source, pos, reuse: @fields.try(&.last?.try(&.name)))
         name, stop = literal
         unresolved = false
       else
