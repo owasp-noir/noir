@@ -18,7 +18,9 @@ module Noir
       (@fields ||= [] of Field) << field
     end
 
-    TYPES = {"body" => "json", "query" => "query", "headers" => "header", "cookies" => "cookie", "params" => "path"}
+    TYPES        = {"body" => "json", "query" => "query", "headers" => "header", "cookies" => "cookie", "params" => "path"}
+    HONO_READERS = {"json" => "json", "parseBody" => "form", "query" => "query", "header" => "header", "param" => "path"}
+    TYPE_ARGS    = /\G\s*<[^()]*?>\s*(?=\()/
 
     # Only the first parameter of a handler can stand for the request.
     # A call like res.json({query: ...}) is not a parameter list.
@@ -156,6 +158,8 @@ module Noir
       rhs = assignment.byte_end(0)
       if source = request_source(rhs)
         type, response_body = source
+      elsif reader_type = reader_source(rhs)
+        type = reader_type
       elsif reader = READER.match_at_byte_index(@source, rhs, @options)
         type = reader[2]? ? "query" : (reader[1]? == "parseBody" ? "form" : "json")
       elsif (aliases = @aliases) && (local = LOCAL.match_at_byte_index(@code, rhs, @options))
@@ -171,6 +175,23 @@ module Noir
       elsif type
         bind(target, type)
       end
+    end
+
+    private def reader_source(rhs) : String?
+      stop = identifier_end(rhs)
+      return if stop == rhs
+      group, pos = property_at(stop) || return
+      return unless group == "req"
+      method, pos = property_at(pos) || return
+      type = HONO_READERS[method]? || return
+      pos = TYPE_ARGS.match_at_byte_index(@code, pos, @options).try(&.byte_end(0)) || pos
+      args = opening(pos, '(') || return
+      close = JSLiteralScanner.find_matching_paren_at_byte(@code, args - 1) || return
+      return if CONTINUATION.match_at_byte_index(@code, close + 1, @options)
+      if method.in?("query", "header", "param")
+        return unless @source.byte_slice(args, close - args).strip.empty?
+      end
+      type
     end
 
     private def bind(name, type)
