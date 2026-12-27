@@ -55,10 +55,11 @@ def cases(root):
         yield ("axum" if framework == "realworld" else framework, path, expected)
 
 
-def scan(binary, args):
+def scan(binary, args, *, workspace=False):
     with tempfile.TemporaryFile() as out:
         start = time.perf_counter()
-        proc = subprocess.Popen([binary, *args], stdout=out)
+        flags = ["--workspace"] if workspace else []
+        proc = subprocess.Popen([binary, *flags, *args], stdout=out)
         _, status, usage = os.wait4(proc.pid, 0)
         proc.returncode = os.waitstatus_to_exitcode(status)
         wall = 1000 * (time.perf_counter() - start)
@@ -68,7 +69,8 @@ def scan(binary, args):
         rows = [json.loads(line) for line in out]
     if [row["path"] for row in rows] != args[1::2]:
         raise ValueError("Missing or reordered result rows")
-    stats = (sum(r["ms"] for r in rows), wall, sum(r["bytes"] for r in rows), usage.ru_maxrss)
+    cpu = 1000 * (usage.ru_utime + usage.ru_stime)
+    stats = (sum(r["ms"] for r in rows), wall, sum(r["bytes"] for r in rows), usage.ru_maxrss, cpu)
     return rows, stats
 
 
@@ -109,7 +111,7 @@ def compare(binaries, root, inputs, repeats, score=True):
                 fp = sum(len(a - b) for a, b in pairs)
                 fn = sum(len(b - a) for a, b in pairs)
                 print(key, group, "TP FP FN", tp, fp, fn, f"P {tp/max(1,tp+fp):.2%} R {tp/(tp+fn):.2%}")
-        for label, values in zip(("analysis ms", "wall ms", "GC bytes", "peak KiB"), zip(*samples[key])):
+        for label, values in zip(("analysis ms", "wall ms", "GC bytes", "peak KiB", "CPU ms"), zip(*samples[key])):
             print(key, label, f"{median(values):.2f} [{min(values):.2f}, {max(values):.2f}]")
 
 

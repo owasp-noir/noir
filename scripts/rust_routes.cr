@@ -4,6 +4,7 @@
 require "../src/config_initializer"
 require "../src/utils/utils"
 require "../src/utils/http_symbols"
+require "../src/analyzer/analyzers/rust/actix_web"
 require "../src/analyzer/analyzers/rust/axum"
 require "../src/analyzer/analyzers/rust/salvo"
 require "../src/analyzer/analyzers/rust/rocket"
@@ -15,6 +16,9 @@ module Noir
   {% end %}
 end
 
+# Whole workspaces retain the Cargo gates and scan boundary used by Noir.
+workspace = ARGV.first? == "--workspace"
+ARGV.shift if workspace
 ARGV.each_slice(2) do |pair|
   kind, path = pair
   path = File.expand_path(path)
@@ -23,21 +27,33 @@ ARGV.each_slice(2) do |pair|
   raise "No Rust source in #{path}" if files.empty?
   CodeLocator.instance.clear_all
   files.each { |file| CodeLocator.instance.register_file(file, File.read(file)) }
+  if workspace
+    raise "Expected a workspace directory" unless File.directory?(path)
+    Dir.glob("#{path}/**/Cargo.toml").sort!.each { |file| CodeLocator.instance.register_file(file, File.read(file)) }
+    CodeLocator.instance.scan_base_paths = [base]
+  end
   options = ConfigInitializer.new.default_options
   options["nolog"] = YAML::Any.new(true)
   options["base"] = YAML::Any.new([YAML::Any.new(base)])
   options["concurrency"] = YAML::Any.new("1")
   klass = case kind
-          when "axum"   then Analyzer::Rust::Axum
-          when "warp"   then Analyzer::Rust::Warp
-          when "rocket" then Analyzer::Rust::Rocket
-          when "salvo"  then Analyzer::Rust::Salvo
-          else               raise "unknown framework"
+          when "actix-web" then Analyzer::Rust::ActixWeb
+          when "axum"      then Analyzer::Rust::Axum
+          when "warp"      then Analyzer::Rust::Warp
+          when "rocket"    then Analyzer::Rust::Rocket
+          when "salvo"     then Analyzer::Rust::Salvo
+          else                  raise "unknown framework"
           end
   GC.collect
   bytes = GC.stats.total_bytes
   eps = [] of Endpoint
-  elapsed = Time.measure { eps = klass.new(options).analyze }.total_milliseconds
+  elapsed = Time.measure do
+    if workspace
+      CodeLocator.instance.with_scan_files { eps = klass.new(options).analyze }
+    else
+      eps = klass.new(options).analyze
+    end
+  end.total_milliseconds
   allocated = GC.stats.total_bytes - bytes
   puts({
     path: path, files: files.size, ms: elapsed, bytes: allocated,
