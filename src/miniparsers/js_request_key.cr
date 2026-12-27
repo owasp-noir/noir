@@ -41,6 +41,10 @@ module Noir
         if byte == '\\'.ord
           byte = bytes[pos]? || return
           pos += 1
+          if byte.in?(10, 13)
+            pos += 1 if byte == 13 && bytes[pos]? == 10
+            next
+          end
           return unless byte.unsafe_chr.in?('\\', '\'', '"', '`', '$', '/')
         end
         io.write_byte(byte)

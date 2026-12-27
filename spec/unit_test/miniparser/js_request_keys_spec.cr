@@ -68,4 +68,20 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "user's"}, {"header", "x/tag"}, {"json", "한'글"}])
   end
+
+  it "keeps escaped template punctuation but rejects live substitutions" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      req.params[`a\\`b`]; req.get(`x-\\${id}`); req.query[`\\`${id}`];
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"path", "a`b"}, {"header", "x-${id}"}])
+  end
+
+  it "removes line continuations from string keys" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      req.query['first\\
+      name']; req.get('x-\\
+      id');
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "firstname"}, {"header", "x-id"}])
+  end
 end
