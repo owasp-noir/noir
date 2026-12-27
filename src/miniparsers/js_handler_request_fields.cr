@@ -165,9 +165,8 @@ module Noir
       end
     end
 
-    private def visit(node : Node, skip_key = false) : Symbol?
+    private def visit(node : Node, skip_key = false, kind = TS.node_type(node)) : Symbol?
       TS.descend do
-        kind = TS.node_type(node)
         case kind
         when "parenthesized_expression", "as_expression", "satisfies_expression", "non_null_expression", "type_assertion"
           node = TS.unwrap_expression(node)
@@ -193,11 +192,12 @@ module Noir
         end
       end
       TS.each_named_child(node) do |child|
-        if TS.node_type(child) == "statement_block"
+        kind = TS.node_type(child)
+        if kind == "statement_block"
           # A direct child block executes in sequence with its siblings.
           TS.descend { scoped(preserve_writes: true) { block_body(child) } }
         else
-          visit(child)
+          visit(child, kind: kind)
         end
       end
     end
