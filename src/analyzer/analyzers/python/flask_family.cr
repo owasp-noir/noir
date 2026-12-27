@@ -59,7 +59,7 @@ module Analyzer::Python
     # Build endpoints from a single route decoration: split on declared
     # `methods=[...]`, default to `method`, run the analyzer's own
     # parameter extractor over the lines reachable for each verb.
-    def get_endpoints(method : ::String, route_path : ::String, extra_params : ::String | Array(::String), codeblock_lines : Array(::String), prefix : ::String, path : ::String? = nil)
+    def get_endpoints(method : ::String, route_path : ::String, extra_params : ::String | Array(::String), codeblock_lines : Array(::String), prefix : ::String, path : ::String? = nil, *, direct_fields : Array(Tuple(::String, ::String))? = nil)
       endpoints = [] of Endpoint
 
       # `route("")` is the prefix itself: no slash is added.
@@ -78,7 +78,11 @@ module Analyzer::Python
         route_url = "#{prefix}#{route_path}"
         route_url = "/#{route_url}" unless route_url.starts_with?("/")
 
-        params = handler_request_params(codeblock_lines, http_method_name, path)
+        params = if direct_fields
+                   get_filtered_params(http_method_name, direct_fields.map { |name, type| Param.new(name, "", type) })
+                 else
+                   handler_request_params(codeblock_lines, http_method_name, path)
+                 end
         endpoints << Endpoint.new(route_url.gsub("//", "/"), http_method_name, params)
       end
 

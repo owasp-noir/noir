@@ -98,6 +98,15 @@ module Noir
     MODULE_SCOPE = Int32::MIN
     record Event, kind : EventKind, index : Int32
     getter events = [] of Event
+    # Top-level handlers can reuse the module's event stream. Keep the
+    # offsets separate from Declaration, which is copied into several tables.
+    @function_events : Hash(Int32, Tuple(Int32, Int32))?
+
+    def function_events(row : Int32) : Array(Event)?
+      start, count = @function_events.try(&.[row]?) || return
+      @events[start, count]
+    end
+
     getter write_groups : Array(Array(Int32))?
 
     # Handler-only indexes rarely contain declarations, pairs or integer
@@ -151,7 +160,7 @@ module Noir
     getter key_writes : Hash(Int32, KeyWrite)?
     record Mutation, owner : String, scope : Int32?, operation : String, keys : Array(String), source : String?
     getter mutations : Array(Mutation)?
-    record Construction, builtin : Bool, overrides : Array(String)
+    record Construction, constructor : String?, positional : Bool, overrides : Array(String)
     getter constructions : Hash(Int32, Construction)?
 
     def assignment_evaluation_scope(index : Int32) : Int32?
@@ -699,6 +708,7 @@ module Noir
           end
         end
       elsif kind.in?("function_definition", "class_definition", "lambda")
+        start = @events.size
         body = TS.field(node, FIELD_BODY)
         TS.each_named_child(node) do |child|
           # Defaults, annotations and class bases are evaluated where the
@@ -708,6 +718,9 @@ module Noir
             in_body ? conditional : enclosing_conditional, node, kind, branch)
         end
         if kind != "lambda" && !enclosing_conditional && !branch.inactive? && scope
+          if kind == "function_definition" && !enclosing_scope && branch.always?
+            (@function_events ||= {} of Int32 => Tuple(Int32, Int32))[scope] = {start, @events.size - start}
+          end
           @events << Event.new(EventKind::Definition, scope)
         end
       elsif kind.in?("list_comprehension", "dictionary_comprehension", "set_comprehension", "generator_expression")
@@ -1129,7 +1142,7 @@ module Noir
 
     private def mapping_receiver(node : Node, source : String, site : Int32, kind : String = TS.python_node_type(node), text : String? = nil) : String
       receiver = receiver_text(node, source, kind, text)
-      if kind == "dictionary" || (kind == "call" && receiver.starts_with?("dict"))
+      if kind == "dictionary" || (kind == "call" && (receiver.starts_with?("dict") || receiver[0]?.try(&.uppercase?)))
         record_construction(node, source, site)
       elsif kind == "parenthesized_expression"
         record_construction(unwrap(node), source, site)
@@ -1146,14 +1159,19 @@ module Noir
     # In a dict display, later splats can reintroduce an earlier key.
     # Keyword values are local overrides, never mapping sources.
     private def record_construction(node : Node, source : String, site : Int32) : Nil
-      builtin = TS.python_node_type(node) == "call"
-      if builtin
-        return unless AST.field_text(node, "function", source) == "dict"
+      if TS.python_node_type(node) == "call"
+        function = TS.field(node, FIELD_FUNCTION) || return
+        return unless TS.python_node_type(function) == "identifier"
+        constructor = TS.node_text(function, source)
+        # A named class is only a candidate. The framework must confirm
+        # that it inherits dict construction before any fields propagate.
+        return unless constructor == "dict" || constructor[0]?.try(&.uppercase?)
         entries = TS.field(node, FIELD_ARGUMENTS) || return
       else
         return unless TS.python_node_type(node) == "dictionary"
         entries = node
       end
+      positional = false
       sources = [] of String
       overrides = [] of String
       TS.each_named_arg(entries) do |entry|
@@ -1171,14 +1189,15 @@ module Noir
         when "list_splat", "generator_expression"
           return
         else
-          return unless builtin && sources.empty? && overrides.empty?
+          return unless constructor && sources.empty? && overrides.empty?
+          positional = true
           operand = entry
         end
-        overrides.clear unless builtin
+        overrides.clear unless constructor
         sources << receiver_text(operand, source)
       end
       return if sources.empty?
-      (@constructions ||= {} of Int32 => Construction)[site] = Construction.new(builtin, overrides)
+      (@constructions ||= {} of Int32 => Construction)[site] = Construction.new(constructor, positional, overrides)
       (@mapping_options ||= {} of Int32 => Array(String))[site] = sources
     end
 
@@ -1288,7 +1307,7 @@ module Noir
         if function = TS.field(expr, FIELD_FUNCTION)
           method = AST.field_text(function, "attribute", source)
           if method.in?("json", "get_json", "post", "form", "to_dict") ||
-             (method == "copy" && TS.field(expr, FIELD_ARGUMENTS).try { |args| TS.named_arg_count(args) == 0 })
+             (method.in?("copy", "items") && TS.field(expr, FIELD_ARGUMENTS).try { |args| TS.named_arg_count(args) == 0 })
             return "#{receiver_text(function, source, depth: depth + 1)}()"
           elsif method == "loads" && AST.field_text(function, "object", source) == "json"
             return json_receiver(expr, source, depth + 1) || text || TS.node_text(expr, source)
