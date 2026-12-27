@@ -821,6 +821,24 @@ module Analyzer::Python
       end
     end
 
+    # Plain handlers need only their own events. Defer to the full handler
+    # pipeline for method guards, module constants, helpers, forms and reqparse.
+    private def direct_request_fields(syntax : Noir::PythonSourceIndex, row : Int32, lines : Array(::String))
+      events = syntax.function_events(row) || return
+      return if lines.any?(&.includes?("request.method"))
+      events.each do |event|
+        case event.kind
+        when .key_read?, .definition?
+          return
+        when .call?
+          call = syntax.calls[event.index]
+          return if call.receiver.empty? || call.name == "parse_args" || call.name[0]?.try(&.uppercase?) ||
+                    call.args[1]?.try(&.strings) || call.argument(0, "formdata").try(&.value) == "request.form"
+        end
+      end
+      Noir::PythonRequestFields.extract(syntax, "request", REQUEST_ATTRIBUTES, events: events)
+    end
+
     # Emit endpoints for the `@<router>.route(...)`-style decorators
     # collected into `@routes` during the file walk.
     private def emit_route_endpoints(state : BlueprintScanState) : Nil
@@ -881,7 +899,8 @@ module Analyzer::Python
             end
 
             codeblock_lines = lines[member.row..member.end_row]
-            codeblock = codeblock_lines.join('\n')
+            codeblock = codeblock_lines.join('\n') if callees_needed?
+            direct_fields = direct_request_fields(syntax, member.row, codeblock_lines)
 
             # Get the HTTP method from the function name when it is not specified in the route decorator
             method = http_verb ? http_verb.upcase : "GET"
@@ -889,7 +908,7 @@ module Analyzer::Python
             # decorator's synthesized `methods=['GET']` default must not
             # override it (function routers still honour `methods=`).
             method_extra_params = is_class_router ? [method] : extra_params
-            (prefixes || [prefix]).flat_map { |p| get_endpoints(method, route_path, method_extra_params, codeblock_lines, p, path) }.each do |endpoint|
+            (prefixes || [prefix]).flat_map { |p| get_endpoints(method, route_path, method_extra_params, codeblock_lines, p, path, direct_fields: direct_fields) }.each do |endpoint|
               details = Details.new(PathInfo.new(path, line_index + 1))
               endpoint.details = details
               endpoint.handler = handler_at(lines, _class_def_index, path)
@@ -901,7 +920,7 @@ module Analyzer::Python
                 path,
                 definition_base_path: python_base_path_for(path),
                 source: fetch_file_content(path),
-              )
+              ) if codeblock
 
               # Add expect params as endpoint params
               unless expect_params.empty?
@@ -2034,11 +2053,24 @@ module Analyzer::Python
       view_arg.matches?(DOTTED_REFERENCE_RE) ? view_arg : ""
     end
 
+    # A multi-verb route often uses the same source for successive verbs.
+    # Retain just that handler instead of evicting modules from the shared cache.
+    @last_handler : Tuple(::String, Noir::PythonSourceIndex)?
+
+    private def handler_syntax(source : ::String) : Noir::PythonSourceIndex
+      if (last = @last_handler) && last[0] == source
+        return last[1]
+      end
+      syntax = Noir::PythonSourceIndex.new(source)
+      @last_handler = {source, syntax}
+      syntax
+    end
+
     # Use the same syntax for direct reads, helper calls, forms and
     # reqparse. The JSON helper list contains only calls reached with
     # a live request-body binding and a literal key collection.
     private def extract_request_params(lines : Array(::String), method : ::String, path : ::String?) : Array(Param)
-      syntax = Noir::PythonSourceIndex.parse(lines.join('\n'))
+      syntax = handler_syntax(lines.join('\n'))
       return request_fields(syntax) unless path
       helpers = [] of Noir::PythonSourceIndex::Call if syntax.calls.any? { |call| call.args[1]?.try(&.strings) }
       params = [] of Param
@@ -2075,6 +2107,35 @@ module Analyzer::Python
       end
     end
 
+    # A constructor name alone says nothing about its mapping semantics.
+    # Check the module binding, then the actual class in the project.
+    private def mapping_constructors(syntax : Noir::PythonSourceIndex, path : ::String) : Set(::String)?
+      constructions = syntax.constructions || return
+      allowed = Set(::String).new
+      constructions.each_value do |construction|
+        name = construction.constructor || next
+        next if allowed.includes?(name)
+        source = python_syntax(fetch_file_lines(path))
+        binding = source.visible_binding(name, nil, Int32::MAX)
+        if name == "dict"
+          allowed << name unless binding
+          next
+        end
+        if binding.is_a?(Noir::PythonSourceIndex::Import)
+          file, target = imported_declaration(path, name) || next
+          source = python_syntax(fetch_file_lines(file))
+          binding = source.visible_binding(target, nil, Int32::MAX)
+        end
+        next unless binding.is_a?(Noir::PythonSourceIndex::Declaration)
+        row = binding.row
+        next unless source.class_rows.has_key?(row) && binding.bases == ["dict"]
+        next if source.visible_binding("dict", nil, row) || source.decorators.has_key?(row)
+        next if source.local_names(row).try { |names| names.includes?("__init__") || names.includes?("__new__") }
+        allowed << name
+      end
+      allowed
+    end
+
     private alias HelperVisit = Tuple(::String, Int32, Int32, Noir::PythonRequestFields::Inputs)
     @helper_syntax = Hash(Tuple(::String, Int32, ::String), Noir::PythonSourceIndex).new
 
@@ -2088,7 +2149,8 @@ module Analyzer::Python
       end
       constants = visible_strings(path) if syntax.key_reads || calls
       Noir::PythonRequestFields.extract(syntax, "request", REQUEST_ATTRIBUTES,
-        bindings: bindings, helper_calls: calls, constants: constants, json_helpers: json_helpers).each do |name, type|
+        bindings: bindings, helper_calls: calls, constants: constants, json_helpers: json_helpers,
+        constructors: mapping_constructors(syntax, path)).each do |name, type|
         params << Param.new(name, "", type)
       end
       return unless calls

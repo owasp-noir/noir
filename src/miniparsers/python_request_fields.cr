@@ -17,8 +17,10 @@ module Noir::PythonRequestFields
     getter keys : Array(String)?
     getter excluded : Array(String)?
     getter? plain_dict : Bool
+    # An items iterable carries provenance but is not itself a mapping.
+    getter items : Facts?
 
-    def initialize(@types : Types = nil, @keys : Array(String)? = nil, @excluded : Array(String)? = nil, @plain_dict : Bool = false)
+    def initialize(@types : Types = nil, @keys : Array(String)? = nil, @excluded : Array(String)? = nil, @plain_dict : Bool = false, @items : Facts? = nil)
     end
   end
 
@@ -106,6 +108,8 @@ module Noir::PythonRequestFields
               json_helpers : Array(PythonSourceIndex::Call)? = nil,
               bindings : (Hash(String, String) | Inputs)? = nil, forwarded : Forwarded? = nil,
               helper_calls : HelperCalls? = nil, constants : Hash(String, String)? = nil,
+              events : Array(PythonSourceIndex::Event) = index.events,
+              constructors : Set(String)? = nil,
               alternate_accessor : String? = nil, body_methods : Hash(String, String)? = nil) : Array(Tuple(String, String))
     result = [] of Tuple(String, String)
     check_body = attrs["json_body"]? == "json"
@@ -144,7 +148,7 @@ module Noir::PythonRequestFields
     body_read = false
     saved_binding = nil.as(Binding)
     saved_group = nil.as(Array(Binding)?)
-    index.events.each do |event|
+    events.each do |event|
       case event.kind
       when .save_group?, .join_group?
         # Compact groups cannot nest. Reuse one buffer across sibling
@@ -227,7 +231,7 @@ module Noir::PythonRequestFields
         type = if (index.key_reads || helper_calls) && (literal = assignment.literal)
                  Facts.new(keys: [literal])
                else
-                 mapping_type(index, ~event.index, assignment.receiver, state, readers, attrs)
+                 mapping_type(index, ~event.index, assignment.receiver, state, readers, attrs, constructors)
                end
         state = state_for(index, assignment.scope, states, accessor) if evaluation_scope != assignment.scope
         assign(state, assignment.name, type, assignment.conditional_in_arm, readers, attrs)
@@ -238,7 +242,7 @@ module Noir::PythonRequestFields
         next if bindings && index.non_comprehension_scope(read.scope) != root_scope
         state = state_for(index, read.scope, states, accessor)
         site = indirect ? PythonSourceIndex.key_site(event.index) : event.index
-        type = mapping_type(index, site, read.receiver, state, readers, attrs)
+        type = mapping_type(index, site, read.receiver, state, readers, attrs, constructors)
         if indirect
           key = state[read.key]?
           next unless key.is_a?(Facts)
@@ -426,7 +430,13 @@ module Noir::PythonRequestFields
   end
 
   private def replace_aliases(state, source, replacement) : Nil
-    state.each { |name, value| state[name] = replacement if value == source }
+    state.each do |name, value|
+      if value == source
+        state[name] = replacement
+      elsif value.is_a?(Facts) && value.items == source
+        state[name] = Facts.new(items: replacement)
+      end
+    end
   end
 
   private def apply_mutation(state, change, readers, attrs) : Nil
@@ -454,14 +464,23 @@ module Noir::PythonRequestFields
   end
 
   private def mapping_type(index : PythonSourceIndex, site : Int32, receiver : String, state : State, readers : Readers,
-                           attrs : Hash(String, String)) : Binding
+                           attrs : Hash(String, String), constructors : Set(String)?) : Binding
     options = index.mapping_options.try(&.[site]?)
     return binding_type(receiver, state, readers, attrs) unless options
     construction = index.constructions.try(&.[site]?)
-    return if construction.try(&.builtin) && state.has_key?("dict")
+    if name = construction.try(&.constructor)
+      return if state.has_key?(name)
+      return unless constructors ? constructors.includes?(name) : name == "dict"
+    end
     result = nil.as(Binding)
-    options.each do |option|
-      result = merge_bindings(result, binding_type(option, state, readers, attrs))
+    options.each_with_index do |option, i|
+      value = binding_type(option, state, readers, attrs)
+      # Only the first positional argument accepts an iterable of pairs.
+      # A mapping display or ** expansion requires an actual mapping.
+      if i == 0 && construction.try(&.positional) && value.is_a?(Facts) && value.items
+        value = value.items
+      end
+      result = merge_bindings(result, value)
     end
     construction ? copy_mapping(result, construction.overrides) : result
   end
@@ -481,6 +500,13 @@ module Noir::PythonRequestFields
 
   private def binding_type(receiver : String, state : State, readers : Readers,
                            attrs : Hash(String, String)) : Binding
+    if receiver.ends_with?(".items()")
+      owner = receiver.rchop(".items()")
+      return if owner.ends_with?(".items()")
+      source = binding_type(owner, state, readers, attrs)
+      return unless types_of(source)
+      return Facts.new(items: source.is_a?(Facts) ? source : Facts.new(source))
+    end
     # A shallow copy retains the keys of a mapping, but does not
     # preserve a request object or URL as an alias.
     if receiver.ends_with?(".copy()") || receiver.ends_with?(".to_dict()")

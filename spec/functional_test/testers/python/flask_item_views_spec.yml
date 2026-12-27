@@ -1,0 +1,66 @@
+fixture: fixtures/python/flask_item_views/
+counts: {techs: 1, endpoints: 17}
+endpoints:
+  - url: "/views/native"
+    method: GET
+    params:
+      - {name: page, type: query}
+  - url: "/views/imported"
+    method: GET
+    params:
+      - {name: mode, type: query}
+  - url: "/views/local"
+    method: GET
+    params:
+      - {name: X-Trace, type: header}
+  - url: "/views/alias"
+    method: GET
+    params:
+      - {name: count, type: query}
+      - {name: sort, type: query}
+  - url: "/views/mapping"
+    method: GET
+    params:
+      - {name: session, type: cookie}
+  - url: "/views/overrides"
+    method: GET
+    params:
+      - {name: term, type: query}
+  - url: "/views/initializer"
+    method: GET
+    params: []
+  - url: "/views/allocator"
+    method: GET
+    params: []
+  - url: "/views/unrelated"
+    method: GET
+    params: []
+  - url: "/views/rebound"
+    method: GET
+    params: []
+  - url: "/views/pairs"
+    method: GET
+    params: []
+  - url: "/views/guarded"
+    method: GET
+    params:
+      - {name: term, type: query}
+  - url: "/views/guarded"
+    method: POST
+    params:
+      - {name: total, type: form}
+  - url: "/views/direct"
+    method: GET
+    params:
+      - {name: before, type: query}
+  - url: "/views/direct"
+    method: POST
+    params:
+      - {name: before, type: query}
+      - {name: after, type: form}
+  - url: "/views/constant"
+    method: GET
+    params: []
+  - url: "/views/shadowed"
+    method: GET
+    params: []
