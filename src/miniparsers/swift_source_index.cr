@@ -113,7 +113,7 @@ module Noir
     def initialize(source : String)
       @lexer = SwiftLexer.for(source)
       @masked = @lexer.masked
-      @code = @lexer.code_source.chars
+      @code = @lexer.code_chars
       openings = [] of Int32
       scope = nil.as(Int32?)
       @masked.each_with_index do |char, i|

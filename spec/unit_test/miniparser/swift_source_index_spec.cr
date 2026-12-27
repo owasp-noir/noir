@@ -2,6 +2,16 @@ require "spec"
 require "../../../src/miniparsers/swift_source_index"
 
 describe Noir::SwiftSourceIndex do
+  it "preserves aligned code buffers with nested comments and Unicode strings" do
+    source = "// 한글\r\nlet value = \"메뉴\" /* outer /* inner */ end */; use(value)"
+    lexer = Noir::SwiftLexer.new(source)
+    lexer.code_chars.size.should eq(source.size)
+    lexer.code_source.should contain("\"메뉴\"")
+    lexer.code_source.should_not contain("inner")
+    lexer.code_source.count('\n').should eq(1)
+    Noir::SwiftSourceIndex.new(source).calls.last.arguments.should eq("value")
+  end
+
   it "reads original argument spans with Unicode and comments intact" do
     syntax = Noir::SwiftSourceIndex.new(%q(router.get(/* ignored */ #"한글,메뉴"#, use: handler)))
     route = syntax.calls.first

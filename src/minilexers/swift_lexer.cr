@@ -39,13 +39,15 @@ module Noir
     end
 
     getter chars : Array(Char)
+    getter source : String
+    @code_chars : Array(Char)?
     @interp_depth : Int32
     @masked_lines : Array(String)?
     @masked_source : String?
     @code_lines : Array(String)?
     @code_source : String?
 
-    def initialize(source : String)
+    def initialize(@source : String)
       @chars = source.chars
       @size = @chars.size
       @masked = @chars.dup
@@ -380,23 +382,28 @@ module Noir
       @masked_lines ||= masked_source.lines
     end
 
-    # Source with comments blanked to spaces, but string literals kept intact.
-    def code_source : String
-      @code_source ||= begin
+    # The parser can share the aligned character buffer directly. In the
+    # common comment-free case neither another array nor a string is needed.
+    def code_chars : Array(Char)
+      @code_chars ||= begin
         if @spans.none? { |(kind, _, _)| kind == :comment }
-          @chars.join
+          @chars
         else
           chars = @chars.dup
           @spans.each do |(kind, start, finish)|
             next unless kind == :comment
             (start...finish).each do |idx|
-              next if idx >= @size
-              chars[idx] = ' ' unless chars[idx] == '\n' || chars[idx] == '\r'
+              chars[idx] = ' ' unless chars[idx].in?('\n', '\r')
             end
           end
-          chars.join
+          chars
         end
       end
+    end
+
+    # Source with comments blanked to spaces, but string literals intact.
+    def code_source : String
+      @code_source ||= code_chars.same?(@chars) ? @source : code_chars.join
     end
 
     def code_lines : Array(String)
