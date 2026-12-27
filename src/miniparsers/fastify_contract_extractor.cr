@@ -36,6 +36,21 @@ module Noir::FastifyContractExtractor
         return unless text(kind) == "const"
         return route_string(value, depth + 1)
       end
+      if node_type(node) == "template_string"
+        return String.build do |io|
+          TreeSitter.each_named_child(node) do |child|
+            case node_type(child)
+            when "string_fragment"
+              io << text(child)
+            when "template_substitution"
+              expr = TreeSitter.first_named_arg(child) || return
+              io << (route_string(expr, depth + 1) || return)
+            else
+              return
+            end
+          end
+        end
+      end
       return literal(node) unless node_type(node) == "binary_expression"
       operator = TreeSitter.field(node, "operator") || return
       return unless text(operator) == "+"

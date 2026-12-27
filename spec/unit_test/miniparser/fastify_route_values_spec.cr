@@ -66,4 +66,16 @@ describe "Fastify route values" do
       const url = path; const path = url; route({url});
       TS
   end
+
+  it "folds a template with two static substitutions" do
+    fastify_value(<<-TS).should eq("/api/v1/health")
+      const root = '/api'; const version = 'v1'; route(`${root}/${version}/health`);
+      TS
+  end
+
+  it "rejects templates with an unknown substitution" do
+    fastify_value(<<-TS).should eq(nil)
+      const base = '/api'; route(`${base}/${unknown}`);
+      TS
+  end
 end
