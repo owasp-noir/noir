@@ -29,6 +29,8 @@ module Analyzer::Swift
             return {[verb], rest}
           end
         end
+      elsif call.name == "webSocket"
+        return {["GET"], call.arguments}
       elsif call.name.in?("get", "post", "put", "delete", "patch")
         return {[call.name.upcase], call.arguments}
       end

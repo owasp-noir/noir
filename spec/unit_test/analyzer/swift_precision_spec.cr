@@ -64,4 +64,12 @@ describe "Swift route precision" do
       SWIFT
     endpoints.map { |ep| {ep.method, ep.url} }.should eq([{"TRACE", "/trace"}, {"CONNECT", "/tunnel"}])
   end
+  it "discovers Vapor WebSocket upgrade endpoints" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
+      func routes(_ app: Application) {
+        app.webSocket("live") { req, socket in socket.send("ready") }
+      }
+      SWIFT
+    endpoints.map { |ep| {ep.method, ep.url} }.should eq([{"GET", "/live"}])
+  end
 end
