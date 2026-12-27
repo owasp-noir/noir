@@ -42,8 +42,7 @@ module Analyzer::Php
       chars = extractor.handler_code
       routes = switches.flat_map(&.routes)
       method_expr = switch_method_expr(code, extractor.lexer)
-      stream = Noir::PhpInput.body(extractor.parser) if code.includes?("php://input")
-      json_vars = stream.try(&.variables) || [] of String
+      stream = Noir::PhpJsonBody.new(extractor.parser) if code.matches?(Noir::PhpJsonBody::STREAM)
       newlines = [] of Int32
       chars.each_with_index { |c, i| newlines << i if c == '\n' }
 
@@ -51,14 +50,14 @@ module Analyzer::Php
       shared = switch_shared_code(code.chars, switches.map(&.span))
       common = Inputs.new
       scan_superglobal_reads(shared, common, extractor.lexer)
-      php_json_keys(shared, json_vars, extractor.lexer).each { |name| common.body << {name, "json"} }
+      stream.try &.keys(shared).each { |name| common.body << {name, "json"} }
 
       endpoints = [] of Endpoint
       routes.each do |route|
         body = slice(chars, route.body)
         inputs = Inputs.new
         scan_superglobal_reads(body, inputs, extractor.lexer, route.body.begin)
-        json_keys = php_json_keys(body, json_vars, extractor.lexer, route.body.begin)
+        json_keys = stream.try(&.keys(body, route.body.begin)) || [] of String
         json_keys.each { |name| inputs.body << {name, "json"} }
 
         methods = switch_case_methods(body, method_expr, extractor.lexer, route.body.begin)

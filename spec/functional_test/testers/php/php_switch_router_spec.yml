@@ -1,5 +1,5 @@
 fixture: fixtures/php/php_switch_router/
-counts: {techs: 1, endpoints: 27}
+counts: {techs: 1, endpoints: 37}
 endpoints:
   # php-javascript/index.php routes with `switch ($requestUri)`. Its case
   # labels are the routes, reported as written with no directory prefix, and
@@ -119,3 +119,31 @@ endpoints:
     method: "GET"
   - url: "/handle"
     method: "POST"
+  - url: "/shared-json"
+    method: "GET"
+  - url: "/shared-json"
+    method: "POST"
+    params:
+      - {name: "order", type: "json"}
+  - url: "/local-json"
+    method: "GET"
+  - url: "/local-json"
+    method: "POST"
+    params:
+      - {name: "title", type: "json"}
+  - url: "/unrelated"
+    method: "GET"
+  - url: "/aliased"
+    method: "GET"
+  - url: "/aliased"
+    method: "POST"
+    params:
+      - {name: "page", type: "json"}
+  - url: "/fallthrough-json"
+    method: "GET"
+  - url: "/fallthrough-json"
+    method: "POST"
+    params:
+      - {name: "key", type: "json"}
+  - url: "/destination"
+    method: "GET"

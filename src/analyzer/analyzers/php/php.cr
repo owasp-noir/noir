@@ -1,6 +1,7 @@
 require "../../engines/php_engine"
 require "../../../utils/char_offsets"
 require "./php_switch_routes"
+require "../../../miniparsers/php_json_body"
 
 module Analyzer::Php
   class Php < PhpEngine
@@ -256,16 +257,16 @@ module Analyzer::Php
 
       inputs = Inputs.new
       has_superglobals = content.includes?("$_") || content.matches?(FILTER_NAME_RE)
-      has_json_body = content.includes?("php://input")
+      has_json_body = content.matches?(Noir::PhpJsonBody::STREAM)
       if has_superglobals || has_json_body
         lexer = Noir::PhpLexer.new(content)
         code = lexer.spans.any? { |kind, _, _| kind == :comment } ? lexer.without_comments(keep_docblocks: false) : content
         scan_superglobal_reads(code, inputs, lexer) if has_superglobals
 
-        if has_json_body
-          body = Noir::PhpInput.body(Noir::PhpBlockParser.new(lexer))
+        if has_json_body && Noir::PhpJsonBody.stream_literal?(lexer)
+          body = Noir::PhpJsonBody.new(Noir::PhpBlockParser.new(lexer))
           inputs.post = true unless body.positions.empty?
-          php_json_keys(code, body.variables, lexer).each { |name| inputs.body << {name, "json"} }
+          body.keys(code).each { |name| inputs.body << {name, "json"} }
         end
       end
 

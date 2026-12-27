@@ -137,6 +137,18 @@ module Noir
       out
     end
 
+    # As path(pos).reverse_each.find(&.code_unit?), without allocating a
+    # path array for every variable read in a handler.
+    def code_unit_at(pos : Int32) : Node?
+      node = @root
+      unit = nil
+      while child = child_at(node, pos)
+        unit = child if child.code_unit?
+        node = child
+      end
+      unit
+    end
+
     # Depth-first, in source order.
     def each_node(& : Node ->) : Nil
       stack = @root.children.reverse
