@@ -5,7 +5,7 @@ module Analyzer::Swift
   class Vapor < SwiftEngine
     analyzer_for "swift_vapor"
 
-    ROUTER_PARAM_PATTERN     = /(?<!\w)(?:_\s+)?([A-Za-z_]\w*)\s*:\s*(?:some\s+|any\s+|inout\s+)*(?:RoutesBuilder|Router|Application)\b/
+    ROUTER_PARAM_PATTERN     = /(?<!\w)(?:_\s+)?([A-Za-z_]\w*)\s*:\s*(?:some\s+|any\s+|inout\s+)*(?:Vapor\.)?(?:RoutesBuilder|Router|Application)\b/
     ROUTER_EXTENSION_PATTERN = /\bextension\s+(?:Vapor\.)?(?:RoutesBuilder|Router)\b[^{}]*\{/
 
     PARAMETER_RULES = {
@@ -20,6 +20,10 @@ module Analyzer::Swift
 
     protected def swift_request_rules : Noir::SwiftRequestExtractor::Rules
       PARAMETER_RULES
+    end
+
+    protected def swift_root_router?(call : SwiftCall) : Bool
+      super || (call.name == "make" && call.receiver.in?("Application", "Vapor.Application"))
     end
 
     def analyze_file(path : String) : Array(Endpoint)

@@ -5,7 +5,7 @@ module Analyzer::Swift
   class Kitura < SwiftEngine
     analyzer_for "swift_kitura"
 
-    ROUTER_PARAM_PATTERN = /\b([A-Za-z_]\w*)\s*:\s*Router\b/
+    ROUTER_PARAM_PATTERN = /\b([A-Za-z_]\w*)\s*:\s*(?:Kitura\.)?Router\b/
 
     PARAMETER_RULES = {
       {0, "body", '\0'}           => "json",

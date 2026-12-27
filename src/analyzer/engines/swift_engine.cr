@@ -142,6 +142,10 @@ module Analyzer::Swift
     protected def initial_bindings(index : Noir::SwiftSourceIndex, bindings : Bindings) : Nil
     end
 
+    protected def swift_root_router?(call : SwiftCall) : Bool
+      call.name.in?("Router", "Application", "RouteCollection") && call.receiver.in?("", "Vapor", "Kitura", "Hummingbird")
+    end
+
     protected def swift_group_path(call : SwiftCall) : String?
       parse_route_path(call.arguments)
     end
@@ -182,10 +186,9 @@ module Analyzer::Swift
           next
         end
 
-        if call.name.in?("Router", "Application", "RouteCollection") && call.receiver.in?("", "Vapor", "Kitura", "Hummingbird")
+        if swift_root_router?(call)
           prefix = call.name == "RouteCollection" ? controller_prefix(base, owner, nil) : ""
-          # Computed properties can return RouteCollection(...).get(...).post(...)
-          # directly, without assigning the collection to a local variable.
+          # Constructed routers can continue directly into registration chains.
           chains[id] = prefix
           if variable = call.assignment
             bindings[{call.scope, variable}] = prefix
@@ -194,7 +197,9 @@ module Analyzer::Swift
         end
 
         if (variable = call.assignment) && !groups.includes?(call.name)
-          bindings[{call.scope, variable}] = nil
+          bindings[{call.scope, variable}] = if type = call.assignment_type
+                                               "#{variable}: #{type}".matches?(parameter) ? "" : nil
+                                             end
         end
 
         if builder && call.receiver.empty? && (scope = call.scope) && (prefix = builders[scope]?)

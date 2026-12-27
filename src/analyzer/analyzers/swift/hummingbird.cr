@@ -10,7 +10,7 @@ module Analyzer::Swift
     # builder chain (`group.get(...).post(...)`) possible.
     HTTP_METHODS = %w[get post put patch delete head]
 
-    ROUTER_PARAM_PATTERN = /\b([A-Za-z_]\w*)\s*:\s*(?:some\s+|any\s+|inout\s+)*(?:Router|RouterGroup|RouterMethods)\b/
+    ROUTER_PARAM_PATTERN = /\b([A-Za-z_]\w*)\s*:\s*(?:some\s+|any\s+|inout\s+)*(?:Hummingbird\.)?(?:Router|RouterGroup|RouterMethods)\b/
     alias ScopedPrefixKey = Tuple(String, String)
 
     @controller_prefix_by_type = {} of ScopedPrefixKey => String

@@ -114,7 +114,7 @@ module Noir
 
     class Call
       getter name : String, receiver : String, start : Int32, row : Int32, scope : Int32?,
-        previous : Int32?, assignment : String?,
+        previous : Int32?, assignment : String?, assignment_type : String?,
         body : Int32?, finish : Int32, declaration : Bool
       @arguments : String?
       @args : Array(Argument)?
@@ -122,7 +122,7 @@ module Noir
       def initialize(@name : String, @receiver : String, @start : Int32, @row : Int32, @scope : Int32?,
                      @previous : Int32?, @assignment : String?, @index : SwiftSourceIndex,
                      @arguments_start : Int32, @arguments_finish : Int32,
-                     @body : Int32?, @finish : Int32, @declaration : Bool)
+                     @body : Int32?, @finish : Int32, @declaration : Bool, @assignment_type : String? = nil)
       end
 
       # Most Swift calls are unrelated to routing. Split only the argument
@@ -450,7 +450,7 @@ module Noir
           receiver = prefix.match(/([\w$]+(?:[?!]?\s*\.\s*[\w$]+)*)[?!]?\s*\.\s*\z/).try(&.[1]).try(&.gsub(/[\s?!]+/, "")) || "."
         end
       end
-      binding = prefix.match(/\b(?:let|var)\s+(\w+)(?:\s*:[^;={}]+)?\s*=\s*(?:(?:try[?!]?|await)\s+)*(?:[\w$]+\s*\.\s*)*\z/).try(&.[1])
+      binding = prefix.match(/\b(?:let|var)\s+(\w+)(?:\s*:\s*([^;={}]+))?\s*=\s*(?:(?:try[?!]?|await)\s+)*(?:[\w$]+\s*\.\s*)*\z/)
       arguments_start = arguments_finish = close
       if @masked[open] == '{'
         block = open
@@ -471,8 +471,8 @@ module Noir
       end
       finish = block.try { |b| @close[b]? } || close
       @by_end[finish] = calls.size
-      calls << Call.new(name, receiver, start, row(start), scope_at(start), previous, binding,
-        self, arguments_start, arguments_finish, block, finish, declaration)
+      calls << Call.new(name, receiver, start, row(start), scope_at(start), previous, binding.try(&.[1]),
+        self, arguments_start, arguments_finish, block, finish, declaration, binding.try { |match| match[2]?.try(&.strip) })
     end
 
     ARGUMENTS = TopLevelSplit::Rules.new(

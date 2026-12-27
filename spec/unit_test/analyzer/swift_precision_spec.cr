@@ -13,6 +13,30 @@ ensure
 end
 
 describe "Swift route precision" do
+  it "recognizes asynchronous app factories and explicitly typed router factories" do
+    vapor = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
+      func configure() async throws {
+        let app = try await Application.make(.detect())
+        app.get("async") { req in "ok" }
+        let qualified = try await Vapor.Application.make(.detect())
+        qualified.get("qualified") { req in "ok" }
+        let typed: any Vapor.RoutesBuilder = makeRoutes()
+        typed.get("typed") { req in "ok" }
+      }
+      SWIFT
+    vapor.map(&.url).should eq(["/async", "/qualified", "/typed"])
+    hummingbird = swift_precision_scan(Analyzer::Swift::Hummingbird.new(create_test_options), <<-SWIFT)
+      let router: Hummingbird.Router<BasicRequestContext> = makeRouter()
+      router.get("typed") { request, context in "ok" }
+      SWIFT
+    hummingbird.map(&.url).should eq(["/typed"])
+    kitura = swift_precision_scan(Analyzer::Swift::Kitura.new(create_test_options), <<-SWIFT)
+      let router: Kitura.Router = makeRouter()
+      router.get("typed") { request, response, next in next() }
+      SWIFT
+    kitura.map(&.url).should eq(["/typed"])
+  end
+
   it "expires request shadows in nested closures and local blocks" do
     endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
       func routes(_ app: Application) {
