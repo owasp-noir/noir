@@ -199,8 +199,7 @@ module Noir
     end
 
     # An alias must point to a whole container, never to a field below it.
-    private def request_source(rhs, wrappers)
-      pos = identifier_end(rhs)
+    private def request_source(rhs, pos, wrappers)
       case @code.to_slice[rhs...pos]
       when "request".to_slice, "req".to_slice
         context = false
@@ -262,12 +261,12 @@ module Noir
           break
         end
       end
-      if source = request_source(rhs, wrappers)
+      stop = identifier_end(rhs)
+      if source = request_source(rhs, stop, wrappers)
         type, response_body, koa = source
-      elsif reader_type = reader_source(rhs, wrappers)
+      elsif reader_type = reader_source(rhs, stop, wrappers)
         type = reader_type
       elsif aliases = @aliases
-        stop = identifier_end(rhs)
         local = alias_name(@code.to_slice[rhs...stop], aliases)
         type = aliases[local]? if local
         unless type && container_end?(stop, wrappers)
@@ -287,8 +286,7 @@ module Noir
       end
     end
 
-    private def reader_source(rhs, wrappers) : String?
-      stop = identifier_end(rhs)
+    private def reader_source(rhs, stop, wrappers) : String?
       return if stop == rhs
       word = @code.to_slice[rhs...stop]
       if word == "getCookie".to_slice || word == "getSignedCookie".to_slice
@@ -298,7 +296,7 @@ module Noir
         return
       end
       group, pos = property_at(stop) || return
-      if group == "request" && @code.byte_slice(rhs, stop - rhs) == "ctx"
+      if group == "request" && word == "ctx".to_slice
         body, pos = property_at(pos) || return
         return unless body == "body"
         method, pos = property_at(pos) || return

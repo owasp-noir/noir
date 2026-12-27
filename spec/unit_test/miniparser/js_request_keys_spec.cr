@@ -248,4 +248,13 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "term"}, {"json", "title"}])
   end
+
+  it "distinguishes context and reader roots with common prefixes" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      const data = await ctx.request.body.json(); data.real;
+      const other = await ctxExtra.request.body.json(); other.fake;
+      const input = await custom.req.json(); input.item;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"json", "real"}, {"json", "item"}])
+  end
 end
