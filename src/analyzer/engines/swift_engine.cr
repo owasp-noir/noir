@@ -5,23 +5,13 @@ require "../../models/analyzer"
 require "./file_scan_engine"
 require "../../miniparsers/swift_callee_extractor"
 require "../../minilexers/swift_lexer"
-require "../../utils/top_level_split"
 
 module Analyzer::Swift
   abstract class SwiftEngine < FileScanEngine
     @package_manifest_dirs : Set(String)?
     @package_manifest_dirs_mutex = Mutex.new
 
-    SWIFT_ARGUMENTS = Noir::TopLevelSplit::Rules.new(
-      nest: Noir::TopLevelSplit::Nest::Paren | Noir::TopLevelSplit::Nest::Bracket |
-            Noir::TopLevelSplit::Nest::Brace | Noir::TopLevelSplit::Nest::Angle,
-      quotes: "\"",
-      escape: Noir::TopLevelSplit::Escape::InQuotes,
-      strip: true,
-      empties: Noir::TopLevelSplit::Empties::DropTrailing,
-      per_kind: true,
-      clamp: true,
-    )
+    alias SwiftArgument = Noir::SwiftSourceIndex::Argument
 
     # `Tests/...` directory + `*Tests.swift` filename: the rigid Swift
     # Package Manager / XCTest conventions for test sources. The
@@ -89,19 +79,6 @@ module Analyzer::Swift
       Noir::URLPath.normalize(path, collapse: true)
     end
 
-    # Split an argument list without treating commas in Swift strings,
-    # comments, nested expressions or generic arguments as route separators.
-    # The lexer preserves character positions, so spans found in its masked
-    # view map directly back to the original source.
-    protected def swift_top_level_arguments(source : String) : Array(String)
-      masked = Noir::SwiftLexer.for(source).masked_source
-      spans = Noir::TopLevelSplit.split_spans(masked, ',', SWIFT_ARGUMENTS)
-      chars = source.chars
-      spans.map do |masked_part, start|
-        chars[start, masked_part.size].join
-      end
-    end
-
     protected def scan_accepts?(path : String) : Bool
       # Swift Package Manager convention parks tests under
       # `Tests/<TargetName>Tests/`. Real route handlers never
@@ -124,12 +101,23 @@ module Analyzer::Swift
 
     # The same receiver can be rebound by a nested group. Resolve it in
     # lexical order and let the binding expire with its owning closure.
-    private def receiver_prefix(index : Noir::SwiftSourceIndex, bindings : Bindings, call : SwiftCall) : String?
-      variable = call.receiver.empty? ? "self" : call.receiver.rchop(".routes").lchop("self.")
-      scope = call.scope
+    private def receiver_prefix(index : Noir::SwiftSourceIndex, bindings : Bindings, receiver : String, scope : Int32?, offset : Int32) : String?
+      variable = receiver.empty? ? "self" : receiver
+      variable = variable.rchop(".routes") if swift_routes_property?
+      variable = variable.lchop("self.")
+      return if variable == "_"
+      if variable == "self" || receiver.starts_with?("self.")
+        while scope && !index.types.has_key?(scope)
+          scope = index.parents[scope]?
+        end
+        return scope ? bindings[{scope, variable}]? : nil
+      end
       loop do
         key = {scope, variable}
-        return bindings[key] if bindings.has_key?(key)
+        if bindings.has_key?(key)
+          return if scope && variable.starts_with?('$') && !index.request_parameter_visible?(variable, scope, offset)
+          return bindings[key]
+        end
         break unless scope
         scope = index.parents[scope]?
       end
@@ -142,12 +130,18 @@ module Analyzer::Swift
     protected def initial_bindings(index : Noir::SwiftSourceIndex, bindings : Bindings) : Nil
     end
 
-    protected def swift_root_router?(call : SwiftCall) : Bool
-      call.name.in?("Router", "Application", "RouteCollection") && call.receiver.in?("", "Vapor", "Kitura", "Hummingbird")
+    protected def swift_routes_property? : Bool
+      false
+    end
+
+    protected abstract def swift_root_router?(call : SwiftCall) : Bool
+
+    protected def swift_route_path(call : SwiftCall, args : Array(SwiftArgument)) : String?
+      parse_route_path(args)
     end
 
     protected def swift_group_path(call : SwiftCall) : String?
-      parse_route_path(call.arguments)
+      parse_route_path(call.args)
     end
 
     protected def swift_fluent_router_call?(call : SwiftCall) : Bool
@@ -159,8 +153,8 @@ module Analyzer::Swift
       base = configured_base_for(path)
       bindings = Bindings.new
       typed_variables = Regex.new("\\b(?:let|var)\\s+#{parameter.source}")
-      index.lexer.masked_source.scan(typed_variables) do |match|
-        bindings[{index.scope_at(match.begin), match[1]}] = ""
+      index.lexer.scan_syntax(typed_variables) do |match, start, _|
+        bindings[{index.scope_at(start), match[1]}] = ""
       end
       initial_bindings(index, bindings)
       index.parents.each_key do |open|
@@ -175,12 +169,17 @@ module Analyzer::Swift
         end
       end
       endpoints = [] of Endpoint
+      references = index.references
+      cursor = 0
       index.calls.each_with_index do |call, id|
-        owner = index.enclosing_type(call.scope)
+        while (ref = references[cursor]?) && ref.offset <= call.start
+          bindings[{ref.scope, ref.name}] = receiver_prefix(index, bindings, ref.target, ref.scope, ref.offset)
+          cursor += 1
+        end
         if call.declaration?
           if open = call.body
             call.parameter_names.each { |name| bindings[{open, name}] = nil }
-            call.arguments.scan(parameter) { |m| bindings[{open, m[1]}] = controller_prefix(base, owner, call.name) }
+            call.router_parameters(parameter).each { |name| bindings[{open, name}] = controller_prefix(base, index.enclosing_type(call.scope), call.name) }
           end
           next
         end
@@ -191,7 +190,7 @@ module Analyzer::Swift
         end
 
         if swift_root_router?(call)
-          prefix = call.name == "RouteCollection" ? controller_prefix(base, owner, nil) : ""
+          prefix = call.name == "RouteCollection" ? controller_prefix(base, index.enclosing_type(call.scope), nil) : ""
           # Constructed routers can continue directly into registration chains.
           chains[id] = prefix
           if variable = call.assignment
@@ -213,7 +212,7 @@ module Analyzer::Swift
               builders[open] = normalized_route_join(prefix, group_path)
             end
           elsif call.name.in?("Get", "Post", "Put", "Patch", "Delete", "Head")
-            add_swift_route(endpoints, index, path, call, prefix, call.name.upcase, call.arguments)
+            add_swift_route(endpoints, index, path, call, prefix, call.name.upcase, call.args)
           end
           next
         end
@@ -221,7 +220,7 @@ module Analyzer::Swift
         prefix = if previous = call.previous
                    chains[previous]?
                  else
-                   receiver_prefix(index, bindings, call)
+                   receiver_prefix(index, bindings, call.receiver, call.scope, call.start)
                  end
         if groups.includes?(call.name)
           next unless prefix
@@ -239,7 +238,8 @@ module Analyzer::Swift
             bindings[{call.scope, variable}] = joined
           end
           if open = call.body
-            bindings[{open, index.closure_param(open)}] = joined
+            name = index.closure_param(open)
+            bindings[{open, name}] = joined unless name == "_"
           end
           next
         end
@@ -253,7 +253,7 @@ module Analyzer::Swift
           end
           next
         end
-        methods, args = swift_methods(call)
+        methods = swift_methods(call)
         if methods.empty?
           if variable = call.previous.try { |prev| assignments[prev]? }
             bindings[{call.scope, variable}] = nil
@@ -264,6 +264,7 @@ module Analyzer::Swift
         if variable = call.previous.try { |prev| assignments[prev]? }
           assignments[id] = variable
         end
+        args = call.args
         methods.each { |method| add_swift_route(endpoints, index, path, call, prefix, method, args) }
       end
       endpoints
@@ -275,8 +276,8 @@ module Analyzer::Swift
 
     private def add_swift_route(endpoints : Array(Endpoint), index : Noir::SwiftSourceIndex,
                                 path : String, call : SwiftCall,
-                                prefix : String, method : String, args : String) : Nil
-      route_path = parse_route_path(args) || return
+                                prefix : String, method : String, args : Array(SwiftArgument)) : Nil
+      route_path = swift_route_path(call, args) || return
       url = normalized_route_join(prefix, route_path)
       endpoint = Endpoint.new(url, method, Details.new(PathInfo.new(path, call.row + 1)))
       extract_path_params(url, endpoint)
