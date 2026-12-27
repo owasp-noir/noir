@@ -341,6 +341,8 @@ module Noir
           TS.field(node, "name").try { |name| bind(name, nil) }
           TS.each_named_child(node) { |child| visit(child) }
         end
+      when "finally_clause"
+        TS.field(node, "body").try { |body| statement(body) }
       when "catch_clause"
         scoped { function(node) }
       when "for_in_statement"

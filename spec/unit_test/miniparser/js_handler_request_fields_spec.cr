@@ -452,4 +452,16 @@ describe Noir::JSHandlerRequestFields do
     fields.cookie_params.should be_empty
     fields.has_body?.should be_false
   end
+
+  it "propagates cleanup assignments while restoring lexical shadows" do
+    fields = ast_request_fields(<<-JS)
+      let q = req.query, h;
+      try { work(); } finally { q = other; h = req.headers; const c = req.state; c.sid; }
+      q.fake; h.token; c.fake;
+      JS
+    fields.query_params.should be_empty
+    fields.header_params.should eq(["token"])
+    fields.cookie_params.should eq(["sid"])
+    fields.has_body?.should be_false
+  end
 end
