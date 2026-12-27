@@ -4,11 +4,11 @@ pub mod settings;
 
 use actix_web::HttpResponse;
 
-#[routes::routes(
+#[routes /* route table */ :: routes(
     routes(
         "/health" => get(health),
         // The rest is mounted per module: "/commented" => get(nope),
-        "/items" => sub(items::ItemsApi),
+        "/items" => sub(items /* scope */ :: ItemsApi),
         "/other" => sub(other::ItemsApi),
         "/settings" => sub(settings::SettingsApi),
     ),

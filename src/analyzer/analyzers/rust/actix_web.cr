@@ -206,7 +206,6 @@ module Analyzer::Rust
       scan_target_files.each do |file|
         next unless scan_accepts?(file)
         src = read_file_content(file)
-        next unless src.matches?(Noir::RustRoutesMacro::ATTR_RE)
         parsed = Noir::RustRoutesMacro.extract(src)
         next if parsed.empty?
         @routes_macro_tables[file] = parsed
