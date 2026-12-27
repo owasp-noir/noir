@@ -10,6 +10,12 @@ module Noir::FastifyContractExtractor
   record Lookup, table_name : String, table : Table?, literal_key : String?, helper : Helper?, url_property : String
   record Call, mount_offset : Int32?, line : Int32, keys : Array(String?)
 
+  # A plugin may destructure these methods and call them without a dot.
+  # Keep TS type arguments and optional calls. Comments are already blank.
+  def self.auxiliary_call?(source : String) : Bool
+    source.matches?(/\b(?:register|route|query)\s*(?:\?\.\s*)?(?:[(<)!]|as\b|satisfies\b)/)
+  end
+
   # Only AST values are inspected. The caller supplies imported bindings
   # and keeps the extracted facts after the tree is closed.
   class Syntax
@@ -18,6 +24,68 @@ module Noir::FastifyContractExtractor
     @scopes = Hash(Tuple(Int32, String), Hash(String, Node)).new
 
     def initialize(@source : String)
+    end
+
+    # One budget for the whole expression prevents exponential expansion
+    # when a chain of constants references each previous value twice.
+    @remaining = 0
+
+    # Never emit just the left operand of an unresolved URL. Both sides
+    # must be static strings. Bound recursion on malformed input.
+    def route_string(node : Node) : String?
+      @remaining = 64
+      static_string(node, 0)
+    end
+
+    private def static_string(node : Node, depth : Int32) : String?
+      return if depth >= 16 || @remaining == 0
+      @remaining -= 1
+      node = unwrap(node)
+      if node_type(node).in?("identifier", "shorthand_property_identifier")
+        value = binding(node) || return
+        # A parameter, destructuring pattern or mutable variable must not
+        # borrow a same-named constant from an enclosing scope.
+        declarator = expression_parent(value) || return
+        return unless node_type(declarator) == "variable_declarator"
+        declaration = TreeSitter.parent(declarator) || return
+        kind = TreeSitter.field(declaration, "kind") || return
+        return unless text(kind) == "const"
+        return static_string(value, depth + 1)
+      end
+      if node_type(node) == "template_string"
+        return String.build do |io|
+          TreeSitter.each_named_child(node) do |child|
+            case node_type(child)
+            when "string_fragment"
+              io << text(child)
+            when "template_substitution"
+              expr = TreeSitter.first_named_arg(child) || return
+              io << (static_string(expr, depth + 1) || return)
+            else
+              return
+            end
+          end
+        end
+      end
+      return literal(node) unless node_type(node) == "binary_expression"
+      operator = TreeSitter.field(node, "operator") || return
+      return unless text(operator) == "+"
+      left = TreeSitter.field(node, "left") || return
+      right = TreeSitter.field(node, "right") || return
+      lhs = static_string(left, depth + 1) || return
+      rhs = static_string(right, depth + 1) || return
+      lhs + rhs
+    end
+
+    def each_method(node : Node, allow_single : Bool, &)
+      node = unwrap(node)
+      if node_type(node) == "array"
+        TreeSitter.each_named_arg(node) do |child|
+          route_string(child).try { |name| yield name.downcase }
+        end
+      elsif allow_single
+        route_string(node).try { |name| yield name.downcase }
+      end
     end
 
     # A route dedicated to replying 405 with an Allow header describes
@@ -194,7 +262,7 @@ module Noir::FastifyContractExtractor
       scope = TreeSitter.parent(identifier)
       while scope
         type = node_type(scope)
-        if type == "statement_block" || type == "program" || FUNCTIONS.includes?(type)
+        if type == "statement_block" || type == "program" || type == "method_definition" || FUNCTIONS.includes?(type)
           bindings = @scopes[{offset(scope), type}] ||= scope_bindings(scope, type)
           if value = bindings[name]?
             return value
@@ -206,7 +274,7 @@ module Noir::FastifyContractExtractor
 
     private def scope_bindings(scope : Node, type : String) : Hash(String, Node)
       bindings = Hash(String, Node).new
-      if FUNCTIONS.includes?(type)
+      if type == "method_definition" || FUNCTIONS.includes?(type)
         parameters(scope).each { |pattern| record_pattern(bindings, pattern) }
         return bindings
       end

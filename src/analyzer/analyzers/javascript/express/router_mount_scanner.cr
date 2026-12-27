@@ -10,6 +10,7 @@ require "../../../../miniparsers/js_mount_prefix"
 require "../../../../miniparsers/firebase_functions_extractor"
 require "../../../../miniparsers/fastify_plugin_encapsulation"
 require "./js_module_resolver"
+require "../../../../miniparsers/js_route_imports"
 require "../../../../miniparsers/express_middleware"
 require "../../../../miniparsers/express_route_class_mounts"
 
@@ -39,6 +40,10 @@ module Analyzer::Javascript
        /(\w+)\.#{c}\s*\(\s*(\w+)\s*,\s*/,
        /(\w+)\.#{c}\s*\(\s*\[([^\]]+)\]\s*,\s*/m}
     end
+
+    USE_CALL   = /([\w$]+)\s*\.\s*use\s*\(/
+    ROUTE_CALL = /([\w$]+)\s*\.\s*route\s*\(/
+    @forwarder_calls = {} of String => Regex
 
     MOUNT_RES = MOUNT_CALL_NAMES.map { |c| {c, mount_call_res(c)} }.to_h
 
@@ -242,7 +247,8 @@ module Analyzer::Javascript
       end
     end
 
-    REGISTER_CALL_RE   = /\.register\s*\(/
+    REGISTER_HINT      = /\.\s*register\b|\.\s*\/[*\/]/
+    REGISTER_CALL_RE   = /\.\s*register\s*\(/
     REGISTER_PREFIX_RE = /\bprefix\s*:\s*(?:['"]([^'"]*)['"]|`([^`$]*)`)/
     # A `prefix` key (`prefix:`, `'prefix':`, shorthand `{ prefix }`), not
     # the word as a string value (`{ namespace: 'prefix' }`).
@@ -281,7 +287,7 @@ module Analyzer::Javascript
       edges = Hash(String, Array(PluginEdge)).new
       main_files.each do |file|
         content = read_source(file)
-        next unless @framework.in?(:fastify, :hapi) ? content.includes?(".register") || (@framework == :hapi && content.matches?(GLUE_PLUGIN_LIST_RE)) || (@framework == :fastify && direct_plugin_calls?(content)) : content.includes?(".applyRoutes") || content.includes?(".add")
+        next unless @framework.in?(:fastify, :hapi) ? content.matches?(REGISTER_HINT, options: Noir::TextFile::MATCH_OPTIONS) || (@framework == :hapi && content.matches?(GLUE_PLUGIN_LIST_RE)) || (@framework == :fastify && direct_plugin_calls?(content)) : content.includes?(".applyRoutes") || content.includes?(".add")
         # A test app that mounts the router under a prefix of its own is not
         # a production mount.
         next if Noir::JSRouteExtractor.test_file?(file, content)
@@ -384,7 +390,8 @@ module Analyzer::Javascript
           inline_plugins.reverse_each { |open, close, prefix| return prefix if open <= offset <= close }
           ""
         end
-        content.scan(REGISTER_CALL_RE) do |m|
+        code = Noir::JSLiteralScanner.blank_literals(content, preserve_template_expressions: true)
+        code.scan(REGISTER_CALL_RE) do |m|
           args_start = m.byte_end(0)
           scanned = Noir::JSLiteralScanner.extract_paren_content_at_byte(content, args_start) || next
           args = scanned.content
@@ -673,6 +680,9 @@ module Analyzer::Javascript
       end
     end
 
+    # Comments are stripped after this gate, so only require the
+    # member name, not an immediately adjacent opening parenthesis.
+    MOUNT_HINT        = /\.\s*(?:all|use|route)\b|\.\s*\/[*\/]/
     MIDDLEWARE_ALL_RE = /\b(?!Promise\s*\.)([\w$]+)\s*\.\s*all\s*\(/
 
     # Process a single file for router mounts
@@ -692,8 +702,7 @@ module Analyzer::Javascript
       # full-content regex scans on the vast majority of files in a large
       # codebase (tests, helpers, UI components, fixtures), which contain
       # no router mounts at all.
-      return unless (@middleware && content.matches?(/\.\s*(?:all|use)\s*\(/)) || content.includes?(".use(") || content.includes?(".use (") ||
-                    content.includes?(".route(") || content.includes?(".route (") ||
+      return unless content.matches?(MOUNT_HINT, options: Noir::TextFile::MATCH_OPTIONS) ||
                     @forwarder_res.each_key.any? { |name| content.includes?(".#{name}(") }
       # A file that imports a *different* shared-extractor framework is not
       # ours to mount. Its own analyzer resolves its prefixes (koa.cr's
@@ -714,17 +723,21 @@ module Analyzer::Javascript
       # commented-out mount must not add one. Lines and columns are kept.
       content = Noir::JSRouteExtractor.strip_js_comments(content)
 
+      # Search only executable receivers. Keep the source for the path
+      # and module arguments at the same byte offsets.
+      code = Noir::JSLiteralScanner.blank_literals(content, preserve_template_expressions: true)
+
       # Promise.all is common in UI code. It passes the raw call gate but
       # never registers middleware. Check the same receiver the .all pass
       # reads, after blanking comments that may separate a receiver and dot.
-      return unless content.matches?(/\.\s*(?:use|route)\s*\(/) ||
-                    content.matches?(MIDDLEWARE_ALL_RE) ||
+      return unless code.matches?(/\.\s*(?:use|route)\s*\(/) ||
+                    code.matches?(MIDDLEWARE_ALL_RE) ||
                     @forwarder_res.each_key.any? { |name| content.includes?(".#{name}(") }
 
       deferred_start = global_deferred_mounts.size
       # Parse imports
       @export_bindings[main_file] = Noir::JSRouteExtractor.export_bindings(content)
-      imports = parse_imports(content, main_file)
+      imports = parse_imports(content, main_file, code)
       require_map = imports[:require_map]
       function_map = imports[:function_map]
       var_to_function = imports[:var_to_function]
@@ -738,7 +751,7 @@ module Analyzer::Javascript
       end
 
       if middleware = @middleware
-        content.scan(MIDDLEWARE_ALL_RE) do |match|
+        code.scan(MIDDLEWARE_ALL_RE) do |match|
           args = split_at_top_level_commas(extract_use_call_args(content, match.byte_end(0)))
           next if args.size < 2
           first = args.shift
@@ -754,13 +767,13 @@ module Analyzer::Javascript
       # Scan for mount calls with explicit path prefixes. Express-style
       # `.use('/prefix', router)` and Hono-style `.route('/prefix', childApp)`
       # both contribute cross-file prefixes to the same locator table.
-      scan_literal_mount_calls(content, "use", main_file, locator,
+      scan_literal_mount_calls(content, code, "use", main_file, locator,
         require_map, function_map, var_to_function, var_prefix, global_deferred_mounts, prefix_constants)
-      scan_literal_mount_calls(content, "route", main_file, locator,
+      scan_literal_mount_calls(content, code, "route", main_file, locator,
         require_map, function_map, var_to_function, var_prefix, global_deferred_mounts, prefix_constants)
       @forwarder_res.each_key do |name|
         next unless content.includes?(".#{name}(")
-        scan_literal_mount_calls(content, name, main_file, locator,
+        scan_literal_mount_calls(content, code, name, main_file, locator,
           require_map, function_map, var_to_function, var_prefix, global_deferred_mounts, prefix_constants)
       end
 
@@ -772,8 +785,8 @@ module Analyzer::Javascript
       # Scan for .use(router) patterns where prefix is omitted (defaults to '/')
       # The negative lookahead `(?!\s*['"])` prevents matching calls that have a
       # string literal as the first argument, avoiding double processing with the above scan.
-      use_call = @framework == :express ? /([\w$]+)\s*\.\s*use\s*\(/ : /(\w+)\.use\s*\(/
-      content.scan(use_call) do |m|
+      use_call = @framework == :express ? USE_CALL : /(\w+)\.use\s*\(/
+      code.scan(use_call) do |m|
         next unless m.size >= 2
 
         caller = m[1]
@@ -812,7 +825,7 @@ module Analyzer::Javascript
       # whose routes inherit the prefix. Same-file local children
       # (`const book = new Hono()`) aren't in require/function maps and are
       # handled by the parser's first-pass `.route(...)` scan instead.
-      scan_hono_route_mounts(content, main_file, locator, require_map, function_map)
+      scan_hono_route_mounts(content, code, main_file, locator, require_map, function_map)
 
       # Only deferred placements need this file's imports and local prefixes
       # again. Immediate placements have already consumed them.
@@ -943,6 +956,7 @@ module Analyzer::Javascript
 
     private def scan_literal_mount_calls(
       content : String,
+      code : String,
       call_name : String,
       main_file : String,
       locator : CodeLocator,
@@ -954,7 +968,12 @@ module Analyzer::Javascript
       prefix_constants : Hash(String, String),
     )
       if (@framework == :express && call_name != "route") || (@framework == :hono && call_name == "route")
-        content.scan(/([\w$]+)\s*\.\s*#{Regex.escape(call_name)}\s*\(/) do |m|
+        pattern = case call_name
+                  when "use"   then USE_CALL
+                  when "route" then ROUTE_CALL
+                  else              @forwarder_calls[call_name] ||= /([\w$]+)\s*\.\s*#{Regex.escape(call_name)}\s*\(/
+                  end
+        code.scan(pattern) do |m|
           args = extract_use_call_args(content, m.byte_end(0))
           first = first_top_level_argument(args)
           next unless @framework == :hono ? first.bytesize < args.bytesize : explicit_mount_prefix_args?(args, prefix_constants)
@@ -971,6 +990,7 @@ module Analyzer::Javascript
 
       string_re, backtick_re, ident_re, array_re = MOUNT_RES[call_name]? || @forwarder_res[call_name]
       content.scan(string_re) do |m|
+        next if code.byte_at(m.byte_begin(0)) == ' '.ord
         next unless m.size >= 3
 
         caller = m[1]
@@ -982,6 +1002,7 @@ module Analyzer::Javascript
       end
 
       content.scan(backtick_re) do |m|
+        next if code.byte_at(m.byte_begin(0)) == ' '.ord
         next unless m.size >= 3
 
         caller = m[1]
@@ -996,6 +1017,7 @@ module Analyzer::Javascript
       end
 
       content.scan(ident_re) do |m|
+        next if code.byte_at(m.byte_begin(0)) == ' '.ord
         next unless m.size >= 3
 
         prefix = prefix_constants[m[2]]?
@@ -1009,6 +1031,7 @@ module Analyzer::Javascript
       end
 
       content.scan(array_re) do |m|
+        next if code.byte_at(m.byte_begin(0)) == ' '.ord
         next unless m.size >= 3
 
         caller = m[1]
@@ -1318,12 +1341,14 @@ module Analyzer::Javascript
 
     private def scan_hono_route_mounts(
       content : String,
+      code : String,
       main_file : String,
       locator : CodeLocator,
       require_map : Hash(String, String),
       function_map : Hash(String, String),
     )
       content.scan(HONO_ROUTE_MOUNT_RE) do |m|
+        next unless code.byte_at(m.byte_begin(0)) == '.'.ord
         next unless m.size >= 3
         prefix = m[1]
         child = m[2]
@@ -1398,24 +1423,16 @@ module Analyzer::Javascript
     end
 
     # Parse require/import statements from file content
-    private def parse_imports(content : String, main_file : String) : NamedTuple(require_map: Hash(String, String), function_map: Hash(String, String), var_to_function: Hash(String, String))
+    private def parse_imports(content : String, main_file : String, code : String? = nil) : NamedTuple(require_map: Hash(String, String), function_map: Hash(String, String), var_to_function: Hash(String, String))
       require_map = Hash(String, String).new
       function_map = Hash(String, String).new
       var_to_function = Hash(String, String).new
 
-      # Pattern: const varName = require('./path/to/file')
-      content.scan(/(?:const|let|var)\s+(\w+)\s*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |m|
-        if m.size >= 3
-          var_name = m[1]
-          require_path = m[2]
-          resolved_path = resolve_require_path(main_file, require_path)
-          require_map[var_name] = resolved_path if resolved_path
-        end
-      end
-
       # Pattern: const { funcA, funcB: aliasB } = require('./path/to/file')
       content.scan(/(?:const|let|var)\s*\{\s*((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*?)\s*\}\s*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |m|
         if m.size >= 3
+          mask = code ||= Noir::JSLiteralScanner.blank_literals(content)
+          next if mask.byte_at(m.byte_begin(0)) == ' '.ord
           names = m[1]
           require_path = m[2]
           resolved_path = resolve_require_path(main_file, require_path)
@@ -1428,31 +1445,28 @@ module Analyzer::Javascript
         end
       end
 
-      # Pattern: import varName from './path/to/file'
-      # (and `import * as routes from …`: `routes.users` is a named export)
-      content.scan(/import\s+(?:\*\s*as\s+)?(\w+)\s+from\s+['"]([^'"]+)['"]/) do |m|
-        if m.size >= 3
-          var_name = m[1]
-          require_path = m[2]
-          resolved_path = resolve_require_path(main_file, require_path)
-          require_map[var_name] = resolved_path if resolved_path
+      # Consecutive bindings in a mixed or named import share a lookup,
+      # including a miss for a package outside the scan.
+      previous = nil.as(String?)
+      resolved = nil.as(String?)
+      Noir::JSRouteImports.each(content, code) do |local, specifier, exported|
+        if previous != specifier
+          previous = specifier
+          resolved = resolve_require_path(main_file, specifier)
+        end
+        target = resolved || next
+        if exported
+          function_map[local] = target
+          if exported != local
+            (@import_names[main_file] ||= {} of String => String)[local] = exported
+          end
+        else
+          require_map[local] = target
         end
       end
 
-      # Pattern: import { funcA, funcB as aliasB } from './path/to/file'
-      content.scan(/import\s*\{\s*([\s\S]*?)\s*\}\s*from\s*['"]([^'"]+)['"]/) do |m|
-        if m.size >= 3
-          names = m[1]
-          require_path = m[2]
-          resolved_path = resolve_require_path(main_file, require_path)
-          if resolved_path
-            parse_destructured_names(names).each do |name|
-              function_map[name] = resolved_path unless name.empty?
-            end
-            names.scan(RENAMED_IMPORT_RE) { |r| (@import_names[main_file] ||= {} of String => String)[r[2]] = r[1] }
-          end
-        end
-      end
+      maps = {require_map: require_map, function_map: function_map, var_to_function: var_to_function}
+      return maps if require_map.empty? && function_map.empty?
 
       # Pattern: const varName = functionName(...)
       content.scan(/(?:const|let|var)\s+(\w+)\s*=\s*(\w+)\s*\(/) do |m|
@@ -1467,7 +1481,7 @@ module Analyzer::Javascript
         end
       end
 
-      {require_map: require_map, function_map: function_map, var_to_function: var_to_function}
+      maps
     end
 
     # `withAuth(apiRouter)`, `wrap(ctrl)`: a call handed an imported binding

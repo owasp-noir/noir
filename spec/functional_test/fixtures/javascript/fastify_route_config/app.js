@@ -45,7 +45,7 @@ fastify.route({
   }
 })
 
-// Non-literal URL expression: matches main by emitting the leading string literal
+// Both halves of this concatenation are static.
 fastify.route({
   method: 'GET',
   url: '/' + 'x',

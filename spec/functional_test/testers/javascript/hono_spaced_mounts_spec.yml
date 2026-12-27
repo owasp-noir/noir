@@ -1,0 +1,4 @@
+fixture: fixtures/javascript/hono_spaced_mounts/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - {method: GET, url: /api/list}

@@ -1,0 +1,8 @@
+fixture: fixtures/javascript/express_runtime_imports/
+counts: {techs: 1, endpoints: 5}
+endpoints:
+  - {method: GET, url: /one/home}
+  - {method: POST, url: /two/save}
+  - {method: GET, url: /three/read}
+  - {method: GET, url: /four/list}
+  - {method: GET, url: /five/status}
