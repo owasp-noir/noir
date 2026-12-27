@@ -272,7 +272,7 @@ module Noir::FastifyContractExtractor
       parent
     end
 
-    private def binding(identifier : Node) : Node?
+    def binding(identifier : Node) : Node?
       name = text(identifier)
       scope = TreeSitter.parent(identifier)
       while scope

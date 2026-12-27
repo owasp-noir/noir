@@ -160,7 +160,7 @@ module Analyzer::Javascript
       body_params : Array(Param),
       callees : Array(Noir::JSCalleeExtractor::Entry),
       # The config's `handler` as written, and the line it starts on.
-      handler : Tuple(String, Int32)?,
+      handler : Tuple(String, Int32) | Handler | Nil,
       # The module declaring the config, when another file registers it.
       file : String? = nil,
       location_file : String? = nil,
@@ -459,6 +459,8 @@ module Analyzer::Javascript
         if contract || (!methods.empty? && !url.empty?)
           return if source.includes?("405") && syntax.method_rejection?(config_node)
           handler_node = nil.as(LibTreeSitter::TSNode?)
+          local_handler = nil.as(Handler?)
+          shadowed = false
           if h_val = extract_prop_child(config_node, "handler", source) || extract_prop_child(config_node, "wsHandler", source)
             if Noir::TreeSitter.node_type(h_val) == "method_definition"
               handler_node = h_val
@@ -466,18 +468,25 @@ module Analyzer::Javascript
               value = Noir::TreeSitter.field(h_val, "value") || h_val
               value = Noir::TreeSitter.unwrap_expression(value)
               if Noir::TreeSitter.node_type(value).in?("identifier", "shorthand_property_identifier")
-                if declaration = declarations[Noir::TreeSitter.node_text(value, source)]?
+                name = Noir::TreeSitter.node_text(value, source)
+                if declaration = syntax.binding(value)
                   value = Noir::TreeSitter.unwrap_expression(declaration)
+                  # Do not let the file-wide resolver replace a nearer
+                  # binding with an unrelated function of the same name.
+                  top = declarations[name]?.try { |decl| Noir::TreeSitter.unwrap_expression(decl) }
+                  shadowed = !top || LibTreeSitter.ts_node_start_byte(top) != LibTreeSitter.ts_node_start_byte(value)
                 end
               end
               if Noir::TreeSitter.node_type(value).in?("arrow_function", "function_expression", "function_declaration")
                 handler_node = value
+                if shadowed && name
+                  local_handler = Handler.new(name, path, Noir::TreeSitter.node_start_row(value) + 1)
+                end
               end
             end
           end
 
           body_params = [] of Param
-          config_text = Noir::TreeSitter.node_text(config_node, source)
           if handler_node
             body_params = request_params(Noir::TreeSitter.node_text(handler_node, source))
           end
@@ -492,9 +501,14 @@ module Analyzer::Javascript
             callees = Noir::JSCalleeExtractor.callees_for_handler_node(handler_node, source, path)
           end
 
-          handler_step = Noir::JSRouteExtractor.options_handler(config_text).try do |step, at|
-            {step, Noir::TreeSitter.node_start_row(config_node) + 1 + config_text[0, at].count('\n')}
-          end
+          handler_step = if shadowed
+                           local_handler
+                         else
+                           config_text = Noir::TreeSitter.node_text(config_node, source)
+                           Noir::JSRouteExtractor.options_handler(config_text).try do |step, at|
+                             {step, Noir::TreeSitter.node_start_row(config_node) + 1 + config_text[0, at].count('\n')}
+                           end
+                         end
           mode = if contract || url == "/"
                    root_mode(config_node, source)
                  else
@@ -938,7 +952,10 @@ module Analyzer::Javascript
               endpoint.push_param(bp)
             end
             attach_js_callees(endpoint, rc.callees)
-            if step = rc.handler
+            step = rc.handler
+            if step.is_a?(Handler)
+              endpoint.handler = step
+            elsif step
               rc_path = rc.file || path
               rc_content = rc_path == path ? content : read_file_content(rc_path)
               handler = Noir::JSRouteExtractor.named_handler(step[0], rc_content, rc_path)

@@ -1,0 +1,13 @@
+fixture: fixtures/javascript/fastify_handler_scope/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - method: GET
+    url: "/param"
+  - method: POST
+    url: "/nested"
+    params:
+      - {name: "inside", type: "json"}
+  - method: GET
+    url: "/top"
+    params:
+      - {name: "unrelated", type: "query"}
