@@ -257,4 +257,12 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"json", "real"}, {"json", "item"}])
   end
+
+  it "compares complete Hono receiver properties including bracket escapes" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      other.response.query('ignored'); other.reqExtra.query('ignored');
+      custom['\\u0072eq'].query('page'); custom.req.header('x-app');
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "page"}, {"header", "x-app"}])
+  end
 end
