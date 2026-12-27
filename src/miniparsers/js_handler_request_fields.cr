@@ -166,7 +166,15 @@ module Noir
     end
 
     private def visit(node : Node, skip_key = false) : Symbol?
-      TS.descend { read(TS.unwrap_expression(node), skip_key) }
+      TS.descend do
+        kind = TS.node_type(node)
+        case kind
+        when "parenthesized_expression", "as_expression", "satisfies_expression", "non_null_expression", "type_assertion"
+          node = TS.unwrap_expression(node)
+          kind = TS.node_type(node)
+        end
+        read(node, kind, skip_key)
+      end
     end
 
     private def for_loop(node) : Nil
@@ -194,8 +202,8 @@ module Noir
       end
     end
 
-    private def read(node, skip_key) : Symbol?
-      case TS.node_type(node)
+    private def read(node, kind, skip_key) : Symbol?
+      case kind
       when "type_alias_declaration", "interface_declaration", "type_annotation", "type_arguments", "type_parameters", "type_query"
         # TypeScript type queries describe types; they do not evaluate
         # request objects or read wire fields at runtime.
@@ -215,7 +223,7 @@ module Noir
         end
         visit(index)
       when "lexical_declaration", "variable_declaration"
-        lexical = TS.node_type(node) == "lexical_declaration"
+        lexical = kind == "lexical_declaration"
         TS.each_named_child(node) do |child|
           next unless TS.node_type(child) == "variable_declarator"
           target = TS.field(child, "name") || next
@@ -280,11 +288,11 @@ module Noir
         scoped { function(node) }
       when "for_in_statement"
         TS.field(node, "right").try { |rhs| visit(rhs) }
-        kind = TS.field(node, "kind").try { |declaration| text(declaration) }
+        declaration = TS.field(node, "kind").try { |declaration| text(declaration) }
         # The iterable may be empty. Do not overwrite the pre-loop binding
         # outside this speculative traversal of an iteration.
         scoped do
-          TS.field(node, "left").try { |lhs| bind(lhs, nil, declaration: kind.in?("let", "const")) }
+          TS.field(node, "left").try { |lhs| bind(lhs, nil, declaration: declaration.in?("let", "const")) }
           TS.field(node, "body").try { |body| visit(body) }
         end
       when "for_statement"
