@@ -43,7 +43,8 @@ module Noir
     SOURCE        = /\G(request|req|(?:this\s*\??\.\s*)?ctx)(?![\w$])/
     CONTINUATION  = /\G\s*(?:[.\[(]|\?\.)/
     LOCAL         = /\G([A-Za-z_$][\w$]*)(?![\w$]|\s*(?:[.\[(]|\?\.))/
-    BINDING       = /\A\s*([A-Za-z_$][\w$]*|\d+)\s*(?=[:=]|\z)/
+    IDENTIFIER    = /[\p{L}\p{Nl}_$][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}$\x{200c}\x{200d}]*/
+    BINDING       = /\A\s*(#{IDENTIFIER}|\d+)\s*(?=[:=]|\z)/
     RENAMED       = /\G:\s*(\{|[A-Za-z_$][\w$]*)/
     REST          = /\A\s*\.\.\.\s*([A-Za-z_$][\w$]*)\s*\z/
     OVERWRITE     = /\G(?:\+\+|--|(?:\*\*|>>>?|<<|&&|[-+*\/%&|^])=)/
@@ -606,7 +607,7 @@ module Noir
         return unless first.unsafe_chr.ascii_letter? || first.unsafe_chr.in?('_', '$') || first >= 128
         stop = identifier_end(pos)
         name = @source.byte_slice(pos, stop - pos)
-        return if !name.ascii_only? && !name.matches?(/\A[\p{L}\p{Nl}_$][\p{L}\p{Nl}\p{M}\p{Nd}\p{Pc}$\x{200c}\x{200d}]*\z/)
+        return if !name.ascii_only? && !name.matches?(/\A#{IDENTIFIER}\z/)
         return if name.in?("true", "false", "null", "undefined", "this", "super")
         unresolved = true
         stop = skip_space(stop, @source)

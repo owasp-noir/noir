@@ -158,4 +158,12 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "sort-by"}, {"query", "user's"}, {"query", "q"}, {"json", "title"}])
   end
+
+  it "tracks non-ASCII binding keys and combining marks" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      const { 이름, 도시: city, prénom, $値 = 1, 2: two } = req.body;
+      const { [동적]: skip } = req.query;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"json", "이름"}, {"json", "도시"}, {"json", "prénom"}, {"json", "$値"}, {"json", "2"}])
+  end
 end
