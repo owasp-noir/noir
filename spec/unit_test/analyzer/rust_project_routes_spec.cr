@@ -69,6 +69,55 @@ describe "Rust project route composition", tags: "functional" do
     actix.map(&.url).sort!.should eq(["/live", "/page"])
   end
 
+  it "normalizes relative and empty Actix resources without a scope index" do
+    routes = rust_project_routes(Analyzer::Rust::ActixWeb, <<-RUST)
+      fn register(cfg: &mut web::ServiceConfig) {
+          cfg.service(web::resource("stats").route(web::get().to(stats)));
+          cfg.service(web::resource("").route(web::get().to(index)));
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/", "/stats"])
+  end
+
+  it "visits both ends of long Actix chains without losing their scope" do
+    chain = String.build do |io|
+      550.times { |i| io << %(.route("/p#{i}", web::get().to(index))) }
+    end
+    routes = rust_project_routes(Analyzer::Rust::ActixWeb,
+      %(fn register(cfg: &mut web::ServiceConfig) { cfg.service(web::scope("/api")#{chain}); }))
+    routes.size.should eq(550)
+    routes.first.url.should eq("/api/p549")
+    routes.last.url.should eq("/api/p0")
+  end
+
+  it "keeps Actix service mounts across whitespace and comments" do
+    main = <<-RUST
+      mod users;
+      fn serve() {
+          App::new().service /* outer */ (
+              web::scope /* scope */ ("/v1").service
+                  (users::show));
+      }
+      RUST
+    routes = rust_project_routes(Analyzer::Rust::ActixWeb, main, %(#[get("/user")] pub async fn show() {}))
+    routes.map(&.url).should eq(["/v1/user"])
+  end
+
+  it "keeps Actix configure mounts with trivia before the argument" do
+    main = <<-RUST
+      mod users;
+      fn serve() {
+          App::new().service(web::scope("/v1").configure /* routes */ (users::register));
+      }
+      RUST
+    routes = rust_project_routes(Analyzer::Rust::ActixWeb, main, <<-RUST)
+      pub fn register(cfg: &mut web::ServiceConfig) {
+          cfg.route("/user", web::get().to(show));
+      }
+      RUST
+    routes.map(&.url).should eq(["/v1/user"])
+  end
+
   it "reads static Actix registrations from an invoked application macro once" do
     routes = rust_project_routes(Analyzer::Rust::ActixWeb, <<-RUST)
       // 사용자

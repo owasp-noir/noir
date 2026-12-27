@@ -28,8 +28,12 @@ module Analyzer::Rust
 
     alias GlobalFunctionEntry = NamedTuple(name: String, path: String, hints: Array(String), params_text: String?, callees: Array(Noir::RustCalleeExtractor::Entry))
 
-    # Precompiled union for analyze_file's builder-pass evidence gate, so it
-    # costs a single PCRE2 match instead of two naive substring scans.
+    # Whitespace and comments can separate a method from its arguments.
+    # Leave confirmation of the receiver and call to the syntax tree.
+    CONFIGURE_CALL_RE = /\bconfigure\s*[(\/]/
+    SERVICE_CALL_RE   = /\bservice\s*[(\/]/
+    SCOPE_CALL_RE     = /\bscope\s*[(\/]/
+
     BUILDER_PASS_EVIDENCE_RE = /\b(?:route|resource)\s*[(\/]/
 
     # Cross-file scope registrations: `web::scope("/auth").service(mod::handler)`
@@ -395,6 +399,7 @@ module Analyzer::Rust
                                               test_regions : Array(Tuple(Int32, Int32)),
                                               file_path : String) : Hash(String, Array(String))
       registrations = {} of String => Array(String)
+      return registrations unless source.matches?(SERVICE_CALL_RE)
       collect_service_registrations(root, source, test_regions, file_path, "", registrations)
       registrations
     end
@@ -496,7 +501,7 @@ module Analyzer::Rust
       @cross_file_scope_targets = {} of String => Array(String)
       accepted_rust_files.each do |path|
         src = read_file_content(path)
-        next unless src.includes?(".service(") && (src.includes?("scope(") || configure_active?)
+        next unless src.matches?(SERVICE_CALL_RE) && (configure_active? || src.matches?(SCOPE_CALL_RE))
         base = crate_scope_for(path)
         begin
           glob_contexts = import_glob_contexts(src)
@@ -650,7 +655,7 @@ module Analyzer::Rust
       seen = Set(ConfigureEntry).new
       accepted_rust_files.each do |fpath|
         src = read_file_content(fpath)
-        next unless src.includes?(".configure(")
+        next unless src.matches?(CONFIGURE_CALL_RE)
         base = crate_scope_for(fpath)
         begin
           aliases = import_aliases(src)
@@ -922,10 +927,11 @@ module Analyzer::Rust
       methods = extract_web_verbs(named[1], source)
       return if methods.empty?
 
-      # If the receiver chain contains a `scope("/x")` call, prepend
-      # its fully composed prefix to the route path.
-      if receiver && (enc = enclosing_route_prefix(receiver, source, path, scope_prefixes))
-        path_lit = scoped_route_path(enc[1], path_lit)
+      # Every link in a method chain starts at its receiver's first
+      # byte. Use the indexed prefix instead of walking back through
+      # hundreds of preceding routes for every two-argument call.
+      if receiver && (prefix = scope_prefixes[node_byte(receiver)]?)
+        path_lit = scoped_route_path(prefix, path_lit)
       end
 
       {[path_lit], methods, verb_handler_name(named[1], source)}
@@ -961,6 +967,9 @@ module Analyzer::Rust
     # `web::resource(["/a", "/b"])` answers every listed pattern; `full` is
     # the first one under its composed scope prefix.
     private def resource_paths(res_node : LibTreeSitter::TSNode, full : String, source : String) : Array(String)
+      # Without an enclosing scope the prefix index is empty. Normalize
+      # the resource itself, including the explicit empty root path.
+      full = ensure_leading_slash(full)
       args = Noir::TreeSitter.field(res_node, "arguments")
       array = args.try { |a| named_children(a).first? }
       return [full] unless array && Noir::TreeSitter.node_type(array) == "array_expression"
@@ -1025,6 +1034,9 @@ module Analyzer::Rust
                                        source : String, path : String,
                                        test_regions : Array(Tuple(Int32, Int32))) : Hash(Int32, String)
       map = {} of Int32 => String
+      # A standalone resource already carries its own path. Only an
+      # enclosing scope can give it a different composed prefix.
+      return map unless source.matches?(SCOPE_CALL_RE)
       walk_calls(root) do |call|
         next if RustEngine.inside_test_region?(call, test_regions)
         next unless router_chain_root?(call, source)
@@ -1434,9 +1446,21 @@ module Analyzer::Rust
     end
 
     private def walk_calls(node : LibTreeSitter::TSNode, &block : LibTreeSitter::TSNode ->)
-      block.call(node) if Noir::TreeSitter.node_type(node) == "call_expression"
-      Noir::TreeSitter.each_named_child(node) do |child|
-        walk_calls(child, &block)
+      # Each chained method adds both a call and a field expression.
+      # Use a work stack so a long ServiceConfig chain still visits its
+      # earliest routes. Reverse just the newly pushed children to retain
+      # the recursive walk's pre-order and verb order.
+      pending = [node]
+      while current = pending.pop?
+        block.call(current) if Noir::TreeSitter.node_type(current) == "call_expression"
+        start = pending.size
+        Noir::TreeSitter.each_named_child(current) { |child| pending << child }
+        last = pending.size - 1
+        while start < last
+          pending.swap(start, last)
+          start += 1
+          last -= 1
+        end
       end
     end
 

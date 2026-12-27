@@ -2,6 +2,14 @@ require "spec"
 require "../../../src/miniparsers/rust_cfg"
 
 describe "Rust cfg test regions" do
+  it "keeps commented raw cfg attributes and ignores cfg bindings" do
+    source = %q(#[r#cfg /* gate */ (test)] fn hidden() {} fn live(cfg: Config) {})
+    regions = Noir::RustCfg.test_regions(source)
+    regions.size.should eq(1)
+    Noir::RustCfg.region_contains_byte?(source.byte_index("fn live").not_nil!, regions).should be_false
+    Noir::RustCfg.test_regions(%q(#[derive(Clone)] struct State { cfg: Config })).should be_empty
+  end
+
   it "excludes a test body after additional attributes with braced arguments" do
     source = %q(#[get("/before")] #[cfg(test)] #[helper({ nested() })] fn hidden() { route("/hidden"); } fn live() {})
     regions = Noir::RustCfg.test_regions(source)

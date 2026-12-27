@@ -36,7 +36,9 @@ module Noir::RustCfg
   # nested outer attributes and many disjoint inner attributes stay linear.
   def self.test_regions(source : String, code : String? = nil) : Array(Tuple(Int32, Int32))
     regions = [] of Tuple(Int32, Int32)
-    return regions unless source.includes?('#') && source.includes?("cfg")
+    # Avoid masking a whole file just because it uses a variable named
+    # cfg. Comments may separate the attribute name and its arguments.
+    return regions unless source.includes?('#') && source.matches?(/cfg\s*[(\/]/)
     code ||= RustCodeView.byte_view(source)
     bytes = code.to_slice
     prefix_cursor = 0

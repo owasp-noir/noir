@@ -69,6 +69,14 @@ module Noir::RustCodeView
   private def self.each_non_code_span(bytes : Bytes, &)
     i = 0
     while i < bytes.size
+      # Most bytes are ordinary Rust code. Only these six can start a
+      # comment, a character, or a prefixed or unprefixed string.
+      case bytes[i]
+      when '"'.ord, '\''.ord, 'b'.ord, 'c'.ord, 'r'.ord, '/'.ord
+      else
+        i += 1
+        next
+      end
       start = i
       if opening = string_opening(bytes, i)
         i = string_end(bytes, opening[0], opening[1]) || bytes.size
