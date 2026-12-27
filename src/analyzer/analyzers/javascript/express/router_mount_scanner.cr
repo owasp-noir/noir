@@ -243,7 +243,8 @@ module Analyzer::Javascript
       end
     end
 
-    REGISTER_CALL_RE   = /\.register\s*\(/
+    REGISTER_HINT      = /\.\s*register\b|\.\s*\/[*\/]/
+    REGISTER_CALL_RE   = /\.\s*register\s*\(/
     REGISTER_PREFIX_RE = /\bprefix\s*:\s*(?:['"]([^'"]*)['"]|`([^`$]*)`)/
     # A `prefix` key (`prefix:`, `'prefix':`, shorthand `{ prefix }`), not
     # the word as a string value (`{ namespace: 'prefix' }`).
@@ -282,7 +283,7 @@ module Analyzer::Javascript
       edges = Hash(String, Array(PluginEdge)).new
       main_files.each do |file|
         content = read_source(file)
-        next unless @framework.in?(:fastify, :hapi) ? content.includes?(".register") || (@framework == :hapi && content.matches?(GLUE_PLUGIN_LIST_RE)) || (@framework == :fastify && direct_plugin_calls?(content)) : content.includes?(".applyRoutes") || content.includes?(".add")
+        next unless @framework.in?(:fastify, :hapi) ? content.matches?(REGISTER_HINT, options: Noir::TextFile::MATCH_OPTIONS) || (@framework == :hapi && content.matches?(GLUE_PLUGIN_LIST_RE)) || (@framework == :fastify && direct_plugin_calls?(content)) : content.includes?(".applyRoutes") || content.includes?(".add")
         # A test app that mounts the router under a prefix of its own is not
         # a production mount.
         next if Noir::JSRouteExtractor.test_file?(file, content)
@@ -385,7 +386,8 @@ module Analyzer::Javascript
           inline_plugins.reverse_each { |open, close, prefix| return prefix if open <= offset <= close }
           ""
         end
-        content.scan(REGISTER_CALL_RE) do |m|
+        code = Noir::JSLiteralScanner.blank_literals(content, preserve_template_expressions: true)
+        code.scan(REGISTER_CALL_RE) do |m|
           args_start = m.byte_end(0)
           scanned = Noir::JSLiteralScanner.extract_paren_content_at_byte(content, args_start) || next
           args = scanned.content
