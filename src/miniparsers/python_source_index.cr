@@ -10,6 +10,12 @@ module Noir
     alias AST = EntryPointSyntax
     alias Node = LibTreeSitter::TSNode
 
+    # The runtime searches its field-name table linearly. Resolve frequent
+    # Python fields once from the linked grammar, without hard-coded IDs.
+    {% for name in %w[attribute object function arguments left right value body parameters] %}
+      private FIELD_{{ name.upcase.id }} = TS.field_id(LibTreeSitter.tree_sitter_python, {{ name }})
+    {% end %}
+
     enum Branch
       Always
       Conditional
@@ -30,8 +36,12 @@ module Noir
         args.find(&.keyword.==(name)).try(&.value)
       end
 
-      def argument(position : Int32, keyword : String) : Argument?
+      def self.argument(args : Array(Argument), position : Int32, keyword : String) : Argument?
         args.find(&.keyword.==(keyword)) || args[position]?.try { |arg| arg if arg.keyword.nil? }
+      end
+
+      def argument(position : Int32, keyword : String) : Argument?
+        Call.argument(args, position, keyword)
       end
 
       def methods(keyword : String = "methods") : Array(String)
@@ -116,6 +126,11 @@ module Noir
     @local_names : Hash(Int32, Set(String))?
     @external_names : Hash(Int32, Set(String))?
     @assignment_evaluation_scopes : Hash(Int32, Int32)?
+
+    # Store alternatives only for conditional mapping expressions. Read
+    # positions are nonnegative, assignment positions use their complement.
+    # Other consumers still get the original receiver and callee spelling.
+    getter mapping_options : Hash(Int32, Array(String))?
 
     def assignment_evaluation_scope(index : Int32) : Int32?
       @assignment_evaluation_scopes.try(&.[index]?)
@@ -220,14 +235,14 @@ module Noir
         statement = TS.first_named_arg(root) || next
         node = TS.first_named_arg(statement) || next
         nodes = [node]
-        if TS.node_type(node) == "conditional_expression"
+        if TS.python_node_type(node) == "conditional_expression"
           parts = [] of Node
           TS.each_named_arg(node) { |part| parts << part }
           next unless parts.size == 3
           nodes = [parts.first, parts.last]
         end
         nodes.each do |item|
-          return unless TS.node_type(item) == "call"
+          return unless TS.python_node_type(item) == "call"
           name = AST.field_text(item, "function", expression)
           if target = import_target(name, scope, row)
             names << target
@@ -374,12 +389,12 @@ module Noir
       pairs = [] of Tuple(String, String)
       TS.parse_python(source) do |root|
         TS.walk(root) do |node|
-          next unless TS.node_type(node) == "assignment" && AST.field_text(node, "left", source) == name
-          value = TS.field(node, "right") || next
-          next unless TS.node_type(value) == "dictionary"
+          next unless TS.python_node_type(node) == "assignment" && AST.field_text(node, "left", source) == name
+          value = TS.field(node, FIELD_RIGHT) || next
+          next unless TS.python_node_type(value) == "dictionary"
           TS.each_named_arg(value) do |pair|
             key = TS.field(pair, "key") || next
-            item = TS.field(pair, "value") || next
+            item = TS.field(pair, FIELD_VALUE) || next
             left = TreeSitterPythonRouteExtractor.string_literal(key, source) || next
             right = TreeSitterPythonRouteExtractor.string_literal(item, source) || next
             pairs << {left, right}
@@ -404,14 +419,14 @@ module Noir
       # value. Skip type lookups for identifiers and string fragments.
       if LibTreeSitter.ts_node_named_child_count(node) == 0
         return false if branch.inactive? || !outer_kind.in?("block", "module")
-        leaf = TS.node_type(node)
+        leaf = TS.python_node_type(node)
         if scope && leaf == "return_statement"
           @returned_values.delete(scope)
           @returned_calls[scope] = nil
         end
         return leaf.in?("return_statement", "raise_statement", "break_statement", "continue_statement")
       end
-      kind = TS.node_type(node)
+      kind = TS.python_node_type(node)
       assignment_index = nil.as(Int32?)
       invalidated_names = nil.as(Array(String)?)
       special_children = false
@@ -446,7 +461,7 @@ module Noir
       when "decorator"
         decorator = true
         if (parent_def = TS.parent(node)) && (definition = TS.field(parent_def, "definition")) && (expr = TS.first_named_arg(node))
-          ref = TS.field(expr, "function") || expr
+          ref = TS.field(expr, FIELD_FUNCTION) || expr
           (@decorators[TS.node_start_row(definition)] ||= [] of String) << TS.node_text(ref, source)
         end
       when "import_from_statement", "import_statement"
@@ -455,14 +470,14 @@ module Noir
         invalidate(@imports.skip(first_import).map(&.name), scope, node, conditional, branch)
         return false
       when "augmented_assignment"
-        invalidated_names = TS.field(node, "left").try { |left| binding_names(left, source) }
+        invalidated_names = TS.field(node, FIELD_LEFT).try { |left| binding_names(left, source) }
       when "delete_statement"
         invalidated_names = binding_names(node, source)
       when "with_item"
-        if value = TS.field(node, "value")
+        if value = TS.field(node, FIELD_VALUE)
           if alias_node = TS.field(value, "alias")
             invalidated_names = binding_names(alias_node, source)
-            if TS.first_named_arg(alias_node).try { |arg| TS.node_type(arg) == "identifier" } &&
+            if TS.first_named_arg(alias_node).try { |arg| TS.python_node_type(arg) == "identifier" } &&
                (manager = TS.first_named_arg(value))
               context = receiver_text(manager, source)
             end
@@ -472,7 +487,7 @@ module Noir
         special_children = true
         if condition = TS.field(node, "condition")
           condition = TS.unwrap_expression(condition)
-          if TS.node_type(condition) == "comparison_operator" && AST.field_text(condition, "operators", source) == "=="
+          if TS.python_node_type(condition) == "comparison_operator" && AST.field_text(condition, "operators", source) == "=="
             parts = [] of Node
             TS.each_named_arg(condition) { |part| parts << part }
             if parts.size == 2 && TS.node_text(parts.first, source) == "__name__" &&
@@ -481,9 +496,14 @@ module Noir
             end
           end
         end
+      when "string"
+        # Plain strings cannot contain reads. Prefixed strings still need
+        # traversal for interpolation, including raw formatted strings.
+        first_byte = source.byte_at(LibTreeSitter.ts_node_start_byte(node).to_i)
+        return false if first_byte == '"'.ord || first_byte == '\''.ord
       when "attribute"
-        if object = TS.field(node, "object")
-          invoked = outer && outer_kind == "call" && TS.field(outer, "function").try(&.id) == node.id
+        if object = TS.field(node, FIELD_OBJECT)
+          invoked = outer && outer_kind == "call" && TS.field(outer, FIELD_FUNCTION).try(&.id) == node.id
           # The enclosing call already owns the canonical receiver and name.
           if invoked && parent
             call = @calls[parent]
@@ -494,6 +514,8 @@ module Noir
           if !branch.inactive? && read_context?(node, outer, outer_kind)
             @events << Event.new(EventKind::Attribute, @attributes.size - 1)
           end
+          # Both children of a simple dotted name are leaves.
+          return false if TS.python_node_type(object) == "identifier" && LibTreeSitter.ts_node_named_child_count(node) == 2
         end
       when "comparison_operator"
         if AST.field_text(node, "operators", source).in?("in", "not in")
@@ -504,10 +526,10 @@ module Noir
           end
         end
       when "subscript"
-        if (object = TS.field(node, "value")) && (key = TS.field(node, "subscript")) && single_subscript?(node)
+        if (object = TS.field(node, FIELD_VALUE)) && (key = TS.field(node, "subscript")) && single_subscript?(node)
           if (literal = TreeSitterPythonRouteExtractor.string_literal(key, source)) && read_context?(node, outer, outer_kind)
-            add_read(receiver_text(object, source), literal, scope, node, branch)
-          elsif TS.node_type(key) == "integer" && read_context?(node, outer, outer_kind)
+            add_read(mapping_receiver(object, source, @reads.size), literal, scope, node, branch)
+          elsif TS.python_node_type(key) == "integer" && read_context?(node, outer, outer_kind)
             @indices << Read.new(receiver_text(object, source), TS.node_text(key, source), scope, TS.node_start_row(node))
           end
         end
@@ -521,13 +543,13 @@ module Noir
         if scope && !branch.inactive?
           value = TS.first_named_arg(node).try { |expr| TS.unwrap_expression(expr) }
           certain = !conditional && @guarded_scope != scope && !@returned_calls.has_key?(scope)
-          if certain && value && TS.node_type(value).in?("identifier", "set", "attribute", "list", "tuple", "subscript")
+          if certain && value && TS.python_node_type(value).in?("identifier", "set", "attribute", "list", "tuple", "subscript")
             @returned_values[scope] = TS.node_text(value, source)
           else
             @returned_values.delete(scope)
           end
           # Calls are indexed in preorder, so the direct call is next.
-          @returned_calls[scope] = if certain && value && TS.node_type(value) == "call"
+          @returned_calls[scope] = if certain && value && TS.python_node_type(value) == "call"
                                      @calls.size
                                    end
         end
@@ -544,13 +566,13 @@ module Noir
           # `first = second = request.args` binds both names to the same
           # value. The inner assignment is visited before the outer binding.
           32.times do
-            break unless TS.node_type(value) == "assignment"
-            value = TS.unwrap_expression(TS.field(value, "right") || break)
+            break unless TS.python_node_type(value) == "assignment"
+            value = TS.unwrap_expression(TS.field(value, FIELD_RIGHT) || break)
           end
-          value_kind = TS.node_type(value)
+          value_kind = TS.python_node_type(value)
           container = lhs if value_kind.in?("list", "tuple", "set")
           targets = [] of String
-          if !named && (left = TS.field(node, "left")) && TS.node_type(left).in?("pattern_list", "tuple_pattern", "list_pattern")
+          if !named && (left = TS.field(node, FIELD_LEFT)) && TS.python_node_type(left).in?("pattern_list", "tuple_pattern", "list_pattern")
             targets = binding_names(left, source)
           end
           strings = nil.as(Array(String)?)
@@ -566,12 +588,12 @@ module Noir
           if value_kind == "conditional_expression"
             parts = [] of Node
             TS.each_named_arg(value) { |part| parts << TS.unwrap_expression(part) }
-            if parts.size == 3 && literal_condition(parts[1]).nil?
+            if parts.size == 3 && literal_condition(parts[1], source).nil?
               choices = {receiver_text(parts[0], source), receiver_text(parts[2], source)}
             end
           end
           @assignments << Assignment.new(lhs, TS.node_start_row(node), target_scope, value_kind, text,
-            targets, receiver_text(value, source, value_kind, text), literal, strings,
+            targets, mapping_receiver(value, source, ~@assignments.size, value_kind, text), literal, strings,
             conditional || (branch.conditional? && @guarded_scope == scope), choices, branch, LibTreeSitter.ts_node_start_byte(value).to_i, conditional)
           assignment_index = @assignments.size - 1
           if scope && target_scope != scope
@@ -579,25 +601,28 @@ module Noir
           end
         end
       when "call"
-        if function = TS.field(node, "function")
+        if function = TS.field(node, FIELD_FUNCTION)
           callee = TS.node_text(function, source)
-          receiver = TS.field(function, "object").try { |object| receiver_text(object, source) }.to_s
-          name = TS.field(function, "attribute").try { |part| TS.node_text(part, source) } || callee
-          arguments = TS.field(node, "arguments")
+          name = TS.field(function, FIELD_ATTRIBUTE).try { |part| TS.node_text(part, source) } || callee
+          arguments = TS.field(node, FIELD_ARGUMENTS)
           capacity = arguments ? LibTreeSitter.ts_node_named_child_count(arguments).to_i : 0
           args = Array(Argument).new(capacity)
           if arguments
             TS.each_named_child(arguments) do |arg|
-              arg_kind = TS.node_type(arg)
+              arg_kind = TS.python_node_type(arg)
               args << argument(arg, source, arg_kind) unless arg_kind == "comment"
             end
           end
+          read_key = if name.in?("get", "getlist", "getall", "getone", "pop", "setdefault", "__getitem__", "__contains__")
+                       Call.argument(args, 0, "key").try(&.literal)
+                     end
+          receiver = TS.field(function, FIELD_OBJECT).try do |object|
+            read_key ? mapping_receiver(object, source, @reads.size) : receiver_text(object, source)
+          end.to_s
           call = Call.new(callee, receiver, name, args, TS.node_start_row(node), TS.node_end_row(node),
             LibTreeSitter.ts_node_start_byte(node).to_i, LibTreeSitter.ts_node_end_byte(node).to_i,
             parent, binding(node, source, outer, outer_kind), scope, definition_row(node, decorator), LibTreeSitter.ts_node_start_point(node).column.to_i, container, branch)
-          if name.in?("get", "getlist", "getall", "getone", "pop", "setdefault", "__getitem__", "__contains__") && (literal = call.argument(0, "key").try(&.literal))
-            add_read(receiver, literal, scope, node, branch)
-          end
+          add_read(receiver, read_key, scope, node, branch) if read_key
           parent = @calls.size
           @calls << call
           @events << Event.new(EventKind::Call, parent) unless branch.inactive?
@@ -622,9 +647,9 @@ module Noir
         end
         return exited
       elsif kind == "while_statement"
-        test = TS.field(node, "condition").try { |guard| literal_condition(guard) }
+        test = TS.field(node, "condition").try { |guard| literal_condition(guard, source) }
         TS.each_named_child(node) do |child|
-          case TS.node_type(child)
+          case TS.python_node_type(child)
           when "block"
             visit(child, source, scope, parent, decorator, container, true, node, kind, branch.under(test))
           when "else_clause"
@@ -635,7 +660,7 @@ module Noir
           end
         end
       elsif kind.in?("function_definition", "class_definition", "lambda")
-        body = TS.field(node, "body")
+        body = TS.field(node, FIELD_BODY)
         TS.each_named_child(node) do |child|
           # Defaults, annotations and class bases are evaluated where the
           # declaration is defined. Only its body introduces the new scope.
@@ -647,13 +672,13 @@ module Noir
           @events << Event.new(EventKind::Definition, scope)
         end
       elsif kind.in?("list_comprehension", "dictionary_comprehension", "set_comprehension", "generator_expression")
-        body = TS.field(node, "body")
+        body = TS.field(node, FIELD_BODY)
         params = [] of Parameter
         children = [] of Node
         TS.each_named_child(node) do |child|
           next if child.id == body.try(&.id)
           children << child
-          if TS.node_type(child) == "for_in_clause" && (left = TS.field(child, "left"))
+          if TS.python_node_type(child) == "for_in_clause" && (left = TS.field(child, FIELD_LEFT))
             binding_names(left, source).each { |bound_name| params << Parameter.new(bound_name, "", "") }
           end
         end
@@ -663,11 +688,11 @@ module Noir
           [] of String, params, "", TS.node_start_row(node), "")
         first = true
         children.each do |child|
-          if TS.node_type(child) == "for_in_clause"
-            if right = TS.field(child, "right")
+          if TS.python_node_type(child) == "for_in_clause"
+            if right = TS.field(child, FIELD_RIGHT)
               visit(right, source, first ? scope : id, parent, decorator, container, conditional, child, "for_in_clause", branch)
             end
-            if left = TS.field(child, "left")
+            if left = TS.field(child, FIELD_LEFT)
               visit(left, source, id, parent, decorator, container, true, child, "for_in_clause", branch)
             end
             first = false
@@ -679,15 +704,15 @@ module Noir
       elsif kind == "for_statement"
         # Iterables are evaluated before rebinding targets. Inside the loop
         # the targets hide old mappings; outside, zero iterations are possible.
-        left = TS.field(node, "left")
-        right = TS.field(node, "right")
+        left = TS.field(node, FIELD_LEFT)
+        right = TS.field(node, FIELD_RIGHT)
         visit(right, source, scope, parent, decorator, container, enclosing_conditional, node, kind, branch) if right
         visit(left, source, scope, parent, decorator, container, conditional, node, kind, branch) if left
         invalidation = left.try { |target| invalidate(binding_names(target, source), scope, node, false, branch, temporary: true) }
         loop_restored = false
         TS.each_named_child(node) do |child|
           next if child.id == left.try(&.id) || child.id == right.try(&.id)
-          if TS.node_type(child) == "else_clause" && invalidation
+          if TS.python_node_type(child) == "else_clause" && invalidation
             @events << Event.new(EventKind::Restore, invalidation)
             loop_restored = true
           end
@@ -695,7 +720,7 @@ module Noir
         end
         @events << Event.new(EventKind::Restore, invalidation) if invalidation && !loop_restored
       elsif kind == "except_clause"
-        value = TS.field(node, "value")
+        value = TS.field(node, FIELD_VALUE)
         visit(value, source, scope, parent, decorator, container, conditional, node, kind, branch) if value
         names = value.try { |item| TS.field(item, "alias").try { |target| binding_names(target, source) } }
         invalidation = names.try { |bound_names| invalidate(bound_names, scope, node, false, branch, temporary: true) }
@@ -709,7 +734,7 @@ module Noir
         TS.each_named_child(node) do |child|
           first = invalidations.size
           visit(child, source, scope, parent, decorator, container, conditional, node, kind, branch)
-          if conditional && TS.node_type(child) == "with_clause"
+          if conditional && TS.python_node_type(child) == "with_clause"
             (first...invalidations.size).each do |i|
               restores << i if invalidations[i].temporary && invalidations[i].scope == scope
             end
@@ -719,11 +744,13 @@ module Noir
       elsif kind == "if_statement"
         # Keep one accumulated result for the whole chain, even for hundreds
         # of elif clauses. The next condition sees only the unmatched path.
+        first_event = @events.size
+        writes = binding_count
         previous_guard = @guarded_scope
         finish = TS.node_end_row(node)
         remaining, pending, exited = visit_arm(node, source, scope, parent, decorator, container, conditional, branch, finish, false)
         TS.each_named_child(node) do |child|
-          case TS.node_type(child)
+          case TS.python_node_type(child)
           when "elif_clause"
             unmatched, pending, ends = visit_arm(child, source, scope, parent, decorator, container, conditional, remaining, finish, pending)
             exited = ends unless remaining.inactive?
@@ -736,12 +763,13 @@ module Noir
         if pending
           @events << Event.new(exited ? EventKind::Revert : EventKind::Join, scope || MODULE_SCOPE)
         end
+        discard_read_only_markers(first_event) if writes == binding_count
         @guarded_scope = previous_guard
         return exited && !pending
       elsif kind == "boolean_operator"
         # The right operand can be skipped, including any := inside it.
-        right_operand = TS.field(node, "right")
-        test = TS.field(node, "left").try { |left_operand| literal_condition(left_operand) }
+        right_operand = TS.field(node, FIELD_RIGHT)
+        test = TS.field(node, FIELD_LEFT).try { |left_operand| literal_condition(left_operand, source) }
         test = test.try { |condition_value| !condition_value } if AST.field_text(node, "operator", source) == "or"
         TS.each_named_child(node) do |child|
           on_right = child.id == right_operand.try(&.id)
@@ -752,7 +780,7 @@ module Noir
         parts = [] of Node
         TS.each_named_arg(node) { |child| parts << child }
         if parts.size == 3
-          test = literal_condition(parts[1])
+          test = literal_condition(parts[1], source)
           visit(parts[1], source, scope, parent, decorator, container, conditional, node, kind, branch)
           visit(parts[0], source, scope, parent, decorator, container, conditional || test.nil?, node, kind, branch.under(test))
           visit(parts[2], source, scope, parent, decorator, container, conditional || test.nil?, node, kind, branch.under(test.try { |v| !v }))
@@ -769,14 +797,35 @@ module Noir
       kind.in?("return_statement", "raise_statement")
     end
 
+    private def binding_count : Int32
+      @assignments.size + @functions.size + @classes.size + (@invalidations.try(&.size) || 0)
+    end
+
+    # A guard without writes cannot change the bindings seen by a sibling
+    # or a later statement. Compact its events in place to avoid copying a
+    # whole scope during every extraction. Keep reads and calls in order.
+    private def discard_read_only_markers(start : Int32) : Nil
+      dest = start
+      (start...@events.size).each do |i|
+        event = @events[i]
+        case event.kind
+        when .split?, .alternate?, .accumulate?, .revert?, .join?
+          next
+        end
+        @events[dest] = event unless i == dest
+        dest += 1
+      end
+      @events.delete_at(dest, @events.size - dest) if dest < @events.size
+    end
+
     # Evaluate a guard before saving its state. A returning arm contributes
     # its own reads but no bindings to the statements after the chain.
     private def visit_arm(node : Node, source : String, scope : Int32?, parent : Int32?, decorator : Bool,
                           container : String?, conditional : Bool, branch : Branch, finish : Int32, pending : Bool)
-      kind = TS.node_type(node)
+      kind = TS.python_node_type(node)
       condition = TS.field(node, "condition")
       body = TS.field(node, "consequence")
-      test = condition.try { |expr| literal_condition(expr) }
+      test = condition.try { |expr| literal_condition(expr, source) }
       if test.nil? && body
         @decisions << Decision.new(TS.node_start_row(node) + 1, TS.node_start_row(body), TS.node_end_row(body), finish)
       end
@@ -810,7 +859,7 @@ module Noir
     end
 
     private def binding_names(node : Node, source : String, names = [] of String) : Array(String)
-      case TS.node_type(node)
+      case TS.python_node_type(node)
       when "identifier", "attribute"
         names << receiver_text(node, source)
       when "pattern_list", "tuple_pattern", "list_pattern", "list_splat_pattern", "dictionary_splat_pattern",
@@ -820,14 +869,27 @@ module Noir
       names
     end
 
-    private def literal_condition(node : Node, depth : Int32 = 0) : Bool?
+    private def literal_condition(node : Node, source : String, depth : Int32 = 0) : Bool?
       return if depth >= 32
       node = TS.unwrap_expression(node)
-      case TS.node_type(node)
+      case TS.python_node_type(node)
       when "true"          then true
       when "false", "none" then false
+      when "integer"
+        TS.node_text(node, source).to_i64?.try { |number| !number.zero? }
+      when "string", "concatenated_string"
+        TreeSitterPythonRouteExtractor.string_literal(node, source).try { |text| !text.empty? }
+      when "list", "tuple", "dictionary", "set"
+        # A splat alone can expand to zero items. Any explicit item is
+        # sufficient, even if its own value is false or unknown.
+        unpack = false
+        TS.each_named_arg(node) do |item|
+          return true unless TS.python_node_type(item).in?("list_splat", "dictionary_splat")
+          unpack = true
+        end
+        false unless unpack
       when "not_operator"
-        TS.field(node, "argument").try { |arg| literal_condition(arg, depth + 1).try { |value| !value } }
+        TS.field(node, "argument").try { |arg| literal_condition(arg, source, depth + 1).try { |value| !value } }
       end
     end
 
@@ -837,10 +899,10 @@ module Noir
       if kind == "keyword_argument" || kind == "parenthesized_expression"
         if kind == "keyword_argument"
           key = AST.field_text(arg, "name", source)
-          expr = TS.field(arg, "value") || arg
+          expr = TS.field(arg, FIELD_VALUE) || arg
         end
         expr = TS.unwrap_expression(expr)
-        expr_kind = TS.node_type(expr)
+        expr_kind = TS.python_node_type(expr)
       end
       elements = nil.as(Array(String)?)
       expr_text = TS.node_text(expr, source)
@@ -871,20 +933,74 @@ module Noir
       return true if count == 4
       count.times do |i|
         child = LibTreeSitter.ts_node_child(node, i)
-        return false if !LibTreeSitter.ts_node_is_named(child) && TS.node_type(child) == ","
+        return false if !LibTreeSitter.ts_node_is_named(child) && TS.python_node_type(child) == ","
       end
       true
     end
 
     private def membership_receiver(node : Node, source : String) : String
       expr = TS.unwrap_expression(node)
-      if TS.node_type(expr) == "call" && (function = TS.field(expr, "function")) &&
+      if TS.python_node_type(expr) == "call" && (function = TS.field(expr, FIELD_FUNCTION)) &&
          AST.field_text(function, "attribute", source) == "keys" &&
-         TS.field(expr, "arguments").try { |args| TS.named_arg_count(args) == 0 } &&
-         (owner = TS.field(function, "object"))
-        return receiver_text(owner, source)
+         TS.field(expr, FIELD_ARGUMENTS).try { |args| TS.named_arg_count(args) == 0 } &&
+         (owner = TS.field(function, FIELD_OBJECT))
+        return mapping_receiver(owner, source, @reads.size)
       end
-      receiver_text(expr, source)
+      mapping_receiver(expr, source, @reads.size)
+    end
+
+    private def mapping_receiver(node : Node, source : String, site : Int32, kind : String = TS.python_node_type(node), text : String? = nil) : String
+      receiver = receiver_text(node, source, kind, text)
+      if kind.in?("conditional_expression", "boolean_operator", "parenthesized_expression", "named_expression", "await") ||
+         (kind == "call" && (receiver.ends_with?(".copy()") || receiver.ends_with?(".to_dict()")))
+        if options = mapping_alternatives(node, source, kind)
+          (@mapping_options ||= {} of Int32 => Array(String))[site] = options
+        end
+      end
+      receiver
+    end
+
+    # Descend only through expressions that can preserve the mapping itself.
+    # The result of get("outer"), for example, is a child value.
+    private def mapping_alternatives(node : Node, source : String, kind : String, depth : Int32 = 0) : Array(String)?
+      return if depth >= 32
+      case kind
+      when "parenthesized_expression", "await", "named_expression"
+        inner = (kind == "named_expression" ? TS.field(node, FIELD_VALUE) : TS.first_named_arg(node)) || return
+        return mapping_alternatives(inner, source, TS.python_node_type(inner), depth + 1)
+      when "call"
+        function = TS.field(node, FIELD_FUNCTION) || return
+        method = AST.field_text(function, "attribute", source)
+        return unless method == "to_dict" || (method == "copy" && TS.field(node, FIELD_ARGUMENTS).try { |args| TS.named_arg_count(args) == 0 })
+        owner = TS.field(function, FIELD_OBJECT) || return
+        options = mapping_alternatives(owner, source, TS.python_node_type(owner), depth + 1) || return
+        return options.map! { |value| "#{value}.#{method}()" }
+      when "conditional_expression"
+        parts = [] of Node
+        TS.each_named_arg(node) { |part| parts << part }
+        return unless parts.size == 3
+        left, guard, right = parts
+        take_left = literal_condition(guard, source)
+      when "boolean_operator"
+        left = TS.field(node, FIELD_LEFT) || return
+        right = TS.field(node, FIELD_RIGHT) || return
+        take_left = literal_condition(left, source)
+        take_left = take_left.try { |truth| !truth } if AST.field_text(node, "operator", source) == "and"
+      else
+        return
+      end
+
+      values = [] of String
+      {left, right}.each_with_index do |operand, i|
+        next if !take_left.nil? && take_left != (i == 0)
+        operand_kind = TS.python_node_type(operand)
+        if nested = mapping_alternatives(operand, source, operand_kind, depth + 1)
+          values.concat(nested)
+        else
+          values << receiver_text(operand, source, operand_kind)
+        end
+      end
+      values
     end
 
     private def add_read(receiver : String, key : String, scope : Int32?, node : Node, branch : Branch) : Nil
@@ -897,11 +1013,11 @@ module Noir
     private def read_context?(node : Node, outer : Node?, outer_kind : String?) : Bool
       32.times do
         ancestor = outer || return true
-        case outer_kind || TS.node_type(ancestor)
+        case outer_kind || TS.python_node_type(ancestor)
         when "assignment"
-          return TS.field(ancestor, "left").try(&.id) != node.id
+          return TS.field(ancestor, FIELD_LEFT).try(&.id) != node.id
         when "for_statement", "for_in_clause"
-          return TS.field(ancestor, "left").try(&.id) != node.id
+          return TS.field(ancestor, FIELD_LEFT).try(&.id) != node.id
         when "as_pattern"
           return TS.field(ancestor, "alias").try(&.id) != node.id
         when "delete_statement"
@@ -918,38 +1034,38 @@ module Noir
     end
 
     # Optional request maps often have a fallback, e.g. (request.params or {}).
-    private def receiver_text(node : Node, source : String, kind : String = TS.node_type(node), text : String? = nil, depth : Int32 = 0) : String
+    private def receiver_text(node : Node, source : String, kind : String = TS.python_node_type(node), text : String? = nil, depth : Int32 = 0) : String
       expr = node
       32.times do
         case kind
         when "parenthesized_expression", "await"
           expr = TS.first_named_arg(expr) || break
         when "named_expression"
-          expr = TS.field(expr, "value") || break
+          expr = TS.field(expr, FIELD_VALUE) || break
         when "conditional_expression"
           parts = [] of Node
           TS.each_named_arg(expr) { |part| parts << part }
           break unless parts.size == 3
-          test = literal_condition(parts[1])
+          test = literal_condition(parts[1], source)
           break if test.nil?
           expr = test ? parts[0] : parts[2]
         when "boolean_operator"
           break unless AST.field_text(expr, "operator", source) == "or" &&
-                       (right = TS.field(expr, "right")) && TS.node_text(TS.unwrap_expression(right), source) == "{}"
-          expr = TS.field(expr, "left") || break
+                       (right = TS.field(expr, FIELD_RIGHT)) && TS.node_text(TS.unwrap_expression(right), source) == "{}"
+          expr = TS.field(expr, FIELD_LEFT) || break
         else
           break
         end
-        kind = TS.node_type(expr)
+        kind = TS.python_node_type(expr)
         text = nil
       end
       # Only the outer call can produce the mapping. Splitting at the
       # first '(' would promote request.json().get("nested") to the body.
       if depth < 32 && kind == "call"
-        if function = TS.field(expr, "function")
+        if function = TS.field(expr, FIELD_FUNCTION)
           method = AST.field_text(function, "attribute", source)
           if method.in?("json", "get_json", "post", "form", "to_dict") ||
-             (method == "copy" && TS.field(expr, "arguments").try { |args| TS.named_arg_count(args) == 0 })
+             (method == "copy" && TS.field(expr, FIELD_ARGUMENTS).try { |args| TS.named_arg_count(args) == 0 })
             return "#{receiver_text(function, source, depth: depth + 1)}()"
           elsif method == "loads" && AST.field_text(function, "object", source) == "json"
             return json_receiver(expr, source, depth + 1) || text || TS.node_text(expr, source)
@@ -958,7 +1074,7 @@ module Noir
       end
       value = text || TS.node_text(expr, source)
       if depth < 32 && kind == "attribute" && (value.includes?('(') || value.includes?(' ') || value.includes?('\n') || value.includes?('\t'))
-        if (owner = TS.field(expr, "object")) && (member = TS.field(expr, "attribute"))
+        if (owner = TS.field(expr, FIELD_OBJECT)) && (member = TS.field(expr, FIELD_ATTRIBUTE))
           # Canonicalize one link at a time, including calls in a chain
           # such as (request).args.copy( ).to_dict(flat=False).
           normalized = receiver_text(owner, source, depth: depth + 1)
@@ -971,22 +1087,22 @@ module Noir
     # Canonicalize the input to json.loads, including s=, await and
     # get_data options. A literal mentioning request.data is not an input.
     private def json_receiver(node : Node, source : String, depth : Int32) : String?
-      arguments = TS.field(node, "arguments") || return
+      arguments = TS.field(node, FIELD_ARGUMENTS) || return
       TS.each_named_arg(arguments) do |arg|
-        if TS.node_type(arg) == "keyword_argument"
+        if TS.python_node_type(arg) == "keyword_argument"
           next unless AST.field_text(arg, "name", source) == "s"
-          arg = TS.field(arg, "value") || return
+          arg = TS.field(arg, FIELD_VALUE) || return
         end
         expr = TS.unwrap_expression(arg)
-        if TS.node_type(expr) == "await"
+        if TS.python_node_type(expr) == "await"
           expr = TS.unwrap_expression(TS.first_named_arg(expr) || return)
         end
-        if TS.node_type(expr) == "call"
-          function = TS.field(expr, "function") || return
+        if TS.python_node_type(expr) == "call"
+          function = TS.field(expr, FIELD_FUNCTION) || return
           return unless AST.field_text(function, "attribute", source) == "get_data"
           return "json.loads(#{receiver_text(function, source, depth: depth)}())"
         end
-        return unless TS.node_type(expr) == "attribute" && AST.field_text(expr, "attribute", source) == "data"
+        return unless TS.python_node_type(expr) == "attribute" && AST.field_text(expr, "attribute", source) == "data"
         return "json.loads(#{receiver_text(expr, source, depth: depth)})"
       end
       nil
@@ -995,7 +1111,7 @@ module Noir
     private def definition_row(node : Node, decorator : Bool) : Int32?
       return unless decorator
       parent = TS.parent(node) || return
-      return unless TS.node_type(parent) == "decorator"
+      return unless TS.python_node_type(parent) == "decorator"
       decorated = TS.parent(parent) || return
       TS.field(decorated, "definition").try { |definition| TS.node_start_row(definition) }
     end
@@ -1004,9 +1120,9 @@ module Noir
       while parent && kind == "parenthesized_expression"
         node = parent
         parent = TS.parent(node)
-        kind = parent.try { |ancestor| TS.node_type(ancestor) }
+        kind = parent.try { |ancestor| TS.python_node_type(ancestor) }
       end
-      return unless parent && kind == "assignment" && TS.field(parent, "right").try(&.id) == node.id
+      return unless parent && kind == "assignment" && TS.field(parent, FIELD_RIGHT).try(&.id) == node.id
       AST.field_text(parent, "left", source)
     end
 
@@ -1016,9 +1132,9 @@ module Noir
       if supers = TS.field(node, "superclasses")
         TS.each_named_arg(supers) { |base| bases << TS.node_text(base, source) }
       end
-      if params = TS.field(node, "parameters")
+      if params = TS.field(node, FIELD_PARAMETERS)
         TS.each_named_arg(params) do |param|
-          name = case TS.node_type(param)
+          name = case TS.python_node_type(param)
                  when "identifier", "list_splat_pattern", "dictionary_splat_pattern" then param
                  when "typed_parameter"                                              then TS.first_named_arg(param)
                  else                                                                     TS.field(param, "name")
@@ -1027,7 +1143,7 @@ module Noir
           parameters << Parameter.new(TS.node_text(name, source), AST.field_text(param, "type", source), AST.field_text(param, "value", source))
         end
       end
-      body = TS.field(node, "body") || node
+      body = TS.field(node, FIELD_BODY) || node
       Declaration.new(AST.field_text(node, "name", source), TS.node_start_row(node), TS.node_end_row(node),
         scope, bases, parameters, TS.node_text(body, source), TS.node_start_row(body), AST.field_text(node, "return_type", source))
     end
@@ -1037,7 +1153,7 @@ module Noir
       prefix = mod.try { |part| TS.node_text(part, source) }
       TS.each_named_arg(node) do |item|
         next if mod.try(&.id) == item.id
-        next unless TS.node_type(item).in?("aliased_import", "dotted_name")
+        next unless TS.python_node_type(item).in?("aliased_import", "dotted_name")
         target = TS.node_text(TS.field(item, "name") || item, source)
         renamed = TS.field(item, "alias")
         name = renamed.try { |part| TS.node_text(part, source) } || target

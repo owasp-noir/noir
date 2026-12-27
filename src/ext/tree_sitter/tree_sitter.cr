@@ -59,10 +59,15 @@ lib LibTreeSitter
   fun ts_tree_root_node(tree : TSTree) : TSNode
   fun ts_node_string(node : TSNode) : LibC::Char*
   fun ts_node_type(node : TSNode) : LibC::Char*
+  fun ts_node_symbol(node : TSNode) : UInt16
+  fun ts_language_symbol_count(language : TSLanguage) : UInt32
+  fun ts_language_symbol_name(language : TSLanguage, symbol : UInt16) : LibC::Char*
   fun ts_node_child_count(node : TSNode) : LibC::UInt
   fun ts_node_named_child_count(node : TSNode) : LibC::UInt
   fun ts_node_named_child(node : TSNode, index : LibC::UInt) : TSNode
   fun ts_node_child(node : TSNode, index : LibC::UInt) : TSNode
+  fun ts_language_field_id_for_name(language : TSLanguage, name : LibC::Char*, name_length : LibC::UInt) : UInt16
+  fun ts_node_child_by_field_id(node : TSNode, id : UInt16) : TSNode
   fun ts_node_child_by_field_name(node : TSNode, name : LibC::Char*, name_length : LibC::UInt) : TSNode
   fun ts_node_start_byte(node : TSNode) : LibC::UInt
   fun ts_node_end_byte(node : TSNode) : LibC::UInt
@@ -487,6 +492,23 @@ module Noir::TreeSitter
     String.new(LibTreeSitter.ts_node_type(node))
   end
 
+  # The grammar owns a small, fixed vocabulary. Copy each name once so
+  # Python index walks can reuse Crystal strings without retaining AST nodes.
+  private PYTHON_NODE_TYPES = begin
+    language = LibTreeSitter.tree_sitter_python
+    Array(String?).new(LibTreeSitter.ts_language_symbol_count(language).to_i) do |i|
+      ptr = LibTreeSitter.ts_language_symbol_name(language, i.to_u16)
+      String.new(ptr) unless ptr.null?
+    end
+  end
+
+  # Call only for nodes from parse_python. Error symbols are outside the
+  # grammar table and fall back to the runtime's ordinary spelling.
+  @[AlwaysInline]
+  def self.python_node_type(node : LibTreeSitter::TSNode) : String
+    PYTHON_NODE_TYPES[LibTreeSitter.ts_node_symbol(node).to_i]? || node_type(node)
+  end
+
   def self.node_has_error?(node : LibTreeSitter::TSNode) : Bool
     LibTreeSitter.ts_node_has_error(node)
   end
@@ -534,6 +556,17 @@ module Noir::TreeSitter
   def self.parent(node : LibTreeSitter::TSNode) : LibTreeSitter::TSNode?
     parent = LibTreeSitter.ts_node_parent(node)
     LibTreeSitter.ts_node_is_null(parent) ? nil : parent
+  end
+
+  # Field IDs belong to a particular grammar. A missing field has ID zero.
+  def self.field_id(language : LibTreeSitter::TSLanguage, name : String) : UInt16
+    LibTreeSitter.ts_language_field_id_for_name(language, name.to_unsafe, name.bytesize.to_u32)
+  end
+
+  @[AlwaysInline]
+  def self.field(node : LibTreeSitter::TSNode, id : UInt16) : LibTreeSitter::TSNode?
+    child = LibTreeSitter.ts_node_child_by_field_id(node, id)
+    LibTreeSitter.ts_node_is_null(child) ? nil : child
   end
 
   def self.field(node : LibTreeSitter::TSNode, name : String) : LibTreeSitter::TSNode?
