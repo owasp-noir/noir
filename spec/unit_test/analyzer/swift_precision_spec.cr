@@ -76,4 +76,8 @@ describe "Swift route precision" do
     endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), %q(func routes(_ app: Application) { app.get("it's", "a\u{62}") { req in "ok" } }))
     endpoints.map(&.url).should eq(["/it's/ab"])
   end
+  it "reads raw Kitura path literals without truncating quotes" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Kitura.new(create_test_options), %q(let router = Router(); router.get(#"/it's/"quoted""#) { request, response, next in next() }))
+    endpoints.map(&.url).should eq([%q(/it's/"quoted")])
+  end
 end

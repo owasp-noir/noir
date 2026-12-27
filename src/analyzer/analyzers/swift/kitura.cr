@@ -21,11 +21,8 @@ module Analyzer::Swift
     end
 
     def parse_route_path(route_args : String) : String
-      # Match the first quoted string (the path)
-      if match = route_args.match(/["']([^"']+)["']/)
-        path = match[1]
-        path = "/" + path unless path.starts_with?("/")
-        return path
+      if path = Noir::SwiftSourceIndex.arguments(route_args).first?.try(&.literal)
+        return path.starts_with?("/") ? path : "/#{path}"
       end
 
       "/"

@@ -323,8 +323,9 @@ module Noir
 
     def self.arguments(text : String, mask : String? = nil) : Array(Argument)
       return [] of Argument if text.empty?
-      chars = text.chars
-      mask ||= SwiftLexer.for(text).masked_source
+      lexer = SwiftLexer.for(text) unless mask
+      chars = lexer ? lexer.code_chars : text.chars
+      mask ||= lexer.not_nil!.masked_source
       TopLevelSplit.split_spans(mask, ',', ARGUMENTS).compact_map do |part, start|
         source = chars[start, part.size].join.strip
         next if source.empty?
