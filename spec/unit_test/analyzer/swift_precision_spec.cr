@@ -24,4 +24,12 @@ describe "Swift route precision" do
     endpoints.map(&.url).should eq(["/api/items"])
   end
 
+  it "requires the complete router receiver rather than a matching suffix" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
+      let app = Application()
+      service.app.get("fake") { req in "fake" }
+      app.get("real") { req in "ok" }
+      SWIFT
+    endpoints.map(&.url).should eq(["/real"])
+  end
 end

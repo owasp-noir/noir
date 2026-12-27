@@ -276,12 +276,14 @@ module Noir
       receiver = ""
       previous = nil
       pos = previous_token(start - 1)
-      prefix = @masked[Math.max(0, start - 250)...start].join
+      prefix = @code[Math.max(0, start - 250)...start].join
       declaration = prefix.matches?(/\bfunc\s+\z/)
       if pos >= 0 && @masked[pos] == '.'
         end_at = previous_token(pos - 1)
         previous = @by_end[end_at]?
-        receiver = prefix.match(/([\w$]+(?:\.[\w$]+)*)\s*\.\s*\z/).try(&.[1]) || "" unless previous
+        unless previous
+          receiver = prefix.match(/([\w$]+(?:[?!]?\s*\.\s*[\w$]+)*)[?!]?\s*\.\s*\z/).try(&.[1]).try(&.gsub(/[\s?!]+/, "")) || "."
+        end
       end
       binding = prefix.match(/\b(?:let|var)\s+(\w+)(?:\s*:[^;={}]+)?\s*=\s*(?:(?:try[?!]?|await)\s+)*(?:[\w$]+\s*\.\s*)*\z/).try(&.[1])
       arguments_start = arguments_finish = close
