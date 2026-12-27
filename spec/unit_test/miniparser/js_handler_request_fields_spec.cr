@@ -426,4 +426,18 @@ describe Noir::JSHandlerRequestFields do
     fields.cookie_params.should eq(["sid"])
     fields.has_body?.should be_false
   end
+
+  it "makes for body assignments visible to updates but not later statements" do
+    fields = ast_request_fields(<<-JS)
+      let q = req.query;
+      for (; flag; log(q.local)) { q = other; }
+      q.page;
+      let h; for (; flag; log(h.token)) { h = req.headers; }
+      h.fake;
+      JS
+    fields.query_params.should eq(["page"])
+    fields.header_params.should eq(["token"])
+    fields.cookie_params.should be_empty
+    fields.has_body?.should be_false
+  end
 end

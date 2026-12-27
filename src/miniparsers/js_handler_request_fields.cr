@@ -191,7 +191,7 @@ module Noir
       TS.field(node, "initializer").try { |init| visit(init) }
       TS.field(node, "condition").try { |condition| visit(condition) }
       scoped do
-        TS.field(node, "body").try { |body| visit(body) }
+        TS.field(node, "body").try { |body| statement(body) }
         TS.field(node, "increment").try { |increment| visit(increment) }
       end
     end
@@ -204,14 +204,16 @@ module Noir
           TS.field(child, "name").try { |name| bind(name, nil) }
         end
       end
-      TS.each_named_child(node) do |child|
-        kind = TS.node_type(child)
-        if kind == "statement_block"
-          # A direct child block executes in sequence with its siblings.
-          TS.descend { scoped(preserve_writes: true) { block_body(child) } }
-        else
-          visit(child, kind: kind)
-        end
+      TS.each_named_child(node) { |child| statement(child) }
+    end
+
+    # Preserve assignments from blocks reached in sequence with their siblings.
+    private def statement(node) : Nil
+      kind = TS.node_type(node)
+      if kind == "statement_block"
+        TS.descend { scoped(preserve_writes: true) { block_body(node) } }
+      else
+        visit(node, kind: kind)
       end
     end
 
