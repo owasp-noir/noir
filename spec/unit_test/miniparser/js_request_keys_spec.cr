@@ -84,4 +84,12 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "firstname"}, {"header", "x-id"}])
   end
+
+  it "decodes hexadecimal units and skips incomplete or control escapes" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      req.get('x\\x2Did'); req.query['caf\\xe9']; req['qu\\x65ry'].term;
+      req.get('x\\x0d'); req.body['bad\\xZZ']; req.params['\\xA'];
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"header", "x-id"}, {"query", "café"}, {"query", "term"}])
+  end
 end

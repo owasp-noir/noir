@@ -24,6 +24,22 @@ module Noir
       nil
     end
 
+    private def self.hex(bytes, pos, count)
+      value = 0
+      count.times do
+        byte = bytes[pos]? || return
+        digit = case byte
+                when 48..57  then byte.to_i - 48
+                when 65..70  then byte.to_i - 55
+                when 97..102 then byte.to_i - 87
+                else              return
+                end
+        value = value * 16 + digit
+        pos += 1
+      end
+      value
+    end
+
     # Allocate a builder only on the first escape. Never accept a
     # partially decoded name or a template with live substitutions.
     private def self.escaped(bytes, start, pos, quote)
@@ -41,6 +57,13 @@ module Noir
         if byte == '\\'.ord
           byte = bytes[pos]? || return
           pos += 1
+          if byte == 'x'.ord
+            value = hex(bytes, pos, 2) || return
+            return if value < 32 || value == 127
+            io << value.chr
+            pos += 2
+            next
+          end
           if byte.in?(10, 13)
             pos += 1 if byte == 13 && bytes[pos]? == 10
             next
