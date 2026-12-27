@@ -40,9 +40,12 @@ module Analyzer::Rust
     end
 
     protected def scan_accepts?(path : String) : Bool
-      return false if RustEngine.test_path?(base_relative_path(path))
-      return true unless roots = crate_roots
-      path_under_crate_roots?(path, roots)
+      # Most files in a workspace can belong to unrelated crates. Reject
+      # them before normalizing a scan-relative path and checking its role.
+      if roots = crate_roots
+        return false unless path_under_crate_roots?(path, roots)
+      end
+      !RustEngine.test_path?(base_relative_path(path))
     end
 
     # Rust analyzers with project-wide route indexes must use the same file
@@ -123,14 +126,19 @@ module Analyzer::Rust
       aliases = {} of String => Hash(String, String)
       manifests.each do |candidate|
         next unless cargo_manifest_dirs[candidate.root]?
-        aliases[candidate.root] = Noir::CargoDependency.workspace_aliases(candidate.content)
+        next unless candidate.content.includes?('\\') || dependencies.any? { |name| candidate.content.includes?(name) }
+        renames = Noir::CargoDependency.workspace_aliases(candidate.content)
+        # A rename can expose the framework under another key, or hide
+        # it by reusing the framework's name for an unrelated dependency.
+        renames.select! { |key, package| dependencies.includes?(key) || dependencies.includes?(package) }
+        aliases[candidate.root] = renames unless renames.empty?
       end
       manifests.each do |manifest|
         # A virtual workspace can declare shared dependencies, but it is not
         # a crate and must not make every source beneath it analyzer-owned.
         next unless package_directories.includes?(manifest.root)
-        scope = crate_scope_for(manifest.path)
-        next unless dependencies.any? { |name| Noir::CargoDependency.package_uses?(manifest.content, name, aliases[scope]?) }
+        inherited = aliases[crate_scope_for(manifest.path)]? unless aliases.empty?
+        next unless dependencies.any? { |name| Noir::CargoDependency.package_uses?(manifest.content, name, inherited) }
         roots << manifest.root
       end
       roots
@@ -529,6 +537,9 @@ module Analyzer::Rust
         string_literal_content(node, source)
       when "identifier", "scoped_identifier"
         ref = Noir::TreeSitter.node_text(node, source).gsub(/\s+/, "")
+        # In a local macro body $crate is the defining crate, never a
+        # caller-provided variable. Leave every other metavariable opaque.
+        ref = ref.lchop('$') if ref.starts_with?("$crate::")
         return if rust_block_scoped?(node, ref.lchop("::").split("::").first, source)
         rust_const_str(ref, from_path, 0)
       end
@@ -1052,7 +1063,7 @@ module Analyzer::Rust
         content.each_line do |line|
           if m = line.match(CARGO_SECTION_RE)
             section = m[1].strip
-          elsif (m = line.match(CARGO_KEY_RE)) && (section == "package" || section == "lib")
+          elsif (section == "package" || section == "lib") && (m = line.match(CARGO_KEY_RE))
             if m[1] == "name"
               names << m[2].gsub('-', '_')
             elsif section == "lib"
