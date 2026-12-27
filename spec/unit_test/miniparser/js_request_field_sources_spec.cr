@@ -73,4 +73,13 @@ describe "JavaScript request field sources" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "term"}, {"header", "x-id"}])
   end
+
+  it "reads Express signed cookies through aliases and patterns" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      req.signedCookies.session; const jar = request.signedCookies;
+      jar['lang']; const {signedCookies: {theme}} = req;
+      delete req.signedCookies.removed; res.signedCookies.fake;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"cookie", "session"}, {"cookie", "lang"}, {"cookie", "theme"}])
+  end
 end

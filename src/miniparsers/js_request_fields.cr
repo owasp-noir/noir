@@ -26,7 +26,7 @@ module Noir
       fields << field
     end
 
-    TYPES           = {"body" => "json", "query" => "query", "headers" => "header", "cookies" => "cookie", "params" => "path"}
+    TYPES           = {"body" => "json", "query" => "query", "headers" => "header", "cookies" => "cookie", "signedCookies" => "cookie", "params" => "path"}
     HONO_READERS    = {"json" => "json", "parseBody" => "form", "query" => "query", "queries" => "query", "header" => "header", "param" => "path"}
     VALIDATED_TYPES = {"json" => "json", "form" => "form", "query" => "query", "header" => "header", "cookie" => "cookie", "param" => "path"}
     TYPE_ARGS       = /\G\s*<[^()]*?>\s*(?=\()/
