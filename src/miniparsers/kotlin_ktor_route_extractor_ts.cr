@@ -304,7 +304,7 @@ module Noir
         package = TreeSitterKotlinParameterExtractor.extract_package_name_from(root, source)
         prefix = package.empty? ? "" : "#{package}."
         Noir::TreeSitter.each_named_child(root) do |func|
-          next unless Noir::TreeSitter.node_type(func) == "function_declaration" && route_extension_function?(func, source)
+          next unless Noir::TreeSitter.kotlin_node_type(func) == "function_declaration" && route_extension_function?(func, source)
           name = function_name(func, source) || next
           key = prefix + name
           index[key] = index.has_key?(key) ? nil : wrapper_target(func, source, prefix)
@@ -368,7 +368,7 @@ module Noir
 
     private def calls_block?(handler : LibTreeSitter::TSNode, source : String, block : String) : Bool
       Noir::TreeSitter.each_named_child(handler) do |node|
-        type = Noir::TreeSitter.node_type(node)
+        type = Noir::TreeSitter.kotlin_node_type(node)
         next if type == "function_declaration"
         return true if type == "call_expression" && invokes_block?(node, source, block)
         return true if calls_block?(node, source, block)
@@ -554,7 +554,7 @@ module Noir
                                          sink : Array(RawResource),
                                          depth : Int32)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
-      ty = Noir::TreeSitter.node_type(node)
+      ty = Noir::TreeSitter.kotlin_node_type(node)
 
       if ty == "class_declaration" || ty == "object_declaration"
         add_resource_class(node, source, lexical_prefix, package_name, imports, sink, depth, nil)
@@ -571,7 +571,7 @@ module Noir
       # the two are transparent; anything else clears the carry.
       pending : String? = nil
       Noir::TreeSitter.each_named_child(node) do |child|
-        cty = Noir::TreeSitter.node_type(child)
+        cty = Noir::TreeSitter.kotlin_node_type(child)
         if cty == "class_declaration" || cty == "object_declaration"
           add_resource_class(child, source, lexical_prefix, package_name, imports, sink, depth + 1, pending)
           pending = nil
@@ -620,7 +620,7 @@ module Noir
       ann : LibTreeSitter::TSNode? = nil
       paren : LibTreeSitter::TSNode? = nil
       Noir::TreeSitter.each_named_child(node) do |c|
-        case Noir::TreeSitter.node_type(c)
+        case Noir::TreeSitter.kotlin_node_type(c)
         when "annotation"               then ann = c
         when "parenthesized_expression" then paren = c
         end
@@ -631,7 +631,7 @@ module Noir
 
       is_resource = false
       Noir::TreeSitter.each_named_child(a) do |c|
-        if Noir::TreeSitter.node_type(c) == "user_type"
+        if Noir::TreeSitter.kotlin_node_type(c) == "user_type"
           is_resource = simple_type_name(Noir::TreeSitter.node_text(c, source)) == "Resource"
         end
       end
@@ -639,7 +639,7 @@ module Noir
 
       result : String? = nil
       Noir::TreeSitter.each_named_child(p) do |c|
-        result = decode_string_literal(c, source) if Noir::TreeSitter.node_type(c) == "string_literal"
+        result = decode_string_literal(c, source) if Noir::TreeSitter.kotlin_node_type(c) == "string_literal"
       end
       result
     end
@@ -670,15 +670,15 @@ module Noir
       count = LibTreeSitter.ts_node_named_child_count(decl)
       count.times do |i|
         mods = LibTreeSitter.ts_node_named_child(decl, i.to_u32)
-        next unless Noir::TreeSitter.node_type(mods) == "modifiers"
+        next unless Noir::TreeSitter.kotlin_node_type(mods) == "modifiers"
         Noir::TreeSitter.each_named_child(mods) do |ann|
-          next unless Noir::TreeSitter.node_type(ann) == "annotation"
+          next unless Noir::TreeSitter.kotlin_node_type(ann) == "annotation"
           Noir::TreeSitter.each_named_child(ann) do |sub|
-            next unless Noir::TreeSitter.node_type(sub) == "constructor_invocation"
+            next unless Noir::TreeSitter.kotlin_node_type(sub) == "constructor_invocation"
             ann_name = ""
             args : LibTreeSitter::TSNode? = nil
             Noir::TreeSitter.each_named_child(sub) do |c|
-              case Noir::TreeSitter.node_type(c)
+              case Noir::TreeSitter.kotlin_node_type(c)
               when "user_type"
                 ann_name = simple_type_name(Noir::TreeSitter.node_text(c, source))
               when "value_arguments"
@@ -711,13 +711,13 @@ module Noir
       count = LibTreeSitter.ts_node_named_child_count(decl)
       count.times do |i|
         pc = LibTreeSitter.ts_node_named_child(decl, i.to_u32)
-        next unless Noir::TreeSitter.node_type(pc) == "primary_constructor"
+        next unless Noir::TreeSitter.kotlin_node_type(pc) == "primary_constructor"
         Noir::TreeSitter.each_named_child(pc) do |param|
           next unless Noir::TreeSitter.node_type?(param, "class_parameter")
           name = ""
           type_name = ""
           Noir::TreeSitter.each_named_child(param) do |c|
-            ty = Noir::TreeSitter.node_type(c)
+            ty = Noir::TreeSitter.kotlin_node_type(c)
             if ty == "simple_identifier" && name.empty?
               name = Noir::TreeSitter.node_text(c, source)
             elsif ty == "user_type" || ty == "nullable_type" || ty == "type_identifier"
@@ -763,11 +763,11 @@ module Noir
 
     private def direct_type_arguments(node : LibTreeSitter::TSNode) : LibTreeSitter::TSNode?
       Noir::TreeSitter.each_named_child(node) do |child|
-        ty = Noir::TreeSitter.node_type(child)
+        ty = Noir::TreeSitter.kotlin_node_type(child)
         return child if ty == "type_arguments"
         if ty == "call_suffix"
           Noir::TreeSitter.each_named_child(child) do |sub|
-            return sub if Noir::TreeSitter.node_type(sub) == "type_arguments"
+            return sub if Noir::TreeSitter.kotlin_node_type(sub) == "type_arguments"
           end
         end
       end
@@ -776,7 +776,7 @@ module Noir
 
     private def collect_type_identifiers(node : LibTreeSitter::TSNode, source : String, parts : Array(String), depth : Int32)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
-      case Noir::TreeSitter.node_type(node)
+      case Noir::TreeSitter.kotlin_node_type(node)
       when "type_arguments"
         return
       when "type_identifier"
@@ -854,7 +854,7 @@ module Noir
                      method_constraint : String? = nil)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
 
-      ty = Noir::TreeSitter.node_type(node)
+      ty = Noir::TreeSitter.kotlin_node_type(node)
 
       if ty == "function_declaration" && route_extension_function?(node, source)
         if name = function_name(node, source)
@@ -1131,7 +1131,7 @@ module Noir
     end
 
     private def callee_name(callee : LibTreeSitter::TSNode, source : String) : String
-      case Noir::TreeSitter.node_type(callee)
+      case Noir::TreeSitter.kotlin_node_type(callee)
       when "simple_identifier"     then Noir::TreeSitter.node_text(callee, source)
       when "navigation_expression" then last_navigation_segment(callee, source)
       else                              ""
@@ -1213,7 +1213,7 @@ module Noir
 
     private def http_method_value(node : LibTreeSitter::TSNode, source : String, depth : Int32 = 0) : String?
       return if depth > JvmTsHelpers::KOTLIN_EXPRESSION_DEPTH
-      case Noir::TreeSitter.node_type(node)
+      case Noir::TreeSitter.kotlin_node_type(node)
       when "parenthesized_expression"
         if child = Noir::TreeSitter.first_named_arg(node)
           http_method_value(child, source, depth + 1)
@@ -1245,7 +1245,7 @@ module Noir
       return false unless call_name(call, source) == "install"
       args = call_arguments(call) || return false
       value = argument_value(args, source, "plugin", 0) || return false
-      case Noir::TreeSitter.node_type(value)
+      case Noir::TreeSitter.kotlin_node_type(value)
       when "simple_identifier"
         Noir::TreeSitter.node_text(value, source).in?("Routing", "RoutingRoot")
       when "navigation_expression"
@@ -1273,10 +1273,10 @@ module Noir
       Noir::TreeSitter.each_named_child(call) do |child|
         next unless Noir::TreeSitter.node_type?(child, "call_suffix")
         Noir::TreeSitter.each_named_child(child) do |sub|
-          case Noir::TreeSitter.node_type(sub)
+          case Noir::TreeSitter.kotlin_node_type(sub)
           when "annotated_lambda"
             Noir::TreeSitter.each_named_child(sub) do |lam|
-              if Noir::TreeSitter.node_type(lam) == "lambda_literal"
+              if Noir::TreeSitter.kotlin_node_type(lam) == "lambda_literal"
                 return lam
               end
             end
@@ -1292,8 +1292,8 @@ module Noir
       Noir::TreeSitter.each_named_child(call) do |child|
         next unless Noir::TreeSitter.node_type?(child, "call_suffix")
         Noir::TreeSitter.each_named_child(child) do |sub|
-          return true if Noir::TreeSitter.node_type(sub) == "annotated_lambda"
-          return true if Noir::TreeSitter.node_type(sub) == "lambda_literal"
+          return true if Noir::TreeSitter.kotlin_node_type(sub) == "annotated_lambda"
+          return true if Noir::TreeSitter.kotlin_node_type(sub) == "lambda_literal"
         end
       end
       false
@@ -1316,7 +1316,7 @@ module Noir
       Noir::TreeSitter.each_named_child(call) do |child|
         next unless Noir::TreeSitter.node_type?(child, "call_suffix")
         Noir::TreeSitter.each_named_child(child) do |sub|
-          next unless Noir::TreeSitter.node_type(sub) == "value_arguments"
+          next unless Noir::TreeSitter.kotlin_node_type(sub) == "value_arguments"
           Noir::TreeSitter.each_named_child(sub) do |arg|
             return true if Noir::TreeSitter.node_type?(arg, "value_argument")
           end
@@ -1332,7 +1332,7 @@ module Noir
     # only the names that turn out to be `Route.` extension functions.
     private def record_mount(call : LibTreeSitter::TSNode, source : String, prefix : String, mounts : Array(Mount), method_constraint : String?)
       return unless callee = Noir::TreeSitter.first_named_child(call)
-      case Noir::TreeSitter.node_type(callee)
+      case Noir::TreeSitter.kotlin_node_type(callee)
       when "simple_identifier"
         mounts << Mount.new(Noir::TreeSitter.node_text(callee, source), prefix, start_byte(call), method_constraint)
       when "navigation_expression"
@@ -1356,7 +1356,7 @@ module Noir
     private def authenticate_realm(call : LibTreeSitter::TSNode, source : String) : String?
       realm = "default"
       calls = [call]
-      if (inner = Noir::TreeSitter.first_named_child(call)) && Noir::TreeSitter.node_type(inner) == "call_expression"
+      if (inner = Noir::TreeSitter.first_named_child(call)) && Noir::TreeSitter.kotlin_node_type(inner) == "call_expression"
         calls << inner
       end
       calls.each do |node|
@@ -1449,7 +1449,7 @@ module Noir
       buf = String.build do |io|
         in_placeholder = false
         Noir::TreeSitter.each_named_child(node) do |child|
-          case Noir::TreeSitter.node_type(child)
+          case Noir::TreeSitter.kotlin_node_type(child)
           when "string_content"
             text = Noir::TreeSitter.kotlin_string_content(child, node, source)
             io << text
@@ -1544,7 +1544,7 @@ module Noir
 
     private def input_kind(node : LibTreeSitter::TSNode, source : String, aliases : Hash(String, Symbol), depth : Int32 = 0) : Symbol?
       return if depth > JvmTsHelpers::KOTLIN_EXPRESSION_DEPTH
-      case Noir::TreeSitter.node_type(node)
+      case Noir::TreeSitter.kotlin_node_type(node)
       when "simple_identifier"
         name = Noir::TreeSitter.node_text(node, source)
         if kind = aliases[name]?
@@ -1571,7 +1571,7 @@ module Noir
     private def input_call(node : LibTreeSitter::TSNode, source : String, aliases : Hash(String, Symbol), depth : Int32 = 0) : Tuple(Symbol?, String)
       return {nil, ""} if depth > JvmTsHelpers::KOTLIN_EXPRESSION_DEPTH
       callee = Noir::TreeSitter.first_named_child(node) || return {nil, ""}
-      case Noir::TreeSitter.node_type(callee)
+      case Noir::TreeSitter.kotlin_node_type(callee)
       when "navigation_expression"
         receiver = Noir::TreeSitter.first_named_child(callee) || return {nil, ""}
         {input_kind(receiver, source, aliases, depth + 1), last_navigation_segment(callee, source)}
@@ -1589,7 +1589,7 @@ module Noir
                              depth : Int32,
                              &block : BodyType? ->)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
-      ty = Noir::TreeSitter.node_type(node)
+      ty = Noir::TreeSitter.kotlin_node_type(node)
       binding : Tuple(String, Symbol?)? = nil
       case ty
       when "function_declaration"
@@ -1626,7 +1626,7 @@ module Noir
         aliases = aliases.dup
       when "statements", "control_structure_body"
         parent = Noir::TreeSitter.parent(node)
-        parent_type = parent ? Noir::TreeSitter.node_type(parent) : ""
+        parent_type = parent ? Noir::TreeSitter.kotlin_node_type(parent) : ""
         # The enclosing lambda, catch or loop already owns its scope.
         unless depth == 0 || parent_type.in?("lambda_literal", "catch_block", "control_structure_body", "for_statement")
           aliases = aliases.dup
@@ -1706,10 +1706,10 @@ module Noir
 
     private def lambda_input_binding(node : LibTreeSitter::TSNode, source : String, aliases : Hash(String, Symbol)) : Tuple(Symbol?, Symbol)
       parent = Noir::TreeSitter.parent(node)
-      while parent && Noir::TreeSitter.node_type(parent).in?("annotated_lambda", "call_suffix")
+      while parent && Noir::TreeSitter.kotlin_node_type(parent).in?("annotated_lambda", "call_suffix")
         parent = Noir::TreeSitter.parent(parent)
       end
-      return {nil, :argument} unless parent && Noir::TreeSitter.node_type(parent) == "call_expression"
+      return {nil, :argument} unless parent && Noir::TreeSitter.kotlin_node_type(parent) == "call_expression"
       callee = call_callee(parent)
       name = callee ? callee_name(callee, source) : ""
       receiver = Noir::TreeSitter.first_named_child(callee) if callee && Noir::TreeSitter.node_type?(callee, "navigation_expression")
@@ -1736,7 +1736,7 @@ module Noir
     private def call_receive_type_argument(call : LibTreeSitter::TSNode, source : String) : BodyType?
       return unless args = direct_type_arguments(call)
       Noir::TreeSitter.each_named_child(args) do |proj|
-        next unless Noir::TreeSitter.node_type(proj) == "type_projection"
+        next unless Noir::TreeSitter.kotlin_node_type(proj) == "type_projection"
         return unless name = type_leaf(proj, source)
         type_text = KotlinSourceMask.code_only(Noir::TreeSitter.node_text(proj, source)).gsub(/\s+/, "").rstrip('?')
         model_key = type_text if type_text.matches?(/\A\w+(?:\.\w+)*\z/)
@@ -1752,7 +1752,7 @@ module Noir
     # discipline as the route walker keeps the surface uniform.
     private def type_leaf(node : LibTreeSitter::TSNode, source : String, depth : Int32 = 0) : String?
       return if depth > JvmTsHelpers::KOTLIN_EXPRESSION_DEPTH
-      ty = Noir::TreeSitter.node_type(node)
+      ty = Noir::TreeSitter.kotlin_node_type(node)
       return Noir::TreeSitter.node_text(node, source) if ty == "type_identifier"
       if ty == "user_type"
         name = nil

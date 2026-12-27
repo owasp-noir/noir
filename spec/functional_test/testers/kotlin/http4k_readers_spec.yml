@@ -1,0 +1,18 @@
+fixture: fixtures/kotlin/http4k_readers/
+counts: {techs: 1, endpoints: 2}
+options:
+  include_callee: true
+endpoints:
+  - url: "/submit"
+    method: "POST"
+    params:
+      - {name: "sid", type: "cookie"}
+      - {name: "X-Token", type: "header"}
+      - {name: "body", type: "json"}
+    callees:
+      - {name: "input.header", line: 7}
+  - url: "/search"
+    method: "GET"
+    params:
+      - {name: "tag", type: "query"}
+      - {name: "sid", type: "cookie"}

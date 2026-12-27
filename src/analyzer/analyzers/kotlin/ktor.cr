@@ -17,7 +17,7 @@ module Analyzer::Kotlin
       kotlin_files = get_files_by_extension(".kt").select do |path|
         !KotlinEngine.test_path?(base_relative_path(path))
       end
-      kotlin_sources = [] of Tuple(String, String, String)
+      java_references = KotlinEngine::JavaReferences.new
       route_sources = [] of {String, String, String}
       local_constants_by_path = Hash(String, Hash(String, String)).new
       model_sources_by_base = Hash(String, Hash(String, Array({String, String}))).new do |hash, base|
@@ -35,7 +35,7 @@ module Analyzer::Kotlin
       kotlin_files.each do |path|
         base = configured_base_for(path)
         content = read_file_content(path)
-        kotlin_sources << {path, base, content}
+        java_references.add(base, content)
         local_constants = Noir::TreeSitterKotlinKtorRouteExtractor.extract_string_constants(content)
         project_constants.add(base, content, local_constants)
         resource_source, route_source, _model_source = KotlinEngine.ktor_source_roles(content) do |visible|
@@ -57,7 +57,7 @@ module Analyzer::Kotlin
           local_constants_by_path[path] = local_constants
         end
       end
-      KotlinEngine.referenced_java_files(kotlin_sources) { |path| configured_base_for(path) }.each do |path|
+      java_references.files { |file| configured_base_for(file) }.each do |path|
         next if Analyzer::Java::JavaEngine.test_path?(base_relative_path(path))
         content = read_file_content(path)
         next unless content.matches?(Analyzer::Java::JavaEngine::JAVA_STRING_CONSTANT_RE)

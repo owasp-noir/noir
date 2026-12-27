@@ -4,14 +4,11 @@ require "../../../miniparsers/http4k_extractor_ts"
 require "../../engines/java_engine"
 require "../../engines/kotlin_constant_index"
 require "../../engines/kotlin_engine"
-require "../../../miniparsers/kotlin_source_mask"
 require "../../../utils/path_scope"
 
 module Analyzer::Kotlin
   class Http4k < Analyzer
     analyzer_for "kotlin_http4k"
-
-    HTTP4K_MARKER = "org.http4k"
 
     def analyze
       include_callee = callees_needed?
@@ -20,7 +17,7 @@ module Analyzer::Kotlin
       end
       # Constants may live in any source file, but only files with http4k
       # routes or contract helpers need their contents in the later passes.
-      kotlin_sources = [] of Tuple(String, String, String)
+      java_references = KotlinEngine::JavaReferences.new
       route_sources = [] of Tuple(String, String, String)
       contract_sources = [] of Tuple(String, String, String)
       local_constants_by_path = Hash(String, Hash(String, String)).new
@@ -31,20 +28,17 @@ module Analyzer::Kotlin
       kotlin_files.each do |path|
         base = configured_base_for(path)
         content = read_file_content(path)
-        kotlin_sources << {path, base, content}
+        java_references.add(base, content)
         constants = Noir::TreeSitterHttp4kExtractor.extract_string_constants(content)
         project_constants.add(base, content, constants)
-        if content.includes?(HTTP4K_MARKER) || content.includes?("bindContract")
-          code = Noir::KotlinSourceMask.visible(content)
-          source = {path, base, content}
-          is_route_source = code.includes?(HTTP4K_MARKER)
-          is_contract_source = code.includes?("bindContract")
-          route_sources << source if is_route_source
-          contract_sources << source if is_contract_source
-          local_constants_by_path[path] = constants if is_route_source || is_contract_source
-        end
+        route_source, contract_source = KotlinEngine.http4k_source_roles(content)
+        next unless route_source || contract_source
+        source = {path, base, content}
+        route_sources << source if route_source
+        contract_sources << source if contract_source
+        local_constants_by_path[path] = constants
       end
-      KotlinEngine.referenced_java_files(kotlin_sources) { |path| configured_base_for(path) }.each do |path|
+      java_references.files { |file| configured_base_for(file) }.each do |path|
         next if Analyzer::Java::JavaEngine.test_path?(base_relative_path(path))
         content = read_file_content(path)
         next unless content.matches?(Analyzer::Java::JavaEngine::JAVA_STRING_CONSTANT_RE)
@@ -62,7 +56,7 @@ module Analyzer::Kotlin
           content, string_constants, include_callees: include_callee, local_constants: local_constants
         ).each do |name, routes|
           contract_routes_by_base[base][name] ||= [] of {Noir::TreeSitterHttp4kExtractor::Route, String}
-          routes.each { |route| contract_routes_by_base[base][name] << {route, module_root} }
+          routes.each { |route| contract_routes_by_base[base][name] << {route.with_source(path), module_root} }
         end
       end
 
@@ -79,17 +73,16 @@ module Analyzer::Kotlin
         local_constants = project_constants.for_source(
           base, content, local_constants_by_path[path]? || Hash(String, String).new
         )
-        contract_candidates = contract_routes_by_base[base]? || Hash(String, Array({Noir::TreeSitterHttp4kExtractor::Route, String})).new
         contract_key = {base, module_root}
         contract_routes = contract_routes_by_module[contract_key]? || begin
-          contract_routes_by_module[contract_key] = contract_routes_for_module(contract_candidates, module_root)
+          contract_routes_by_module[contract_key] = contract_routes_for_module(contract_routes_by_base[base], module_root)
         end
         local_mounts = [] of Noir::TreeSitterHttp4kExtractor::Mount
         Noir::TreeSitterHttp4kExtractor.extract_routes(
           content, string_constants, include_callees: include_callee, contract_routes: contract_routes,
           mounts: local_mounts, local_constants: local_constants
         ).each do |route|
-          routes_by_base[base] << {route, path, module_root}
+          routes_by_base[base] << {route, route.source_path || path, module_root}
         end
         local_mounts.each { |mount| mounts_by_base[base] << {mount, module_root} }
       end
@@ -111,9 +104,10 @@ module Analyzer::Kotlin
           end
         end
         memo = Hash(Tuple(String, String), Array(String)).new
+        visiting = Set(Tuple(String, String)).new
         routes.each do |route, path, module_root|
           prefixes = route.owner.try do |owner|
-            mount_prefixes(owner, module_root, sites, route_modules, memo, Set(Tuple(String, String)).new, 0)
+            mount_prefixes(owner, module_root, sites, route_modules, memo, visiting, 0)
           end || [""]
           prefixes.each do |prefix|
             @result << build_endpoint(prefix.empty? ? route : route.with_path(mounted_path(prefix, route.path)), path)
@@ -165,12 +159,13 @@ module Analyzer::Kotlin
       end
       root = [""]
       found = sites[name]?
-      return root unless found && depth < MAX_MOUNT_DEPTH && visiting.add?(node)
+      return memo[node] = root unless found
+      return root unless depth < MAX_MOUNT_DEPTH && visiting.add?(node)
       selected = found
       if modules = route_modules[name]?
         if modules.size > 1
           local = found.select { |_, site_root| site_root == module_root }
-          selected = local unless local.empty?
+          selected = local
         end
       end
       prefixes = selected.flat_map do |mount, site_root|
@@ -180,7 +175,7 @@ module Analyzer::Kotlin
         outer.map { |head| head.empty? ? mount.prefix : Noir::URLPath.join_trimmed(head, mount.prefix) }
       end.uniq!
       visiting.delete(node)
-      memo[node] = prefixes.size > MAX_MOUNT_PREFIXES ? root : prefixes
+      memo[node] = prefixes.empty? || prefixes.size > MAX_MOUNT_PREFIXES ? root : prefixes
     end
 
     # `"/users" bind userRoutes` with `"/" bind GET` inside serves `/users`.
@@ -192,6 +187,7 @@ module Analyzer::Kotlin
       params = [] of Param
       route.query_params.each { |name| params << Param.new(name, "", "query") }
       route.header_params.each { |name| params << Param.new(name, "", "header") }
+      route.cookie_params.each { |name| params << Param.new(name, "", "cookie") }
       route.form_params.each { |name| params << Param.new(name, "", "form") }
       params << Param.new("body", "", "json") if route.has_body?
 
