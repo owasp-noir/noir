@@ -25,6 +25,17 @@ module Noir::FastifyContractExtractor
     def route_string(node : Node, depth = 0) : String?
       return if depth >= 16
       node = unwrap(node)
+      if node_type(node) == "identifier"
+        value = binding(node) || return
+        # A parameter, destructuring pattern or mutable variable must not
+        # borrow a same-named constant from an enclosing scope.
+        declarator = expression_parent(value) || return
+        return unless node_type(declarator) == "variable_declarator"
+        declaration = TreeSitter.parent(declarator) || return
+        kind = TreeSitter.field(declaration, "kind") || return
+        return unless text(kind) == "const"
+        return route_string(value, depth + 1)
+      end
       return literal(node) unless node_type(node) == "binary_expression"
       operator = TreeSitter.field(node, "operator") || return
       return unless text(operator) == "+"

@@ -33,4 +33,22 @@ describe "Fastify route values" do
       route('/a' || '/b');
       TS
   end
+
+  it "resolves scoped constant path fragments" do
+    fastify_value(<<-TS).should eq("/v1/list")
+      const base = '/v1'; route(base + '/list');
+      TS
+  end
+
+  it "does not borrow an outer value across a parameter" do
+    fastify_value(<<-TS).should eq(nil)
+      const url = '/top'; function mount(url: string) { route(url); }
+      TS
+  end
+
+  it "rejects mutable path bindings" do
+    fastify_value(<<-TS).should eq(nil)
+      let url = '/stale'; url = computed; route(url);
+      TS
+  end
 end
