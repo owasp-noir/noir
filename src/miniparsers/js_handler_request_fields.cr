@@ -179,6 +179,10 @@ module Noir
         return consequence if consequence == alternative
       when "await_expression"
         return TS.first_named_arg(node).try { |argument| visit(argument) }
+      when "sequence_expression"
+        value = nil.as(Symbol?)
+        TS.each_named_arg(node) { |argument| value = visit(argument) }
+        return value
       when "augmented_assignment_expression"
         target = TS.field(node, "left") || return
         value = visit(target)

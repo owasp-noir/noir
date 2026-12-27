@@ -13,6 +13,16 @@ private def ast_request_fields(body : String)
 end
 
 describe Noir::JSHandlerRequestFields do
+  it "follows the last sequence value while retaining preceding operand reads" do
+    fields = ast_request_fields(<<-JS)
+      const q = (log(req.headers['x-log']), req.query); q.page;
+      const h = (req.query.traced, req.headers); h['x-id'];
+      const other = (req.query, unrelated); other.fake;
+      JS
+    fields.query_params.should eq(["page", "traced"])
+    fields.header_params.should eq(["x-log", "x-id"])
+  end
+
   it "follows awaited containers through TypeScript wrappers without promoting scalar results" do
     fields = ast_request_fields(<<-TS)
       const q = await (req.query as Query); q.page;
