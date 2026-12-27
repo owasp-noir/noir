@@ -1,0 +1,36 @@
+fixture: fixtures/javascript/fastify_route_values/
+counts: {techs: 1, endpoints: 8}
+endpoints:
+  - url: "/books/:id"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+      - {name: "term", type: "query"}
+  - url: "/authors"
+    method: "GET"
+    params:
+      - {name: "term", type: "query"}
+  - url: "/edit"
+    method: "GET"
+    params:
+      - {name: "term", type: "query"}
+  - url: "/edit"
+    method: "PATCH"
+    params:
+      - {name: "term", type: "query"}
+  - url: "/new/title"
+    method: "POST"
+    params:
+      - {name: "term", type: "query"}
+  - url: "/books/save"
+    method: "PUT"
+    params:
+      - {name: "term", type: "query"}
+  - url: "/props"
+    method: "GET"
+    params:
+      - {name: "real", type: "json"}
+      - {name: "sort", type: "query"}
+      - {name: "x-tag", type: "header"}
+  - url: "/literal"
+    method: "GET"
