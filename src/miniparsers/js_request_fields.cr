@@ -41,7 +41,6 @@ module Noir
     SOURCE       = /\G(request|req|(?:this\s*\??\.\s*)?ctx)(?![\w$])/
     CONTINUATION = /\G\s*(?:[.\[(]|\?\.)/
     LOCAL        = /\G([A-Za-z_$][\w$]*)(?![\w$]|\s*(?:[.\[(]|\?\.))/
-    WRITE        = /\G\s*=(?![=>])/
     KEY          = /\G\s*(?:'([^'\\]+)'|"([^"\\]+)"|`([^`\\]+)`|([A-Za-z_$][\w$]*))\s*([\]),])/
     BINDING      = /\A\s*(?:([A-Za-z_$][\w$]*|\d+)|'([^'\\]+)'|"([^"\\]+)"|\[\s*(?:'([^'\\]+)'|"([^"\\]+)")\s*\])\s*(?=[:=]|\z)/
     RENAMED      = /\G:\s*(\{|[A-Za-z_$][\w$]*)/
@@ -118,6 +117,11 @@ module Noir
           receiver(word, pos, delete_target)
         end
       end
+    end
+
+    private def write_at?(pos)
+      pos = skip_space(pos)
+      @code.byte_at?(pos) == '='.ord && !@code.byte_at?(pos + 1).in?('='.ord, '>'.ord)
     end
 
     private def dotted?(start)
@@ -299,7 +303,7 @@ module Noir
     private def receiver(word, pos, deletion)
       if aliases = @aliases
         if (name = alias_name(word, aliases)) && (type = aliases[name]?)
-          if WRITE.match_at_byte_index(@code, pos, @options)
+          if write_at?(pos)
             aliases.delete(name) if pos > @pattern_end
           else
             member(type, pos, deletion)
@@ -369,7 +373,7 @@ module Noir
       if property = property_at(pos)
         name, stop = property
         return if deletion > 0 && deleted_leaf?(stop, deletion)
-        return if WRITE.match_at_byte_index(@code, stop, @options)
+        return if write_at?(stop)
         if call = opening(stop, '(')
           if type.in?("header", "cookie") && name.in?("get", "has")
             key(call, type, call: true)
@@ -408,7 +412,7 @@ module Noir
     private def key(pos, type, call)
       match = KEY.match_at_byte_index(@source, pos, @options) || return
       return unless call ? match[5].in?(")", ",") : match[5] == "]"
-      return if !call && (WRITE.match_at_byte_index(@code, match.byte_end(0), @options) || opening(match.byte_end(0), '('))
+      return if !call && (write_at?(match.byte_end(0)) || opening(match.byte_end(0), '('))
       return if match[3]?.try &.includes?("${")
       unresolved = !match[4]?.nil?
       return if unresolved && !type.in?("cookie", "header")
