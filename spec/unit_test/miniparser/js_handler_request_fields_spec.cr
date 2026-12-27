@@ -281,4 +281,17 @@ describe Noir::JSHandlerRequestFields do
     fields.cookie_params.should be_empty
     fields.has_body?.should be_false
   end
+
+  it "isolates unbraced branch writes from siblings and later reads" do
+    fields = ast_request_fields(<<-JS)
+      let q = req.query;
+      if (req.headers.flag) q = other; else log(q.alternative);
+      if (flag) log(q.then); else q = other;
+      q.after;
+      JS
+    fields.query_params.should eq(["alternative", "then", "after"])
+    fields.header_params.should eq(["flag"])
+    fields.cookie_params.should be_empty
+    fields.has_body?.should be_false
+  end
 end

@@ -176,6 +176,14 @@ module Noir
       end
     end
 
+    # A skipped branch must leave its incoming aliases available to siblings.
+    # A braced branch already restores them in the statement_block visitor.
+    private def branch(node) : Symbol?
+      kind = TS.node_type(node)
+      return visit(node, kind: kind) if kind == "statement_block"
+      scoped { visit(node, kind: kind) }
+    end
+
     private def for_loop(node) : Nil
       TS.field(node, "initializer").try { |init| visit(init) }
       TS.field(node, "condition").try { |condition| visit(condition) }
@@ -243,6 +251,10 @@ module Noir
         left = TS.field(node, "left").try { |lhs| visit(lhs) }
         TS.field(node, "right").try { |rhs| visit(rhs) }
         return left if TS.field(node, "operator").try { |op| text(op) }.in?("??", "||")
+      when "if_statement"
+        TS.field(node, "condition").try { |condition| visit(condition) }
+        TS.field(node, "consequence").try { |arm| branch(arm) }
+        TS.field(node, "alternative").try { |arm| branch(arm) }
       when "ternary_expression"
         TS.field(node, "condition").try { |condition| visit(condition) }
         consequence = TS.field(node, "consequence").try { |branch| visit(branch) }
