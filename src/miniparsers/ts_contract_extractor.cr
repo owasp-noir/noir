@@ -38,12 +38,14 @@ module Noir
 
       def add_fields(names : Array(String), type : String)
         return if names.empty?
-        seen = @params.to_set
-        path_names = type.in?("query", "json") ? path_param_names : nil
+        # Compare names only within the incoming location. Pre-size the
+        # index for wide schemas instead of growing one tuple per field.
+        seen = Set(String).new(names.size)
+        @params.each { |name, location| seen << name if location == type }
+        path_names = path_param_names if type.in?("query", "json") && (@path.includes?(':') || @path.includes?('{'))
         names.each do |name|
           next if path_names && path_names.includes?(name)
-          param = {name, type}
-          @params << param if seen.add?(param)
+          @params << {name, type} if seen.add?(name)
         end
       end
 
@@ -63,6 +65,47 @@ module Noir
     MAX_RESOLVES              = 10_000
     MAX_EXPANDED_STRING_BYTES = 65_536
 
+    # Field IDs and symbol numbers differ across JS, TypeScript and TSX.
+    # Keep only grammar metadata here. AST nodes stay in the parse context.
+    private class Grammar
+      getter function_id : UInt16
+      getter arguments_id : UInt16
+      getter object_id : UInt16
+      getter property_id : UInt16
+      getter key_id : UInt16
+      getter value_id : UInt16
+
+      def initialize(language : LibTreeSitter::TSLanguage)
+        @function_id = TreeSitter.field_id(language, "function")
+        @arguments_id = TreeSitter.field_id(language, "arguments")
+        @object_id = TreeSitter.field_id(language, "object")
+        @property_id = TreeSitter.field_id(language, "property")
+        @key_id = TreeSitter.field_id(language, "key")
+        @value_id = TreeSitter.field_id(language, "value")
+        @types = Array(String?).new(LibTreeSitter.ts_language_symbol_count(language).to_i) do |i|
+          ptr = LibTreeSitter.ts_language_symbol_name(language, i.to_u16)
+          String.new(ptr) unless ptr.null?
+        end
+      end
+
+      def type(node : LibTreeSitter::TSNode) : String
+        @types[LibTreeSitter.ts_node_symbol(node).to_i]? || TreeSitter.node_type(node)
+      end
+
+      def unwrap(node : LibTreeSitter::TSNode) : LibTreeSitter::TSNode
+        case type(node)
+        when "parenthesized_expression", "as_expression", "satisfies_expression", "non_null_expression", "type_assertion"
+          TreeSitter.unwrap_expression(node)
+        else
+          node
+        end
+      end
+    end
+
+    private GRAMMARS = {LibTreeSitter.tree_sitter_javascript, LibTreeSitter.tree_sitter_typescript, LibTreeSitter.tree_sitter_tsx}.to_h do |language|
+      {language, Grammar.new(language)}
+    end
+
     private class Context
       FUNCTION_SCOPES = {"function_declaration", "function_expression", "arrow_function", "method_definition", "generator_function_declaration", "generator_function"}
       CLASS_SCOPES    = {"class", "class_declaration", "abstract_class_declaration"}
@@ -75,13 +118,17 @@ module Noir
       @active_routers = Set(Pointer(Void)).new
       getter active_schemas = Set(Pointer(Void)).new
       property schema_cutoffs = 0
+      property schema_visits = 0
       property spread_visits = 0
       @active = Set(String).new
       @resolves = 0
       @mounts = 0
       @shadows : Hash(String, Array(Tuple(UInt32, UInt32)))?
 
-      def initialize(@source : String, @root : LibTreeSitter::TSNode)
+      getter grammar : Grammar
+
+      def initialize(@source : String, @root : LibTreeSitter::TSNode, path : String)
+        @grammar = GRAMMARS[TreeSitter.js_family_language(path)]
       end
 
       # Only immutable top-level bindings can seed literal propagation.
@@ -110,7 +157,7 @@ module Noir
         shadows = {} of String => Array(Tuple(UInt32, UInt32))
         stack = [root]
         while scope = stack.pop?
-          type = TreeSitter.node_type(scope)
+          type = @grammar.type(scope)
           if FUNCTION_SCOPES.includes?(type) || CLASS_SCOPES.includes?(type) || type.in?("statement_block", "switch_body", "catch_clause", "for_statement", "for_in_statement")
             start = LibTreeSitter.ts_node_start_byte(scope)
             finish = LibTreeSitter.ts_node_end_byte(scope)
@@ -132,7 +179,7 @@ module Noir
 
       private def scope_bindings(scope : LibTreeSitter::TSNode) : Set(String)
         names = Set(String).new
-        type = TreeSitter.node_type(scope)
+        type = @grammar.type(scope)
         parameters = TreeSitter.field(scope, "parameters")
         if parameters
           TreeSitter.each_named_arg(parameters) do |param|
@@ -235,7 +282,7 @@ module Noir
     # Curried schema classes: `Schema.Class<X>("X")({ ...fields })`.
     SCHEMA_CLASS_CALLS = Set{"Class", "TaggedClass", "TaggedRequest", "TaggedError"}
     # Schema combinators whose argument contributes fields.
-    SCHEMA_MERGE_CALLS = Set{"extend", "safeExtend", "merge", "and"}
+    SCHEMA_MERGE_CALLS = Set{"extend", "safeExtend", "merge", "and", "or"}
 
     SCHEMA_OBJECT_CALLS = Set{"object", "strictObject", "looseObject", "Struct"}
     QUERY_METHODS       = Set{"GET", "HEAD"}
@@ -265,7 +312,7 @@ module Noir
     end
 
     private def ts_rest_prefix(call, prefix, ctx) : String
-      options = second_arg(call).try { |arg| object_node(arg, ctx) }
+      options = second_arg(call, ctx).try { |arg| object_node(arg, ctx) }
       URLPath.join(prefix, object_string(options, "pathPrefix", ctx) || "")
     end
 
@@ -273,7 +320,7 @@ module Noir
       router_routes(obj, prefix, ctx, :ts_rest) { |value, mount| ts_rest_entry(value, mount, ctx) }
     end
 
-    private def ts_rest_entry(value : LibTreeSitter::TSNode, prefix : String, ctx : Context) : Array(Route)
+    private def ts_rest_entry(value : LibTreeSitter::TSNode, prefix : String, ctx : Context, *, wrapped = false) : Array(Route)
       case TreeSitter.node_type(value)
       when "object"
         # Read the final values before expanding schemas. A later body
@@ -282,7 +329,10 @@ module Noir
         method = props["method"]?.try { |field| string_value(field, ctx) }
         path = props["path"]?.try { |field| string_value(field, ctx) }
         # A plain nested object is a sub-router too.
-        return ts_rest_entries(value, prefix, ctx) unless method && path
+        unless method && path
+          return [] of Route if wrapped
+          return ts_rest_entries(value, prefix, ctx)
+        end
         return [] of Route unless HTTP_METHODS.includes?(method.upcase)
 
         route = Route.new(method.upcase, URLPath.join(prefix, path), TreeSitter.node_start_row(value) + 1)
@@ -297,8 +347,8 @@ module Noir
         # `c.mutation({...})` wrappers around a route object.
         if nested = router_call_object(value, ctx)
           ts_rest_entries(nested, ts_rest_prefix(value, prefix, ctx), ctx)
-        elsif call_property(value, ctx).in?("query", "mutation") && (arg = first_arg(value)) && TreeSitter.node_type(arg) == "object"
-          ts_rest_entry(arg, prefix, ctx)
+        elsif call_property(value, ctx).in?("query", "mutation") && (arg = first_arg(value, ctx)) && (config = object_node(arg, ctx))
+          ts_rest_entry(config, prefix, ctx, wrapped: true)
         else
           [] of Route
         end
@@ -309,7 +359,7 @@ module Noir
 
     private def router_call_object(node : LibTreeSitter::TSNode, ctx : Context) : LibTreeSitter::TSNode?
       return unless call_property(node, ctx) == "router"
-      arg = first_arg(node)
+      arg = first_arg(node, ctx)
       arg.try { |value| object_node(value, ctx, consume: true) }
     end
 
@@ -325,7 +375,7 @@ module Noir
     # applies the chain's `.prefix('/x')` to every procedure it holds.
     private def orpc_routes(node : LibTreeSitter::TSNode, prefix : String, ctx : Context) : Array(Route)
       links = chain_links(node, ctx)
-      if (route_call = links.find { |l| l[0] == "route" }) && (route_arg = first_arg(route_call[1])) && (config = object_node(route_arg, ctx))
+      if (route_call = links.find { |l| l[0] == "route" }) && (route_arg = first_arg(route_call[1], ctx)) && (config = object_node(route_arg, ctx))
         # A `handler` / `options` / `config` key is Hapi's / Fastify's
         # `server.route({...})`, not oRPC.
         props = properties(config, ctx)
@@ -338,13 +388,13 @@ module Noir
           path = path.gsub(ORPC_WILDCARD, "{\\1}")
           route = Route.new(method, URLPath.join(prefix, path), TreeSitter.call_name_row(route_call[1]) + 1)
           links.find { |l| l[0] == "input" }.try do |input|
-            first_arg(input[1]).try { |schema| route.add_fields(schema_fields(schema, ctx), QUERY_METHODS.includes?(method) ? "query" : "json") }
+            first_arg(input[1], ctx).try { |schema| route.add_fields(schema_fields(schema, ctx), QUERY_METHODS.includes?(method) ? "query" : "json") }
           end
           return [route]
         end
       end
 
-      if (router = links.find { |l| l[0] == "router" }) && (routes = first_arg(router[1]))
+      if (router = links.find { |l| l[0] == "router" }) && (routes = first_arg(router[1], ctx))
         return orpc_value(routes, orpc_prefix(links, prefix, ctx), ctx)
       end
 
@@ -353,14 +403,14 @@ module Noir
       # Not a procedure: visit the chain head and each link's arguments
       # once, rather than re-reading the chain from every inner link.
       routes = [] of Route
-      links.each { |link| each_arg(link[1]) { |arg| routes.concat(orpc_routes(arg, prefix, ctx)) } }
-      head = receiver(links.last[1])
+      links.each { |link| each_arg(link[1], ctx) { |arg| routes.concat(orpc_routes(arg, prefix, ctx)) } }
+      head = receiver(links.last[1], ctx)
       head ? routes.concat(orpc_routes(head, prefix, ctx)) : routes
     end
 
     private def orpc_prefix(links, prefix, ctx) : String
       link = links.find { |l| l[0] == "prefix" } || return prefix
-      path = first_arg(link[1]).try { |arg| string_value(arg, ctx) }
+      path = first_arg(link[1], ctx).try { |arg| string_value(arg, ctx) }
       path ? URLPath.join(prefix, path) : prefix
     end
 
@@ -380,13 +430,13 @@ module Noir
     # The links of `a.b(1).c(2)` as {"c", call}, {"b", call}, outermost first.
     private def chain_links(node : LibTreeSitter::TSNode, ctx : Context) : Array(Tuple(String, LibTreeSitter::TSNode))
       links = [] of Tuple(String, LibTreeSitter::TSNode)
-      while TreeSitter.node_type(node) == "call_expression"
-        function = TreeSitter.field(node, "function") || break
-        break unless TreeSitter.node_type(function) == "member_expression"
-        property = TreeSitter.field(function, "property") || break
+      while ctx.grammar.type(node) == "call_expression"
+        function = TreeSitter.field(node, ctx.grammar.function_id) || break
+        break unless ctx.grammar.type(function) == "member_expression"
+        property = TreeSitter.field(function, ctx.grammar.property_id) || break
         links << {text(property, ctx), node}
-        object = TreeSitter.field(function, "object") || break
-        node = TreeSitter.unwrap_expression(object)
+        object = TreeSitter.field(function, ctx.grammar.object_id) || break
+        node = ctx.grammar.unwrap(object)
       end
       links
     end
@@ -401,13 +451,13 @@ module Noir
     # matching `HttpApiGroup.prefix` / `HttpApi.prefix`; `.add(Group)`
     # resolves a group declared elsewhere in the file.
     private def effect_routes(node : LibTreeSitter::TSNode, ctx : Context) : Array(Route)
-      return descend(node) { |child| effect_routes(child, ctx) } unless TreeSitter.node_type(node) == "call_expression"
+      return descend(node) { |child| effect_routes(child, ctx) } unless ctx.grammar.type(node) == "call_expression"
 
-      function = TreeSitter.field(node, "function") || return [] of Route
-      args = TreeSitter.field(node, "arguments")
+      function = TreeSitter.field(node, ctx.grammar.function_id) || return [] of Route
+      args = TreeSitter.field(node, ctx.grammar.arguments_id)
 
       # HttpApiEndpoint.get("remove")`/users/${idParam}`
-      if args && TreeSitter.node_type(args) == "template_string" && (endpoint = effect_endpoint(function, ctx))
+      if args && ctx.grammar.type(args) == "template_string" && (endpoint = effect_endpoint(function, ctx))
         return [Route.new(endpoint[0], template_path(args, ctx), endpoint[1])]
       end
 
@@ -416,26 +466,26 @@ module Noir
 
       # Innermost link first, iteratively: a generated chain thousands of
       # links long must not recurse once per link.
-      routes = receiver(links.last[1]).try { |head| effect_operand(head, ctx) } || [] of Route
+      routes = receiver(links.last[1], ctx).try { |head| effect_operand(head, ctx) } || [] of Route
       links.reverse_each do |property, call|
         # Group links such as `.add` cannot be endpoint verbs. Their
         # receivers include the preceding chain, so skip that inspection.
         if EFFECT_VERBS.has_key?(property) && (endpoint = effect_endpoint(call, ctx))
-          path = second_arg(call).try { |arg| string_value(arg, ctx) }
+          path = second_arg(call, ctx).try { |arg| string_value(arg, ctx) }
           routes << Route.new(endpoint[0], path, endpoint[1]) if path
           next
         end
 
         if property == "add"
-          each_arg(call) { |arg| append_effect_operand(routes, arg, ctx) }
+          each_arg(call, ctx) { |arg| append_effect_operand(routes, arg, ctx) }
           next
         end
 
         added = [] of Route
-        each_arg(call) { |arg| added.concat(effect_routes(arg, ctx)) }
-        if property == "prefix" && (prefix = first_arg(call).try { |arg| string_value(arg, ctx) })
+        each_arg(call, ctx) { |arg| added.concat(effect_routes(arg, ctx)) }
+        if property == "prefix" && (prefix = first_arg(call, ctx).try { |arg| string_value(arg, ctx) })
           routes.each { |route| route.path = URLPath.join(prefix, route.path) }
-        elsif (type = EFFECT_FIELDS[property]?) && (schema = first_arg(call))
+        elsif (type = EFFECT_FIELDS[property]?) && (schema = first_arg(call, ctx))
           routes.each { |route| effect_fields(route, type, schema, ctx) }
         end
         routes.concat(added)
@@ -448,7 +498,7 @@ module Noir
     private def append_effect_operand(routes, arg, ctx)
       if endpoint = effect_endpoint(arg, ctx)
         method, line = endpoint
-        if path = second_arg(arg).try { |node| string_value(node, ctx) }
+        if path = second_arg(arg, ctx).try { |node| string_value(node, ctx) }
           routes << Route.new(method, path, line)
         end
       else
@@ -458,7 +508,7 @@ module Noir
 
     # A group named elsewhere in the file: `.add(UsersGroup)`, `AdminGroup.prefix("/admin")`.
     private def effect_operand(node : LibTreeSitter::TSNode, ctx : Context) : Array(Route)
-      return effect_routes(node, ctx) unless TreeSitter.node_type(node) == "identifier"
+      return effect_routes(node, ctx) unless ctx.grammar.type(node) == "identifier"
       ctx.resolve(node) { |decl| effect_routes(decl, ctx) }
     end
 
@@ -469,14 +519,14 @@ module Noir
     end
 
     private def effect_endpoint(call : LibTreeSitter::TSNode, ctx : Context) : Tuple(String, Int32)?
-      return unless TreeSitter.node_type(call) == "call_expression"
-      function = TreeSitter.field(call, "function") || return
-      property = TreeSitter.field(function, "property") || return
+      return unless ctx.grammar.type(call) == "call_expression"
+      function = TreeSitter.field(call, ctx.grammar.function_id) || return
+      property = TreeSitter.field(function, ctx.grammar.property_id) || return
       method = EFFECT_VERBS[text(property, ctx)]? || return
-      object = TreeSitter.field(function, "object").try { |node| TreeSitter.unwrap_expression(node) }
+      object = TreeSitter.field(function, ctx.grammar.object_id).try { |node| ctx.grammar.unwrap(node) }
       # Type first: every link of a long chain has the whole chain before
       # it as its receiver, and copying that text per link went quadratic.
-      return unless object && TreeSitter.node_type(object) == "identifier" && text(object, ctx) == "HttpApiEndpoint"
+      return unless object && ctx.grammar.type(object) == "identifier" && text(object, ctx) == "HttpApiEndpoint"
       {method, TreeSitter.node_start_row(property) + 1}
     end
 
@@ -485,9 +535,9 @@ module Noir
     private def template_path(template : LibTreeSitter::TSNode, ctx : Context) : String
       String.build do |io|
         TreeSitter.each_named_child(template) do |part|
-          if TreeSitter.node_type(part) == "template_substitution"
+          if ctx.grammar.type(part) == "template_substitution"
             name = text(part, ctx)[2..-2].strip
-            param = ctx.visible_decl(part, name).try { |decl| call_property(decl, ctx) == "param" ? first_arg(decl) : nil }
+            param = ctx.visible_decl(part, name).try { |decl| call_property(decl, ctx) == "param" ? first_arg(decl, ctx) : nil }
             io << ':' << (param.try { |p| string_value(p, ctx) } || name)
           else
             io << text(part, ctx)
@@ -545,7 +595,7 @@ module Noir
           end
         end
       when "call_expression"
-        first_arg(value).try { |arg| fields.concat(schema_fields(arg, ctx)) }
+        first_arg(value, ctx).try { |arg| fields.concat(schema_fields(arg, ctx)) }
       end
       fields.uniq
     end
@@ -560,7 +610,7 @@ module Noir
       return result if source.empty?
 
       TreeSitter.parse_js_family(source, path) do |root|
-        ctx = Context.new(source, root)
+        ctx = Context.new(source, root, path)
         roots = [] of Tuple(String?, LibTreeSitter::TSNode)
         each_top_level(root, ctx) do |name, node|
           ctx.decls[name] = node if name
@@ -608,13 +658,16 @@ module Noir
     # `.extend` / `.merge` / `.and` / `.omit` / `.pick`, Effect schema
     # classes and same-file schema constants.
     private def schema_fields(node : LibTreeSitter::TSNode, ctx : Context, depth : Int32 = 0) : Array(String)
-      node = TreeSitter.unwrap_expression(node)
-      if depth > 32
+      # A shape can reference other schemas and return to a spread.
+      # Share one work budget across both kinds of edges.
+      ctx.schema_visits = 0 if depth == 0
+      if depth > 32 || (ctx.schema_visits += 1) > MAX_RESOLVES
         ctx.schema_cutoffs += 1
         return [] of String
       end
-      unless TreeSitter.node_type(node).in?("identifier", "shorthand_property_identifier")
-        return read_schema_fields(node, ctx, depth).uniq
+      node = ctx.grammar.unwrap(node)
+      unless ctx.grammar.type(node).in?("identifier", "shorthand_property_identifier")
+        return read_schema_fields(node, ctx, depth)
       end
 
       # Cache shared declarations, not every inline schema and reference.
@@ -630,7 +683,9 @@ module Noir
       cutoffs = ctx.schema_cutoffs
 
       begin
-        fields = schema_fields(decl, ctx, depth + 1)
+        # Inline names are deduplicated when added to a route. Compact
+        # shared declarations before caching to bound repeated merges.
+        fields = schema_fields(decl, ctx, depth + 1).uniq!
         # A result truncated by depth or a cycle is context-dependent.
         ctx.schema_cache[decl.id] = fields.dup if cutoffs == ctx.schema_cutoffs
         fields
@@ -643,7 +698,25 @@ module Noir
       fields = [] of String
       case TreeSitter.node_type(node)
       when "object"
-        each_pair(node, ctx) { |key| fields << key }
+        each_property(node, ctx, keys_only: true) do |key, value|
+          if key
+            fields << key
+          elsif spread = static_value(value, ctx)
+            case TreeSitter.node_type(spread)
+            when "object"
+              fields.concat(schema_fields(value, ctx, depth + 1))
+            when "member_expression"
+              fields.concat(schema_fields(spread, ctx, depth + 1))
+            end
+          end
+        end
+      when "member_expression"
+        # Only the shape of an object schema contributes fields. An
+        # arbitrary object with a property named shape is not a schema.
+        if (prop = TreeSitter.field(node, "property")) && text(prop, ctx) == "shape" &&
+           (object = TreeSitter.field(node, "object")) && object_schema?(object, ctx)
+          fields = schema_fields(object, ctx, depth + 1)
+        end
       when "class_declaration", "abstract_class_declaration"
         heritage = nil
         TreeSitter.each_named_child(node) { |child| heritage = child if TreeSitter.node_type(child) == "class_heritage" }
@@ -654,22 +727,22 @@ module Noir
           .try { |expr| fields = schema_fields(expr, ctx, depth + 1) }
       when "call_expression"
         property = call_property(node, ctx)
-        arg = first_arg(node)
+        arg = first_arg(node, ctx)
         function = TreeSitter.field(node, "function")
         if property && SCHEMA_OBJECT_CALLS.includes?(property)
           fields = schema_fields(arg, ctx, depth + 1) if arg
         elsif function && (curried = call_property(function, ctx)) && SCHEMA_CLASS_CALLS.includes?(curried)
           fields = schema_fields(arg, ctx, depth + 1) if arg
         elsif property.in?("union", "discriminatedUnion")
-          tuple = property == "discriminatedUnion" ? second_arg(node) : arg
+          tuple = property == "discriminatedUnion" ? second_arg(node, ctx) : arg
           alternatives = tuple.try { |value| static_value(value, ctx) }
           if alternatives && TreeSitter.node_type(alternatives) == "array"
             TreeSitter.each_named_arg(alternatives) { |item| fields.concat(schema_fields(item, ctx, depth + 1)) }
           end
         elsif property.in?("intersection", "Union")
-          each_arg(node) { |item| fields.concat(schema_fields(item, ctx, depth + 1)) }
+          each_arg(node, ctx) { |item| fields.concat(schema_fields(item, ctx, depth + 1)) }
         elsif property
-          fields = receiver(node).try { |object| schema_fields(object, ctx, depth + 1) } || fields
+          fields = receiver(node, ctx).try { |object| schema_fields(object, ctx, depth + 1) } || fields
           if arg && SCHEMA_MERGE_CALLS.includes?(property)
             fields.concat(schema_fields(arg, ctx, depth + 1))
           elsif arg && property.in?("omit", "pick") && (mask = object_node(arg, ctx))
@@ -683,6 +756,19 @@ module Noir
         end
       end
       fields
+    end
+
+    # Follow shape-preserving Zod operations back to an object schema.
+    # An unrelated builder may also expose a property named shape.
+    private def object_schema?(node : LibTreeSitter::TSNode, ctx : Context) : Bool
+      MAX_ALIAS_DEPTH.times do
+        call = static_value(node, ctx) || return false
+        property = call_property(call, ctx) || return false
+        return true if property.in?("object", "strictObject", "looseObject")
+        return false unless property.in?("extend", "safeExtend", "merge", "pick", "omit", "partial", "required", "passthrough", "strip", "strict", "loose", "catchall", "describe")
+        node = receiver(call, ctx) || return false
+      end
+      false
     end
 
     # Follow immutable aliases for literal masks, tuples and router entries.
@@ -762,7 +848,7 @@ module Noir
             else
               links = chain_links(spread, ctx)
               router = links.find { |link| link[0] == "router" } || next
-              arg = first_arg(router[1]) || next
+              arg = first_arg(router[1], ctx) || next
               nested = object_node(arg, ctx, consume: true) || next
               collect_entries(nested, orpc_prefix(links, prefix, ctx), ctx, kind, entries, depth + 1)
             end
@@ -783,23 +869,27 @@ module Noir
 
     # A nil key denotes a spread. A computed key we cannot evaluate is
     # skipped and must never be expanded as a spread.
-    private def each_property(obj, ctx, &)
+    private def each_property(obj, ctx, *, keys_only = false, &)
       TreeSitter.each_named_child(obj) do |pair|
-        type = TreeSitter.node_type(pair)
+        type = ctx.grammar.type(pair)
         case type
         when "pair", "method_definition"
           # Hapi also accepts `handler(req, h) { ... }`.
           method = type == "method_definition"
-          key = TreeSitter.field(pair, method ? "name" : "key")
-          value = method ? pair : TreeSitter.field(pair, "value")
-          next unless key && value
-          name = case TreeSitter.node_type(key)
+          key = method ? TreeSitter.field(pair, "name") : TreeSitter.field(pair, ctx.grammar.key_id)
+          next unless key
+          name = case ctx.grammar.type(key)
                  when "computed_property_name"
                    TreeSitter.first_named_arg(key).try { |expr| string_value(expr, ctx) }
                  when "string" then string_value(key, ctx)
                  else               text(key, ctx)
                  end
-          yield name, TreeSitter.unwrap_expression(value) if name
+          next unless name
+          if keys_only || method
+            yield name, pair
+          elsif value = TreeSitter.field(pair, ctx.grammar.value_id)
+            yield name, ctx.grammar.unwrap(value)
+          end
         when "shorthand_property_identifier"
           yield text(pair, ctx), pair
         when "spread_element"
@@ -825,16 +915,12 @@ module Noir
     # name same-file string constants (`path: `${BASE}/posts``).
     private def string_value(node : LibTreeSitter::TSNode, ctx : Context, depth : Int32 = 0) : String?
       return if depth > MAX_ALIAS_DEPTH
-      type = TreeSitter.node_type(node)
-      case type
-      when "parenthesized_expression", "as_expression", "satisfies_expression", "non_null_expression", "type_assertion"
-        node = TreeSitter.unwrap_expression(node)
-        type = TreeSitter.node_type(node)
-      end
-      case type
+      node = ctx.grammar.unwrap(node)
+      case ctx.grammar.type(node)
       when "string"
-        raw = text(node, ctx)
-        raw.size >= 2 ? TreeSitter.unescape(raw[1..-2]) : nil
+        start = LibTreeSitter.ts_node_start_byte(node).to_i
+        length = LibTreeSitter.ts_node_end_byte(node).to_i - start
+        TreeSitter.unescape(ctx.source.byte_slice(start + 1, length - 2)) if length >= 2
       when "identifier", "shorthand_property_identifier"
         ctx.static_decl(node).try { |decl| string_value(decl, ctx, depth + 1) }
       when "binary_expression"
@@ -864,39 +950,42 @@ module Noir
 
     # `x.name(...)` → "name".
     private def call_property(node : LibTreeSitter::TSNode, ctx : Context) : String?
-      return unless TreeSitter.node_type(node) == "call_expression"
-      function = TreeSitter.field(node, "function")
-      return unless function && TreeSitter.node_type(function) == "member_expression"
-      TreeSitter.field(function, "property").try { |p| text(p, ctx) }
+      return unless ctx.grammar.type(node) == "call_expression"
+      function = TreeSitter.field(node, ctx.grammar.function_id)
+      return unless function && ctx.grammar.type(function) == "member_expression"
+      TreeSitter.field(function, ctx.grammar.property_id).try { |p| text(p, ctx) }
     end
 
     # `a.b(...)` → `a`.
-    private def receiver(call : LibTreeSitter::TSNode) : LibTreeSitter::TSNode?
-      TreeSitter.field(call, "function").try { |function| TreeSitter.field(function, "object") }.try { |object| TreeSitter.unwrap_expression(object) }
+    private def receiver(call : LibTreeSitter::TSNode, ctx : Context) : LibTreeSitter::TSNode?
+      TreeSitter.field(call, ctx.grammar.function_id).try { |function| TreeSitter.field(function, ctx.grammar.object_id) }.try { |object| ctx.grammar.unwrap(object) }
     end
 
-    private def first_arg(call : LibTreeSitter::TSNode) : LibTreeSitter::TSNode?
-      TreeSitter.field(call, "arguments").try { |args| nth_arg(args, 0) }
+    private def first_arg(call : LibTreeSitter::TSNode, ctx : Context) : LibTreeSitter::TSNode?
+      TreeSitter.field(call, ctx.grammar.arguments_id).try { |args| nth_arg(args, 0, ctx) }
     end
 
-    private def second_arg(call : LibTreeSitter::TSNode) : LibTreeSitter::TSNode?
-      TreeSitter.field(call, "arguments").try { |args| nth_arg(args, 1) }
+    private def second_arg(call : LibTreeSitter::TSNode, ctx : Context) : LibTreeSitter::TSNode?
+      TreeSitter.field(call, ctx.grammar.arguments_id).try { |args| nth_arg(args, 1, ctx) }
     end
 
-    private def nth_arg(args : LibTreeSitter::TSNode, n : Int32) : LibTreeSitter::TSNode?
-      return unless TreeSitter.node_type(args) == "arguments"
+    private def nth_arg(args : LibTreeSitter::TSNode, n : Int32, ctx : Context) : LibTreeSitter::TSNode?
+      return unless ctx.grammar.type(args) == "arguments"
       i = 0
-      TreeSitter.each_named_arg(args) do |arg|
-        return TreeSitter.unwrap_expression(arg) if i == n
+      TreeSitter.each_named_child(args) do |arg|
+        next if ctx.grammar.type(arg).ends_with?("comment")
+        return ctx.grammar.unwrap(arg) if i == n
         i += 1
       end
       nil
     end
 
-    private def each_arg(call : LibTreeSitter::TSNode, &)
-      args = TreeSitter.field(call, "arguments")
-      return unless args && TreeSitter.node_type(args) == "arguments"
-      TreeSitter.each_named_arg(args) { |arg| yield TreeSitter.unwrap_expression(arg) }
+    private def each_arg(call : LibTreeSitter::TSNode, ctx : Context, &)
+      args = TreeSitter.field(call, ctx.grammar.arguments_id)
+      return unless args && ctx.grammar.type(args) == "arguments"
+      TreeSitter.each_named_child(args) do |arg|
+        yield ctx.grammar.unwrap(arg) unless ctx.grammar.type(arg).ends_with?("comment")
+      end
     end
 
     private def descend(node : LibTreeSitter::TSNode, & : LibTreeSitter::TSNode -> Array(Route)) : Array(Route)

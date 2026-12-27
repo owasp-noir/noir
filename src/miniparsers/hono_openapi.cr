@@ -32,7 +32,7 @@ module Noir::TSContractExtractor
     @values = {} of Tuple(Pointer(Void), String) => LibTreeSitter::TSNode
 
     def initialize(source : String, root : LibTreeSitter::TSNode, @file : HonoFile)
-      super(source, root)
+      super(source, root, @file.path)
     end
 
     def declare(node, name, value)
@@ -159,7 +159,7 @@ module Noir::TSContractExtractor
       when "call_expression"
         return LibTreeSitter.ts_node_start_byte(node) if create_route_call?(node, ctx)
         return unless call_property(node, ctx).in?("openapi", "doc", "doc31", "route", "basePath", "use", "get", "post", "put", "patch", "delete", "on", "all")
-        node = receiver(node) || return
+        node = receiver(node, ctx) || return
       when "new_expression"
         return LibTreeSitter.ts_node_start_byte(node)
       else
@@ -170,7 +170,7 @@ module Noir::TSContractExtractor
   end
 
   private def hono_call(node, ctx, file, descriptors)
-    arg = first_arg(node) || return
+    arg = first_arg(node, ctx) || return
     if create_route_call?(node, ctx)
       return unless descriptors
       obj = TreeSitter.node_type(arg) == "identifier" ? ctx.value(arg, text(arg, ctx)) : arg
@@ -182,17 +182,17 @@ module Noir::TSContractExtractor
 
     property = call_property(node, ctx)
     return unless property.in?("openapi", "doc", "doc31", "route")
-    app = receiver(node).try { |obj| hono_ref(obj, ctx) }
+    app = receiver(node, ctx).try { |obj| hono_ref(obj, ctx) }
     line = TreeSitter.call_name_row(node) + 1
     case property
     when "openapi"
-      file.registrations << HonoRegistration.new(app, hono_ref(arg, ctx), line) if second_arg(node)
+      file.registrations << HonoRegistration.new(app, hono_ref(arg, ctx), line) if second_arg(node, ctx)
     when "doc", "doc31"
       if app && (path = string_value(arg, ctx))
         file.docs << {app, Route.new("GET", path, line)}
       end
     when "route"
-      child = second_arg(node).try { |expr| hono_ref(expr, ctx) }
+      child = second_arg(node, ctx).try { |expr| hono_ref(expr, ctx) }
       if app && child && (prefix = string_value(arg, ctx))
         file.mounts << {app, prefix, child}
       end
