@@ -16,7 +16,7 @@ abort "runs must be positive" unless runs > 0
   "unicode"       => {"(req, res) => { /* 검색 */ const q = req.query; return [q.항목, req.headers['x-토큰']]; }", 1000},
   "duplicate_100" => {"(req, res) => [#{(["req.query.page"] * 100).join(',')}]", 200},
 }.each do |name, (source, batch)|
-  fields = Noir::JSRequestFields.new(source).map { |f| {f.type, f.name, f.unresolved} }.uniq
+  fields = Noir::JSRequestFields.new(source).map { |f| {f.type, f.name, f.unresolved} }.uniq!
   20.times { Noir::JSRequestFields.new(source) }
   times = [] of Float64
   allocations = [] of UInt64

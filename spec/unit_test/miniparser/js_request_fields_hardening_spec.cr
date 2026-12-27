@@ -6,6 +6,17 @@ private def hardened_js_reads(source : String)
 end
 
 describe "JavaScript request field syntax" do
+  it "retains evaluated delete operands and intermediate containers" do
+    hardened_js_reads(<<-JS).should eq([{"query", "first"}, {"query", "second"}, {"query", "left"}, {"query", "right"}, {"query", "user"}, {"query", "profile"}, {"query", "nested"}])
+      delete (req.query.first + req.query.second);
+      delete ((req.query.left, req.query.right));
+      delete req.query.user.name;
+      delete (req.query.profile).name;
+      delete (c.req.query().nested).name;
+      delete ((req.query.removed));
+      JS
+  end
+
   it "deduplicates reads in source order without merging input kinds or unresolved keys" do
     source = (0...32).map { |index| "req.query.key#{index};" }.join
     source += "req.query.key0; req.query.key31; req.headers[KEY]; req.headers['KEY']; req.query.KEY;"
