@@ -354,6 +354,21 @@ Frappe:
           import flask
       - {path: 'api.txt', content: "import frappe"}
 
+GoogleFunctionsFramework:
+  key: python_google_functions_framework
+  files: {extensions: [.py]}
+  match:
+    all:
+      - contains: functions_framework
+      - regex: '(?m)^[ \t]*(?:from[ \t]+functions_framework[ \t]+import\b|import[ \t]+functions_framework\b)'
+  examples:
+    match:
+      - {path: 'main.py', content: 'import functions_framework as ff'}
+      - {path: 'api.py', content: 'from functions_framework import http as serve'}
+    no_match:
+      - {path: 'api.py', content: '# import functions_framework'}
+      - {path: 'main.py', content: 'import functions_framework_helpers'}
+
 Graphene:
   key: python_graphene
   files: {extensions: [.py]}

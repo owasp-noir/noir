@@ -187,6 +187,18 @@ js_fresh:
     websocket: false
   context: {callee: true}
 
+js_google_functions_framework:
+  framework: "Google Functions Framework"
+  language: "JavaScript"
+  similar: ["@google-cloud/functions-framework", "js-google-functions-framework", "google-functions-framework"]
+  supported:
+    endpoint: true
+    method: true
+    params: {query: true, path: false, body: true, header: true, cookie: true}
+    static_path: false
+    websocket: false
+  context: {callee: true}
+
 js_graphql_yoga:
   framework: "GraphQL Yoga"
   language: "JavaScript"
