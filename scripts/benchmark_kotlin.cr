@@ -1,5 +1,5 @@
 # Run through scripts/compile_gate.sh; build with --release for comparisons.
-# Pure analyzer workloads, with deterministic checksums and allocation totals.
+# Pure analyzer workloads, with CPU/wall time, checksums and allocation totals.
 require "../src/miniparsers/kotlin_ktor_route_extractor_ts"
 require "../src/analyzer/engines/kotlin_engine"
 require "../src/analyzer/engines/kotlin_constant_index"
@@ -8,11 +8,14 @@ private def measure_kotlin(label : String, iterations : Int32, & : -> Int32)
   GC.collect
   before = GC.stats.total_bytes
   checksum = 0_i64
+  cpu_started = Process.times
   started = Time.monotonic
   iterations.times { checksum += yield }
   elapsed = (Time.monotonic - started).total_milliseconds
   allocated = GC.stats.total_bytes - before
-  puts "#{label}: ms=#{elapsed.round(3)} allocated_bytes=#{allocated} checksum=#{checksum}"
+  cpu_finished = Process.times
+  cpu_ms = ((cpu_finished.utime - cpu_started.utime) + (cpu_finished.stime - cpu_started.stime)) * 1000
+  puts "#{label}: ms=#{elapsed.round(3)} cpu_ms=#{cpu_ms.round(3)} allocated_bytes=#{allocated} checksum=#{checksum}"
 end
 
 iterations = (ARGV.first? || "1000").to_i
@@ -73,12 +76,48 @@ measure_kotlin("ktor_handlers", Math.max(1, iterations // 20)) do
   routes.sum { |r| 1 + r.query_params.size + r.header_params.size + r.cookie_params.size }
 end
 
+response_only = String.build do |io|
+  io << "fun Route.api() {\n"
+  20.times { |i| io << %(get("/health/#{i}") { call.respondText("ok") }\n) }
+  io << "}\n"
+end
+empty_handlers = "fun Route.api() {\n" + (0...20).map { |i| %(get("/empty/#{i}") {}) }.join('\n') + "\n}"
+measure_kotlin("ktor_empty_handlers", Math.max(1, iterations // 20)) do
+  Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(empty_handlers).size
+end
+measure_kotlin("ktor_response_handlers", Math.max(1, iterations // 20)) do
+  Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(response_only).sum { |r| 1 + r.query_params.size + r.header_params.size }
+end
+
+scoped_handler = <<-KT
+  fun Route.api() {
+      get("/scoped") {
+          call.parameters.let { p -> p["page"] }
+          call.request.headers.also { it["X-Key"] }
+          call.request.cookies.takeIf { it["sid"] != null }
+      }
+  }
+  KT
+measure_kotlin("ktor_scoped_handlers", Math.max(1, iterations // 20)) do
+  routes = Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(scoped_handler)
+  routes.sum { |r| 1 + r.query_params.size + r.header_params.size + r.cookie_params.size }
+end
+
 # Model a shared module index reused by many small routing files. Build
 # both the qualified names and the short aliases outside the timed loop.
-raws = (0...16).to_a.flat_map do |file|
+resource_sources = (0...16).map do |file|
   start = file * 50
   definitions = (start...(start + 50)).map { |i| %(@Resource("/resource/#{i}") class Item#{i}(val page: Int)) }.join('\n')
-  Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes("package model\n#{definitions}")
+  "package model\n#{definitions}"
+end
+measure_kotlin("ktor_resource_index", Math.max(1, iterations // 500)) do
+  entries = resource_sources.flat_map do |resource_source|
+    Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(resource_source)
+  end
+  Noir::TreeSitterKotlinKtorRouteExtractor.compose_resources(entries).size
+end
+raws = resource_sources.flat_map do |resource_source|
+  Noir::TreeSitterKotlinKtorRouteExtractor.extract_resource_classes(resource_source)
 end
 raise "missing benchmark resources" unless raws.size == 800
 resources = Noir::TreeSitterKotlinKtorRouteExtractor.compose_resources(raws)
