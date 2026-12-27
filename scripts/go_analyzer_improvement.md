@@ -79,3 +79,84 @@ scripts/compile_gate.sh crystal build scripts/go_request_benchmark.cr \
   --release --no-debug --link-flags=-Wl,--no-export-dynamic -o bin/go_request_benchmark
 ./bin/go_request_benchmark 1000
 ```
+
+## JSON binding follow-up
+
+This pass starts at main `196c961367806bdc32628bf05362b9cf83836d45`. The [field selection spec](../spec/unit_test/miniparsers/go_json_fields_spec.cr) contains 44 independently checked cases and eight schema checks. Each field selection round compares the ordered output of the same example in separate baseline and updated processes. Shared fixes address related rounds.
+
+Go 1.24.4 provided the reference. Each declaration set was compiled separately. We marshaled an initialized input to check key order, allocating the embedded pointer in round 31. We then used `json.Decoder.DisallowUnknownFields` with one key at a time and a null value to check that Go accepts expected keys and rejects extra keys.
+
+The baseline failed 38 of 44 field selection rounds. There were 31 extra keys and 24 missed keys, counting set differences per case. Some failures concerned order or duplicates only. The updated analyzer passed all 44 and all eight schema checks. These targeted cases do not measure overall precision or recall.
+
+| Round | Field selection behavior | Main | Updated |
+|---|---|---|---|
+| 1 | uses the first occurrence of a tag | Fail | Pass |
+| 2 | stops at a malformed key | Fail | Pass |
+| 3 | reads adjacent key pairs | Fail | Pass |
+| 4 | ignores a tag after a tab separator | Pass | Pass |
+| 5 | unquotes interpreted struct tags | Fail | Pass |
+| 6 | decodes a hex escape | Fail | Pass |
+| 7 | decodes an octal escape | Fail | Pass |
+| 8 | decodes a Unicode escape | Fail | Pass |
+| 9 | decodes a multibyte sequence | Fail | Pass |
+| 10 | splits options after decoding | Fail | Pass |
+| 11 | treats a dash with options as a literal key | Fail | Pass |
+| 12 | omits an escaped dash | Fail | Pass |
+| 13 | rejects a quoted name | Fail | Pass |
+| 14 | rejects a backslash in the wire name | Fail | Pass |
+| 15 | rejects an invalid escape | Fail | Pass |
+| 16 | rejects a control character | Fail | Pass |
+| 17 | rejects an unsupported symbol | Fail | Pass |
+| 18 | keeps punctuation and spaces | Pass | Pass |
+| 19 | preserves a space key | Fail | Pass |
+| 20 | drops two equally tagged siblings | Fail | Pass |
+| 21 | drops a grouped tag collision | Fail | Pass |
+| 22 | excludes ambiguous promoted fields | Fail | Pass |
+| 23 | keeps the shallower field in position | Fail | Pass |
+| 24 | prefers a named tag at equal depth | Fail | Pass |
+| 25 | does not count options as a named tag | Fail | Pass |
+| 26 | does not revive a deeper candidate after a tie | Fail | Pass |
+| 27 | tracks repeated promotion along both arms of a diamond | Fail | Pass |
+| 28 | promotes anonymous fields with invalid names | Fail | Pass |
+| 29 | retains a named private embedded struct | Fail | Pass |
+| 30 | stops promotion through a self pointer | Fail | Pass |
+| 31 | stops mutual embedding | Fail | Pass |
+| 32 | keeps case distinct | Pass | Pass |
+| 33 | follows an alias to a struct pointer | Fail | Pass |
+| 34 | follows a parenthesized type | Fail | Pass |
+| 35 | accepts a Unicode type name | Fail | Pass |
+| 36 | excludes private tagged fields | Pass | Pass |
+| 37 | distinguishes decimal digits from superscripts | Fail | Pass |
+| 38 | rejects an out of range octal byte | Fail | Pass |
+| 39 | rejects an escaped surrogate | Fail | Pass |
+| 40 | ignores escaped quotes in an earlier key | Pass | Pass |
+| 41 | keeps an ignored first duplicate | Fail | Pass |
+| 42 | ignores an invalid tag after a valid one | Pass | Pass |
+| 43 | considers a named tag after an untagged tie | Fail | Pass |
+| 44 | keeps nested promotion under a repeated parent | Fail | Pass |
+
+### Binding cost
+
+[The benchmark](go_binding_benchmark.cr) binds 500 destinations with 32 tagged string fields each. Each timed sample creates a fresh index, including lazy Go parsing and schema generation. Validation checks every key, location and schema after the timer stops. The shared case reuses one type, the distinct case declares 500 types, and the embedded case promotes fields through two levels.
+
+Both binaries use Crystal 1.22.0 on Linux with `--release --no-debug`. Each process discards one warmup and takes the median of five samples. The table uses the median of three paired runs with alternating order. These timings cover binding only. Crystal GC allocation totals measure allocation volume and do not establish peak memory usage.
+
+| Input | Main ms | Updated ms | Speedup | Main GC bytes | Updated GC bytes | Allocation reduction |
+|---|---:|---:|---:|---:|---:|---:|
+| shared | 95.749 | 36.003 | 2.66x | 25,089,792 | 10,614,528 | 57.7% |
+| distinct | 353.344 | 259.430 | 1.36x | 34,985,664 | 19,344,288 | 44.7% |
+| embedded | 85.525 | 33.521 | 2.55x | 28,050,192 | 10,722,336 | 61.8% |
+
+Run the same benchmark source against each revision from the repository root.
+
+```sh
+scripts/compile_gate.sh crystal build scripts/go_binding_benchmark.cr \
+  --release --no-debug --link-flags=-Wl,--no-export-dynamic -o bin/go_binding_benchmark
+./bin/go_binding_benchmark 500
+```
+
+### Review and validation
+
+- The author review covered duplicate tags, selection before schema expansion, recursive pointers, promoted fields reached along multiple paths, and independent handling of JSON and form inputs. The field walker bounds the active embedding path at 32. Custom JSON unmarshaling methods and application-specific validation remain outside these checks.
+- The CLI matched the endpoint counts and parameter sets in all 122 Go YAML testers. The new HTTP fixture also compiled with Go 1.24.4. The Crystal fixture smoke scan and `just check` passed.
+- The local compact suite passed 58,053 of 58,054 examples. The unchanged TypeScript Effect timing test took 4.54 seconds against a three-second limit. Isolated runs took 4.87 seconds with the earlier local suite binary and 3.75 seconds with the updated one. The route count was correct. No timing thresholds were changed.

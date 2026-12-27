@@ -397,41 +397,58 @@ module Noir::GoBinding
     sites
   end
 
-  # An anonymous field is promoted only when this binder gives it no name.
-  private def fields_for(index, dest : Destination, key : String, location : String, fallback : Bool, gin_default : Bool, gin_validation : Bool,
-                         visiting = Set(Destination).new) : Array(Param)?
-    return if visiting.includes?(dest)
-    visiting << dest
-    begin
-      if local_type = dest.local_types.try(&.[dest.type.lchop('*')]?)
-        return fields_for(index, Destination.new(local_type, dest.file, dest.local_types), key, location, fallback, gin_default, gin_validation, visiting)
-      end
-      file, fields = index.declaration(dest.type, dest.file) || return
-      local_types = dest.local_types if dest.type.matches?(/\Astruct\s*\{/)
-      result = [] of Param
-      fields.each do |field|
-        exported = field.name.split('.').last[0]?.try(&.uppercase?)
-        next unless field.embedded || exported
-        tags = field.tag.scan(/(?:\A|\s)(\w+):"([^"]*)"/).to_h { |m| {m[1], m[2].split(',').first} }
-        wire = tags[key]?
-        next if wire == "-"
-        if field.embedded && wire.to_s.empty?
-          nested = fields_for(index, Destination.new(field.type, file, local_types), key, location, fallback, gin_default, gin_validation, visiting)
-          if nested
-            result.concat(nested)
-            next
+  private record BindingRule, key : String, location : String, fallback : Bool, gin_default : Bool, gin_validation : Bool
+  private record Candidate, name : String, dest : Destination, required : Bool, quoted : Bool
+
+  # Select before expanding schemas. A tie removes the name, but its rank
+  # must survive so a deeper field cannot revive it. Keep the winning
+  # position to emit fields in declaration order across embedded structs.
+  private class Selection
+    getter fields = [] of Candidate
+    @winners = Hash(String, Tuple(Int32, Int32)).new
+    @embedded = Hash(Tuple(String, String), Int32).new
+
+    # encoding/json counts repeated direct fields but queues each embedded
+    # type's children just once at its shallowest level. This also prevents
+    # exponential walks through repeated diamonds.
+    def repeated?(file : String, type : String, depth : Int32) : Bool
+      key = {file, type.rpartition('.').last}
+      return true if (previous = @embedded[key]?) && previous <= depth
+      @embedded[key] = depth
+      false
+    end
+
+    def add(field : Candidate, rank : Int32?) : Nil
+      if rank
+        if previous = @winners[field.name]?
+          return if rank > previous[0]
+          if rank == previous[0]
+            @winners[field.name] = {rank, -1}
+            return
           end
         end
-        next unless exported
-        if wire.to_s.empty?
-          next unless fallback
-          next if gin_default && tags.has_key?("form") && !tags.has_key?("json")
-          wire = field.name.split('.').last
-        end
-        next if wire.nil? || wire.blank?
-        param = Param.new(wire, "", location)
-        param.schema = field_schema(index, Destination.new(field.type, file, local_types), key, location, gin_validation, visiting, 0)
-        param.required = true if gin_validation && tags["binding"]? == "required"
+        @winners[field.name] = {rank, @fields.size}
+      end
+      @fields << field
+    end
+
+    def selected?(name : String, position : Int32) : Bool
+      @winners.empty? || @winners[name][1] == position
+    end
+  end
+
+  private def fields_for(index, dest : Destination, rule : BindingRule, visiting = Set(Destination).new) : Array(Param)?
+    dest = Destination.new(Noir::GoStructFields.base_type(dest.type), dest.file, dest.local_types)
+    return unless visiting.add?(dest)
+    begin
+      selection = Selection.new
+      return unless collect_fields(index, dest, rule, selection, 0, Set(Destination).new)
+      result = Array(Param).new(selection.fields.size)
+      selection.fields.each_with_index do |field, position|
+        next unless selection.selected?(field.name, position)
+        param = Param.new(field.name, "", rule.location)
+        param.required = true if field.required
+        param.schema = field_schema(index, field.dest, rule, visiting, 0, field.quoted)
         result << param
       end
       result
@@ -440,22 +457,84 @@ module Noir::GoBinding
     end
   end
 
-  private def field_schema(index, dest : Destination, key : String, location : String, gin_validation : Bool,
-                           visiting : Set(Destination), depth : Int32) : ParamSchema?
+  # Embedding depth determines JSON precedence. Following a type alias
+  # does not increase it. Schema recursion has a separate cycle guard.
+  private def collect_fields(index, dest : Destination, rule, selection, depth, active) : Bool
+    return true if active.size >= 32 || !active.add?(dest)
+    begin
+      type = Noir::GoStructFields.base_type(dest.type)
+      if local_type = dest.local_types.try(&.[type]?)
+        return collect_fields(index, Destination.new(local_type, dest.file, dest.local_types), rule, selection, depth, active)
+      end
+      file, fields = index.declaration(type, dest.file) || return false
+      local_types = dest.local_types if type.matches?(/\Astruct\s*\{/)
+      json = rule.key == "json"
+      repeated = json && depth > 0 && selection.repeated?(file, type, depth)
+      fields.each do |field|
+        name = field.embedded ? field.name.rpartition('.').last : field.name
+        exported = name[0]?.try(&.uppercase?)
+        next unless field.embedded || exported
+        tag = Noir::GoStructFields.lookup(field.tag, rule.key)
+        next if tag == "-"
+        wire, _, options = tag.to_s.partition(',')
+        next if !json && wire == "-"
+        wire = "" if json && !wire.empty? && !valid_json_name?(wire)
+        child = Destination.new(field.type, file, local_types)
+        if field.embedded && wire.empty?
+          next if repeated && (local_types.try(&.has_key?(field.type)) || index.declaration(field.type, file))
+          next if collect_fields(index, child, rule, selection, depth + 1, active)
+        end
+        tagged = !wire.empty?
+        next unless exported || (json && tagged && index.declaration(field.type, file))
+        unless tagged
+          next unless rule.fallback
+          next if rule.gin_default && !tag && Noir::GoStructFields.lookup(field.tag, "form")
+          wire = name
+        end
+        next if wire.empty? || (!json && wire.blank?)
+        required = rule.gin_validation && Noir::GoStructFields.lookup(field.tag, "binding").try(&.partition(',').first) == "required"
+        quoted = json && options.includes?("string") && options.split(',').includes?("string")
+        # Depth wins first, then an explicit name at the same depth.
+        rank = depth * 2 + (tagged ? 0 : 1) if json
+        selection.add(Candidate.new(wire, child, required, quoted), rank)
+      end
+      true
+    ensure
+      active.delete(dest)
+    end
+  end
+
+  # encoding/json accepts letters, decimal digits and a fixed set of
+  # punctuation. An invalid name falls back to the Go field name.
+  private def valid_json_name?(name : String) : Bool
+    name.valid_encoding? && name.each_char.all? do |char|
+      char.ascii_alphanumeric? || char == '_' || "!#$%&()*+-./:;<=>?@[]^{|}~ ".includes?(char) ||
+        (!char.ascii? && char.to_s.matches?(/\A[\p{L}\p{Nd}]\z/))
+    end
+  end
+
+  private def field_schema(index, dest : Destination, rule, visiting : Set(Destination), depth : Int32, quoted = false) : ParamSchema?
     return if depth > 8 || visiting.size > 8
-    type = dest.type.strip.lchop('*')
+    type = Noir::GoStructFields.base_type(dest.type)
     case type
     when "string", "[]byte", "[]uint8", "time.Time"       then ParamSchema.new("string")
-    when "bool"                                           then ParamSchema.new("boolean")
-    when "float32", "float64"                             then ParamSchema.new("number")
-    when /\A(?:u?int(?:8|16|32|64)?|uintptr|byte|rune)\z/ then ParamSchema.new("integer")
-    when /\Amap\[/                                        then ParamSchema.new("object") if location == "json"
+    when "bool"                                           then ParamSchema.new(quoted ? "string" : "boolean")
+    when "float32", "float64"                             then ParamSchema.new(quoted ? "string" : "number")
+    when /\A(?:u?int(?:8|16|32|64)?|uintptr|byte|rune)\z/ then ParamSchema.new(quoted ? "string" : "integer")
+    when /\Amap\[/                                        then ParamSchema.new("object") if rule.location == "json"
     when /\A\[\s*\d*\s*\]\s*(.+)\z/m
       item = Destination.new($1, dest.file, dest.local_types)
-      ParamSchema.new("array", items: field_schema(index, item, key, location, gin_validation, visiting, depth + 1))
+      ParamSchema.new("array", items: field_schema(index, item, rule, visiting, depth + 1))
     else
-      return unless location == "json"
-      properties = fields_for(index, dest, key, location, true, false, gin_validation, visiting)
+      return unless rule.location == "json"
+      if local = dest.local_types.try(&.[type]?)
+        return field_schema(index, Destination.new(local, dest.file, dest.local_types), rule, visiting, depth + 1, quoted)
+      end
+      if !type.matches?(/\Astruct\s*\{/) && (target = index.alias_target(type, dest.file))
+        return field_schema(index, Destination.new(target[1], target[0]), rule, visiting, depth + 1, quoted)
+      end
+      nested = BindingRule.new("json", "json", true, false, rule.gin_validation)
+      properties = fields_for(index, dest, nested, visiting)
       ParamSchema.new("object", properties: properties) if properties
     end
   end
@@ -498,7 +577,8 @@ module Noir::GoBinding
     if dest && index
       rules.each do |key, location, fallback|
         gin_validation = {"gin", "gin_json", "query", "uri", "header", "form"}.includes?(kind)
-        if fields = fields_for(index, dest, key, location, fallback, kind == "gin" && key == "json", gin_validation)
+        rule = BindingRule.new(key, location, fallback, kind == "gin" && key == "json", gin_validation)
+        if fields = fields_for(index, dest, rule)
           resolved = true
           result.concat(fields)
         end

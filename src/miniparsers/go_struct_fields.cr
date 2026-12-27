@@ -1,5 +1,6 @@
 require "../ext/tree_sitter/tree_sitter"
 require "./go_callee_extractor"
+require "../utils/go_string_literal"
 
 # Go struct field tables, for the request-binding readers: the fields a
 # `c.Bind(&req)` fills are the tagged fields of `req`'s struct type,
@@ -22,7 +23,7 @@ module Noir::GoStructFields
           case Noir::TreeSitter.node_type(type)
           when "struct_type"
             result.put_if_absent(key) { fields_of(type, source) }
-          when "qualified_type", "type_identifier"
+          when "qualified_type", "type_identifier", "pointer_type", "parenthesized_type", "slice_type", "array_type", "map_type"
             aliases.try(&.[key] = Noir::TreeSitter.node_text(type, source))
           end
         end
@@ -36,15 +37,56 @@ module Noir::GoStructFields
     collect("package p\ntype t #{text}")["t"]? || [] of Field
   end
 
-  # `key`'s name in a field tag (`json:"name,omitempty"` -> "name"); nil
-  # when the tag has no such key or names `-` (never bound).
-  def self.tag_value(tag : String, key : String) : String?
-    tag.scan(/(?:\A|\s)(\w+):"([^"]*)"/) do |m|
-      next unless m[1] == key
-      name = m[2].split(',').first
-      return name.empty? || name == "-" ? nil : name
+  # reflect.StructTag.Lookup reads consecutive pairs, stops at the first
+  # malformed pair and uses the first occurrence of a key. Avoid building
+  # a hash of all tags for every field and every binder.
+  def self.lookup(tag : String, key : String) : String?
+    bytes = tag.to_slice
+    i = 0
+    while i < bytes.size
+      while i < bytes.size && bytes[i] == ' '.ord
+        i += 1
+      end
+      start = i
+      while i < bytes.size && bytes[i] > ' '.ord && bytes[i] != 127 && bytes[i] != '"'.ord && bytes[i] != ':'.ord
+        i += 1
+      end
+      return if i == start || i + 1 >= bytes.size || bytes[i] != ':'.ord || bytes[i + 1] != '"'.ord
+      matches = i - start == key.bytesize && bytes[start, i - start] == key.to_slice
+      i += 2
+      start = i
+      while i < bytes.size && bytes[i] != '"'.ord
+        i += 1 if bytes[i] == '\\'.ord
+        i += 1
+      end
+      return if i >= bytes.size
+      if matches
+        value = tag.byte_slice(start, i - start)
+        return unless value.valid_encoding?
+        return value unless value.includes?('\\') || value.includes?('\n')
+        return unless value.matches?(/\A(?:[^\\\n]|\\(?:[abfnrtv"\\]|x[0-9a-fA-F]{2}|[0-3][0-7]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}))*\z/)
+        return Noir::GoStringLiteral.decode_content(value)
+      end
+      i += 1
     end
     nil
+  end
+
+  def self.tag_value(tag : String, key : String) : String?
+    value = lookup(tag, key) || return
+    name = value.partition(',').first
+    return if name.empty? || (key == "json" ? value == "-" : name == "-")
+    name
+  end
+
+  private def self.tag_text(text : String) : String
+    return "" if text.bytesize < 2
+    content = text.byte_slice(1, text.bytesize - 2)
+    if text.starts_with?('"')
+      Noir::GoStringLiteral.decode_content(content)
+    else
+      content.includes?('\r') ? content.delete('\r') : content
+    end
   end
 
   private def self.fields_of(struct_node : LibTreeSitter::TSNode, source : String) : Array(Field)
@@ -53,7 +95,7 @@ module Noir::GoStructFields
       next unless Noir::TreeSitter.node_type(list) == "field_declaration_list"
       Noir::TreeSitter.each_named_child(list) do |decl|
         next unless Noir::TreeSitter.node_type(decl) == "field_declaration"
-        tag = Noir::TreeSitter.field(decl, "tag").try { |t| Noir::TreeSitter.node_text(t, source).lchop('`').rchop('`') } || ""
+        tag = Noir::TreeSitter.field(decl, "tag").try { |t| tag_text(Noir::TreeSitter.node_text(t, source)) } || ""
         type = Noir::TreeSitter.field(decl, "type").try { |t| Noir::TreeSitter.node_text(t, source) } || ""
         names = [] of String
         Noir::TreeSitter.each_named_child(decl) do |child|
@@ -67,6 +109,22 @@ module Noir::GoStructFields
       end
     end
     fields
+  end
+
+  # Normalize pointer and parenthesis wrappers without changing the type
+  # inside a slice, map or anonymous struct.
+  def self.base_type(text : String) : String
+    type = text.strip
+    16.times do
+      if type.starts_with?('*')
+        type = type.lchop('*').lstrip
+      elsif type.starts_with?('(') && type.ends_with?(')')
+        type = type.byte_slice(1, type.bytesize - 2).strip
+      else
+        break
+      end
+    end
+    type
   end
 
   # Struct tables per package directory, parsed on first lookup.
@@ -98,9 +156,10 @@ module Noir::GoStructFields
 
     def declaration(type_text : String, path : String, depth = 0) : Tuple(String, Array(Field))?
       return if depth > 16
+      type_text = Noir::GoStructFields.base_type(type_text)
       return {path, Noir::GoStructFields.literal(type_text)} if type_text.matches?(/\Astruct\s*\{/)
-      qualifier, _, name = type_text.strip.lchop('*').rpartition('.')
-      return unless name.matches?(/\A[A-Za-z_]\w*\z/)
+      qualifier, _, name = type_text.rpartition('.')
+      return unless name.matches?(/\A[\p{L}_][\p{L}\p{Nd}_]*\z/)
       dir = File.dirname(path)
       unless qualifier.empty?
         import_path = imports_of(path)[qualifier]? || return
