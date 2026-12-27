@@ -71,6 +71,17 @@ module Noir::FastifyContractExtractor
       lhs + rhs
     end
 
+    def each_method(node : Node, allow_single : Bool, &)
+      node = unwrap(node)
+      if node_type(node) == "array"
+        TreeSitter.each_named_arg(node) do |child|
+          route_string(child).try { |name| yield name.downcase }
+        end
+      elsif allow_single
+        route_string(node).try { |name| yield name.downcase }
+      end
+    end
+
     # A route dedicated to replying 405 with an Allow header describes
     # unsupported methods. Only accept a single, unconditional reply chain.
     def method_rejection?(config : Node) : Bool

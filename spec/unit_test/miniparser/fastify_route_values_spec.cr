@@ -18,6 +18,18 @@ private def fastify_value(source : String) : String?
   result
 end
 
+private def fastify_methods(source : String)
+  result = [] of String
+  Noir::TreeSitter.parse_js_family(source, "routes.ts") do |root|
+    syntax = Noir::FastifyContractExtractor::Syntax.new(source)
+    Noir::TreeSitter.walk(root) do |node|
+      next unless Noir::TreeSitter.node_type(node) == "array"
+      syntax.each_method(node, true) { |name| result << name }
+    end
+  end
+  result
+end
+
 describe "Fastify route values" do
   it "folds only complete static string sums" do
     fastify_value(<<-TS).should eq("/api/v1/items")
@@ -95,6 +107,12 @@ describe "Fastify route values" do
   it "reads method shorthand and assertions" do
     fastify_value(<<-TS).should eq("POST")
       const method = ('POST' as const); route({method});
+      TS
+  end
+
+  it "reads individual constants from mixed method arrays" do
+    fastify_methods(<<-TS).should eq(["get", "patch", "put"])
+      const patch = 'PATCH'; const methods = ['GET', patch, other, 'PUT' as const];
       TS
   end
 end

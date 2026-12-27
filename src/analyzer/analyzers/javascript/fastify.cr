@@ -431,27 +431,10 @@ module Analyzer::Javascript
 
       if recv_name.matches?(FASTIFY_INSTANCE_NAME) || has_handler_key
         methods = [] of String
-        if m_val = extract_prop_value(config_node, "method", source)
-          m_unwrapped = Noir::TreeSitter.unwrap_expression(m_val)
-          if s = syntax.route_string(m_unwrapped)
-            method = s.downcase
-            methods << method if HTTP_METHODS.includes?(method)
-          elsif Noir::TreeSitter.node_type(m_unwrapped) == "array"
-            Noir::TreeSitter.each_named_arg(m_unwrapped) do |elem|
-              if s = decode_string(Noir::TreeSitter.unwrap_expression(elem), source)
-                methods << s.downcase if HTTP_METHODS.includes?(s.downcase) && !methods.includes?(s.downcase)
-              end
-            end
-          end
-        end
-        if m_val = extract_prop_value(config_node, "methods", source)
-          m_unwrapped = Noir::TreeSitter.unwrap_expression(m_val)
-          if Noir::TreeSitter.node_type(m_unwrapped) == "array"
-            Noir::TreeSitter.each_named_arg(m_unwrapped) do |elem|
-              if s = decode_string(Noir::TreeSitter.unwrap_expression(elem), source)
-                methods << s.downcase if HTTP_METHODS.includes?(s.downcase) && !methods.includes?(s.downcase)
-              end
-            end
+        {"method", "methods"}.each do |key|
+          value = extract_prop_value(config_node, key, source) || next
+          syntax.each_method(value, key == "method") do |method|
+            methods << method if HTTP_METHODS.includes?(method) && !methods.includes?(method)
           end
         end
 
