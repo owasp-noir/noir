@@ -9,6 +9,7 @@ Each resource adds a typed GET with a page query, four routes per file.
 
 import argparse
 from pathlib import Path
+from textwrap import indent
 
 
 def main():
@@ -18,6 +19,8 @@ def main():
     parser.add_argument("--fields", type=int, default=50)
     parser.add_argument("--handlers", type=int, default=0)
     parser.add_argument("--resources", type=int, default=0)
+    parser.add_argument("--local-functions", action="store_true",
+                        help="read each item handler's inputs through a local suspend function")
     args = parser.parse_args()
     if args.resources < 0:
         parser.error("resource count cannot be negative")
@@ -45,15 +48,17 @@ def main():
     for start in range(0, args.handlers, 20):
         routes = []
         for index in range(start, min(start + 20, args.handlers)):
-            routes.append(
-                f'    get("/items/{index}") {{\n'
+            body = (
                 '        val params = call.request.queryParameters\n'
                 '        val page = params.get("page")\n'
                 '        val auth = call.request.header("Authorization")\n'
                 '        val session = call.request.cookies["session"]\n'
                 '        call.respond(listOf(page, auth, session))\n'
-                '    }\n'
             )
+            if args.local_functions:
+                body = ('        suspend fun inputs() {\n' + indent(body, '    ')
+                        + '        }\n        inputs()\n')
+            routes.append(f'    get("/items/{index}") {{\n' + body + '    }\n')
         (destination / f"Items{start}.kt").write_text(
             "package bench\nimport io.ktor.server.routing.*\n"
             "import io.ktor.server.request.*\nimport io.ktor.server.response.*\n"

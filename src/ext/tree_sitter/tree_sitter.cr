@@ -65,6 +65,7 @@ lib LibTreeSitter
   fun ts_node_child_count(node : TSNode) : LibC::UInt
   fun ts_node_named_child_count(node : TSNode) : LibC::UInt
   fun ts_node_named_child(node : TSNode, index : LibC::UInt) : TSNode
+  fun ts_node_named_descendant_for_byte_range(node : TSNode, start_byte : LibC::UInt, end_byte : LibC::UInt) : TSNode
   fun ts_node_child(node : TSNode, index : LibC::UInt) : TSNode
   fun ts_language_field_id_for_name(language : TSLanguage, name : LibC::Char*, name_length : LibC::UInt) : UInt16
   fun ts_node_child_by_field_id(node : TSNode, id : UInt16) : TSNode
@@ -517,6 +518,20 @@ module Noir::TreeSitter
     PYTHON_NODE_TYPES[LibTreeSitter.ts_node_symbol(node).to_i]? || node_type(node)
   end
 
+  # Node type names belong to the grammar and remain valid for the process.
+  # Compare their bytes without allocating a Crystal string for a predicate.
+  def self.node_type?(node : LibTreeSitter::TSNode, type : String) : Bool
+    name = LibTreeSitter.ts_node_type(node)
+    length = LibC.strlen(name)
+    length == type.bytesize && LibC.memcmp(name, type.to_unsafe, length) == 0
+  end
+
+  def self.comment_node?(node : LibTreeSitter::TSNode) : Bool
+    name = LibTreeSitter.ts_node_type(node)
+    length = LibC.strlen(name).to_i
+    length >= 7 && LibC.memcmp(name + length - 7, "comment".to_unsafe, 7) == 0
+  end
+
   def self.node_has_error?(node : LibTreeSitter::TSNode) : Bool
     LibTreeSitter.ts_node_has_error(node)
   end
@@ -589,8 +604,9 @@ module Noir::TreeSitter
   end
 
   def self.first_named_child(node : LibTreeSitter::TSNode) : LibTreeSitter::TSNode?
-    return if LibTreeSitter.ts_node_named_child_count(node) == 0
-    LibTreeSitter.ts_node_named_child(node, 0_u32)
+    # The lookup already returns a null node when no named child exists.
+    child = LibTreeSitter.ts_node_named_child(node, 0_u32)
+    child unless child.id.null?
   end
 
   ESCAPE_SEQUENCE_RE = /\\(?:u\{([0-9A-Fa-f]{1,6})\}|u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2})|(.))/m
@@ -710,7 +726,7 @@ module Noir::TreeSitter
   # extra nodes anywhere, so `f("/a", // note` + newline + `g)` has three
   # named arguments; readers that index or count arguments must skip them.
   def self.each_named_arg(node : LibTreeSitter::TSNode, &)
-    each_named_child(node) { |child| yield child unless node_type(child).ends_with?("comment") }
+    each_named_child(node) { |child| yield child unless comment_node?(child) }
   end
 
   # First argument with comments skipped, see `each_named_arg`.

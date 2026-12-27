@@ -431,6 +431,36 @@ module Noir
       binding : String? = nil
       alias_read = false
       case ty
+      when "function_declaration"
+        return unless local_declaration_referenced?(node, source)
+      when "class_declaration", "object_declaration"
+        return unless local_declaration_referenced?(node, source)
+        requests = requests.try(&.dup)
+      when "user_type"
+        return
+      when "string_literal"
+        Noir::TreeSitter.each_named_child(node) do |child|
+          if Noir::TreeSitter.node_type(child) == "interpolated_expression"
+            scan_handler(child, source, requests, depth + 1, &block)
+          end
+        end
+        return
+      when "for_statement"
+        Noir::TreeSitter.each_named_arg(node) do |child|
+          if Noir::TreeSitter.node_type(child) == "control_structure_body"
+            scoped = requests.try(&.dup)
+            each_scope_binding(node, source) { |name| scoped.try(&.delete(name)) }
+            scan_handler(child, source, scoped, depth + 1, &block)
+          else
+            scan_handler(child, source, requests, depth + 1, &block)
+          end
+        end
+        return
+      when "catch_block"
+        requests = requests.try(&.dup)
+        each_scope_binding(node, source) { |name| requests.try(&.delete(name)) }
+      when "object_literal"
+        requests = requests.try(&.dup)
       when "lambda_literal"
         requests = lambda_requests(node, source, requests)
       when "statements", "control_structure_body"
@@ -482,8 +512,8 @@ module Noir
       end
 
       # The initializer still sees the previous value of a shadowed name.
-      if requests && binding
-        alias_read ? requests.add(binding) : requests.delete(binding)
+      if (names = requests) && binding
+        alias_read ? names.add(binding) : names.delete(binding)
       end
     end
 

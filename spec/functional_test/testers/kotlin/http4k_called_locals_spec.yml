@@ -1,0 +1,7 @@
+fixture: fixtures/kotlin/http4k_called_locals/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: /called
+    method: GET
+    params:
+      - {name: page, type: query}

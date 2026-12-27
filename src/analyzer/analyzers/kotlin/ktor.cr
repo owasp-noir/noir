@@ -101,8 +101,8 @@ module Analyzer::Kotlin
         end
         files.each do |source|
           source.file.routes.each_with_index do |route, index|
-            prefixes.for_route(source, index).each do |prefix, guard|
-              endpoint = build_endpoint(mounted(route, prefix), source.path, body_fields_by_module[source.module_root])
+            prefixes.for_route(source, index).each do |prefix, guard, method|
+              endpoint = build_endpoint(mounted(route, prefix, method), source.path, body_fields_by_module[source.module_root])
               endpoint.add_tag(Tag.new("auth", "Protected by #{guard}", "ktor_auth")) if guard
               @result << endpoint
             end
@@ -201,15 +201,15 @@ module Analyzer::Kotlin
       MAX_DEPTH = 2048
 
       alias Extractor = Noir::TreeSitterKotlinKtorRouteExtractor
-      # A prefix and the authenticate block it is mounted behind, if any.
-      alias Placement = {String, String?}
+      # Prefix, optional authentication guard, and optional HTTP method constraint.
+      alias Placement = {String, String?, String?}
       # A function as resolved: its name and the module it is read from.
       alias Node = {String, String}
 
       record Source, path : String, module_root : String, file : Extractor::FileRoutes
-      record Site, prefix : String?, caller : String?, guard : String?, module_root : String
+      record Site, prefix : String?, caller : String?, guard : String?, module_root : String, method_constraint : String? = nil
 
-      ROOT = [{"", nil}] of Placement
+      ROOT = [{"", nil, nil}] of Placement
 
       @sites = Hash(String, Array(Site)).new
       @memo = Hash(Node, Array(Placement)).new
@@ -230,7 +230,7 @@ module Analyzer::Kotlin
           guards = MountPrefixes.innermost(file.auth_blocks.map { |block| {block.start_byte, block.end_byte, block.description} }, points)
           file.mounts.each_with_index do |mount, index|
             next unless @modules.has_key?(mount.name)
-            (@sites[mount.name] ||= [] of Site) << Site.new(mount.prefix, callers[index], guards[index], source.module_root)
+            (@sites[mount.name] ||= [] of Site) << Site.new(mount.prefix, callers[index], guards[index], source.module_root, mount.method_constraint)
           end
         end
         mark_cycles
@@ -240,7 +240,15 @@ module Analyzer::Kotlin
       # any `Route.` function.
       def for_route(source : Source, index : Int32) : Array(Placement)
         return ROOT unless name = @route_functions[source.file][index]?
-        resolve({name, source.module_root})
+        verb = source.file.routes[index].verb
+        resolved = resolve({name, source.module_root})
+        return resolved if verb == "ANY" || resolved.none? { |placement| placement[2] }
+        placements = [] of Placement
+        resolved.each do |prefix, guard, method|
+          next if method && verb != method
+          placements << {prefix, guard, method || verb}
+        end
+        merge(placements)
       end
 
       private def function_spans(file : Extractor::FileRoutes) : Array({Int32, Int32, String})
@@ -392,11 +400,14 @@ module Analyzer::Kotlin
           found = [] of Placement
           sites_for(current).each do |site|
             unless prefix = site.prefix
-              found << {"", nil}
+              found << {"", nil, site.method_constraint}
               next
             end
             outer = (caller = caller_node(site)) ? @memo[caller] : ROOT
-            outer.each { |head, guard| found << {join(head, prefix), guard || site.guard} }
+            outer.each do |head, guard, method|
+              next if method && site.method_constraint && method != site.method_constraint
+              found << {join(head, prefix), guard || site.guard, method || site.method_constraint}
+            end
           end
           @depth[current] = depth + 1
           @memo[current] = merge(found)
@@ -405,13 +416,16 @@ module Analyzer::Kotlin
         @memo[node]
       end
 
-      # One placement per prefix; served open by any call site, it is open.
+      # Keep distinct method placements apart. Within one method and prefix,
+      # an open call site keeps the endpoint open even if another is guarded.
       private def merge(found : Array(Placement)) : Array(Placement)
-        merged = Hash(String, String?).new
-        found.each do |prefix, guard|
-          merged[prefix] = merged.has_key?(prefix) ? (merged[prefix] && guard) : guard
+        merged = Hash({String, String?}, String?).new
+        found.each do |prefix, guard, method|
+          key = {prefix, method}
+          merged[key] = merged.has_key?(key) ? (merged[key] && guard) : guard
         end
-        merged.size > MAX_PREFIXES ? ROOT : merged.to_a
+        return ROOT if merged.size > MAX_PREFIXES
+        merged.map { |(prefix, method), guard| {prefix, guard, method} }
       end
 
       def self.join(head : String, tail : String) : String
@@ -455,8 +469,10 @@ module Analyzer::Kotlin
       found
     end
 
-    private def mounted(route : Noir::TreeSitterKotlinKtorRouteExtractor::Route, prefix : String) : Noir::TreeSitterKotlinKtorRouteExtractor::Route
-      prefix.empty? ? route : route.with_path(MountPrefixes.join(prefix, route.path))
+    private def mounted(route : Noir::TreeSitterKotlinKtorRouteExtractor::Route, prefix : String, method : String? = nil) : Noir::TreeSitterKotlinKtorRouteExtractor::Route
+      return route if prefix.empty? && (method.nil? || method == route.verb)
+      path = prefix.empty? ? route.path : MountPrefixes.join(prefix, route.path)
+      route.with_path(path, method || route.verb)
     end
 
     # The parameter name inside one Ktor placeholder. Ktor spells the

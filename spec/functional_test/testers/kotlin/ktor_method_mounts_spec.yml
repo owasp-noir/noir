@@ -1,0 +1,12 @@
+fixture: fixtures/kotlin/ktor_method_mounts/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: /read
+    method: GET
+    params:
+      - {name: page, type: query}
+  - {url: /read/fixed, method: GET}
+  - url: /write
+    method: POST
+    params:
+      - {name: page, type: query}

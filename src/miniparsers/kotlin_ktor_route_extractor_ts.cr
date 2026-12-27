@@ -67,6 +67,12 @@ module Noir
       "sse"          => "GET",
     }
 
+    HTTP_METHOD_NAMES = {
+      "Get" => "GET", "Post" => "POST", "Put" => "PUT", "Delete" => "DELETE",
+      "Patch" => "PATCH", "Head" => "HEAD", "Options" => "OPTIONS",
+      "Trace" => "TRACE", "Connect" => "CONNECT", "Query" => "QUERY",
+    }
+
     # Pass-through DSL calls — descend into their lambda body without
     # changing the path prefix. `routing` is the entry point;
     # `authenticate` wraps a sub-tree behind an auth realm; the
@@ -130,8 +136,8 @@ module Noir
         @body_type.try(&.name)
       end
 
-      def with_path(path : String) : Route
-        Route.new(@verb, path, @line, @body_type, @has_body, @query_params, @header_params, @form_params, @callees, @byte, @cookie_params)
+      def with_path(path : String, verb : String = @verb) : Route
+        Route.new(verb, path, @line, @body_type, @has_body, @query_params, @header_params, @form_params, @callees, @byte, @cookie_params)
       end
     end
 
@@ -139,7 +145,7 @@ module Noir
     # force at the call: `route("/{year}") { userRoutes() }`. `prefix` is
     # nil when the call cannot be placed (a receiver other than `this`, or
     # outside any routing scope). `line` is 0-based.
-    record Mount, name : String, prefix : String?, byte : Int32
+    record Mount, name : String, prefix : String?, byte : Int32, method_constraint : String? = nil
 
     # A `fun Route.name() { ... }` declaration and its byte span (end exclusive).
     record RouteFunction, name : String, start_byte : Int32, end_byte : Int32
@@ -308,7 +314,7 @@ module Noir
 
     private def direct_child(node : LibTreeSitter::TSNode, type : String) : LibTreeSitter::TSNode?
       Noir::TreeSitter.each_named_child(node) do |child|
-        return child if Noir::TreeSitter.node_type(child) == type
+        return child if Noir::TreeSitter.node_type?(child, type)
       end
       nil
     end
@@ -321,7 +327,7 @@ module Noir
       path = function_name(first, source) || return
       last = first
       Noir::TreeSitter.each_named_child(params) do |child|
-        last = child if Noir::TreeSitter.node_type(child) == "parameter"
+        last = child if Noir::TreeSitter.node_type?(child, "parameter")
       end
       return if start_byte(first) == start_byte(last)
       block = function_name(last, source) || return
@@ -340,7 +346,7 @@ module Noir
       return if target == "route" && Noir::TreeSitter.named_arg_count(args) != 1
       handlers = [] of Route
       Noir::TreeSitter.each_named_child(nested) do |child|
-        next unless Noir::TreeSitter.node_type(child) == "call_expression"
+        next unless Noir::TreeSitter.node_type?(child, "call_expression")
         if invokes_block?(child, source, block)
           return Wrapper.new(path, target == "route" ? target : prefix + target, [] of Route)
         end
@@ -350,14 +356,14 @@ module Noir
         next if call_has_value_arguments?(child)
         handler = call_lambda_body(child) || next
         next unless calls_block?(handler, source, block)
-        emit_route(child, source, name, "", handlers, {} of String => String, {} of String => String, false)
+        emit_route(child, source, name, "", handlers, nil, false)
       end
       Wrapper.new(path, target, handlers) unless handlers.empty?
     end
 
     private def invokes_block?(call : LibTreeSitter::TSNode, source : String, block : String) : Bool
       callee = Noir::TreeSitter.first_named_arg(call) || return false
-      Noir::TreeSitter.node_type(callee) == "simple_identifier" && Noir::TreeSitter.node_text(callee, source) == block
+      Noir::TreeSitter.node_type?(callee, "simple_identifier") && Noir::TreeSitter.node_text(callee, source) == block
     end
 
     private def calls_block?(handler : LibTreeSitter::TSNode, source : String, block : String) : Bool
@@ -610,7 +616,7 @@ module Noir
     # annotation detached from the class that follows. Returns the path,
     # or nil for any other node.
     private def detached_resource_path(node : LibTreeSitter::TSNode, source : String) : String?
-      return unless Noir::TreeSitter.node_type(node) == "prefix_expression"
+      return unless Noir::TreeSitter.node_type?(node, "prefix_expression")
       ann : LibTreeSitter::TSNode? = nil
       paren : LibTreeSitter::TSNode? = nil
       Noir::TreeSitter.each_named_child(node) do |c|
@@ -642,7 +648,7 @@ module Noir
       count = LibTreeSitter.ts_node_named_child_count(decl)
       count.times do |i|
         child = LibTreeSitter.ts_node_named_child(decl, i.to_u32)
-        return Noir::TreeSitter.node_text(child, source) if Noir::TreeSitter.node_type(child) == "type_identifier"
+        return Noir::TreeSitter.node_text(child, source) if Noir::TreeSitter.node_type?(child, "type_identifier")
       end
       ""
     end
@@ -651,7 +657,7 @@ module Noir
       count = LibTreeSitter.ts_node_named_child_count(decl)
       count.times do |i|
         child = LibTreeSitter.ts_node_named_child(decl, i.to_u32)
-        return child if Noir::TreeSitter.node_type(child) == "class_body"
+        return child if Noir::TreeSitter.node_type?(child, "class_body")
       end
       nil
     end
@@ -692,9 +698,9 @@ module Noir
 
     private def first_string_in_arguments(args : LibTreeSitter::TSNode, source : String) : String?
       Noir::TreeSitter.each_named_child(args) do |arg|
-        next unless Noir::TreeSitter.node_type(arg) == "value_argument"
+        next unless Noir::TreeSitter.node_type?(arg, "value_argument")
         Noir::TreeSitter.each_named_child(arg) do |child|
-          return decode_string_literal(child, source) if Noir::TreeSitter.node_type(child) == "string_literal"
+          return decode_string_literal(child, source) if Noir::TreeSitter.node_type?(child, "string_literal")
         end
       end
       nil
@@ -707,7 +713,7 @@ module Noir
         pc = LibTreeSitter.ts_node_named_child(decl, i.to_u32)
         next unless Noir::TreeSitter.node_type(pc) == "primary_constructor"
         Noir::TreeSitter.each_named_child(pc) do |param|
-          next unless Noir::TreeSitter.node_type(param) == "class_parameter"
+          next unless Noir::TreeSitter.node_type?(param, "class_parameter")
           name = ""
           type_name = ""
           Noir::TreeSitter.each_named_child(param) do |c|
@@ -745,7 +751,7 @@ module Noir
       ta = direct_type_arguments(call)
       unless ta
         first = Noir::TreeSitter.first_named_child(call)
-        ta = direct_type_arguments(first) if first && Noir::TreeSitter.node_type(first) == "call_expression"
+        ta = direct_type_arguments(first) if first && Noir::TreeSitter.node_type?(first, "call_expression")
       end
       return unless ta
       parts = [] of String
@@ -784,7 +790,7 @@ module Noir
 
     private def handle_type_argument_name(node : LibTreeSitter::TSNode, source : String, depth : Int32 = 0) : String?
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
-      if Noir::TreeSitter.node_type(node) == "call_expression" && call_name(node, source) == "handle"
+      if Noir::TreeSitter.node_type?(node, "call_expression") && call_name(node, source) == "handle"
         return call_type_argument_name(node, source)
       end
       Noir::TreeSitter.each_named_child(node) do |child|
@@ -814,7 +820,7 @@ module Noir
       cookie_params = [] of String
       callees = [] of Tuple(String, Int32)
 
-      if body = call_lambda_body(node)
+      if body = handler_lambda(node)
         receive_type, has_body = scan_handler_body(body, source, query_params, header_params, form_params, cookie_params)
         if include_callees
           Noir::KotlinCalleeExtractor.callees_in_lambda(body, source, "").each do |entry|
@@ -844,7 +850,8 @@ module Noir
                      active : Bool,
                      resources : ResourceScope?,
                      resource_query_params : Array(String),
-                     file : FileRoutes)
+                     file : FileRoutes,
+                     method_constraint : String? = nil)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
 
       ty = Noir::TreeSitter.node_type(node)
@@ -854,13 +861,14 @@ module Noir
           file.functions << RouteFunction.new(name, start_byte(node), end_byte(node))
         end
         if body = function_body(node)
-          walk(body, source, prefix, routes, string_constants, local_string_constants, depth + 1, include_callees, true, resources, resource_query_params, file)
+          walk(body, source, prefix, routes, string_constants, local_string_constants, depth + 1, include_callees, true, resources, resource_query_params, file, method_constraint)
         end
         return
       end
 
       if ty == "call_expression"
-        name = call_name(node, source)
+        callee = call_callee(node)
+        name = callee ? callee_name(callee, source) : ""
         case
         when DOC_DSL_NAMES.includes?(name)
           # Documentation, not routing (see `DOC_DSL_NAMES`). Walk everything
@@ -869,14 +877,18 @@ module Noir
           # a QUERY route. The receiver stays on the walk, so the route the
           # block documents is still emitted.
           Noir::TreeSitter.each_named_child(node) do |child|
-            next if Noir::TreeSitter.node_type(child) == "call_suffix"
-            walk(child, source, prefix, routes, string_constants, local_string_constants, depth + 1, include_callees, active, resources, resource_query_params, file)
+            next if Noir::TreeSitter.node_type?(child, "call_suffix")
+            walk(child, source, prefix, routes, string_constants, local_string_constants, depth + 1, include_callees, active, resources, resource_query_params, file, method_constraint)
           end
           return
         when active && HTTP_VERB_NAMES.has_key?(name)
+          return unless route_receiver?(callee, source)
+          return if method_constraint && method_constraint != HTTP_VERB_NAMES[name]
           type_name = call_type_argument_name(node, source)
-          path_arg = call_string_argument(node, source, string_constants, local_string_constants)
-          if type_name && path_arg.nil?
+          args = call_arguments(node)
+          path_value = argument_value(args, source, "path", 0) if args
+          path_arg = resolve_string_value(path_value, source, string_constants, local_string_constants) if path_value
+          if type_name && path_arg.nil? && !(args && argument_value(args, source, "path", -1))
             # Type-safe RESOURCE routing: `get<Articles.New> { ... }` —
             # a `<Type>` argument and NO string path. Resolve the type to
             # its @Resource-composed path; if it can't be resolved, skip
@@ -890,55 +902,54 @@ module Noir
           # plain `post("/path") { }` form both land here — the `<Type>`,
           # when present alongside a path, names the request body, not a
           # resource. Pass it through as the body type so the param surfaces.
-          emit_route(node, source, name, prefix, routes, string_constants, local_string_constants, include_callees, type_name, resource_query_params)
+          emit_route(node, source, name, prefix, routes, path_arg, include_callees, type_name, resource_query_params)
           return
         when active && name == "route"
+          return unless route_receiver?(callee, source)
           path_arg = call_string_argument(node, source, string_constants, local_string_constants)
-          # Skip `route(unknownArg) { … }` overloads whose sole value
-          # argument is neither a string path nor an HTTP method — but let
-          # the path-less method form `route(HttpMethod.Get) { handle { } }`
-          # (which inherits the enclosing prefix) flow through to the
-          # method-route handling below.
-          return if path_arg.nil? && call_has_value_arguments?(node) && call_http_method_argument(node, source).nil?
+          method_arg = call_method_argument(node, source, !path_arg.nil?)
+          method = http_method_value(method_arg, source) if method_arg
+          return if method_arg && method.nil?
+          return if method && method_constraint && method != method_constraint
+          return if path_arg.nil? && call_has_value_arguments?(node) && method.nil?
           new_prefix = path_arg ? route_scope_join(prefix, path_arg) : prefix
           if body = call_lambda_body(node)
-            if method = call_http_method_argument(node, source)
-              emit_method_route(node, body, source, method, new_prefix, routes, include_callees, resource_query_params, resources) if has_handle_call?(body, source)
-            end
-            walk(body, source, new_prefix, routes, string_constants, local_string_constants, depth + 1, include_callees, true, resources, resource_query_params, file)
+            walk(body, source, new_prefix, routes, string_constants, local_string_constants, depth + 1, include_callees, true, resources, resource_query_params, file, method || method_constraint)
           end
           return
         when active && name == "resource"
-          # `resource<Login> { ... }` is the typed analogue of
-          # `route("/path") { ... }`: it pushes the @Resource-composed
-          # path of its `<Type>` as the prefix for the nested verb
-          # handlers (`post { }`, `method(...) { handle<T> { } }`). When
-          # the type resolves, descend with the composed prefix; otherwise
-          # fall through to a best-effort walk at the current prefix rather
-          # than dropping the whole sub-tree.
+          return unless route_receiver?(callee, source)
+          # An unresolved resource cannot contribute a reliable prefix.
           type_name = call_type_argument_name(node, source)
           if type_name && (rp = resources.try(&.lookup(type_name)))
             if body = call_lambda_body(node)
-              walk(body, source, route_scope_join(prefix, rp.path), routes, string_constants, local_string_constants, depth + 1, include_callees, true, resources, rp.query_params, file)
+              walk(body, source, route_scope_join(prefix, rp.path), routes, string_constants, local_string_constants, depth + 1, include_callees, true, resources, rp.query_params, file, method_constraint)
             end
             return
           end
+          return
         when active && name == "method"
-          # Path-less verb selector `method(HttpMethod.Get) { handle { } }`
-          # that binds the enclosing prefix (typically inside a
-          # `resource<T> { }` / `route("/x") { }` block). Without an
-          # HttpMethod argument it isn't a route selector — fall through.
-          if (method = call_http_method_argument(node, source)) && (body = call_lambda_body(node))
-            emit_method_route(node, body, source, method, prefix, routes, include_callees, resource_query_params, resources) if has_handle_call?(body, source)
-            walk(body, source, prefix, routes, string_constants, local_string_constants, depth + 1, include_callees, true, resources, resource_query_params, file)
-            return
+          return unless route_receiver?(callee, source)
+          value = call_method_argument(node, source) || return
+          method = http_method_value(value, source) || return
+          return if method_constraint && method != method_constraint
+          if body = call_lambda_body(node)
+            walk(body, source, prefix, routes, string_constants, local_string_constants, depth + 1, include_callees, true, resources, resource_query_params, file, method)
           end
+          return
+        when active && name == "handle"
+          return unless route_receiver?(callee, source)
+          if call_has_lambda?(node) || call_has_value_arguments?(node)
+            emit_method_route(node, call_lambda(node), source, method_constraint || "ANY", prefix, routes, include_callees, resource_query_params, resources)
+          end
+          return
         when active && (name == "staticResources" || name == "staticFiles")
+          return if method_constraint && method_constraint != "GET"
           # `staticResources("/assets", "files")` / `staticFiles("/r", dir)`
           # mount a static directory at a URL prefix — surface that prefix
           # as a GET route (the served files aren't enumerable from
           # source). The remote path is the first string argument.
-          if path = static_mount_path(node, source)
+          if path = static_mount_path(node, source, string_constants, local_string_constants)
             routes << Route.new("GET", route_scope_join(prefix, path), Noir::TreeSitter.node_start_row(node), nil, false, [] of String, [] of String, [] of String, [] of Tuple(String, Int32), start_byte(node))
           end
           return
@@ -950,7 +961,7 @@ module Noir
           # be named like a verb (e.g. CachingHeaders' `options { }`)
           # isn't mistaken for an OPTIONS route.
           if body = call_lambda_body(node)
-            walk(body, source, prefix, routes, string_constants, local_string_constants, depth + 1, include_callees, routing_install_call?(node, source), resources, resource_query_params, file)
+            walk(body, source, prefix, routes, string_constants, local_string_constants, depth + 1, include_callees, routing_install_call?(node, source), resources, resource_query_params, file, method_constraint)
           end
           return
         when name == "routing" || routing_install_call?(node, source) || (active && PASSTHROUGH_NAMES.includes?(name))
@@ -958,7 +969,7 @@ module Noir
             file.auth_blocks << AuthBlock.new("Ktor authenticate(\"#{realm}\") block", start_byte(node), end_byte(node))
           end
           if body = call_lambda_body(node)
-            walk(body, source, prefix, routes, string_constants, local_string_constants, depth + 1, include_callees, true, resources, resource_query_params, file)
+            walk(body, source, prefix, routes, string_constants, local_string_constants, depth + 1, include_callees, true, resources, resource_query_params, file, method_constraint)
           end
           return
         end
@@ -969,23 +980,24 @@ module Noir
           value = wrapper_path_argument(args, source, wrapper.parameter) || return
           path = resolve_string_value(value, source, string_constants, local_string_constants) || return
           mounted = route_scope_join(prefix, path)
-          body = call_lambda_body(node)
+          body = call_lambda(node)
           if wrapper.handlers.empty?
             if body
-              walk(body, source, mounted, routes, string_constants, local_string_constants, depth + 1, include_callees, true, resources, resource_query_params, file)
+              walk(body, source, mounted, routes, string_constants, local_string_constants, depth + 1, include_callees, true, resources, resource_query_params, file, method_constraint)
             end
           else
             wrapper.handlers.each do |handler|
+              next if method_constraint && method_constraint != handler.verb
               emit_method_route(node, body, source, handler.verb, mounted, routes, include_callees, resource_query_params, resources, handler)
             end
           end
           return
         end
-        record_mount(node, source, prefix, file.mounts) if active
+        record_mount(node, source, prefix, file.mounts, method_constraint) if active
       end
 
       Noir::TreeSitter.each_named_child(node) do |child|
-        walk(child, source, prefix, routes, string_constants, local_string_constants, depth + 1, include_callees, active, resources, resource_query_params, file)
+        walk(child, source, prefix, routes, string_constants, local_string_constants, depth + 1, include_callees, active, resources, resource_query_params, file, method_constraint)
       end
     end
 
@@ -994,14 +1006,12 @@ module Noir
                            name : String,
                            prefix : String,
                            routes : Array(Route),
-                           string_constants : Hash(String, String),
-                           local_string_constants : Hash(String, String),
+                           path_arg : String?,
                            include_callees : Bool,
                            body_type : String? = nil,
                            resource_query_params : Array(String) = [] of String)
-      path_arg = call_string_argument(node, source, string_constants, local_string_constants)
-      return if path_arg.nil? && call_has_value_arguments?(node) && body_type.nil?
-      return unless path_arg || call_has_lambda?(node)
+      return if path_arg.nil? && call_has_value_arguments?(node)
+      return unless call_has_lambda?(node) || ((args = call_arguments(node)) && argument_value(args, source, "body", 1))
 
       verb = HTTP_VERB_NAMES[name]
       full_path = route_scope_join(prefix, path_arg || "")
@@ -1021,7 +1031,7 @@ module Noir
       cookie_params = [] of String
       callees = [] of Tuple(String, Int32)
 
-      if body = call_lambda_body(node)
+      if body = handler_lambda(node)
         detected_type, reads_body = scan_handler_body(body, source, query_params, header_params, form_params, cookie_params)
         receive_type = detected_type if detected_type
         has_body ||= reads_body
@@ -1057,7 +1067,7 @@ module Noir
                                   handler : Route? = nil)
       line = Noir::TreeSitter.node_start_row(node)
       query_params = resource_query_params.dup
-      if body && query_params.empty? && (ht = handle_type_argument_name(body, source))
+      if body && query_params.empty? && (ht = call_type_argument_name(node, source) || handle_type_argument_name(body, source))
         if hr = resources.try(&.lookup(ht))
           query_params = hr.query_params.dup
         end
@@ -1066,7 +1076,11 @@ module Noir
       form_params = [] of String
       cookie_params = [] of String
       if body
-        receive_type, has_body = scan_handler_body(body, source, query_params, header_params, form_params, cookie_params)
+        # Indexed handler wrappers invoke the caller's callback inside a
+        # route handler. Preserve its conventional `call` argument rather
+        # than treating it as an unrelated outer-handler parameter.
+        scan_body = handler ? (lambda_statements(body) || body) : body
+        receive_type, has_body = scan_handler_body(scan_body, source, query_params, header_params, form_params, cookie_params)
       end
       if handler
         query_params.concat(handler.query_params)
@@ -1089,7 +1103,7 @@ module Noir
       header_params.uniq!
       form_params.uniq!
       cookie_params.uniq!
-      routes << Route.new(verb, full_path, line, receive_type, !!has_body, query_params, header_params, form_params, callees, start_byte(node), cookie_params)
+      routes << Route.new(verb, full_path.empty? ? "/" : full_path, line, receive_type, !!has_body, query_params, header_params, form_params, callees, start_byte(node), cookie_params)
     end
 
     # ---- call shape helpers ------------------------------------------
@@ -1100,32 +1114,41 @@ module Noir
     #    whose first child is a `simple_identifier`.
     # 2. `foo { ... }` — outer call has a `simple_identifier` directly.
     #
-    # Anything else (member calls like `call.respond(...)`) returns "".
-    private def call_name(call : LibTreeSitter::TSNode, source : String) : String
-      first = Noir::TreeSitter.first_named_child(call)
-      return "" unless first
-
-      case Noir::TreeSitter.node_type(first)
-      when "simple_identifier"
-        Noir::TreeSitter.node_text(first, source)
-      when "call_expression"
-        inner = Noir::TreeSitter.first_named_child(first)
-        return "" unless inner
-        if Noir::TreeSitter.node_type(inner) == "simple_identifier"
-          Noir::TreeSitter.node_text(inner, source)
-        else
-          ""
-        end
-      when "navigation_expression"
-        last_navigation_segment(first, source)
-      else
-        ""
+    # Keep the callable name separate from receiver validation: an
+    # outbound client can use the same verb spelling as a route.
+    private def call_callee(call : LibTreeSitter::TSNode) : LibTreeSitter::TSNode?
+      # Calls start at their callee, not at a potentially commented argument.
+      first = Noir::TreeSitter.first_named_child(call) || return
+      if Noir::TreeSitter.node_type?(first, "call_expression")
+        first = Noir::TreeSitter.first_named_child(first) || return
       end
+      first
+    end
+
+    private def call_name(call : LibTreeSitter::TSNode, source : String) : String
+      callee = call_callee(call) || return ""
+      callee_name(callee, source)
+    end
+
+    private def callee_name(callee : LibTreeSitter::TSNode, source : String) : String
+      case Noir::TreeSitter.node_type(callee)
+      when "simple_identifier"     then Noir::TreeSitter.node_text(callee, source)
+      when "navigation_expression" then last_navigation_segment(callee, source)
+      else                              ""
+      end
+    end
+
+    private def route_receiver?(callee : LibTreeSitter::TSNode?, source : String) : Bool
+      return false unless callee
+      return true if Noir::TreeSitter.node_type?(callee, "simple_identifier")
+      return false unless Noir::TreeSitter.node_type?(callee, "navigation_expression")
+      receiver = Noir::TreeSitter.first_named_child(callee) || return false
+      Noir::TreeSitter.node_type?(receiver, "this_expression") && Noir::TreeSitter.node_text(receiver, source) == "this"
     end
 
     private def wrapper_path_argument(args : LibTreeSitter::TSNode, source : String, parameter : String) : LibTreeSitter::TSNode?
       Noir::TreeSitter.each_named_arg(args) do |arg|
-        next unless Noir::TreeSitter.node_type(arg) == "value_argument"
+        next unless Noir::TreeSitter.node_type?(arg, "value_argument")
         first = Noir::TreeSitter.first_named_arg(arg) || return
         return first if Noir::TreeSitter.named_arg_count(arg) == 1
         next unless Noir::TreeSitter.node_text(first, source) == parameter
@@ -1134,120 +1157,131 @@ module Noir
       nil
     end
 
+    # Calls with a trailing lambda wrap the argument-bearing call once.
+    # Calls such as staticResources("/assets", "public") keep it directly.
     private def call_arguments(call : LibTreeSitter::TSNode) : LibTreeSitter::TSNode?
       first = Noir::TreeSitter.first_named_child(call) || return
-      return unless Noir::TreeSitter.node_type(first) == "call_expression"
-      suffix = direct_child(first, "call_suffix") || return
+      node = Noir::TreeSitter.node_type?(first, "call_expression") ? first : call
+      suffix = direct_child(node, "call_suffix") || return
       direct_child(suffix, "value_arguments")
     end
 
-    # Pull the first `string_literal` argument, if any, from the inner
-    # call. Used for `get("/x")` and `route("/api")`.
+    # Select the expression belonging to one parameter. Labels cannot be
+    # resolved as constants, and a later literal cannot replace an unknown
+    # argument. Positional indexes include preceding named arguments.
+    private def argument_value(args : LibTreeSitter::TSNode, source : String, parameter : String, index : Int32) : LibTreeSitter::TSNode?
+      position = -1
+      Noir::TreeSitter.each_named_arg(args) do |arg|
+        next unless Noir::TreeSitter.node_type?(arg, "value_argument")
+        position += 1
+        first = Noir::TreeSitter.first_named_arg(arg) || next
+        if Noir::TreeSitter.named_arg_count(arg) > 1
+          next unless Noir::TreeSitter.node_text(first, source) == parameter
+          value = first
+          Noir::TreeSitter.each_named_arg(arg) { |child| value = child }
+          return value
+        elsif position == index
+          return first
+        end
+      end
+      nil
+    end
+
     private def call_string_argument(call : LibTreeSitter::TSNode,
                                      source : String,
                                      string_constants : Hash(String, String),
                                      local_string_constants : Hash(String, String)) : String?
       args = call_arguments(call) || return
-      Noir::TreeSitter.each_named_child(args) do |arg|
-        next unless Noir::TreeSitter.node_type(arg) == "value_argument"
-        Noir::TreeSitter.each_named_child(arg) do |child|
-          if value = resolve_string_value(child, source, string_constants, local_string_constants)
-            return value
-          end
-        end
+      value = argument_value(args, source, "path", 0) || return
+      resolve_string_value(value, source, string_constants, local_string_constants)
+    end
+
+    private def call_method_argument(call : LibTreeSitter::TSNode, source : String, path_known : Bool = false) : LibTreeSitter::TSNode?
+      args = call_arguments(call) || return
+      route = call_name(call, source) == "route"
+      value = argument_value(args, source, "method", route ? 1 : 0)
+      return value if value
+      if route && !path_known && (first = argument_value(args, source, "method", 0)) && http_method_value(first, source)
+        return first
       end
       nil
     end
 
-    private def call_http_method_argument(call : LibTreeSitter::TSNode, source : String) : String?
-      first = Noir::TreeSitter.first_named_child(call)
-      return unless first
-      return unless Noir::TreeSitter.node_type(first) == "call_expression"
-
-      args = nil
-      Noir::TreeSitter.each_named_child(first) do |child|
-        next unless Noir::TreeSitter.node_type(child) == "call_suffix"
-        Noir::TreeSitter.each_named_child(child) do |sub|
-          args = sub if Noir::TreeSitter.node_type(sub) == "value_arguments"
-        end
-      end
-      return unless args
-
-      Noir::TreeSitter.each_named_child(args) do |arg|
-        next unless Noir::TreeSitter.node_type(arg) == "value_argument"
-        Noir::TreeSitter.each_named_child(arg) do |child|
-          if verb = http_method_value(child, source)
-            return verb
-          end
-        end
-      end
-      nil
+    private def named_http_method(name : String) : String?
+      HTTP_METHOD_NAMES[name]? || HTTP_METHOD_NAMES[name.capitalize]?
     end
 
-    private def http_method_value(node : LibTreeSitter::TSNode, source : String) : String?
-      candidate =
-        case Noir::TreeSitter.node_type(node)
-        when "simple_identifier"
-          Noir::TreeSitter.node_text(node, source)
-        when "navigation_expression"
-          last_navigation_segment(node, source)
-        else
-          ""
+    private def http_method_value(node : LibTreeSitter::TSNode, source : String, depth : Int32 = 0) : String?
+      return if depth > JvmTsHelpers::KOTLIN_EXPRESSION_DEPTH
+      case Noir::TreeSitter.node_type(node)
+      when "parenthesized_expression"
+        if child = Noir::TreeSitter.first_named_arg(node)
+          http_method_value(child, source, depth + 1)
         end
-
-      return if candidate.empty?
-      upcased = candidate.upcase
-      HTTP_VERB_NAMES.has_value?(upcased) ? upcased : nil
+      when "simple_identifier"
+        named_http_method(Noir::TreeSitter.node_text(node, source))
+      when "navigation_expression"
+        text = KotlinSourceMask.code_only(Noir::TreeSitter.node_text(node, source)).gsub(/\s+/, "")
+        owner, _, name = text.rpartition('.')
+        return unless verb = named_http_method(name)
+        owner = owner.rchop(".Companion")
+        return verb if owner == "HttpMethod" || owner == "io.ktor.http.HttpMethod"
+        # An explicit alias is visible only in the file declaring it.
+        root = node
+        while parent = Noir::TreeSitter.parent(root)
+          root = parent
+        end
+        imported = false
+        TreeSitterKotlinParameterExtractor.each_import_from(root, source) do |path, wildcard, alias_name|
+          next if wildcard
+          next unless path.in?("io.ktor.http.HttpMethod", "io.ktor.http.HttpMethod.Companion")
+          imported = true if owner == (alias_name || path.rpartition('.')[2])
+        end
+        verb if imported
+      end
     end
 
     private def routing_install_call?(call : LibTreeSitter::TSNode, source : String) : Bool
       return false unless call_name(call, source) == "install"
-
-      first = Noir::TreeSitter.first_named_child(call)
-      return false unless first
-      return false unless Noir::TreeSitter.node_type(first) == "call_expression"
-
-      args = nil
-      Noir::TreeSitter.each_named_child(first) do |child|
-        next unless Noir::TreeSitter.node_type(child) == "call_suffix"
-        Noir::TreeSitter.each_named_child(child) do |sub|
-          args = sub if Noir::TreeSitter.node_type(sub) == "value_arguments"
-        end
+      args = call_arguments(call) || return false
+      value = argument_value(args, source, "plugin", 0) || return false
+      case Noir::TreeSitter.node_type(value)
+      when "simple_identifier"
+        Noir::TreeSitter.node_text(value, source).in?("Routing", "RoutingRoot")
+      when "navigation_expression"
+        text = KotlinSourceMask.code_only(Noir::TreeSitter.node_text(value, source)).gsub(/\s+/, "")
+        last_navigation_segment(value, source).in?("Routing", "RoutingRoot") || text.ends_with?("Routing.Plugin")
+      else
+        false
       end
-      return false unless args
-
-      Noir::TreeSitter.each_named_child(args) do |arg|
-        next unless Noir::TreeSitter.node_type(arg) == "value_argument"
-        Noir::TreeSitter.each_named_child(arg) do |child|
-          case Noir::TreeSitter.node_type(child)
-          when "simple_identifier"
-            name = Noir::TreeSitter.node_text(child, source)
-            return true if name == "Routing" || name == "RoutingRoot"
-          when "navigation_expression"
-            text = Noir::TreeSitter.node_text(child, source)
-            name = last_navigation_segment(child, source)
-            return true if name == "Routing" || name == "RoutingRoot" || text.ends_with?("Routing.Plugin")
-          end
-        end
-      end
-      false
     end
 
     # Locate the lambda body (`statements` node) of a call_expression's
     # trailing lambda — `foo(...) { body }` or `foo { body }`.
+    private def handler_lambda(call : LibTreeSitter::TSNode) : LibTreeSitter::TSNode?
+      lambda = call_lambda(call) || return
+      lambda if direct_child(lambda, "statements")
+    end
+
     private def call_lambda_body(call : LibTreeSitter::TSNode) : LibTreeSitter::TSNode?
+      if lambda = call_lambda(call)
+        lambda_statements(lambda)
+      end
+    end
+
+    private def call_lambda(call : LibTreeSitter::TSNode) : LibTreeSitter::TSNode?
       Noir::TreeSitter.each_named_child(call) do |child|
-        next unless Noir::TreeSitter.node_type(child) == "call_suffix"
+        next unless Noir::TreeSitter.node_type?(child, "call_suffix")
         Noir::TreeSitter.each_named_child(child) do |sub|
           case Noir::TreeSitter.node_type(sub)
           when "annotated_lambda"
             Noir::TreeSitter.each_named_child(sub) do |lam|
               if Noir::TreeSitter.node_type(lam) == "lambda_literal"
-                return lambda_statements(lam)
+                return lam
               end
             end
           when "lambda_literal"
-            return lambda_statements(sub)
+            return sub
           end
         end
       end
@@ -1256,7 +1290,7 @@ module Noir
 
     private def call_has_lambda?(call : LibTreeSitter::TSNode) : Bool
       Noir::TreeSitter.each_named_child(call) do |child|
-        next unless Noir::TreeSitter.node_type(child) == "call_suffix"
+        next unless Noir::TreeSitter.node_type?(child, "call_suffix")
         Noir::TreeSitter.each_named_child(child) do |sub|
           return true if Noir::TreeSitter.node_type(sub) == "annotated_lambda"
           return true if Noir::TreeSitter.node_type(sub) == "lambda_literal"
@@ -1271,7 +1305,7 @@ module Noir
       end
 
       first = Noir::TreeSitter.first_named_child(call)
-      if first && Noir::TreeSitter.node_type(first) == "call_expression"
+      if first && Noir::TreeSitter.node_type?(first, "call_expression")
         return true if call_node_has_value_arguments?(first)
       end
 
@@ -1280,25 +1314,13 @@ module Noir
 
     private def call_node_has_value_arguments?(call : LibTreeSitter::TSNode) : Bool
       Noir::TreeSitter.each_named_child(call) do |child|
-        next unless Noir::TreeSitter.node_type(child) == "call_suffix"
+        next unless Noir::TreeSitter.node_type?(child, "call_suffix")
         Noir::TreeSitter.each_named_child(child) do |sub|
           next unless Noir::TreeSitter.node_type(sub) == "value_arguments"
           Noir::TreeSitter.each_named_child(sub) do |arg|
-            return true if Noir::TreeSitter.node_type(arg) == "value_argument"
+            return true if Noir::TreeSitter.node_type?(arg, "value_argument")
           end
         end
-      end
-      false
-    end
-
-    private def has_handle_call?(node : LibTreeSitter::TSNode, source : String, depth : Int32 = 0) : Bool
-      return false if depth > Noir::TreeSitter::MAX_AST_DEPTH
-      if Noir::TreeSitter.node_type(node) == "call_expression" && call_name(node, source) == "handle"
-        return true
-      end
-
-      Noir::TreeSitter.each_named_child(node) do |child|
-        return true if has_handle_call?(child, source, depth + 1)
       end
       false
     end
@@ -1308,18 +1330,18 @@ module Noir
     # unknown (nil). Any other receiver (`svc.users()`) is not a route and is
     # not recorded, nor is a call outside routing code. The analyzer keeps
     # only the names that turn out to be `Route.` extension functions.
-    private def record_mount(call : LibTreeSitter::TSNode, source : String, prefix : String, mounts : Array(Mount))
+    private def record_mount(call : LibTreeSitter::TSNode, source : String, prefix : String, mounts : Array(Mount), method_constraint : String?)
       return unless callee = Noir::TreeSitter.first_named_child(call)
       case Noir::TreeSitter.node_type(callee)
       when "simple_identifier"
-        mounts << Mount.new(Noir::TreeSitter.node_text(callee, source), prefix, start_byte(call))
+        mounts << Mount.new(Noir::TreeSitter.node_text(callee, source), prefix, start_byte(call), method_constraint)
       when "navigation_expression"
         receiver = Noir::TreeSitter.first_named_child(callee)
-        return unless receiver && Noir::TreeSitter.node_type(receiver) == "this_expression"
+        return unless receiver && Noir::TreeSitter.node_type?(receiver, "this_expression")
         name = last_navigation_segment(callee, source)
         return if name.empty?
         placed = Noir::TreeSitter.node_text(receiver, source) == "this" ? prefix : nil
-        mounts << Mount.new(name, placed, start_byte(call))
+        mounts << Mount.new(name, placed, start_byte(call), method_constraint)
       end
     end
 
@@ -1339,9 +1361,9 @@ module Noir
       end
       calls.each do |node|
         Noir::TreeSitter.each_named_child(node) do |suffix|
-          next unless Noir::TreeSitter.node_type(suffix) == "call_suffix"
+          next unless Noir::TreeSitter.node_type?(suffix, "call_suffix")
           Noir::TreeSitter.each_named_child(suffix) do |args|
-            next unless Noir::TreeSitter.node_type(args) == "value_arguments"
+            next unless Noir::TreeSitter.node_type?(args, "value_arguments")
             text = Noir::TreeSitter.node_text(args, source)
             return if text.matches?(OPTIONAL_AUTHENTICATE)
             if name = text.match(/\A\(\s*"([^"]+)"/)
@@ -1363,7 +1385,7 @@ module Noir
 
     private def function_name(func : LibTreeSitter::TSNode, source : String) : String?
       Noir::TreeSitter.each_named_child(func) do |child|
-        return Noir::TreeSitter.node_text(child, source) if Noir::TreeSitter.node_type(child) == "simple_identifier"
+        return Noir::TreeSitter.node_text(child, source) if Noir::TreeSitter.node_type?(child, "simple_identifier")
       end
       nil
     end
@@ -1371,7 +1393,7 @@ module Noir
     private def route_extension_function?(func : LibTreeSitter::TSNode, source : String) : Bool
       receiver = nil
       Noir::TreeSitter.each_named_child(func) do |child|
-        if Noir::TreeSitter.node_type(child) == "user_type"
+        if Noir::TreeSitter.node_type?(child, "user_type")
           receiver = child
           break
         end
@@ -1380,7 +1402,7 @@ module Noir
 
       last_type = ""
       Noir::TreeSitter.each_named_child(receiver) do |child|
-        if Noir::TreeSitter.node_type(child) == "type_identifier"
+        if Noir::TreeSitter.node_type?(child, "type_identifier")
           last_type = Noir::TreeSitter.node_text(child, source)
         end
       end
@@ -1391,14 +1413,14 @@ module Noir
     # is walked like a block one.
     private def function_body(func : LibTreeSitter::TSNode) : LibTreeSitter::TSNode?
       Noir::TreeSitter.each_named_child(func) do |child|
-        return child if Noir::TreeSitter.node_type(child) == "function_body"
+        return child if Noir::TreeSitter.node_type?(child, "function_body")
       end
       nil
     end
 
     private def lambda_statements(lambda_lit : LibTreeSitter::TSNode) : LibTreeSitter::TSNode?
       Noir::TreeSitter.each_named_child(lambda_lit) do |child|
-        return child if Noir::TreeSitter.node_type(child) == "statements"
+        return child if Noir::TreeSitter.node_type?(child, "statements")
       end
       nil
     end
@@ -1468,8 +1490,19 @@ module Noir
 
     # ---- handler-body scan -------------------------------------------
 
-    # A receive without a type argument still reads a body. Keep that
-    # evidence separate from the optional type, in the same traversal.
+    private record HandlerInputs, query : Array(String), header : Array(String), form : Array(String), cookie : Array(String) do
+      def []?(kind : Symbol) : Array(String)?
+        case kind
+        when :query  then query
+        when :header then header
+        when :form   then form
+        when :cookie then cookie
+        end
+      end
+    end
+
+    # Keep body evidence separate from the optional receive type. A value
+    # record carries the four output arrays without allocating a sink hash.
     private def scan_handler_body(node : LibTreeSitter::TSNode,
                                   source : String,
                                   query_params : Array(String),
@@ -1478,7 +1511,7 @@ module Noir
                                   cookie_params : Array(String)) : Tuple(BodyType?, Bool)
       receive_type : BodyType? = nil
       has_body = false
-      sinks = {:query => query_params, :header => header_params, :form => form_params, :cookie => cookie_params}
+      sinks = HandlerInputs.new(query_params, header_params, form_params, cookie_params)
       walk_handler(node, source, sinks, Hash(String, Symbol).new, 0) do |type|
         has_body = true
         receive_type ||= type
@@ -1488,145 +1521,214 @@ module Noir
 
     PARAMETER_READ_METHODS = Set{"get", "getOrFail", "getAll"}
 
-    # Resolve one receiver at a time so aliases can stand for the call,
-    # its request, or a specific input collection. Unknown chains stop here.
+    private def member_input_kind(receiver : Symbol?, name : String) : Symbol?
+      case receiver
+      when :call
+        case name
+        when "request"                       then :request
+        when "parameters", "queryParameters" then :query
+        end
+      when :request
+        case name
+        when "queryParameters" then :query
+        when "headers"         then :header
+        when "cookies"         then :cookie
+        end
+      end
+    end
+
+    private def form_parameters_type?(type : BodyType?) : Bool
+      key = type.try(&.model_key)
+      key == "Parameters" || key == "io.ktor.http.Parameters"
+    end
+
     private def input_kind(node : LibTreeSitter::TSNode, source : String, aliases : Hash(String, Symbol), depth : Int32 = 0) : Symbol?
       return if depth > JvmTsHelpers::KOTLIN_EXPRESSION_DEPTH
       case Noir::TreeSitter.node_type(node)
       when "simple_identifier"
         name = Noir::TreeSitter.node_text(node, source)
-        aliases[name]? || (:call if name == "call")
+        if kind = aliases[name]?
+          return kind
+        end
+        return :call if name == "call"
+        member_input_kind(aliases[""]?, name)
+      when "this_expression"
+        aliases[""]? if Noir::TreeSitter.node_text(node, source) == "this"
       when "parenthesized_expression"
         if child = Noir::TreeSitter.first_named_arg(node)
           input_kind(child, source, aliases, depth + 1)
         end
       when "navigation_expression"
         return unless receiver = Noir::TreeSitter.first_named_child(node)
-        case input_kind(receiver, source, aliases, depth + 1)
-        when :call
-          case last_navigation_segment(node, source)
-          when "request"                       then :request
-          when "parameters", "queryParameters" then :query
-          end
-        when :request
-          case last_navigation_segment(node, source)
-          when "queryParameters" then :query
-          when "headers"         then :header
-          when "cookies"         then :cookie
-          end
-        end
+        member_input_kind(input_kind(receiver, source, aliases, depth + 1), last_navigation_segment(node, source))
       when "call_expression"
-        return unless callee = Noir::TreeSitter.first_named_child(node)
-        return unless Noir::TreeSitter.node_type(callee) == "navigation_expression"
-        name = last_navigation_segment(callee, source)
-        return unless name.in?("receiveParameters", "receive", "receiveNullable")
-        return unless receiver = Noir::TreeSitter.first_named_child(callee)
-        return unless input_kind(receiver, source, aliases, depth + 1) == :call
-        :form if name == "receiveParameters" || call_receive_type_argument(node, source).try(&.name) == "Parameters"
+        kind, name = input_call(node, source, aliases, depth + 1)
+        return unless kind == :call && name.in?("receiveParameters", "receive", "receiveNullable")
+        :form if name == "receiveParameters" || form_parameters_type?(call_receive_type_argument(node, source))
+      end
+    end
+
+    private def input_call(node : LibTreeSitter::TSNode, source : String, aliases : Hash(String, Symbol), depth : Int32 = 0) : Tuple(Symbol?, String)
+      return {nil, ""} if depth > JvmTsHelpers::KOTLIN_EXPRESSION_DEPTH
+      callee = Noir::TreeSitter.first_named_child(node) || return {nil, ""}
+      case Noir::TreeSitter.node_type(callee)
+      when "navigation_expression"
+        receiver = Noir::TreeSitter.first_named_child(callee) || return {nil, ""}
+        {input_kind(receiver, source, aliases, depth + 1), last_navigation_segment(callee, source)}
+      when "simple_identifier"
+        {aliases[""]?, Noir::TreeSitter.node_text(callee, source)}
+      else
+        {nil, ""}
       end
     end
 
     private def walk_handler(node : LibTreeSitter::TSNode,
                              source : String,
-                             sinks : Hash(Symbol, Array(String)),
+                             sinks : HandlerInputs,
                              aliases : Hash(String, Symbol),
                              depth : Int32,
                              &block : BodyType? ->)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
-
       ty = Noir::TreeSitter.node_type(node)
       binding : Tuple(String, Symbol?)? = nil
       case ty
-      when "statements", "control_structure_body"
-        aliases = aliases.dup unless depth == 0
-      when "lambda_literal"
-        if params = Noir::TreeSitter.first_named_arg(node)
-          if Noir::TreeSitter.node_type(params) == "lambda_parameters"
-            aliases = aliases.dup
-            shadow_parameters(params, source, aliases)
+      when "function_declaration"
+        return unless local_declaration_referenced?(node, source)
+      when "class_declaration", "object_declaration"
+        return unless local_declaration_referenced?(node, source)
+        aliases = aliases.dup
+      when "user_type", "type_arguments"
+        return
+      when "string_literal"
+        # Template expressions execute; literal text and short identifier
+        # substitutions cannot contain further request-key reads.
+        Noir::TreeSitter.each_named_child(node) do |child|
+          if Noir::TreeSitter.node_type?(child, "interpolated_expression")
+            walk_handler(child, source, sinks, aliases, depth + 1, &block)
           end
         end
+        return
+      when "for_statement"
+        Noir::TreeSitter.each_named_arg(node) do |child|
+          if Noir::TreeSitter.node_type?(child, "control_structure_body")
+            scoped = aliases.dup
+            each_scope_binding(node, source) { |name| scoped[name] = :shadowed }
+            walk_handler(child, source, sinks, scoped, depth + 1, &block)
+          else
+            walk_handler(child, source, sinks, aliases, depth + 1, &block)
+          end
+        end
+        return
+      when "catch_block"
+        aliases = aliases.dup
+        each_scope_binding(node, source) { |name| aliases[name] = :shadowed }
+      when "object_literal"
+        aliases = aliases.dup
+      when "statements", "control_structure_body"
+        parent = Noir::TreeSitter.parent(node)
+        parent_type = parent ? Noir::TreeSitter.node_type(parent) : ""
+        # The enclosing lambda, catch or loop already owns its scope.
+        unless depth == 0 || parent_type.in?("lambda_literal", "catch_block", "control_structure_body", "for_statement")
+          aliases = aliases.dup
+        end
+      when "lambda_literal"
+        aliases = aliases.dup unless depth == 0
+        bind_lambda_inputs(node, source, aliases, depth == 0)
       when "property_declaration", "assignment"
         if name = binding_name(node, ty, source)
-          kind : Symbol? = nil
-          Noir::TreeSitter.each_named_child(node) do |child|
-            case Noir::TreeSitter.node_type(child)
-            when "navigation_expression", "simple_identifier", "call_expression", "parenthesized_expression"
-              kind = input_kind(child, source, aliases)
-            end
-          end
-          binding = {name, kind}
+          value = nil
+          Noir::TreeSitter.each_named_arg(node) { |child| value = child }
+          binding = {name, value ? input_kind(value, source, aliases) : nil}
         end
       when "call_expression"
-        if (callee = Noir::TreeSitter.first_named_child(node)) && Noir::TreeSitter.node_type(callee) == "navigation_expression"
-          method = last_navigation_segment(callee, source)
-          if target = Noir::TreeSitter.first_named_child(callee)
-            kind = input_kind(target, source, aliases)
-            if kind == :call
-              case method
-              when "receive", "receiveNullable"
-                type = call_receive_type_argument(node, source)
-                block.call(type) unless type.try(&.name) == "Parameters"
-              when "receiveText", "receiveChannel", "receiveStream"
-                block.call(BodyType.new(""))
-              end
-            elsif kind == :request && method == "header"
-              if key = request_key_argument(node, source)
-                sinks[:header] << key
-              end
-            elsif kind && (sink = sinks[kind]?) && PARAMETER_READ_METHODS.includes?(method)
-              if key = request_key_argument(node, source)
-                sink << key
-              end
-            end
+        kind, method = input_call(node, source, aliases)
+        if kind == :call
+          case method
+          when "receive", "receiveNullable"
+            type = call_receive_type_argument(node, source)
+            block.call(type) unless form_parameters_type?(type)
+          when "receiveText", "receiveChannel", "receiveStream"
+            block.call(BodyType.new(""))
+          end
+        else
+          sink = if kind == :request && method == "header"
+                   sinks.header
+                 elsif kind && (destination = sinks[kind]?) && PARAMETER_READ_METHODS.includes?(method)
+                   destination
+                 end
+          if sink && (args = call_arguments(node)) && (key = request_key_argument(args, source))
+            sink << key
+            return if Noir::TreeSitter.named_arg_count(args) == 1
           end
         end
       when "indexing_expression"
         if (target = Noir::TreeSitter.first_named_child(node)) && (kind = input_kind(target, source, aliases)) && (sink = sinks[kind]?) && (name = indexing_string_key(node, source))
           sink << name
+          return
         end
       end
 
       Noir::TreeSitter.each_named_child(node) do |child|
         walk_handler(child, source, sinks, aliases, depth + 1, &block)
       end
-
-      # The initializer or right-hand side still sees the previous binding.
+      # Even an unrelated local can shadow an implicit receiver property.
       if pending = binding
         name, kind = pending
-        if kind
-          aliases[name] = kind
-        elsif name == "call"
-          aliases[name] = :shadowed
-        else
-          aliases.delete(name)
-        end
+        aliases[name] = kind || :shadowed
       end
     end
 
-    private def shadow_parameters(params : LibTreeSitter::TSNode, source : String, aliases : Hash(String, Symbol))
-      each_parameter_name(params, source) do |name|
-        if name == "call"
-          aliases[name] = :shadowed
-        else
-          aliases.delete(name)
+    private def bind_lambda_inputs(node : LibTreeSitter::TSNode, source : String, aliases : Hash(String, Symbol), root : Bool)
+      params = Noir::TreeSitter.first_named_arg(node)
+      if root
+        if params && Noir::TreeSitter.node_type?(params, "lambda_parameters")
+          each_parameter_name(params, source) { |name| aliases[name] = :shadowed }
         end
+        return
       end
-    end
-
-    # Read the first argument only. A later literal may be a default value.
-    private def request_key_argument(call : LibTreeSitter::TSNode, source : String) : String?
-      Noir::TreeSitter.each_named_child(call) do |child|
-        next unless Noir::TreeSitter.node_type(child) == "call_suffix"
-        Noir::TreeSitter.each_named_child(child) do |args|
-          next unless Noir::TreeSitter.node_type(args) == "value_arguments"
-          Noir::TreeSitter.each_named_child(args) do |arg|
-            next unless Noir::TreeSitter.node_type(arg) == "value_argument"
-            return request_argument_key(arg, source)
+      kind, binding = lambda_input_binding(node, source, aliases)
+      if params && Noir::TreeSitter.node_type?(params, "lambda_parameters")
+        each_parameter_name(params, source) { |name| aliases[name] = :shadowed }
+        if kind && Noir::TreeSitter.named_arg_count(params) == 1
+          param = Noir::TreeSitter.first_named_arg(params)
+          if param && Noir::TreeSitter.node_type?(param, "variable_declaration")
+            name = Noir::TreeSitter.first_named_arg(param)
+            if name && (text = Noir::TreeSitter.node_text(name, source)) != "_"
+              aliases[text] = kind
+            end
           end
         end
+      elsif binding == :argument
+        aliases["it"] = kind || :shadowed
       end
-      nil
+      aliases[""] = kind || :shadowed if binding == :receiver
+    end
+
+    private def lambda_input_binding(node : LibTreeSitter::TSNode, source : String, aliases : Hash(String, Symbol)) : Tuple(Symbol?, Symbol)
+      parent = Noir::TreeSitter.parent(node)
+      while parent && Noir::TreeSitter.node_type(parent).in?("annotated_lambda", "call_suffix")
+        parent = Noir::TreeSitter.parent(parent)
+      end
+      return {nil, :argument} unless parent && Noir::TreeSitter.node_type(parent) == "call_expression"
+      callee = call_callee(parent)
+      name = callee ? callee_name(callee, source) : ""
+      receiver = Noir::TreeSitter.first_named_child(callee) if callee && Noir::TreeSitter.node_type?(callee, "navigation_expression")
+      if name.in?("let", "also", "takeIf", "takeUnless")
+        return {receiver ? input_kind(receiver, source, aliases) : nil, :argument}
+      end
+      if name.in?("run", "apply", "runCatching")
+        return receiver ? {input_kind(receiver, source, aliases), :receiver} : {nil, :capture}
+      end
+      if name == "with" && (args = call_arguments(parent))
+        value = argument_value(args, source, "receiver", 0)
+        return {value ? input_kind(value, source, aliases) : nil, :receiver}
+      end
+      {nil, :argument}
+    end
+
+    private def request_key_argument(args : LibTreeSitter::TSNode, source : String) : String?
+      value = argument_value(args, source, "name", 0) || return
+      resolve_string_value(value, source)
     end
 
     # Keep the first identifier for the body fallback. Only a plain or
@@ -1636,7 +1738,7 @@ module Noir
       Noir::TreeSitter.each_named_child(args) do |proj|
         next unless Noir::TreeSitter.node_type(proj) == "type_projection"
         return unless name = type_leaf(proj, source)
-        type_text = Noir::TreeSitter.node_text(proj, source).gsub(/\s+/, "").rstrip('?')
+        type_text = KotlinSourceMask.code_only(Noir::TreeSitter.node_text(proj, source)).gsub(/\s+/, "").rstrip('?')
         model_key = type_text if type_text.matches?(/\A\w+(?:\.\w+)*\z/)
         return BodyType.new(name, model_key)
       end
@@ -1649,11 +1751,17 @@ module Noir
     # levels would already break the grammar, but the same recursion
     # discipline as the route walker keeps the surface uniform.
     private def type_leaf(node : LibTreeSitter::TSNode, source : String, depth : Int32 = 0) : String?
-      return if depth > Noir::TreeSitter::MAX_AST_DEPTH
+      return if depth > JvmTsHelpers::KOTLIN_EXPRESSION_DEPTH
       ty = Noir::TreeSitter.node_type(node)
       return Noir::TreeSitter.node_text(node, source) if ty == "type_identifier"
-
-      Noir::TreeSitter.each_named_child(node) do |child|
+      if ty == "user_type"
+        name = nil
+        Noir::TreeSitter.each_named_arg(node) do |child|
+          name = Noir::TreeSitter.node_text(child, source) if Noir::TreeSitter.node_type?(child, "type_identifier")
+        end
+        return name
+      end
+      Noir::TreeSitter.each_named_arg(node) do |child|
         if leaf = type_leaf(child, source, depth + 1)
           return leaf
         end
@@ -1663,7 +1771,7 @@ module Noir
 
     private def indexing_string_key(idx : LibTreeSitter::TSNode, source : String) : String?
       Noir::TreeSitter.each_named_child(idx) do |child|
-        next unless Noir::TreeSitter.node_type(child) == "indexing_suffix"
+        next unless Noir::TreeSitter.node_type?(child, "indexing_suffix")
         return unless Noir::TreeSitter.named_arg_count(child) == 1
         key = Noir::TreeSitter.first_named_arg(child) || return
         return resolve_string_value(key, source)
@@ -1671,36 +1779,12 @@ module Noir
       nil
     end
 
-    private def first_string_argument(call : LibTreeSitter::TSNode, source : String) : String?
-      Noir::TreeSitter.each_named_child(call) do |child|
-        next unless Noir::TreeSitter.node_type(child) == "call_suffix"
-        Noir::TreeSitter.each_named_child(child) do |sub|
-          next unless Noir::TreeSitter.node_type(sub) == "value_arguments"
-          Noir::TreeSitter.each_named_child(sub) do |arg|
-            next unless Noir::TreeSitter.node_type(arg) == "value_argument"
-            Noir::TreeSitter.each_named_child(arg) do |value|
-              return decode_string_literal(value, source) if Noir::TreeSitter.node_type(value) == "string_literal"
-            end
-          end
-        end
-      end
-      nil
-    end
-
-    # First string argument of a static-content call, whether or not it
-    # carries a trailing config lambda. `staticResources("/r", "dir")`
-    # keeps the args on the call's own `call_suffix`; the braced form
-    # `staticResources("/", "dir") { ... }` parses the args onto an inner
-    # `call_expression` instead, so check both.
-    private def static_mount_path(call : LibTreeSitter::TSNode, source : String) : String?
-      if value = first_string_argument(call, source)
-        return value
-      end
-      first = Noir::TreeSitter.first_named_child(call)
-      if first && Noir::TreeSitter.node_type(first) == "call_expression"
-        return first_string_argument(first, source)
-      end
-      nil
+    private def static_mount_path(call : LibTreeSitter::TSNode, source : String,
+                                  string_constants : Hash(String, String),
+                                  local_string_constants : Hash(String, String)) : String?
+      args = call_arguments(call) || return
+      value = argument_value(args, source, "remotePath", 0) || return
+      resolve_string_value(value, source, string_constants, local_string_constants)
     end
 
     def route_scope_join(prefix : String, suffix : String) : String

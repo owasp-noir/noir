@@ -1,0 +1,32 @@
+fixture: fixtures/kotlin/ktor_selector_scope/
+counts: {techs: 1, endpoints: 14}
+endpoints:
+  - {url: /named, method: GET}
+  - {url: /assets, method: GET}
+  - {url: /static/docs, method: GET}
+  - {url: /trace, method: TRACE}
+  - {url: /tunnel, method: CONNECT}
+  - url: /items
+    method: GET
+    params:
+      - {name: page, type: query}
+  - url: /items/detail
+    method: GET
+    params:
+      - {name: X-Detail, type: header}
+  - url: /scopes
+    method: GET
+    params:
+      - {name: page, type: query}
+      - {name: q, type: query}
+      - {name: X-Token, type: header}
+      - {name: sid, type: cookie}
+  - url: /json-parameters
+    method: POST
+    params:
+      - {name: value, type: json}
+  - {url: /method-alias, method: GET}
+  - {url: /lower-method, method: HEAD}
+  - {url: /companion, method: GET}
+  - {url: /companion-alias, method: PUT}
+  - {url: /method-word, method: ANY}
