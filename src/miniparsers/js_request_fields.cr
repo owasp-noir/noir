@@ -25,7 +25,6 @@ module Noir
     SIGNATURE    = /\A\s*(?:export\s+)?(?:default\s+)?(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:async\b\s*)?(function\b\s*[\w$]*\s*)?\(\s*\{/
     ARROW        = /\G(?:\s*:\s*[^{=;]+)?\s*=>/
     TARGET       = /\G\s*(\{|[A-Za-z_$][\w$]*)/
-    HONO         = /\G\s*\??\.\s*req\s*\??\.\s*(queries|query|header|param)(?![\w$])/
     COOKIE       = /\G\s*\(\s*[\w$]+\s*,/
     ASSIGN       = /\G\s*(?::[^=;]+)?=\s*(?:await\s+)?/
     SOURCE       = /\G(request|req|(?:this\s*\??\.\s*)?ctx)(?![\w$])/
@@ -239,15 +238,6 @@ module Noir
         end
       end
 
-      # A framework context may have any name, but Hono requires .req.
-      if hono = HONO.match_at_byte_index(@code, pos, @options)
-        case hono[1]
-        when "query", "queries" then accessor("query", hono.byte_end(0))
-        when "header"           then accessor("header", hono.byte_end(0))
-        when "param"            then accessor("path", hono.byte_end(0))
-        end
-        return
-      end
       # Egg controllers expose the Koa context on this.ctx. Keep other
       # object chains out, including unrelated cache.ctx and cache.req.
       context = word == "ctx".to_slice
@@ -256,8 +246,19 @@ module Noir
         return unless member_name == "ctx"
         context = true
       end
-      return unless context || word == "req".to_slice || word == "request".to_slice
       prop, pos = property_at(pos) || return
+      # Hono contexts can have any name. Use the same static-property reader
+      # for dotted, bracket and optional access, rather than a second grammar.
+      if prop == "req"
+        method, pos = property_at(pos) || return
+        case method
+        when "query", "queries" then accessor("query", pos)
+        when "header"           then accessor("header", pos)
+        when "param"            then accessor("path", pos)
+        end
+        return
+      end
+      return unless context || word == "req".to_slice || word == "request".to_slice
       if context && prop == "request"
         prop, pos = property_at(pos) || return
         if prop == "url"
