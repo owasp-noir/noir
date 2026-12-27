@@ -616,3 +616,152 @@ functional examples with no failures, errors or pending cases. This included
 the Django and FastAPI runtime route comparisons. The existing runner excluded
 one unresolved FastAPI registration. Build, format, lint and the 136-endpoint
 Crystal smoke scan passed.
+
+## Flask handler reuse and FastAPI method dependencies
+
+Rounds 223–272 compare development builds from `1e1a1aa1d` and this branch.
+Each round checks one behavior or measurement. The previous 35 helper
+routes join the controls. Use this revision's scorer and labels with both
+binaries. The two new fixtures form the challenge group.
+
+| Round | Check | Expected behavior |
+| --- | --- | --- |
+| 223 | Compare source-only and mixed scans. | Keep OpenAPI files outside the scanned tree. |
+| 224 | Compare public paths. | Match six catch-all paths after normalizing wildcard notation. |
+| 225 | Inventory the FastAPI contract. | Count operation parameters by method, path, name and location. |
+| 226 | Read the Flask test application's URL map. | Exclude extension routes and implicit methods. |
+| 227 | Review explicit query reads in five handlers. | Record 21 positive examples across verbs. |
+| 228 | Reproduce the new fixture errors. | Check two extra fields and 17 missing fields. |
+| 229 | Pass an items view directly to dict. | The positional iterable supplies the keys. |
+| 230 | Add spaces and parentheses. | Preserve the header source. |
+| 231 | Alias an items view twice. | Retain the original query source. |
+| 232 | Test membership in a view. | Pairs do not act as a key mapping. |
+| 233 | Expand pairs with two stars. | Ignore invalid keyword expansion. |
+| 234 | Place pairs in a keyword value. | The value supplies no top-level keys. |
+| 235 | Pass a values projection. | Values carry no key provenance. |
+| 236 | Project a nested value. | Count only the outer getter. |
+| 237 | Try an unknown constructor. | A name ending in Dict is insufficient. |
+| 238 | Rebind the iterable. | Stop using its previous source. |
+| 239 | Override a key before creating a view. | Preserve the exclusion. |
+| 240 | Override a key after creating a view. | Track the write until materialization. |
+| 241 | Clear the original mapping. | An outstanding view observes the clear. |
+| 242 | Clear after materialization. | A copied mapping keeps its keys. |
+| 243 | Mix keyword overrides and pairs. | Only the untouched fields remain. |
+| 244 | Resolve an imported dict subclass alias. | Follow the project declaration. |
+| 245 | Resolve a local subclass. | Preserve the header type. |
+| 246 | Wrap a cookie mapping directly. | Preserve the cookie type. |
+| 247 | Override initialization. | Decline to assume inherited construction. |
+| 248 | Override allocation. | Decline to infer a plain copy. |
+| 249 | Use an unrelated class. | Ignore the constructor argument as a field source. |
+| 250 | Rebind the class locally. | The local callable shadows the imported class. |
+| 251 | Import a replacement for dict. | Suppress the spurious query key. |
+| 252 | Partition module events. | Keep decorator and neighboring reads out of both handlers. |
+| 253 | Nest a definition. | Exclude nested scopes from top-level reuse. |
+| 254 | Reuse a direct handler across verbs. | Apply form filtering separately to GET and POST. |
+| 255 | Branch on the request method. | Keep guarded views on the verb-specific path. |
+| 256 | Resolve a local class method. | Skip the class receiver. |
+| 257 | Resolve a static method. | Keep its first argument. |
+| 258 | Import a class under an alias. | Select the owner instead of a same-named module function. |
+| 259 | Rename the class receiver. | Remove it by position. |
+| 260 | Import two Annotated aliases. | Distinguish classes with identically named methods. |
+| 261 | Resolve an async static method. | Preserve the external query alias. |
+| 262 | Inspect a Security dependency. | Keep the aliased header. |
+| 263 | Attach a dependency to the route decorator. | Extract the same input as a parameter dependency. |
+| 264 | Call the real module function. | Keep module-qualified resolution working. |
+| 265 | Nest a dependency under a class method. | Resolve the imported pagination alias. |
+| 266 | Use the same dependency on two paths. | Keep path and query binding decisions separate. |
+| 267 | Cross four Flask sources with sixteen patterns. | Check 256 POST routes and 308 typed fields. |
+| 268 | Replay the fully labeled controls. | Check 183 routes and 259 fields. |
+| 269 | Repeat both external comparisons. | Report missing and additional inputs separately. |
+| 270 | Scan 1,000 handlers in one file. | Compare wall time, process CPU and peak RSS. |
+| 271 | Distribute 1,000 handlers over 20 files. | Exercise file changes and cache reuse. |
+| 272 | Scale one file to 3,000 handlers. | Verify output and peak memory at higher load. |
+
+### Reference data
+
+Scan only the Python files of each package, preserving directories under
+separate roots. Use `noir scan ROOT --strict --no-log -f json`. Keep the
+reference files outside both roots. No server or HTTP requests are needed.
+
+* Apache Airflow Core 3.0.6 supplies 156 Python files under
+  `airflow/api_fastapi/`. Compare the `python_fastapi` results under
+  `/api/v2/` with the wheel's `core_api/openapi/v2-rest-api-generated.yaml`.
+  Replace `{*` with `{` in the reported templates. Compare the path, query,
+  header and cookie entries in each operation's parameters. The comparison
+  excludes request bodies, security schemes and response schemas.
+* httpbin 0.10.2 supplies six Python files under `httpbin/`. Use the rules
+  in `httpbin.core.app.url_map.iter_rules()` with Flask 2.2.5, Werkzeug 2.3.8
+  and flasgger 0.9.7.1. Omit static and flasgger endpoints, HEAD and OPTIONS.
+  Compare only `python_flask` routes. Separately check literal query reads
+  after mapping conversion in the redirect, drip, bytes, streamed bytes and
+  range handlers. Two keys apply to six redirect verbs. The other four
+  handlers read four, one, two and two keys respectively. These selected
+  positives measure recall on one pattern. They cannot establish precision
+  or recall for the entire application.
+
+| Sample | Reference fields | Base TP / FP / FN | Branch TP / FP / FN |
+| --- | ---: | ---: | ---: |
+| Fully labeled controls | 259 | 259 / 0 / 0 | 259 / 0 / 0 |
+| Flask views | 12 | 4 / 1 / 8 | 12 / 0 / 0 |
+| FastAPI method dependencies | 12 | 3 / 1 / 9 | 12 / 0 / 0 |
+| Flask combinations | 308 | 212 / 0 / 96 | 308 / 0 / 0 |
+| Airflow public parameters | 335 | 168 / 0 / 167 | 220 / 0 / 115 |
+
+Both builds matched all 99 public Airflow operations, 81 Flask rules
+and 209 fully labeled fixture routes. Airflow parameter recall rose from
+50.15% to 65.67%. The remaining 115 include 17 sort parameters from a
+method returning a closure and date ranges whose aliases are formatted
+inside dependency factories. The class resolver covers directly declared
+class and static methods. It does not evaluate arbitrary factories.
+The httpbin positive sample improved from 0/21 to 21/21. All previously
+reported Flask fields in that application were retained.
+
+The new fixture labels were checked against FastAPI 0.115.12's generated
+OpenAPI (nine operations, twelve parameters). All seventeen Flask fixture
+handlers also ran in Flask request contexts with sample input. The separate
+combination test generated a POST handler per ordered pair of args, headers,
+cookies and form with sixteen patterns. These covered direct reads,
+reassignment, ternaries, branches, copy and write, variable keys, comments,
+verb guards, helpers, native and subclass conversion, custom initialization,
+overrides, two conversions, rebinding and mixed reads.
+
+### CLI time and memory
+
+Build both binaries with `just build` and run on an otherwise idle machine.
+
+```sh
+taskset -c 2 python3 scripts/benchmark_python_cli.py /path/to/base bin/noir
+taskset -c 2 python3 scripts/benchmark_python_cli.py /path/to/base bin/noir --files 20
+taskset -c 2 python3 scripts/benchmark_python_cli.py /path/to/base bin/noir --routes 3000
+```
+
+Each row uses medians from eight alternating process pairs on one CPU.
+Linux wait4 provides CPU time and peak process RSS. Wall time includes
+startup and JSON output. Validation runs after timing. For the two
+external projects the same procedure checked each revision's route and
+field sets against its own initial source-only scan.
+
+| Workload | Base wall ms | Branch wall ms | Base CPU ms | Branch CPU ms | Base KiB | Branch KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 routes in one file | 1177.64 | 1111.19 | 1139.16 | 1077.76 | 76112 | 75506 |
+| 1,000 routes in 20 files | 1211.79 | 1073.26 | 1166.39 | 1050.80 | 64782 | 64800 |
+| 3,000 routes in one file | 2459.59 | 2146.78 | 2390.50 | 2104.37 | 136552 | 130502 |
+| httpbin | 835.57 | 808.58 | 807.67 | 789.53 | 54964 | 56238 |
+| Airflow API | 2221.21 | 2303.44 | 2173.41 | 2239.86 | 68088 | 68964 |
+
+On the largest generated file wall time fell 12.7% and peak RSS fell
+4.4%. Peak RSS was nearly unchanged over twenty files. On httpbin wall
+time fell 3.2% and peak RSS rose 2.3%. On Airflow wall time rose 3.7%
+and peak RSS rose 1.3%. The two application scans also emit additional
+fields. Small timing differences depend on host load. The results do
+not establish general memory savings for real applications.
+
+### Validation
+
+Build, format, lint, three scorer tests, 301 focused parser examples,
+492 Python fixture checks and the 136-endpoint Crystal smoke scan passed.
+The first serial suite exceeded the unrelated TypeScript Effect chain
+test's three-second limit by 41 ms. It passed two of three standalone
+retries. The full serial rerun passed 14,256 unit and 44,336 functional
+examples with no failures, errors or pending examples. The limit and
+test code were unchanged.

@@ -8,7 +8,7 @@ import subprocess
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1] / "spec" / "functional_test"
-CHALLENGE = "flask_helper_inputs_spec.yml"
+CHALLENGES = {"flask_item_views_spec.yml", "fastapi_class_methods_spec.yml"}
 
 
 def labels(spec):
@@ -67,7 +67,7 @@ def evaluate(binary):
             raise ValueError(f"{fixture} scan failed: {report['errors']}")
         want = identities(expected, "type")
         got = identities(report["endpoints"], "param_type")
-        group = "challenge" if path.name == CHALLENGE else "existing"
+        group = "challenge" if path.name in CHALLENGES else "existing"
         groups[group].append((fixture, want, got))
 
     results = {}
