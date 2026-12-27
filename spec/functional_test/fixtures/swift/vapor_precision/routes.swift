@@ -69,3 +69,24 @@ func groups(_ app: Application) {
 }
 
 func fetch(_ config: (app: Application, value: Int)) { app.get("tuple") }
+
+func registerAliases(_ app: Application) {
+    let endpoints = app /* accessor */ .routes
+    endpoints.post("details") { req in
+        let input = req
+        let name = try input.content.get(String.self, at: ["name"])
+        let token = input.headers.bearerAuthorization?.token
+        return "ok"
+    }
+    app.get("filters") { req in
+        let query = req.query
+        let region = query["region"]
+        req.headers["X-Local"] = ["local"]
+        let trace = req.headers.contains(name: "X-Trace")
+        return "ok"
+    }
+    do {
+        let app: Client = sharedClient
+        app.get("outbound")
+    }
+}

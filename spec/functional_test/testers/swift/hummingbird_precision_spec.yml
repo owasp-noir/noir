@@ -1,5 +1,5 @@
 fixture: fixtures/swift/hummingbird_precision/
-counts: {techs: 1, endpoints: 7}
+counts: {techs: 1, endpoints: 8}
 endpoints:
   - {"url": "/it's/:id", "method": "GET", "params": [{"name": "id", "type": "path"}, {"name": "q", "type": "query"}, {"name": "X-Token", "type": "header"}]}
   - {"url": "/verbs", "method": "GET"}
@@ -8,3 +8,4 @@ endpoints:
   - {"url": "/inline", "method": "GET", "params": [{"name": "session", "type": "cookie"}]}
   - {"url": "/api/tags", "method": "GET", "params": [{"name": "tag", "type": "query"}, {"name": "page", "type": "query"}]}
   - {"url": "/fields", "method": "GET", "params": [{"name": "Authorization", "type": "header"}]}
+  - {"url": "/alias/:id", "method": "GET", "params": [{"name": "id", "type": "path"}, {"name": "tag", "type": "query"}, {"name": "If-Match", "type": "header"}]}

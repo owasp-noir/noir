@@ -34,3 +34,15 @@ func register(_ router: Router<BasicRequestContext>) {
     router.routes.get("wrong-property")
     router.addMiddleware(other).get("unknown-chain")
 }
+
+func aliases(_ router: Router<BasicRequestContext>) {
+    router.get("alias/:id") { incoming, context in
+        let params = context.parameters
+        let url = incoming.uri
+        let q = url.queryParameters
+        let id = try params.require("id")
+        let tags = q.getAll("tag")
+        let eTag = incoming.headers[.ifMatch]
+        return "ok"
+    }
+}
