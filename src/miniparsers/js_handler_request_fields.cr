@@ -316,7 +316,7 @@ module Noir
           visit(entry)
         end
       end
-      return copied if count == 1 && copied.in?(:query, :header, :cookie)
+      copied if count == 1 && copied.in?(:query, :header, :cookie)
     end
 
     private def read(node, kind, skip_key) : Symbol?

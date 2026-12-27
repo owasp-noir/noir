@@ -209,7 +209,11 @@ describe Noir::JSHandlerRequestFields do
   it "bounds deep expressions and still visits later statements" do
     chain = "req.query" + ".next" * 3000
     blocks = "{" * 1500 + "work();" + "}" * 1500
+    depth = Fiber.current.noir_ts_walk_depth
+    cutoffs = Fiber.current.noir_ts_walk_cutoffs
     expect_handler_fields("#{chain}; #{blocks} req.query.after;", query: ["after"])
+    Fiber.current.noir_ts_walk_depth.should eq(depth)
+    Fiber.current.noir_ts_walk_cutoffs.should be > cutoffs
   end
 
   it "binds consecutive declarators in order and preserves var writes" do
@@ -346,6 +350,8 @@ describe Noir::JSHandlerRequestFields do
       const q = req.query || req.query.unreachable; q.page;
       const c = req.state ?? req.query.skipped; c.sid;
       const maybe = flag && req.query; maybe.fake;
+      const comparison = value === req.query; comparison.fake;
+      const present = 'token' in req.headers; present.fake;
       JS
   end
 
