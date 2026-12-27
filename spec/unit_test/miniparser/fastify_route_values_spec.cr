@@ -9,6 +9,9 @@ private def fastify_value(source : String) : String?
       next unless Noir::TreeSitter.node_type(node) == "call_expression"
       args = Noir::TreeSitter.field(node, "arguments") || next
       value = Noir::TreeSitter.first_named_arg(args) || next
+      if Noir::TreeSitter.node_type(value) == "object"
+        value = Noir::TreeSitter.first_named_arg(value) || next
+      end
       result = syntax.route_string(value)
     end
   end
@@ -49,6 +52,18 @@ describe "Fastify route values" do
   it "rejects mutable path bindings" do
     fastify_value(<<-TS).should eq(nil)
       let url = '/stale'; url = computed; route(url);
+      TS
+  end
+
+  it "resolves URL shorthand through local aliases" do
+    fastify_value(<<-TS).should eq("/users")
+      const path = '/users'; const url = (path as const); route({url});
+      TS
+  end
+
+  it "rejects an alias cycle" do
+    fastify_value(<<-TS).should eq(nil)
+      const url = path; const path = url; route({url});
       TS
   end
 end

@@ -25,7 +25,7 @@ module Noir::FastifyContractExtractor
     def route_string(node : Node, depth = 0) : String?
       return if depth >= 16
       node = unwrap(node)
-      if node_type(node) == "identifier"
+      if node_type(node).in?("identifier", "shorthand_property_identifier")
         value = binding(node) || return
         # A parameter, destructuring pattern or mutable variable must not
         # borrow a same-named constant from an enclosing scope.
