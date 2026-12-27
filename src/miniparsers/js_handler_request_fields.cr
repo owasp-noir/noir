@@ -257,8 +257,8 @@ module Noir
         TS.field(node, "alternative").try { |arm| branch(arm) }
       when "ternary_expression"
         TS.field(node, "condition").try { |condition| visit(condition) }
-        consequence = TS.field(node, "consequence").try { |branch| visit(branch) }
-        alternative = TS.field(node, "alternative").try { |branch| visit(branch) }
+        consequence = TS.field(node, "consequence").try { |arm| branch(arm) }
+        alternative = TS.field(node, "alternative").try { |arm| branch(arm) }
         return consequence if consequence == alternative
       when "await_expression"
         return TS.first_named_arg(node).try { |argument| visit(argument) }

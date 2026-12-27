@@ -294,4 +294,18 @@ describe Noir::JSHandlerRequestFields do
     fields.cookie_params.should be_empty
     fields.has_body?.should be_false
   end
+
+  it "isolates ternary effects while retaining matching result kinds" do
+    fields = ast_request_fields(<<-JS)
+      let q = req.query;
+      flag ? (q = other) : q.alternative;
+      q.after; let a;
+      const h = flag ? (a = req.headers) : req.headers;
+      a.fake; h.token;
+      JS
+    fields.query_params.should eq(["alternative", "after"])
+    fields.header_params.should eq(["token"])
+    fields.cookie_params.should be_empty
+    fields.has_body?.should be_false
+  end
 end
