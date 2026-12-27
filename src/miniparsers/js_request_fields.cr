@@ -41,7 +41,6 @@ module Noir
     ASSIGN           = /\G\s*(?::[^=;]+)?=\s*(?:await\s+)?/
     SOURCE           = /\G(request|req|(?:this\s*\??\.\s*)?ctx)(?![\w$])/
     CONTINUATION     = /\G\s*(?:[.\[(]|\?\.)/
-    LOCAL            = /\G([A-Za-z_$][\w$]*)(?![\w$]|\s*(?:[.\[(]|\?\.))/
     IDENTIFIER       = /[\p{L}\p{Nl}_$][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}$\x{200c}\x{200d}]*/
     WHOLE_IDENTIFIER = /\A#{IDENTIFIER}\z/
     BINDING          = /\A\s*(#{IDENTIFIER}|\d+)\s*(?=[:=]|\z)/
@@ -244,14 +243,15 @@ module Noir
         type, response_body, koa = source
       elsif reader_type = reader_source(rhs, wrappers)
         type = reader_type
-      elsif (aliases = @aliases) && (local = LOCAL.match_at_byte_index(@code, rhs, @options))
-        type = aliases[local[1]]?
-        unless type && container_end?(local.byte_end(0), wrappers)
-          @aliases.try &.delete(target)
+      elsif aliases = @aliases
+        stop = identifier_end(rhs)
+        local = alias_name(@code.to_slice[rhs...stop], aliases)
+        type = aliases[local]? if local
+        unless type && container_end?(stop, wrappers)
+          aliases.delete(target)
           return
         end
       else
-        @aliases.try &.delete(target)
         return
       end
 

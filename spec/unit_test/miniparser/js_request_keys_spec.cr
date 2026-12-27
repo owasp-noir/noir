@@ -192,4 +192,13 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "이름"}, {"json", "title"}])
   end
+
+  it "copies complete Unicode aliases without matching prefixes" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      const 원본 = req.query; const copy = (원본); copy.limit;
+      const { page } = 원본; const bad = 원본값; bad.fake;
+      const scalar = 원본.id; scalar.fake;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "limit"}, {"query", "page"}, {"query", "id"}])
+  end
 end
