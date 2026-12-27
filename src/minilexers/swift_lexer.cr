@@ -24,18 +24,43 @@ module Noir
 
     MAX_INTERPOLATION_DEPTH = 64
 
+    MAX_MEMO_ENTRIES = 128
+    MAX_MEMO_BYTES   = 4 * 1024 * 1024
+
     @@memo = Hash(UInt64, SwiftLexer).new
+    @@memo_bytes = 0_i64
     @@memo_mutex = Mutex.new
 
     ExtractionResultCache.register_clearer do
-      @@memo_mutex.synchronize { @@memo.clear }
+      @@memo_mutex.synchronize do
+        @@memo.clear
+        @@memo_bytes = 0_i64
+      end
     end
 
     def self.for(source : String) : SwiftLexer
+      return new(source) if source.bytesize > MAX_MEMO_BYTES
       key = ExtractionResultCache.source_fingerprint(source)
-      ExtractionResultCache.fetch(@@memo, key, @@memo_mutex) do
-        SwiftLexer.new(source)
+      @@memo_mutex.synchronize do
+        if (hit = @@memo[key]?) && hit.source == source
+          return hit
+        end
       end
+      value = new(source)
+      @@memo_mutex.synchronize do
+        if hit = @@memo[key]?
+          return hit if hit.source == source
+          @@memo_bytes -= hit.source.bytesize
+          @@memo.delete(key)
+        end
+        while @@memo.size >= MAX_MEMO_ENTRIES || @@memo_bytes + source.bytesize > MAX_MEMO_BYTES
+          _, oldest = @@memo.shift
+          @@memo_bytes -= oldest.source.bytesize
+        end
+        @@memo[key] = value
+        @@memo_bytes += source.bytesize
+      end
+      value
     end
 
     getter chars : Array(Char)
