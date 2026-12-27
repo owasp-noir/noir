@@ -1,0 +1,13 @@
+# A `setattr` with a computed name can replace any module constant, so a `+`
+# pattern is left out: the server answers /new/dotted and /new/own, not /orig.
+fixture: fixtures/python/tornado_pattern_overrides/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: "/plain"
+    method: "GET"
+  - url: "/{conf.BASE}/dotted-f"
+    method: "GET"
+    params:
+      - {name: "conf.BASE", type: "path"}
+  - url: "/known/known-f"
+    method: "GET"

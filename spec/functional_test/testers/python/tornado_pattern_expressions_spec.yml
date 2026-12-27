@@ -1,0 +1,97 @@
+# A route pattern is a Python string expression: `+`, adjacency, `%`, f-strings
+# and names, each name read at the place it is used. The exact count keeps out
+# the paths no server answers: /param, /environ, /first/twice, /off/maybe,
+# /grown/grown, /attr, /loop, /v1/shadowed, /v1/samename, /orig/live, /orig/late,
+# /dev/global, /dev/global-module, /dev/global-import, /wrong/package-name.
+# An f-string keeps the default of a constant that may be replaced.
+fixture: fixtures/python/tornado_pattern_expressions/
+counts: {techs: 1, endpoints: 36}
+endpoints:
+  - url: "/plain"
+    method: "GET"
+  - url: "/plain"
+    method: "POST"
+  - url: "/api/v1/users"
+    method: "GET"
+  - url: "/api/v1/users"
+    method: "POST"
+  - url: "/api/v1/users/(\\d+)"
+    method: "GET"
+    params:
+      - {name: "uid", type: "path"}
+  - url: "/v2/samename"
+    method: "GET"
+  - url: "/imp/tuple"
+    method: "GET"
+  - url: "/imp/alias"
+    method: "GET"
+  - url: "/imp/alias-f"
+    method: "GET"
+  - url: "/imp/alias-pct"
+    method: "GET"
+  - url: "/imp/dotted"
+    method: "GET"
+  - url: "/imp/dotted-f"
+    method: "GET"
+  - url: "/root/derived/cross"
+    method: "GET"
+  - url: "/v1/v9/chain"
+    method: "GET"
+  - url: "/v1/admin/derived"
+    method: "GET"
+  - url: "/bare/name"
+    method: "GET"
+  - url: "/middle/{item_id}/edit"
+    method: "GET"
+    params:
+      - {name: "item_id", type: "path"}
+  - url: "/adjacent/(\\d+)"
+    method: "GET"
+    params:
+      - {name: "item_id", type: "path"}
+  - url: "/v1/pct/{item_id}"
+    method: "GET"
+    params:
+      - {name: "item_id", type: "path"}
+  - url: "/v1/fstr/seg"
+    method: "GET"
+  - url: "/v1/known-f"
+    method: "GET"
+  - url: "/off/maybe-f"
+    method: "GET"
+  - url: "/{GROWN}/grown-f"
+    method: "GET"
+    params:
+      - {name: "GROWN", type: "path"}
+  - url: "/{conf.LIVE}/live-f"
+    method: "GET"
+    params:
+      - {name: "conf.LIVE", type: "path"}
+  - url: "/{settings.LIVE}/live-alias-f"
+    method: "GET"
+    params:
+      - {name: "settings.LIVE", type: "path"}
+  - url: "/alpha/local"
+    method: "GET"
+  - url: "/beta/local"
+    method: "GET"
+  - url: "/shadow/shadowed"
+    method: "GET"
+  - url: "/shadow/shadowed-f"
+    method: "GET"
+  - url: "/shadow/shadowed-pct"
+    method: "GET"
+  - url: "/{PREFIX}/param-f"
+    method: "GET"
+    params:
+      - {name: "PREFIX", type: "path"}
+  - url: "/v1/class-init"
+    method: "GET"
+  - url: "/dev/global-f"
+    method: "GET"
+  - url: "/shown/global-read-f"
+    method: "GET"
+  - url: "/pkg/package-module"
+    method: "GET"
+  - url: "/pkg/package-import"
+    method: "GET"
