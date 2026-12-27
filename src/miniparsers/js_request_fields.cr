@@ -380,7 +380,7 @@ module Noir
     # a rest binding names a new local and supplies no input key of its own.
     private def destructure(pattern : String, type : String?, skip_body = false, koa = false) : Nil
       TopLevelSplit.split(pattern, ',', TopLevelSplit::Rules::JS_POSITIONAL_ARGS).each do |part|
-        if type && (rest = part.match(REST))
+        if type && part.byte_at?(skip_space(0, part)) == '.'.ord && (rest = part.match(REST))
           bind(rest[1], type)
           next
         end
@@ -390,7 +390,7 @@ module Noir
         if type
           add Field.new(name, type)
         elsif container = TYPES[group]?
-          if local = RENAMED.match_at_byte_index(part, stop)
+          if part.byte_at?(stop) == ':'.ord && (local = RENAMED.match_at_byte_index(part, stop))
             if local[1] == "{"
               start = local.byte_end(0)
               last = JSLiteralScanner.find_matching_brace_at_byte(part, start - 1) || next

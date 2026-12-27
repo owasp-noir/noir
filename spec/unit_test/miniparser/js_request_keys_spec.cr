@@ -219,4 +219,13 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"json", "title"}])
   end
+
+  it "avoids treating spread defaults as rest names" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      const { query, body: data } = req;
+      const { limit = fn(...args), ...other } = query;
+      other.page; data.title; args.fake;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "limit"}, {"query", "page"}, {"json", "title"}])
+  end
 end
