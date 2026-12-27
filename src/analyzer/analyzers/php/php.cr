@@ -6,12 +6,6 @@ module Analyzer::Php
   class Php < PhpEngine
     analyzer_for "php_pure"
 
-    # Precompiled once at load. The per-line gate below runs on every line
-    # of every `.php` file in the project, and Crystal's `String#includes?`
-    # is measurably slower than a single precompiled `Regex#matches?` call,
-    # so one union regex beats seven `includes?` scans per line.
-    ALLOW_PATTERNS_RE = Regex.union(["$_GET", "$_POST", "$_REQUEST", "$_SERVER", "$_COOKIE", "$_FILES", "filter_input"])
-
     # Directory names that conventionally hold the document root. A
     # directory only counts as one when it *also* contains an
     # `index.php` front controller — that requirement is what keeps this
@@ -260,58 +254,25 @@ module Analyzer::Php
       # document root still have their own URLs.
       return endpoints if !explicit_web_root && laravel_route_declarations?(path, content)
 
-      params_query = [] of Param
-      params_body = [] of Param
-      methods = [] of String
-
-      has_superglobals = content.includes?("$_") || content.includes?("filter_input")
+      inputs = Inputs.new
+      has_superglobals = content.includes?("$_") || content.matches?(FILTER_NAME_RE)
       has_json_body = content.includes?("php://input")
       if has_superglobals || has_json_body
         lexer = Noir::PhpLexer.new(content)
-        code = lexer.without_comments
-        # Pure-PHP still emits a GET pseudo-endpoint per file even when no
-        # superglobals are present. Only the input-reference walk is gated.
-        scan_superglobal_reads(code, params_query, params_body, methods, lexer) if has_superglobals
+        code = lexer.spans.any? { |kind, _, _| kind == :comment } ? lexer.without_comments(keep_docblocks: false) : content
+        scan_superglobal_reads(code, inputs, lexer) if has_superglobals
 
-        # A JSON API reads its body from `php://input` instead of `$_POST`.
         if has_json_body
-          json_keys = php_input_json_keys(code, lexer)
-          if json_keys
-            methods << "POST"
-            json_keys.each { |name| params_body << Param.new(name, "", "json") }
-          end
+          body = Noir::PhpInput.body(Noir::PhpBlockParser.new(lexer))
+          inputs.post = true unless body.positions.empty?
+          php_json_keys(code, body.variables, lexer).each { |name| inputs.body << {name, "json"} }
         end
       end
 
-      # For the pure-PHP analyzer we are parameter-driven (not route-driven).
-      # A file with thousands of superglobal references (e.g. a large controller
-      # with many action methods) used to produce thousands of near-identical
-      # Endpoint objects for the same pseudo-path. The optimizer would later
-      # collapse them by (method, url) while merging params. Creating the
-      # duplicates up-front was extremely expensive on large files.
-      #
-      # We emit at most the POST pseudo-endpoint (when any POST/REQUEST/FILES
-      # reference was seen) plus the always-present GET pseudo-endpoint (for
-      # query/cookie/header params discovered in the file). We also deduplicate
-      # params by (name, param_type) in first-seen order so that the Endpoint
-      # objects we hand to later stages carry the same logical set that the
-      # optimizer would have produced. This is semantically identical to the
-      # previous behaviour for all observable outputs and test expectations,
-      # but avoids the O(N) explosion in intermediate objects.
-      #
-      # Note: unlike real framework analyzers, this one only ever contributes
-      # "POST" (or nothing) to the methods list; the GET is emitted separately.
-      # The wording is intentionally specific to avoid implying full multi-verb
-      # route support here.
-      distinct_methods = methods.uniq
-      query_params = unique_params_preserve_order(params_query)
-      body_params = unique_params_preserve_order(params_body)
-
       details = Details.new(PathInfo.new(path))
-      distinct_methods.each do |method|
-        endpoints << Endpoint.new("/#{relative_path}", method, body_params, details)
-      end
-      endpoints << Endpoint.new("/#{relative_path}", "GET", query_params, details)
+      url = "/#{relative_path}"
+      endpoints << Endpoint.new(url, "POST", input_params(inputs.body), details) if inputs.post?
+      endpoints << Endpoint.new(url, "GET", input_params(inputs.query), details)
       attach_file_callees(endpoints, content, path) if include_callee
 
       endpoints
@@ -332,109 +293,39 @@ module Analyzer::Php
       end
     end
 
-    # Every superglobal read in `code`, which has its comments blanked
-    private def scan_superglobal_reads(code : String,
-                                       params_query : Array(Param),
-                                       params_body : Array(Param),
-                                       methods : Array(String),
-                                       lexer : Noir::PhpLexer? = nil,
-                                       offset : Int32 = 0)
-      return unless ALLOW_PATTERNS_RE.matches?(code)
+    # Preserve first-seen order and construct Param objects only once per
+    # (name, type). A cookie or header alone does not imply a POST handler.
+    private alias InputKeys = Set(Tuple(String, String))
 
+    private class Inputs
+      getter query = InputKeys.new
+      getter body = InputKeys.new
+      property? post = false
+    end
+
+    private def input_params(keys : InputKeys) : Array(Param)
+      keys.map { |name, type| Param.new(name, "", type) }
+    end
+
+    private def scan_superglobal_reads(code : String, inputs : Inputs, lexer : Noir::PhpLexer, offset : Int32 = 0)
       each_superglobal_read(code, lexer, offset) do |source, name|
-        apply_param_reference(source, name, params_query, params_body, methods)
-      end
-    end
-
-    private def apply_param_reference(method : String,
-                                      param_name : String,
-                                      params_query : Array(Param),
-                                      params_body : Array(Param),
-                                      methods : Array(String))
-      if method == "GET"
-        params_query << Param.new(param_name, "", "query")
-      elsif method == "POST"
-        params_body << Param.new(param_name, "", "form")
-        methods << "POST"
-      elsif method == "REQUEST"
-        params_query << Param.new(param_name, "", "query")
-        params_body << Param.new(param_name, "", "form")
-        methods << "POST"
-      elsif method == "SERVER"
-        if param_name.includes? "HTTP_"
-          header_name = param_name.sub("HTTP_", "").gsub("_", "-")
-          params_query << Param.new(header_name, "", "header")
-          params_body << Param.new(header_name, "", "header")
-        end
-      elsif method == "COOKIE"
-        params_query << Param.new(param_name, "", "cookie")
-        params_body << Param.new(param_name, "", "cookie")
-      elsif method == "FILES"
-        params_body << Param.new(param_name, "", "file")
-        methods << "POST"
-      end
-    end
-
-    # Keys read from a JSON body decoded off `php://input`, in first-seen
-    # order, or nil when the file does not read the request body at all.
-    #
-    #   $data = json_decode(file_get_contents('php://input'), true);
-    #   $data['orderId']            # array style
-    #
-    #   $raw  = file_get_contents('php://input');
-    #   $json = json_decode($raw);
-    #   $json->orderId              # object style
-    #
-    # Only the first level is reported: `$data['customer']['email']` is the
-    # `customer` key. A method call (`$json->toArray()`) is not a key.
-    private def php_input_json_keys(code : String, lexer : Noir::PhpLexer, offset : Int32 = 0) : Array(String)?
-      json_vars = php_input_json_vars(code, lexer, offset)
-      json_vars && php_json_keys(code, json_vars, lexer, offset)
-    end
-
-    # Variables holding the decoded JSON body, or nil when `code` does not
-    # read the request body at all.
-    private def php_input_json_vars(code : String, lexer : Noir::PhpLexer, offset : Int32 = 0) : Array(String)?
-      return unless code.includes?("php://input")
-      parser = Noir::PhpBlockParser.new(lexer)
-      inputs = Set(Int32).new
-      raw = Set(String).new
-      json = [] of String
-      # Work from inner calls outwards so trim(file_get_contents(...))
-      # is available when its enclosing expression is visited.
-      parser.calls.reverse_each do |call|
-        next unless call.operator.empty?
-        if call.name == "file_get_contents" && parser.literal(call.argument(0, "filename")) == "php://input"
-          inputs << call.start
-        elsif (inner = parser.call_at(call.argument(0, "json"))) && inputs.includes?(inner.start)
-          inputs << call.start
-        else
-          next
-        end
-        if var = parser.binding(call)
-          call.name == "json_decode" ? json << var : raw << "$#{var}"
+        case source
+        when "GET"
+          inputs.query << {name, "query"}
+        when "POST", "REQUEST", "FILES"
+          inputs.query << {name, "query"} if source == "REQUEST"
+          inputs.body << {name, source == "FILES" ? "file" : "form"}
+          inputs.post = true
+        when "SERVER"
+          if header = php_header_name(name)
+            inputs.query << {header, "header"}
+            inputs.body << {header, "header"}
+          end
+        when "COOKIE"
+          inputs.query << {name, "cookie"}
+          inputs.body << {name, "cookie"}
         end
       end
-      return if inputs.empty?
-      parser.calls.each do |call|
-        next unless call.name == "json_decode" && (input = call.argument(0, "json"))
-        next unless raw.includes?(parser.text(input))
-        parser.binding(call).try { |var| json << var }
-      end
-      json.uniq
-    end
-
-    private def unique_params_preserve_order(params : Array(Param)) : Array(Param)
-      seen = Set(Tuple(String, String)).new
-      result = [] of Param
-      params.each do |p|
-        key = {p.name, p.param_type}
-        unless seen.includes?(key)
-          seen.add(key)
-          result << p
-        end
-      end
-      result
     end
 
     private def attach_file_callees(endpoints : Array(Endpoint), content : String, path : String)

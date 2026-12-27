@@ -165,9 +165,24 @@ class Noir::PhpBlockParser
     path(pos).reverse_each.find { |node| (node.kind.closure? || node.kind.arrow_fn?) && node.start == pos }
   end
 
+  # A possible built-in is a bare function or an explicitly global one.
+  # collect_calls starts on the identifier, after any namespace separator.
+  def function_start(call : Call) : Int32?
+    return unless call.operator.empty?
+    pos = call.start
+    return if pos > 0 && @m[pos - 1] == '$'
+    return pos unless pos > 0 && @m[pos - 1] == '\\'
+    return if pos > 1 && (ident_char?(@m[pos - 2]) || @m[pos - 2] == '\\')
+    pos - 1
+  end
+
   # A simple variable on the left of an assignment to this call.
   def binding(call : Call) : String?
-    pos = trim_blank(0, call.start)
+    binding_at(call.start)
+  end
+
+  def binding_at(start : Int32) : String?
+    pos = trim_blank(0, start)
     return unless pos > 0 && @m[pos - 1] == '='
     last = trim_blank(0, pos - 1)
     first = last

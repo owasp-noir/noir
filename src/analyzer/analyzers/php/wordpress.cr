@@ -544,8 +544,7 @@ module Analyzer::Php
                when "COOKIE"  then "cookie"
                when "FILES"   then "file"
                else
-                 next unless name.starts_with?("HTTP_")
-                 name = name.lchop("HTTP_").tr("_", "-")
+                 name = php_header_name(name) || next
                  "header"
                end
         params << Param.new(name, "", type)

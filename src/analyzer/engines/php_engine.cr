@@ -1,3 +1,4 @@
+require "../../miniparsers/php_input"
 require "../../miniparsers/php_calls"
 require "../../models/analyzer"
 require "../../utils/char_offsets"
@@ -10,6 +11,8 @@ require "./file_scan_engine"
 
 module Analyzer::Php
   abstract class PhpEngine < FileScanEngine
+    include Noir::PhpInput
+
     # A sorted scan is cheap for normal applications. Large monorepos use
     # ancestor membership so each lookup avoids checking every Composer root.
     COMPOSER_ROOT_ANCESTOR_LOOKUP_THRESHOLD = 8
@@ -248,26 +251,11 @@ module Analyzer::Php
       namespace ? "#{namespace}\\#{ref}" : ref
     end
 
-    SUPERGLOBAL_READ_RE  = /\$_(GET|POST|REQUEST|SERVER|COOKIE|FILES)\s*\[\s*(['"])([^'"]+)\2\s*\]/
-    FILTER_INPUT_READ_RE = /filter_input\s*\(\s*INPUT_(GET|POST|REQUEST|SERVER|COOKIE)\s*,\s*(['"])([^'"]+)\2/
-
-    # Each executable `$_GET['x']` / `filter_input(INPUT_GET, 'x')` read in
-    # `code`, as the superglobal's name without `$_` and the key. The lexer
-    # rejects route-shaped text in comments and strings when supplied. A
-    # double-quoted PHP key that interpolates a variable is dynamic.
-    protected def each_superglobal_read(code : String, lexer : Noir::PhpLexer? = nil, offset : Int32 = 0, & : String, String ->) : Nil
-      code.scan(SUPERGLOBAL_READ_RE) do |m|
-        next if lexer && !lexer.in_code?(offset + m.begin(0))
-        if input_name = php_input_name_value(m[3], m[2])
-          yield m[1], input_name
-        end
-      end
-      code.scan(FILTER_INPUT_READ_RE) do |m|
-        next if lexer && !lexer.in_code?(offset + m.begin(0))
-        if input_name = php_input_name_value(m[3], m[2])
-          yield m[1], input_name
-        end
-      end
+    # CGI exposes these two request headers without the HTTP_ prefix.
+    protected def php_header_name(name : String) : String?
+      return name.tr("_", "-") if name.in?("CONTENT_TYPE", "CONTENT_LENGTH")
+      return unless name.starts_with?("HTTP_") && name.bytesize > 5
+      name.lchop("HTTP_").tr("_", "-")
     end
 
     # Route-group bodies nested deeper than this are not followed: each level
@@ -551,71 +539,9 @@ module Analyzer::Php
       php_json_keys(body, json_vars.uniq!, lexer).map { |name| Param.new(name, "", "json") }
     end
 
-    # First-level keys read off `json_vars` in `code`, in first-seen order:
-    # `$data['orderId']` (array style) or `$json->orderId` (object style).
-    # `$data['customer']['email']` is the `customer` key, and a method call
-    # (`$json->toArray()`) is not a key. Scan once for any variable access;
-    # compiling and running a separate whole-source regex for each decoded
-    # variable made large handlers scale with both file size and variable count.
-    PHP_JSON_KEY_READ_RE = /\$(\w+)\s*(?:\[\s*['"]([^'"\]]+)['"]\s*\]|->\s*([A-Za-z_]\w*)(?!\w|\s*\())/
-
-    protected def php_json_keys(code : String, json_vars : Array(String), lexer : Noir::PhpLexer? = nil, offset : Int32 = 0) : Array(String)
-      return [] of String if json_vars.empty?
-
-      variables = json_vars.to_set
-      seen = Set(Tuple(String, String)).new
-      keys_by_variable = {} of String => Array(String)
-      code.scan(PHP_JSON_KEY_READ_RE) do |m|
-        variable = m[1]
-        next unless variables.includes?(variable)
-        next if lexer && !lexer.in_code?(offset + m.begin(0))
-        name = m[2]? || m[3]?
-        next unless name
-
-        next unless seen.add?({variable, name})
-        (keys_by_variable[variable] ||= [] of String) << name
-      end
-
-      # Keep the established variable order (and each variable's source
-      # order), even when reads from decoded values are interleaved.
-      keys = [] of String
-      seen_names = Set(String).new
-      json_vars.each do |variable|
-        keys_by_variable[variable]?.try do |variable_keys|
-          variable_keys.each { |name| keys << name if seen_names.add?(name) }
-        end
-      end
-      keys
-    end
-
     # Where an accessor's input comes from; body inputs as "form".
     protected def illuminate_read_type(accessor : String) : String
       ILLUMINATE_READ_TYPES[accessor]? || "form"
-    end
-
-    # PHP interpolates `$name` and `{$name}` only in double-quoted strings.
-    # Such a read is not a literal input name; single-quoted names remain
-    # static even when they contain a dollar sign.
-    protected def static_php_input_name?(name : String, quote : String) : Bool
-      return true unless quote == "\""
-
-      bytes = name.to_slice
-      bytes.each_with_index do |byte, index|
-        next unless byte == '$'.ord.to_u8
-        following = bytes[index + 1]?
-        next unless following == '{'.ord.to_u8 || following == '_'.ord.to_u8 ||
-                    (following && ((following >= 65_u8 && following <= 90_u8) ||
-                    (following >= 97_u8 && following <= 122_u8) || following >= 128_u8))
-
-        slashes = 0
-        cursor = index - 1
-        while cursor >= 0 && bytes[cursor] == '\\'.ord.to_u8
-          slashes += 1
-          cursor -= 1
-        end
-        return false if slashes.even?
-      end
-      true
     end
 
     # Return the PHP string value of a literal request name. In a double-

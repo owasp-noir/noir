@@ -151,6 +151,72 @@ describe Analyzer::Php::PhpEngine do
     ])
   end
 
+  it "decodes PHP quotes and slash pairs without ending a key early" do
+    body = <<-PHP
+      echo $_GET["user's"], $_COOKIE['a"b'], $_POST['can\\'t'], $_GET['x\\\\y'];
+      echo $_GET['unchanged\\path'], $_GET["cost\\$usd"], $_GET["dynamic.$id"];
+      PHP
+    PhpEngineSpecHarness.new(create_test_options).superglobal_reads(body).should eq([
+      {"GET", "user's"}, {"COOKIE", "a\"b"}, {"POST", "can't"}, {"GET", "x\\y"},
+      {"GET", "unchanged\\path"}, {"GET", "cost$usd"},
+    ])
+  end
+
+  it "distinguishes plain writes and class fields from reads, comparisons and updates" do
+    body = <<-PHP
+      $_POST['default'] = 1;
+      echo Config:: $_GET['setting'], $$_GET['field'];
+      $_GET['count'] += 1;
+      $_GET['missing'] ??= '';
+      $same = $_GET['left'] === $_GET['right'];
+      $map = [$_GET['key'] => true];
+      PHP
+    PhpEngineSpecHarness.new(create_test_options).superglobal_reads(body).should eq(
+      %w[count missing left right key].map { |name| {"GET", name} }
+    )
+  end
+
+  it "accepts global filter functions, presence tests and named arguments" do
+    body = <<-'PHP'
+      echo '검색';
+      FILTER_INPUT(INPUT_GET, 'upper');
+      \filter_input(\INPUT_GET, 'global', FILTER_VALIDATE_INT);
+      filter_input(type: INPUT_POST, var_name: 'submitted');
+      filter_input(var_name: 'order', type: INPUT_GET);
+      filter_has_var(INPUT_COOKIE, 'remember');
+      PHP
+    PhpEngineSpecHarness.new(create_test_options).superglobal_reads(body).should eq([
+      {"GET", "upper"}, {"GET", "global"}, {"POST", "submitted"},
+      {"GET", "order"}, {"COOKIE", "remember"},
+    ])
+  end
+
+  it "rejects filter lookalikes and partially literal arguments" do
+    body = <<-'PHP'
+      my_filter_input(INPUT_GET, 'prefix');
+      $obj-> filter_input(INPUT_GET, 'method');
+      Foo::filter_input(INPUT_GET, 'static');
+      Other\filter_input(INPUT_GET, 'namespace');
+      $filter_input(INPUT_GET, 'variable');
+      filter_input(INPUT_GET, 'prefix' . $id);
+      filter_input(INPUT_GET, "with.$suffix");
+      filter_has_var(INPUT_POST, 'prefix' . $id);
+      PHP
+    PhpEngineSpecHarness.new(create_test_options).superglobal_reads(body).should be_empty
+  end
+
+  it "uses only static first-level JSON reads, including nullsafe properties" do
+    body = <<-PHP
+      echo "검색";
+      echo $data["key.$i"], $data["key.\\$i"], $data['a]b'];
+      echo $data?->field, $data?->method(), $data->other();
+      $data['default'] = 1;
+      $data->status = false;
+      echo $data['nested']['inner'];
+      PHP
+    PhpEngineSpecHarness.new(create_test_options).json_keys(body, ["data"]).should eq(["key.$i", "a]b", "field", "nested"])
+  end
+
   it "scans decoded JSON variables once and preserves per-variable key order" do
     body = <<-PHP
       $note = 'é';

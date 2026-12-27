@@ -1,5 +1,5 @@
 fixture: fixtures/php/php_switch_router/
-counts: {techs: 1, endpoints: 22}
+counts: {techs: 1, endpoints: 27}
 endpoints:
   # php-javascript/index.php routes with `switch ($requestUri)`. Its case
   # labels are the routes, reported as written with no directory prefix, and
@@ -109,3 +109,13 @@ endpoints:
     params:
       - {name: "mode", type: "query"}
       - {name: "name", type: "query"}
+  - url: "/manual"
+    method: "GET"
+  - url: "/stream"
+    method: "GET"
+  - url: "/stream"
+    method: "POST"
+  - url: "/handle"
+    method: "GET"
+  - url: "/handle"
+    method: "POST"

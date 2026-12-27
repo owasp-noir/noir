@@ -18,7 +18,7 @@ module Noir
     getter lexer : PhpLexer
     getter code : String
 
-    @parser : PhpBlockParser
+    getter parser : PhpBlockParser
     @chars : Array(Char)
 
     def initialize(content : String)

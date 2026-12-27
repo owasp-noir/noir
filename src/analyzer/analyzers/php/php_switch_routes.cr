@@ -41,52 +41,47 @@ module Analyzer::Php
       code = extractor.code
       chars = extractor.handler_code
       routes = switches.flat_map(&.routes)
-      method_expr = switch_method_expr(code)
-      json_vars = php_input_json_vars(code, extractor.lexer) || [] of String
+      method_expr = switch_method_expr(code, extractor.lexer)
+      stream = Noir::PhpInput.body(extractor.parser) if code.includes?("php://input")
+      json_vars = stream.try(&.variables) || [] of String
       newlines = [] of Int32
       chars.each_with_index { |c, i| newlines << i if c == '\n' }
 
       # Reads outside the route switches run for every route.
       shared = switch_shared_code(code.chars, switches.map(&.span))
-      shared_query = [] of Param
-      shared_body = [] of Param
-      scan_superglobal_reads(shared, shared_query, shared_body, [] of String, extractor.lexer)
-      php_json_keys(shared, json_vars, extractor.lexer).each { |name| shared_body << Param.new(name, "", "json") }
+      common = Inputs.new
+      scan_superglobal_reads(shared, common, extractor.lexer)
+      php_json_keys(shared, json_vars, extractor.lexer).each { |name| common.body << {name, "json"} }
 
       endpoints = [] of Endpoint
       routes.each do |route|
         body = slice(chars, route.body)
-        params_query = [] of Param
-        params_body = [] of Param
-        read_methods = [] of String
-        scan_superglobal_reads(body, params_query, params_body, read_methods, extractor.lexer, route.body.begin)
+        inputs = Inputs.new
+        scan_superglobal_reads(body, inputs, extractor.lexer, route.body.begin)
         json_keys = php_json_keys(body, json_vars, extractor.lexer, route.body.begin)
-        json_keys.each { |name| params_body << Param.new(name, "", "json") }
+        json_keys.each { |name| inputs.body << {name, "json"} }
 
         methods = switch_case_methods(body, method_expr, extractor.lexer, route.body.begin)
         explicit_method = !methods.empty?
         unless explicit_method
           # No method test in the case: what a plain file gets.
           methods << "GET"
-          methods << "POST" if read_methods.includes?("POST") || !json_keys.empty? || body.includes?("php://input")
+          methods << "POST" if inputs.post? || !json_keys.empty? || stream.try(&.read_in?(route.body))
         end
 
-        params_query.concat(shared_query)
-        params_body.concat(shared_body)
-        with_body = unique_params_preserve_order(params_body + params_query)
-        query_only = unique_params_preserve_order(params_query)
-        with_json = unique_params_preserve_order(query_only + params_body.select { |param| param.param_type == "json" })
+        inputs.query.concat(common.query)
+        inputs.body.concat(common.body)
+        with_body = nil
+        query_only = nil
         body_line = line_at(newlines, route.body.begin)
 
         route.labels.each do |label, pos|
           details = Details.new(PathInfo.new(path, line_at(newlines, pos)))
           methods.each do |method|
             params = if SWITCH_FORM_METHODS.includes?(method)
-                       with_body
-                     elsif explicit_method
-                       with_json
+                       with_body ||= input_params(inputs.body | inputs.query)
                      else
-                       query_only
+                       query_only ||= query_params_for_case(inputs, explicit_method)
                      end
             endpoint = Endpoint.new(label, method, params, details)
             attach_handler_callees(endpoint, body, path, body_line) if include_callee
@@ -97,11 +92,23 @@ module Analyzer::Php
       endpoints
     end
 
+    private def query_params_for_case(inputs : Inputs, explicit_method : Bool) : Array(Param)
+      params = input_params(inputs.query)
+      if explicit_method
+        inputs.body.each { |name, type| params << Param.new(name, "", type) if type == "json" }
+      end
+      params
+    end
+
     # Regex source for the request method: `$_SERVER['REQUEST_METHOD']` or a
     # variable assigned from it in this file, inside `strtoupper()` or not.
-    private def switch_method_expr(code : String) : String
+    private def switch_method_expr(code : String, lexer : Noir::PhpLexer) : String
       sources = [SWITCH_METHOD_SOURCE]
-      code.scan(SWITCH_METHOD_ASSIGN_RE).map(&.[1]).uniq!.each do |var|
+      variables = Set(String).new
+      code.scan(SWITCH_METHOD_ASSIGN_RE) do |match|
+        variables << match[1] if lexer.masked[match.begin(0)]? == '$'
+      end
+      variables.each do |var|
         sources << "\\$#{Regex.escape(var)}\\b"
       end
       "(?:strtoupper\\s*\\(\\s*)?(?:#{sources.join("|")})\\s*\\)?"
