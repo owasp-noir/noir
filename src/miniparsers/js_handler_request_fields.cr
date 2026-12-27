@@ -184,7 +184,14 @@ module Noir
           TS.field(child, "name").try { |name| bind(name, nil) }
         end
       end
-      TS.each_named_child(node) { |child| visit(child) }
+      TS.each_named_child(node) do |child|
+        if TS.node_type(child) == "statement_block"
+          # A direct child block executes in sequence with its siblings.
+          TS.descend { scoped(preserve_writes: true) { block_body(child) } }
+        else
+          visit(child)
+        end
+      end
     end
 
     private def read(node, skip_key) : Symbol?
@@ -278,8 +285,7 @@ module Noir
       when "statement_block"
         # A branch, loop or exception block may never execute. Keep its
         # writes isolated until branch joins can represent every outcome.
-        parent = TS.parent(node).try { |owner| TS.node_type(owner) }
-        scoped(preserve_writes: parent.in?("statement_block", "program")) { block_body(node) }
+        scoped { block_body(node) }
       else
         TS.each_named_child(node) { |child| visit(child) }
       end
