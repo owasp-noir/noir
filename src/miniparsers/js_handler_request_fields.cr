@@ -250,10 +250,14 @@ module Noir
         bind(target, value, declaration: false) unless property
         return value
       when "binary_expression"
-        left = TS.field(node, "left").try { |lhs| visit(lhs) }
+        lhs = TS.field(node, "left") || return
+        left = visit(lhs)
         operator = TS.field(node, "operator").try { |op| text(op) }
         right = TS.field(node, "right") || return
-        if operator.in?("??", "||", "&&")
+        if operator == "in"
+          receiver = visit(right)
+          member(receiver, literal_key(lhs)) if receiver
+        elsif operator.in?("??", "||", "&&")
           branch(right)
           return left unless operator == "&&"
         else

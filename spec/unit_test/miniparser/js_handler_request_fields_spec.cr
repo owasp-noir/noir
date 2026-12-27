@@ -360,4 +360,17 @@ describe Noir::JSHandlerRequestFields do
     fields.cookie_params.should eq(["sid"])
     fields.has_body?.should be_false
   end
+
+  it "records literal key tests without guessing dynamic keys" do
+    fields = ast_request_fields(<<-JS)
+      const q = req.query; 'page' in q; 2 in q;
+      'x-token' in req.headers; `sid` in req.state;
+      req.query.selector in req.headers;
+      dynamic in q; 'ignored' in unrelated;
+      JS
+    fields.query_params.should eq(["page", "2", "selector"])
+    fields.header_params.should eq(["x-token"])
+    fields.cookie_params.should eq(["sid"])
+    fields.has_body?.should be_false
+  end
 end
