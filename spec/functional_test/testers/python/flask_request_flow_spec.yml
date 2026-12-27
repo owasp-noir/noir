@@ -1,5 +1,5 @@
 fixture: fixtures/python/flask_request_flow/
-counts: {techs: 1, endpoints: 5}
+counts: {techs: 1, endpoints: 10}
 endpoints:
   - url: /flow/branches
     method: GET
@@ -21,3 +21,25 @@ endpoints:
     method: GET
     params:
       - {name: limit, type: query}
+  - url: /flow/fallback
+    method: GET
+    params:
+      - {name: token, type: query}
+      - {name: token, type: header}
+  - url: /flow/inline
+    method: GET
+    params:
+      - {name: term, type: query}
+      - {name: term, type: cookie}
+  - url: /flow/converted
+    method: GET
+    params:
+      - {name: tag, type: query}
+  - url: /flow/converted
+    method: POST
+    params:
+      - {name: tag, type: query}
+      - {name: tag, type: form}
+  - url: /flow/literals
+    method: GET
+    params: []
