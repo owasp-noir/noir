@@ -180,9 +180,35 @@ module Noir
       {@code[(open + 1)...finish].join, row(open) + 1}
     end
 
+    def closure_parameters(open : Int32) : Array(String)
+      start = open + 1
+      while @code[start]?.try(&.whitespace?)
+        start += 1
+      end
+      if @masked[start]? == '['
+        start = (@close[start]? || return [] of String) + 1
+        while @code[start]?.try(&.whitespace?)
+          start += 1
+        end
+      end
+      if @masked[start]? == '('
+        finish = @close[start]? || return [] of String
+        suffix = masked_slice(finish + 1, Math.min(finish + 257, @masked.size))
+        return [] of String unless suffix.matches?(/\A\s*(?:async\s+)?(?:throws\s+)?(?:->[^{};]*?)?\s*in\b/)
+        return SwiftSourceIndex.arguments(code_slice(start + 1, finish)).map do |arg|
+          arg.label || arg.text.strip
+        end
+      end
+      header = @masked[start, Math.min(256, @masked.size - start)].join
+      if match = header.match(/\A([\w$]+(?:\s*,\s*[\w$]+)*)\s*(?:async\s+)?(?:throws\s+)?(?:->[^{};]*?)?\s*in\b/)
+        match[1].split(',').map(&.strip)
+      else
+        [] of String
+      end
+    end
+
     def closure_param(open : Int32) : String
-      header = @masked[open, Math.min(160, @masked.size - open)].join
-      header.match(/\A\{\s*(\w+)\s+in\b/).try(&.[1]) || "$0"
+      closure_parameters(open).first? || "$0"
     end
 
     def header(open : Int32) : String

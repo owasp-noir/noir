@@ -1,0 +1,27 @@
+require "../../spec_helper"
+require "../../../src/analyzer/analyzers/swift/vapor"
+require "../../../src/analyzer/analyzers/swift/kitura"
+require "../../../src/analyzer/analyzers/swift/hummingbird"
+
+private def swift_precision_scan(analyzer : Analyzer, source : String) : Array(Endpoint)
+  Dir.mkdir_p("tmp")
+  path = File.tempname("swift_precision", ".swift", dir: "tmp")
+  File.write(path, source)
+  analyzer.analyze_file(path)
+ensure
+  File.delete(path) if path && File.exists?(path)
+end
+
+describe "Swift route precision" do
+  it "binds typed group closure parameters after capture lists" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
+      func routes(_ app: Application) {
+        app.group("api") { [weak app] (group: RoutesBuilder) in
+          group.get("items") { req in "ok" }
+        }
+      }
+      SWIFT
+    endpoints.map(&.url).should eq(["/api/items"])
+  end
+
+end
