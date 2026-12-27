@@ -298,12 +298,35 @@ module Noir
       type
     end
 
+    # Read the original source since the masked view hides the literal.
+    # Return the byte offset immediately after its closing quote.
+    private def quoted_key(pos, source = @source, reuse : String? = nil)
+      bytes = source.to_slice
+      quote = bytes[pos]? || return
+      return unless quote.unsafe_chr.in?('\'', '"', '`')
+      pos += 1
+      start = pos
+      while pos < bytes.size
+        byte = bytes[pos]
+        if byte == quote
+          return if pos == start
+          name = reuse && bytes[start...pos] == reuse.to_slice ? reuse : source.byte_slice(start, pos - start)
+          return {name, pos + 1}
+        end
+        return if byte == '\\'.ord || byte.in?(10, 13)
+        return if quote == '`'.ord && byte == '$'.ord && bytes[pos + 1]? == '{'.ord
+        pos += 1
+      end
+      nil
+    end
+
     private def validated_reader(pos)
       args = opening(pos, '(') || return
-      match = KEY.match_at_byte_index(@source, args, @options) || return
-      return if match[5] != ")" || match[4]?
-      type = VALIDATED_TYPES[match[1]? || match[2]? || match[3]]? || return
-      {type, match.byte_end(0)}
+      name, stop = quoted_key(skip_space(args, @source)) || return
+      stop = skip_space(stop, @source)
+      return unless @source.byte_at?(stop) == ')'.ord
+      type = VALIDATED_TYPES[name]? || return
+      {type, stop + 1}
     end
 
     private def bind(name, type)
