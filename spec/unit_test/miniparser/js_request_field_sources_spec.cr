@@ -9,4 +9,12 @@ describe "JavaScript request field sources" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "b"}, {"header", "x"}, {"cookie", "lang"}])
   end
+  it "distinguishes empty calls with comments from literal arguments" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      const h = c.req.header( /* 요청 */ ); h.id;
+      const q = c.req.query(''); q.fake;
+      c.req.query( /* note */ ).page; c.req.header('key').fake;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"header", "id"}, {"query", "page"}, {"header", "key"}])
+  end
 end

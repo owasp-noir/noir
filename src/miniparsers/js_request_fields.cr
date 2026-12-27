@@ -68,8 +68,8 @@ module Noir
       pos
     end
 
-    private def skip_space(pos)
-      bytes = @code.to_slice
+    private def skip_space(pos, source = @code)
+      bytes = source.to_slice
       while pos < bytes.size && bytes[pos].unsafe_chr.ascii_whitespace?
         pos += 1
       end
@@ -217,7 +217,7 @@ module Noir
       close = JSLiteralScanner.find_matching_paren_at_byte(@code, args - 1) || return
       return if CONTINUATION.match_at_byte_index(@code, close + 1, @options)
       if method.in?("query", "queries", "header", "param")
-        return unless @source.byte_slice(args, close - args).strip.empty?
+        return unless skip_space(args, @source) == close
       end
       type
     end
@@ -400,8 +400,8 @@ module Noir
     private def accessor(type, pos, whole = false, deletion = 0)
       call = opening(pos, '(') || return
       if whole
-        close = skip_space(call)
-        if @code.byte_at?(close) == ')'.ord && @source.byte_slice(call, close - call).strip.empty?
+        close = skip_space(call, @source)
+        if @source.byte_at?(close) == ')'.ord
           member(type, close + 1, deletion)
           return
         end
