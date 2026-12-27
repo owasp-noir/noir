@@ -510,6 +510,18 @@ module Noir
       end
     end
 
+    # Code and mask can differ in byte length but share character offsets.
+    def code_slice(start : Int32, finish : Int32) : String
+      return code_source.byte_slice(start, finish - start) if code_source.bytesize == @size
+      code_chars[start...finish].join
+    end
+
+    def masked_slice(start : Int32, finish : Int32) : String
+      mask = masked_source
+      return mask.byte_slice(start, finish - start) if mask.bytesize == @masked.size
+      @masked[start...finish].join
+    end
+
     def masked_lines : Array(String)
       @masked_lines ||= masked_source.lines
     end
