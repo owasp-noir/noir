@@ -440,4 +440,16 @@ describe Noir::JSHandlerRequestFields do
     fields.cookie_params.should be_empty
     fields.has_body?.should be_false
   end
+
+  it "propagates writes from the first do iteration" do
+    fields = ast_request_fields(<<-JS)
+      let q = req.query, h;
+      do { q = other; h = req.headers; } while (h.again);
+      q.fake; h.token; req.query.page;
+      JS
+    fields.query_params.should eq(["page"])
+    fields.header_params.should eq(["again", "token"])
+    fields.cookie_params.should be_empty
+    fields.has_body?.should be_false
+  end
 end

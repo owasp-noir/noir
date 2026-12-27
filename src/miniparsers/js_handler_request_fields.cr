@@ -354,6 +354,9 @@ module Noir
         end
       when "switch_case", "switch_default"
         scoped { TS.each_named_child(node) { |child| visit(child) } }
+      when "do_statement"
+        TS.field(node, "body").try { |body| statement(body) }
+        TS.field(node, "condition").try { |condition| visit(condition) }
       when "while_statement"
         TS.field(node, "condition").try { |condition| visit(condition) }
         TS.field(node, "body").try { |body| branch(body) }
