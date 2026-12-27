@@ -19,7 +19,7 @@ module Noir
     end
 
     TYPES           = {"body" => "json", "query" => "query", "headers" => "header", "cookies" => "cookie", "params" => "path"}
-    HONO_READERS    = {"json" => "json", "parseBody" => "form", "query" => "query", "header" => "header", "param" => "path"}
+    HONO_READERS    = {"json" => "json", "parseBody" => "form", "query" => "query", "queries" => "query", "header" => "header", "param" => "path"}
     VALIDATED_TYPES = {"json" => "json", "form" => "form", "query" => "query", "header" => "header", "cookie" => "cookie", "param" => "path"}
     TYPE_ARGS       = /\G\s*<[^()]*?>\s*(?=\()/
 
@@ -198,7 +198,7 @@ module Noir
       args = opening(pos, '(') || return
       close = JSLiteralScanner.find_matching_paren_at_byte(@code, args - 1) || return
       return if CONTINUATION.match_at_byte_index(@code, close + 1, @options)
-      if method.in?("query", "header", "param")
+      if method.in?("query", "queries", "header", "param")
         return unless @source.byte_slice(args, close - args).strip.empty?
       end
       type
@@ -291,9 +291,9 @@ module Noir
       if prop == "req"
         method, pos = property_at(pos) || return
         case method
-        when "query", "queries" then accessor("query", pos)
-        when "header"           then accessor("header", pos)
-        when "param"            then accessor("path", pos)
+        when "query", "queries" then accessor("query", pos, whole: true, deleting: deleting)
+        when "header"           then accessor("header", pos, whole: true, deleting: deleting)
+        when "param"            then accessor("path", pos, whole: true, deleting: deleting)
         when "valid"
           if validated = validated_reader(pos)
             member(validated[0], validated[1], deleting)
@@ -350,8 +350,15 @@ module Noir
       pos + 1 if bytes[pos]? == delimiter.ord
     end
 
-    private def accessor(type, pos)
+    private def accessor(type, pos, whole = false, deleting = false)
       call = opening(pos, '(') || return
+      if whole
+        close = skip_space(call)
+        if @code.byte_at?(close) == ')'.ord && @source.byte_slice(call, close - call).strip.empty?
+          member(type, close + 1, deleting)
+          return
+        end
+      end
       key(call, type, call: true)
     end
 

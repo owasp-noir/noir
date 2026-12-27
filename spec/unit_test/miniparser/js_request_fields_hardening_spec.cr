@@ -6,6 +6,15 @@ private def hardened_js_reads(source : String)
 end
 
 describe "JavaScript request field syntax" do
+  it "reads fields directly from synchronous whole Hono readers" do
+    hardened_js_reads(<<-JS).should eq([{"query", "page"}, {"query", "tags"}, {"header", "x-id"}, {"path", "id"}, {"query", "names"}, {"query", "scalar"}])
+      c.req.query().page; c.req.queries().tags; c.req.header()['x-id']; c.req.param().id;
+      const values = c.req.queries(); values.names;
+      delete c.req.query().removed; c.req.query().derived = 1;
+      req.get().fake; c.req.query('scalar').toUpperCase();
+      JS
+  end
+
   it "keeps static cookie keys when calls have options or an optional helper" do
     hardened_js_reads(<<-JS).should eq([{"cookie", "session"}, {"cookie", "locale"}])
       ctx.cookies.get('session', { signed: true }); getCookie?.(c, 'locale');
@@ -43,7 +52,7 @@ describe "JavaScript request field syntax" do
   end
 
   it "tracks whole Hono readers with optional access and keeps scalar reads separate" do
-    hardened_js_reads(<<-JS).should eq([{"query", "page"}, {"header", "x-id"}, {"path", "id"}, {"query", "one"}])
+    hardened_js_reads(<<-JS).should eq([{"query", "page"}, {"header", "x-id"}, {"path", "id"}, {"query", "one"}, {"query", "nested"}])
       const q = c?.req?.query(); q.page;
       const h = c['req'].header?.(); h['x-id'];
       const p = c.req.param(); p.id;
