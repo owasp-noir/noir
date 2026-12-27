@@ -13,6 +13,53 @@ ensure
 end
 
 describe "Swift route precision" do
+  it "does not bind incoming request names inside capture-list expressions" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
+      let req = OutgoingRequest()
+      func routes(_ app: Application) {
+        app.get("capture") { [value = req.query["capture"]] req in
+          return req.query["real"]
+        }
+      }
+      SWIFT
+    endpoints.first.params.map(&.name).should eq(["real"])
+  end
+
+  it "reads attributed handler signatures without attributing annotations as callees" do
+    options = create_test_options
+    options["include_callee"] = YAML::Any.new(true)
+    endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(options), <<-SWIFT)
+      func routes(_ app: Application) {
+        app.get("sendable") { @Sendable [weak app] (incoming: Request) async throws -> String in
+          let q = incoming.query["q"]
+          return Service.run(q)
+        }
+        app.get("actor") { @MainActor (incoming: Request) -> String in
+          return Service.run(incoming.query["q"])
+        }
+      }
+      SWIFT
+    endpoints.size.should eq(2)
+    endpoints.each do |endpoint|
+      endpoint.params.map(&.name).should eq(["q"])
+      endpoint.callees.map(&.name).should eq(["Service.run"])
+    end
+  end
+
+  it "keeps incoming reads in a shadowing variable's multiline initializer" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
+      func routes(_ app: Application) {
+        app.get("initializer") { req in
+          let req = Client(
+            req.query["initializer"]
+          )
+          return req.query["shadow"]
+        }
+      }
+      SWIFT
+    endpoints.first.params.map(&.name).should eq(["initializer"])
+  end
+
   it "recognizes asynchronous app factories and explicitly typed router factories" do
     vapor = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
       func configure() async throws {

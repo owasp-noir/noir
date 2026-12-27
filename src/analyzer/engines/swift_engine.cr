@@ -279,7 +279,7 @@ module Analyzer::Swift
           endpoint.push_param(Param.new(name, "", kind))
         end
         if callees_needed?
-          callees = Noir::SwiftCalleeExtractor.callees_for_body(body[0], path, body[1])
+          callees = Noir::SwiftCalleeExtractor.callees_for_body(body[0], path, body[1], lexer)
           Noir::SwiftCalleeExtractor.attach_to(endpoint, callees)
         end
       end

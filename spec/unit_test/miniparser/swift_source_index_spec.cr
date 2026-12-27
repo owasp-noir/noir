@@ -2,6 +2,14 @@ require "spec"
 require "../../../src/miniparsers/swift_source_index"
 
 describe Noir::SwiftSourceIndex do
+  it "bypasses structural caching for oversized sources" do
+    source = " " * (Noir::SwiftSourceIndex::MAX_MEMO_BYTES + 1)
+    first = Noir::SwiftSourceIndex.for(source)
+    Noir::SwiftSourceIndex.for(source).should_not be(first)
+  ensure
+    Noir::ExtractionResultCache.clear_all
+  end
+
   it "shares structural indexes across passes and clears them between scans" do
     source = %q(router.get("cached", use: show))
     first = Noir::SwiftSourceIndex.for(source)

@@ -165,6 +165,7 @@ module Noir
     @handler_calls : Hash(Tuple(Int32?, String), Array(Call))?
     @qualified_handlers : Hash(String, Array(Call))?
     @closure_parameters = {} of Int32 => Array(String)
+    @closure_header_ends = {} of Int32 => Int32
     record RequestBindings, variables : Hash(Tuple(Int32?, String), Int32),
       functions : Hash(Int32, Array(String)), closures : Set(Int32)
     @request_bindings : RequestBindings?
@@ -294,6 +295,8 @@ module Noir
     end
 
     def request_parameter_visible?(name : String, root : Int32, offset : Int32) : Bool
+      closure_parameters(root)
+      return false if offset < (@closure_header_ends[root]? || root + 1)
       bindings = request_bindings
       scope = scope_at(offset)
       loop do
@@ -324,25 +327,40 @@ module Noir
 
     private def read_closure_parameters(open : Int32) : Array(String)
       start = open + 1
-      while @code[start]?.try(&.whitespace?)
-        start += 1
-      end
-      if @masked[start]? == '['
-        start = (@close[start]? || return [] of String) + 1
+      loop do
         while @code[start]?.try(&.whitespace?)
           start += 1
+        end
+        if @masked[start]? == '['
+          start = (@close[start]? || return [] of String) + 1
+        elsif @masked[start]? == '@'
+          name_start = start + 1
+          finish = name_start
+          while (char = @code[finish]?) && (char.ascii_alphanumeric? || char.in?('_', '.'))
+            finish += 1
+          end
+          return [] of String if finish == name_start
+          attribute = code_slice(name_start, finish)
+          start = finish
+          if attribute.in?("isolated", "convention") && @masked[start]? == '('
+            start = (@close[start]? || return [] of String) + 1
+          end
+        else
+          break
         end
       end
       if @masked[start]? == '('
         finish = @close[start]? || return [] of String
         suffix = masked_slice(finish + 1, Math.min(finish + 257, @masked.size))
-        return [] of String unless suffix.matches?(/\A\s*(?:async\s+)?(?:throws\s+)?(?:->[^{};]*?)?\s*in\b/)
+        match = suffix.match(/\A\s*(?:async\s+)?(?:throws\s+)?(?:->[^{};]*?)?\s*in\b/) || return [] of String
+        @closure_header_ends[open] = finish + 1 + match.end
         return SwiftSourceIndex.arguments(code_slice(start + 1, finish)).map do |arg|
           arg.label || arg.text.strip
         end
       end
       header = @masked[start, Math.min(256, @masked.size - start)].join
       if match = header.match(/\A([\w$]+(?:\s*,\s*[\w$]+)*)\s*(?:async\s+)?(?:throws\s+)?(?:->[^{};]*?)?\s*in\b/)
+        @closure_header_ends[open] = start + match.end
         match[1].split(',').map(&.strip)
       else
         [] of String
