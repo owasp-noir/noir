@@ -22,7 +22,6 @@ module Analyzer::Javascript
       result = [] of Endpoint
       static_dirs = [] of Hash(String, String)
       include_callee = callees_needed?
-      has_query_method = has_query_http_method?
 
       # `@fastify/autoload` derives each route file's prefix from its
       # directory path relative to the autoload `dir` — the standard
@@ -31,7 +30,7 @@ module Analyzer::Javascript
       # inside `routes/api/tasks/index.ts` is actually served at
       # `/api/tasks/:id`. Resolve those directory roots once up front so
       # the per-file pass can prepend the convention-derived prefix.
-      autoload_roots = collect_autoload_roots
+      autoload_roots, has_query_method = project_settings(include_callee)
       # Cross-file `register(require('./x'), { prefix })` prefixes, read back
       # by the shared route extractor through `CodeLocator`.
       RouterMountScanner.new(all_files, @base_paths, base_path, logger, :fastify).scan
@@ -720,16 +719,23 @@ module Analyzer::Javascript
       end
     end
 
-    private def collect_autoload_roots : Array(AutoloadRoot)
+    # Detect QUERY support and autoload directories on one source pass.
+    # Use the route pass's cache key if this file is also parsed there.
+    private def project_settings(include_callee : Bool)
       roots = [] of AutoloadRoot
+      query = false
       all_files.each do |path|
-        next unless ExpressConstants::JS_EXTENSIONS.any? { |ext| path.ends_with?(ext) }
+        manifest = path.ends_with?("package.json")
+        next unless manifest ? !query : ExpressConstants::JS_EXTENSIONS.any? { |ext| path.ends_with?(ext) }
         content = read_file_content(path)
-        next unless content.matches?(AUTOLOAD_MARKERS_RE)
+        if !query && content.matches?(QUERY_METHOD_GATE_RE)
+          query = Noir::JSRouteExtractor.strip_js_comments(content).matches?(QUERY_METHOD_MARKERS_RE)
+        end
+        next if manifest || !content.matches?(AUTOLOAD_MARKERS_RE)
         next unless content.includes?("dir")
         content = Noir::JSRouteExtractor.strip_js_comments(content)
 
-        facts = fastify_file_facts(path, content, false)
+        facts = fastify_file_facts(path, content, include_callee)
         facts.autoload_roots.each do |r|
           roots << r unless roots.includes?(r)
         end
@@ -737,7 +743,7 @@ module Analyzer::Javascript
         next
       end
       roots.sort_by! { |r| -r.path.size }
-      roots
+      {roots, query}
     end
 
     # Compute the autoload-derived prefix for a file. Two contributions
@@ -797,17 +803,6 @@ module Analyzer::Javascript
     )
     # Cheap per-file gate ahead of the comment strip the markers are read from.
     QUERY_METHOD_GATE_RE = /\baddHttpMethod\b|fastify-http-query/
-
-    private def has_query_http_method? : Bool
-      all_files.any? do |path|
-        next false unless ExpressConstants::JS_EXTENSIONS.any? { |ext| path.ends_with?(ext) } || path.ends_with?("package.json")
-        content = read_file_content(path)
-        # Read with comments blanked, so `addHttpMethod(/* x */ 'QUERY')`
-        # counts and `// app.addHttpMethod('QUERY')` does not.
-        content.matches?(QUERY_METHOD_GATE_RE) &&
-          Noir::JSRouteExtractor.strip_js_comments(content).matches?(QUERY_METHOD_MARKERS_RE)
-      end
-    end
 
     # Every prefixed plugin body around `offset`, joined outermost first:
     # `register(async (i) => { i.register(async (v2) => { … }, { prefix: '/v2' }) }, { prefix: '/internal' })`
