@@ -123,8 +123,16 @@ module Noir
           end
         else
           following = bytes[skip_space(pos)]?
-          next unless following && (following.unsafe_chr.in?('.', '?', '[', '=', ')', '!') ||
-                      (@aliases && following.unsafe_chr.in?('+', '-', '*', '/', '%', '&', '|', '^', '<', '>')))
+          next unless following
+          case following.unsafe_chr
+          when '.', '?', '[', '!'
+          when ')'
+            next unless start > 0 && (@code.byte_at(start - 1) == '('.ord || @code.byte_at(start - 1).unsafe_chr.ascii_whitespace?)
+          when '=', '+', '-', '*', '/', '%', '&', '|', '^', '<', '>'
+            next unless @aliases
+          else
+            next
+          end
           receiver(word, pos, delete_target)
         end
       end
