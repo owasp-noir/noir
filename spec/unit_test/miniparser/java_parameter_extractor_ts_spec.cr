@@ -9,7 +9,158 @@ private def method_params(source : String, *args)
   end
 end
 
+private def java_body_params(source : String, type_name = "Input")
+  fields = Noir::TreeSitterJavaParameterExtractor.extract_class_fields(source)
+  handler = "class Example { void save(@RequestBody #{type_name} body) {} }"
+  method_params(handler, "Example", "save", "POST", "json", fields)
+end
+
 describe Noir::TreeSitterJavaParameterExtractor do
+  describe "Java JSON schemas" do
+    it "distinguishes Jackson character and byte buffers from ordinary arrays" do
+      params = java_body_params(<<-JAVA)
+        class Input {
+          char[] text;
+          byte [ ] [] files;
+          Character[] letters;
+          Byte[] numbers;
+          java.lang.@Valid String @Size(2) [] names;
+          int[
+          ] counts;
+        }
+        JAVA
+      params.map(&.schema.try(&.data_type)).should eq(%w[string array array array array array])
+      params.skip(1).map(&.schema.try(&.items.try(&.data_type))).should eq(%w[string string integer string integer])
+    end
+
+    it "types JDK scalars without conflating a local declaration with its namesake" do
+      params = java_body_params(<<-JAVA)
+        class Integer { String label; }
+        class Input {
+          Integer local;
+          java.lang.Integer standard;
+          java.math.BigDecimal amount;
+          java.lang.Number subtotal;
+          java.util.UUID id;
+          URI relative;
+          java.net.URL link;
+          StringBuilder message;
+          AtomicLong count;
+          java.util.concurrent.atomic.AtomicBoolean enabled;
+          OptionalInt size;
+          java.util.OptionalLong total;
+          OptionalDouble weight;
+          other.Integer foreign;
+        }
+        JAVA
+      params.map(&.schema.try(&.data_type)).should eq([
+        "object", "integer", "number", "number", "string", "string", "string", "string",
+        "integer", "boolean", "integer", "integer", "number", nil,
+      ])
+      params.first.schema.not_nil!.properties.not_nil!.map(&.name).should eq(["label"])
+    end
+
+    it "keeps collection dimensions, upper bounds and optional values through annotated type arguments" do
+      params = java_body_params(<<-JAVA)
+        record Part(@JsonProperty("label") String title, @JsonIgnore int hidden) {}
+        class Input {
+          java.util.List <
+            @Valid @Check(values = {"a)", "b<"}) Part
+          > items;
+          Deque<List<Boolean>> groups;
+          java.util.Optional<Part> child;
+          List<? extends Part> details;
+          AtomicReference<List<Part>> ref;
+          java.lang.Iterable</* String > */ Long> ids;
+          LinkedList<Double> amounts;
+          SortedSet<Long> keys;
+        }
+        JAVA
+      params.map(&.schema.try(&.data_type)).should eq(%w[array array object array array array array array])
+      params[1].schema.not_nil!.items.not_nil!.items.not_nil!.data_type.should eq("boolean")
+      params[2].schema.not_nil!.properties.not_nil!.map(&.name).should eq(["label"])
+      [0, 3, 4].each do |i|
+        params[i].schema.not_nil!.items.not_nil!.properties.not_nil!.map(&.name).should eq(["label"])
+      end
+      params.last(3).map(&.schema.try(&.items.try(&.data_type))).should eq(%w[integer number integer])
+    end
+
+    it "leaves uncertain element types and dynamic map keys unspecified" do
+      params = java_body_params(<<-JAVA)
+        class List<T> { T data; }
+        class Input {
+          List<String> local;
+          java.util.List<? super Long> lower;
+          Set<?> any;
+          Set raw;
+          Map<String, Long> totals;
+          java.util.List<LinkedHashMap<String, String>> rows;
+        }
+        JAVA
+      params.first.schema.should be_nil
+      params[1..3].each do |param|
+        param.schema.not_nil!.data_type.should eq("array")
+        param.schema.not_nil!.items.should be_nil
+      end
+      params[4].schema.not_nil!.data_type.should eq("object")
+      params[4].schema.not_nil!.properties.should be_nil
+      params[5].schema.not_nil!.items.not_nil!.data_type.should eq("object")
+    end
+
+    it "uses the nearest enclosing declaration for nested DTOs and cuts cycles through aliases" do
+      params = java_body_params(<<-JAVA, "Outer.Input")
+        class Outer {
+          class Part { String label; }
+          class Input { Part child; Input next; }
+        }
+        class Other { class Part { String wrong; } }
+        JAVA
+      params.first.schema.not_nil!.properties.not_nil!.map(&.name).should eq(["label"])
+      params.last.schema.should be_nil
+    end
+
+    it "unwraps nested DTO bodies without assuming a lower bound or an arbitrary wrapper" do
+      source = "record Input(String title) {}"
+      ["List<@Valid Input>", "Optional<List<Input[]>>", "List<? extends Input>"].each do |body|
+        java_body_params(source, body).map(&.name).should eq(["title"])
+      end
+      ["List<? super Input>", "List<? super demo.Input>", "other.List<Input>", "Container<Input>"].each do |body|
+        java_body_params(source, body).should be_empty
+      end
+      java_body_params("class UUID { String id; }", "UUID").map(&.name).should eq(["id"])
+      java_body_params("class String { int length; }", "String").map(&.name).should eq(["length"])
+    end
+
+    it "keeps object properties independent across sibling expansions" do
+      params = java_body_params(<<-JAVA)
+        class Child { int n = 3; @JsonIgnore String hidden; }
+        class Input { Child left; Child right; }
+        JAVA
+      left = params.first.schema.not_nil!.properties.not_nil!
+      right = params.last.schema.not_nil!.properties.not_nil!
+      left.clear
+      right.map(&.name).should eq(["n"])
+      right.first.value.should eq("3")
+    end
+
+    it "preserves array rank for annotated record components and varargs" do
+      params = java_body_params("record Input(Set<@Valid Integer> values, List<@Valid String>... groups) {}")
+      params.first.schema.not_nil!.items.not_nil!.data_type.should eq("integer")
+      params.last.schema.not_nil!.items.not_nil!.items.not_nil!.data_type.should eq("string")
+    end
+
+    it "bounds wide graphs without dropping later top-level keys" do
+      fields = (1..65).join { |i| "int n#{i};" }
+      members = (1..65).join { |i| "Child child#{i};" }
+      params = java_body_params("class Child { #{fields} } class Input { #{members} boolean last; }")
+      params.size.should eq(66)
+      params.first.schema.not_nil!.properties.not_nil!.size.should eq(65)
+      params[64].schema.not_nil!.data_type.should eq("object")
+      params[64].schema.not_nil!.properties.should be_nil
+      params.last.schema.not_nil!.data_type.should eq("boolean")
+    end
+  end
+
   describe ".extract_package_name" do
     it "returns the dotted package name from a declaration" do
       source = <<-JAVA
