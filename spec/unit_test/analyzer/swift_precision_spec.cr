@@ -13,6 +13,18 @@ ensure
 end
 
 describe "Swift route precision" do
+  it "does not propagate unresolved groups or unknown fluent calls" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
+      func routes(_ app: Application) {
+        app.group(dynamicPath) { group in group.get("fake") { req in "ok" } }
+        app.grouped(dynamicPath).get("fake-chain") { req in "ok" }
+        app.unrelated("other").get("fake-result") { req in "ok" }
+        Application().get("real") { req in "ok" }
+      }
+      SWIFT
+    endpoints.map(&.url).should eq(["/real"])
+  end
+
   it "binds typed group closure parameters after capture lists" do
     endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
       func routes(_ app: Application) {
@@ -83,5 +95,12 @@ describe "Swift route precision" do
   it "reads raw Hummingbird path literals and normalizes placeholders" do
     endpoints = swift_precision_scan(Analyzer::Swift::Hummingbird.new(create_test_options), %q(let router = Router(); router.get(#"/it's/{id}"#) { request, context in "ok" }))
     endpoints.map(&.url).should eq(["/it's/:id"])
+  end
+  it "does not invent static routes from dynamic path expressions" do
+    analyzers = [Analyzer::Swift::Vapor.new(create_test_options), Analyzer::Swift::Kitura.new(create_test_options), Analyzer::Swift::Hummingbird.new(create_test_options)]
+    analyzers.each do |analyzer|
+      endpoints = swift_precision_scan(analyzer, %q(let router = Router(); router.get("prefix" + suffix) { request in "ok" }; router.get(dynamicPath) { request in "ok" }; router.get("real") { request in "ok" }))
+      endpoints.map(&.url).should eq(["/real"])
+    end
   end
 end

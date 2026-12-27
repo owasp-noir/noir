@@ -141,6 +141,10 @@ module Analyzer::Swift
     protected def initial_bindings(index : Noir::SwiftSourceIndex, bindings : Bindings) : Nil
     end
 
+    protected def swift_group_path(call : SwiftCall) : String?
+      parse_route_path(call.arguments)
+    end
+
     protected def swift_routes(path : String, parameter : Regex, groups : Array(String), builder : Bool = false) : Array(Endpoint)
       index = Noir::SwiftSourceIndex.new(read_file_content(path))
       base = configured_base_for(path)
@@ -177,11 +181,11 @@ module Analyzer::Swift
           next
         end
 
-        if call.name.in?("Router", "Application", "RouteCollection")
+        if call.name.in?("Router", "Application", "RouteCollection") && call.receiver.in?("", "Vapor", "Kitura", "Hummingbird")
           prefix = call.name == "RouteCollection" ? controller_prefix(base, owner, nil) : ""
           # Computed properties can return RouteCollection(...).get(...).post(...)
           # directly, without assigning the collection to a local variable.
-          chains[id] = prefix if builder && call.name == "RouteCollection" && call.receiver.empty?
+          chains[id] = prefix
           if variable = call.assignment
             bindings[{call.scope, variable}] = prefix
           end
@@ -194,17 +198,30 @@ module Analyzer::Swift
 
         if builder && call.receiver.empty? && (scope = call.scope) && (prefix = builders[scope]?)
           if call.name == "RouteGroup" && (open = call.body)
-            builders[open] = normalized_route_join(prefix, parse_route_path(call.arguments))
+            if group_path = swift_group_path(call)
+              builders[open] = normalized_route_join(prefix, group_path)
+            end
           elsif call.name.in?("Get", "Post", "Put", "Patch", "Delete", "Head")
             add_swift_route(endpoints, index, path, call, prefix, call.name.upcase, call.arguments)
           end
           next
         end
 
-        prefix = call.previous.try { |previous| chains[previous]? } || receiver_prefix(index, bindings, call)
+        prefix = if previous = call.previous
+                   chains[previous]?
+                 else
+                   receiver_prefix(index, bindings, call)
+                 end
         if groups.includes?(call.name)
           next unless prefix
-          joined = normalized_route_join(prefix || "", parse_route_path(call.arguments))
+          group_path = swift_group_path(call)
+          unless group_path
+            if variable = call.assignment || call.previous.try { |prev| assignments[prev]? }
+              bindings[{call.scope, variable}] = nil
+            end
+            next
+          end
+          joined = normalized_route_join(prefix, group_path)
           chains[id] = joined
           if variable = call.assignment || call.previous.try { |prev| assignments[prev]? }
             assignments[id] = variable
@@ -217,8 +234,9 @@ module Analyzer::Swift
         end
 
         next unless prefix
-        chains[id] = prefix
         methods, args = swift_methods(call)
+        next if methods.empty?
+        chains[id] = prefix
         methods.each { |method| add_swift_route(endpoints, index, path, call, prefix, method, args) }
       end
       endpoints
@@ -227,7 +245,8 @@ module Analyzer::Swift
     private def add_swift_route(endpoints : Array(Endpoint), index : Noir::SwiftSourceIndex,
                                 path : String, call : SwiftCall,
                                 prefix : String, method : String, args : String) : Nil
-      url = normalized_route_join(prefix, parse_route_path(args))
+      route_path = parse_route_path(args) || return
+      url = normalized_route_join(prefix, route_path)
       endpoint = Endpoint.new(url, method, Details.new(PathInfo.new(path, call.row + 1)))
       extract_path_params(url, endpoint)
       handler = call.argument("use") || call.argument("handler")

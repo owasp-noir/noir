@@ -20,12 +20,14 @@ module Analyzer::Swift
       {methods, call.arguments}
     end
 
-    def parse_route_path(route_args : String) : String
-      if path = Noir::SwiftSourceIndex.arguments(route_args).first?.try(&.literal)
+    def parse_route_path(route_args : String) : String?
+      first = Noir::SwiftSourceIndex.arguments(route_args).first?
+      return "/" unless first && first.label.nil?
+      if path = first.literal
         return path.starts_with?("/") ? path : "/#{path}"
       end
 
-      "/"
+      nil
     end
 
     # Check if a line contains a route definition

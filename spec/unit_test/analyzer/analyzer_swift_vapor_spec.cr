@@ -96,7 +96,7 @@ describe "swift vapor analyzer" do
     Dir.delete(temp_dir) if temp_dir && Dir.exists?(temp_dir)
   end
 
-  it "resolves Vapor type parameter route segments" do
+  it "resolves Vapor type parameters without truncating instance properties" do
     instance = Analyzer::Swift::Vapor.new(create_test_options)
 
     temp_dir = File.tempname("swift_vapor_parameter_test")
@@ -117,7 +117,7 @@ describe "swift vapor analyzer" do
     unresolved_property = endpoints.find { |e| e.method == "GET" && e.url == "/todos" }
 
     dynamic_route.should_not be_nil
-    unresolved_property.should_not be_nil
+    unresolved_property.should be_nil
 
     if dynamic_route
       dynamic_route.params.map { |p| {p.name, p.param_type} }.should contain({"todo", "path"})

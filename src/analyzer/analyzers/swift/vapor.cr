@@ -37,7 +37,7 @@ module Analyzer::Swift
       {[] of String, ""}
     end
 
-    def parse_route_path(route_args : String) : String
+    def parse_route_path(route_args : String, middleware : Bool = false) : String?
       path_segments = [] of String
       swift_top_level_arguments(route_args).each do |seg|
         break if seg.matches?(/^\w+\s*:/)
@@ -47,12 +47,20 @@ module Analyzer::Swift
           path_segments << value
         elsif unresolved = unresolved_path_segment(seg)
           path_segments << unresolved
+        elsif middleware && seg.matches?(/\A[A-Z]\w*(?:\.\w+)*\s*\(/)
+          next
+        else
+          return nil
         end
       end
 
       return "/" if path_segments.empty?
 
       "/" + path_segments.join("/")
+    end
+
+    protected def swift_group_path(call : SwiftCall) : String?
+      parse_route_path(call.arguments, middleware: true)
     end
 
     # Path expressions that are not string literals. A call that is not an

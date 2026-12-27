@@ -84,6 +84,7 @@ module Analyzer::Swift
                      end
                      group_prefix(chain.reverse)
                    end
+          next unless prefix
           first = call.args.find(&.label.nil?).try(&.text)
           receiver = first.try(&.match(/\A(\w+)/)).try(&.[1]) || previous.try(&.name) || call.receiver
           if controller = resolve_type(receiver, assignments, base)
@@ -94,10 +95,14 @@ module Analyzer::Swift
       end
     end
 
-    private def group_prefix(calls : Array(SwiftCall)) : String
-      calls.reduce("") do |prefix, call|
-        call.name == "group" ? normalized_route_join(prefix, parse_route_path(call.arguments)) : prefix
+    private def group_prefix(calls : Array(SwiftCall)) : String?
+      prefix = ""
+      calls.each do |call|
+        next unless call.name == "group"
+        path = parse_route_path(call.arguments) || return
+        prefix = normalized_route_join(prefix, path)
       end
+      prefix
     end
 
     private def resolve_type(receiver : String, assignments : Hash(ScopedPrefixKey, String), base : String) : String?
@@ -117,13 +122,15 @@ module Analyzer::Swift
 
     # Parse route path from route arguments. The path is the first quoted
     # string; `{id}`-style segments are normalized to `:id`.
-    def parse_route_path(route_args : String) : String
-      if path = Noir::SwiftSourceIndex.arguments(route_args).first?.try(&.literal)
+    def parse_route_path(route_args : String) : String?
+      first = Noir::SwiftSourceIndex.arguments(route_args).first?
+      return "/" unless first && first.label.nil?
+      if path = first.literal
         path = path.gsub(/\{(\w+)\}/, ":\\1")
         return path.starts_with?("/") ? path : "/#{path}"
       end
 
-      "/"
+      nil
     end
 
     # Check if a line contains a route definition
