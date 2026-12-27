@@ -69,6 +69,17 @@ describe "Rust project route composition", tags: "functional" do
     actix.map(&.url).sort!.should eq(["/live", "/page"])
   end
 
+  it "visits both ends of long Actix chains without losing their scope" do
+    chain = String.build do |io|
+      550.times { |i| io << %(.route("/p#{i}", web::get().to(index))) }
+    end
+    routes = rust_project_routes(Analyzer::Rust::ActixWeb,
+      %(fn register(cfg: &mut web::ServiceConfig) { cfg.service(web::scope("/api")#{chain}); }))
+    routes.size.should eq(550)
+    routes.first.url.should eq("/api/p549")
+    routes.last.url.should eq("/api/p0")
+  end
+
   it "keeps Actix service mounts across whitespace and comments" do
     main = <<-RUST
       mod users;

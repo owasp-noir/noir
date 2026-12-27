@@ -927,10 +927,11 @@ module Analyzer::Rust
       methods = extract_web_verbs(named[1], source)
       return if methods.empty?
 
-      # If the receiver chain contains a `scope("/x")` call, prepend
-      # its fully composed prefix to the route path.
-      if receiver && (enc = enclosing_route_prefix(receiver, source, path, scope_prefixes))
-        path_lit = scoped_route_path(enc[1], path_lit)
+      # Every link in a method chain starts at its receiver's first
+      # byte. Use the indexed prefix instead of walking back through
+      # hundreds of preceding routes for every two-argument call.
+      if receiver && (prefix = scope_prefixes[node_byte(receiver)]?)
+        path_lit = scoped_route_path(prefix, path_lit)
       end
 
       {[path_lit], methods, verb_handler_name(named[1], source)}
@@ -1030,8 +1031,9 @@ module Analyzer::Rust
                                        source : String, path : String,
                                        test_regions : Array(Tuple(Int32, Int32))) : Hash(Int32, String)
       map = {} of Int32 => String
-      # Flat route chains have no scope or resource to index.
-      return map unless source.matches?(/\b(?:scope|resource)\s*[(\/]/)
+      # A standalone resource already carries its own path. Only an
+      # enclosing scope can give it a different composed prefix.
+      return map unless source.matches?(SCOPE_CALL_RE)
       walk_calls(root) do |call|
         next if RustEngine.inside_test_region?(call, test_regions)
         next unless router_chain_root?(call, source)
@@ -1441,9 +1443,21 @@ module Analyzer::Rust
     end
 
     private def walk_calls(node : LibTreeSitter::TSNode, &block : LibTreeSitter::TSNode ->)
-      block.call(node) if Noir::TreeSitter.node_type(node) == "call_expression"
-      Noir::TreeSitter.each_named_child(node) do |child|
-        walk_calls(child, &block)
+      # Each chained method adds both a call and a field expression.
+      # Use a work stack so a long ServiceConfig chain still visits its
+      # earliest routes. Reverse just the newly pushed children to retain
+      # the recursive walk's pre-order and verb order.
+      pending = [node]
+      while current = pending.pop?
+        block.call(current) if Noir::TreeSitter.node_type(current) == "call_expression"
+        start = pending.size
+        Noir::TreeSitter.each_named_child(current) { |child| pending << child }
+        last = pending.size - 1
+        while start < last
+          pending.swap(start, last)
+          start += 1
+          last -= 1
+        end
       end
     end
 
