@@ -198,13 +198,19 @@ class Noir::AiohttpAppGraph
     syntax = @sources[path].syntax
     found = binding(path, name, scope, at) unless outer && syntax.class_rows.has_key?(scope)
     return found if found || scope.nil?
-    lookup(path, name, (syntax.function_rows[scope]? || syntax.class_rows[scope]).scope, LATER, true)
+    owner = syntax.scope_declaration(scope) || return UNKNOWN
+    lookup(path, name, owner.scope, LATER, true)
   end
 
   # What one scope binds `name` to at byte `at`, nil when it does not bind it.
   private def binding(path : String, name : String, level : Int32?, at : Int32) : Value?
     source = @sources[path]
     return UNKNOWN if source.uses.shadowed?(name, level)
+    # Expression scopes are not named graph functions, but their parameters
+    # still hide an imported or enclosing object with the same name.
+    if lexical = source.syntax.scope_declaration(level)
+      return UNKNOWN if lexical.row < 0 && lexical.params.any? { |param| param.name.lstrip('*') == name }
+    end
     items = @bindings[{path, level, name}]? || [] of Binding
     decls = items.select(Index::Declaration)
     imports = items.select(Index::Import).uniq!(&.target)

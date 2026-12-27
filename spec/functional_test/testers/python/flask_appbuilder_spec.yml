@@ -1,5 +1,5 @@
 fixture: fixtures/python/flask_appbuilder/
-counts: {techs: 1, endpoints: 8}
+counts: {techs: 1, endpoints: 10}
 endpoints:
   # `resource_name` fills the last segment of the /api/<version>/ default.
   - url: "/api/v1/database/{pk}/connection"
@@ -24,6 +24,13 @@ endpoints:
   # No resource_name: the class name is the resource, and `version` moves it.
   - url: "/api/v2/reportapi/summary"
     method: "GET"
+  - url: "/api/v2/reportapi/search"
+    method: "GET"
+    params:
+      - {name: search, type: query}
+  - url: "/api/v2/reportapi/search-local"
+    method: "GET"
+    params: []
   # No route_base on a BaseView subclass: /<class name lowercased>.
   - url: "/healthview/status"
     method: "GET"
