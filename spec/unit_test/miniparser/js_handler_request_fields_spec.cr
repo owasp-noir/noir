@@ -464,4 +464,16 @@ describe Noir::JSHandlerRequestFields do
     fields.cookie_params.should eq(["sid"])
     fields.has_body?.should be_false
   end
+
+  it "keeps self shadows inside single statement blocks" do
+    fields = ast_request_fields(<<-JS)
+      { function req() { return req.query.fake; } }
+      { class req { field = req.query.fake; } }
+      { req.query.real; }
+      JS
+    fields.query_params.should eq(["real"])
+    fields.header_params.should be_empty
+    fields.cookie_params.should be_empty
+    fields.has_body?.should be_false
+  end
 end

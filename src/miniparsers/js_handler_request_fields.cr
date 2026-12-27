@@ -199,9 +199,12 @@ module Noir
     private def block_body(node) : Nil
       # Function and class names shadow outer bindings throughout the
       # block, including before a class leaves its temporal dead zone.
-      TS.each_named_child(node) do |child|
-        if TS.node_type(child).in?("function_declaration", "generator_function_declaration", "class_declaration")
-          TS.field(child, "name").try { |name| bind(name, nil) }
+      # With no siblings there are no earlier or later reads to shadow.
+      if LibTreeSitter.ts_node_named_child_count(node) > 1
+        TS.each_named_child(node) do |child|
+          if TS.node_type(child).in?("function_declaration", "generator_function_declaration", "class_declaration")
+            TS.field(child, "name").try { |name| bind(name, nil) }
+          end
         end
       end
       TS.each_named_child(node) { |child| statement(child) }
