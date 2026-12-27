@@ -236,15 +236,17 @@ module Analyzer::Javascript
             if prop = Noir::TreeSitter.field(callee, "property")
               method_name = Noir::TreeSitter.node_text(prop, source)
             end
-            if obj = Noir::TreeSitter.field(callee, "object")
-              recv_name = Noir::TreeSitter.node_text(Noir::TreeSitter.unwrap_expression(obj), source)
-            end
           elsif Noir::TreeSitter.node_type(callee) == "identifier"
             method_name = Noir::TreeSitter.node_text(callee, source)
           end
 
           next unless method_name.in?("register", "route", "all") || HTTP_METHODS.includes?(method_name)
 
+          if method_name.in?("route", "query")
+            if obj = Noir::TreeSitter.field(callee, "object")
+              recv_name = Noir::TreeSitter.node_text(Noir::TreeSitter.unwrap_expression(obj), source)
+            end
+          end
           args_node = Noir::TreeSitter.field(node, "arguments")
           args = [] of LibTreeSitter::TSNode
           if args_node
