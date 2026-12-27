@@ -16,6 +16,19 @@ ensure
 end
 
 describe "Actix route table scope", tags: "functional" do
+  it "uses the inner workspace's dependency aliases in nested projects" do
+    actix_table_project({
+      "Cargo.toml"              => "[workspace]\nexclude = [\"nested\"]\n[workspace.dependencies]\nouter = {package = \"actix-web\", version = \"4\"}",
+      "nested/Cargo.toml"       => "[workspace]\nmembers = [\"app\", \"other\"]\n[workspace.dependencies]\ninner = {package = \"actix-web\", version = \"4\"}\nouter = \"1\"",
+      "nested/app/Cargo.toml"   => "[package]\nname = \"app\"\n[dependencies]\ninner.workspace = true",
+      "nested/app/src/lib.rs"   => %(#[get("/inner")] fn inner() {}),
+      "nested/other/Cargo.toml" => "[package]\nname = \"other\"\n[dependencies]\nouter.workspace = true",
+      "nested/other/src/lib.rs" => %(#[get("/wrong")] fn wrong() {}),
+    }) do |analyzer|
+      analyzer.analyze.map(&.url).should eq(["/inner"])
+    end
+  end
+
   it "does not mount a same-named table in an independent crate" do
     manifest = "[package]\nname = \"service\"\nversion = \"1.0.0\"\n[dependencies]\nactix-web = \"4\""
     actix_table_project({

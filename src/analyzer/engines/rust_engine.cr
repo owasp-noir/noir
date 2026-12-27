@@ -156,17 +156,17 @@ module Analyzer::Rust
 
       dir = File.dirname(Noir::PathScope.expand(path))
       nearest = nil
-      workspace = nil
       loop do
         unless (is_workspace = manifests[dir]?).nil?
           nearest ||= dir
-          workspace = dir if is_workspace
+          # Nested workspaces own their members and inherited aliases.
+          return dir if is_workspace
         end
         parent = File.dirname(dir)
         break if parent == dir
         dir = parent
       end
-      workspace || nearest || configured_base_for(path)
+      nearest || configured_base_for(path)
     end
 
     # Normalized directory of every scanned `Cargo.toml` => whether it

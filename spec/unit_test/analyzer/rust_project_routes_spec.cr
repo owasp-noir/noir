@@ -69,6 +69,34 @@ describe "Rust project route composition", tags: "functional" do
     actix.map(&.url).sort!.should eq(["/live", "/page"])
   end
 
+  it "keeps Actix service mounts across whitespace and comments" do
+    main = <<-RUST
+      mod users;
+      fn serve() {
+          App::new().service /* outer */ (
+              web::scope /* scope */ ("/v1").service
+                  (users::show));
+      }
+      RUST
+    routes = rust_project_routes(Analyzer::Rust::ActixWeb, main, %(#[get("/user")] pub async fn show() {}))
+    routes.map(&.url).should eq(["/v1/user"])
+  end
+
+  it "keeps Actix configure mounts with trivia before the argument" do
+    main = <<-RUST
+      mod users;
+      fn serve() {
+          App::new().service(web::scope("/v1").configure /* routes */ (users::register));
+      }
+      RUST
+    routes = rust_project_routes(Analyzer::Rust::ActixWeb, main, <<-RUST)
+      pub fn register(cfg: &mut web::ServiceConfig) {
+          cfg.route("/user", web::get().to(show));
+      }
+      RUST
+    routes.map(&.url).should eq(["/v1/user"])
+  end
+
   it "reads static Actix registrations from an invoked application macro once" do
     routes = rust_project_routes(Analyzer::Rust::ActixWeb, <<-RUST)
       // 사용자

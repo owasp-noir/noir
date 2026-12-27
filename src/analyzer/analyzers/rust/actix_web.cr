@@ -28,8 +28,12 @@ module Analyzer::Rust
 
     alias GlobalFunctionEntry = NamedTuple(name: String, path: String, hints: Array(String), params_text: String?, callees: Array(Noir::RustCalleeExtractor::Entry))
 
-    # Precompiled union for analyze_file's builder-pass evidence gate, so it
-    # costs a single PCRE2 match instead of two naive substring scans.
+    # Whitespace and comments can separate a method from its arguments.
+    # Leave confirmation of the receiver and call to the syntax tree.
+    CONFIGURE_CALL_RE = /\bconfigure\s*[(\/]/
+    SERVICE_CALL_RE   = /\bservice\s*[(\/]/
+    SCOPE_CALL_RE     = /\bscope\s*[(\/]/
+
     BUILDER_PASS_EVIDENCE_RE = /\b(?:route|resource)\s*[(\/]/
 
     # Cross-file scope registrations: `web::scope("/auth").service(mod::handler)`
@@ -395,6 +399,7 @@ module Analyzer::Rust
                                               test_regions : Array(Tuple(Int32, Int32)),
                                               file_path : String) : Hash(String, Array(String))
       registrations = {} of String => Array(String)
+      return registrations unless source.matches?(SERVICE_CALL_RE)
       collect_service_registrations(root, source, test_regions, file_path, "", registrations)
       registrations
     end
@@ -496,7 +501,7 @@ module Analyzer::Rust
       @cross_file_scope_targets = {} of String => Array(String)
       accepted_rust_files.each do |path|
         src = read_file_content(path)
-        next unless src.includes?(".service(") && (src.includes?("scope(") || configure_active?)
+        next unless src.matches?(SERVICE_CALL_RE) && (configure_active? || src.matches?(SCOPE_CALL_RE))
         base = crate_scope_for(path)
         begin
           glob_contexts = import_glob_contexts(src)
@@ -650,7 +655,7 @@ module Analyzer::Rust
       seen = Set(ConfigureEntry).new
       accepted_rust_files.each do |fpath|
         src = read_file_content(fpath)
-        next unless src.includes?(".configure(")
+        next unless src.matches?(CONFIGURE_CALL_RE)
         base = crate_scope_for(fpath)
         begin
           aliases = import_aliases(src)
@@ -1025,6 +1030,8 @@ module Analyzer::Rust
                                        source : String, path : String,
                                        test_regions : Array(Tuple(Int32, Int32))) : Hash(Int32, String)
       map = {} of Int32 => String
+      # Flat route chains have no scope or resource to index.
+      return map unless source.matches?(/\b(?:scope|resource)\s*[(\/]/)
       walk_calls(root) do |call|
         next if RustEngine.inside_test_region?(call, test_regions)
         next unless router_chain_root?(call, source)
