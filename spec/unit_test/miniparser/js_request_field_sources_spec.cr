@@ -181,4 +181,14 @@ describe "JavaScript request field sources" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"form", "name"}, {"form", "files"}, {"form", "active"}])
   end
+
+  it "reads whole Hono cookie helpers and keeps keyed results scalar" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      const jar = getCookie(c); jar.sid;
+      const {theme} = getCookie?.(c); getCookie(c)['locale'];
+      const scalar = getCookie(c, 'name'); scalar.fake;
+      delete getCookie(c).derived; cache.getCookie(c).fake;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"cookie", "sid"}, {"cookie", "theme"}, {"cookie", "locale"}, {"cookie", "name"}])
+  end
 end

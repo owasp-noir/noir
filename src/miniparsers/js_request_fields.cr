@@ -36,7 +36,7 @@ module Noir
     SIGNATURE    = /\A\s*(?:export\s+)?(?:default\s+)?(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:async\b\s*)?(function\b\s*[\w$]*\s*)?\(\s*\{/
     ARROW        = /\G(?:\s*:\s*[^{=;]+)?\s*=>/
     TARGET       = /\G\s*(\{|[A-Za-z_$][\w$]*)/
-    COOKIE       = /\G\s*(?:\?\.\s*)?\(\s*[\w$]+\s*,/
+    COOKIE       = /\G\s*(?:\?\.\s*)?\(\s*[\w$]+\s*([,)])/
     ASSIGN       = /\G\s*(?::[^=;]+)?=\s*(?:await\s+)?/
     SOURCE       = /\G(request|req|(?:this\s*\??\.\s*)?ctx)(?![\w$])/
     CONTINUATION = /\G\s*(?:[.\[(]|\?\.)/
@@ -111,8 +111,12 @@ module Noir
             declaration(target[1], pos)
           end
         when "getCookie".to_slice
-          if cookie = COOKIE.match_at_byte_index(@code, pos, @options)
-            key(cookie.byte_end(0), "cookie", call: true)
+          if cookie = COOKIE.match_at_byte_index(@source, pos, @options)
+            if cookie[1] == ","
+              key(cookie.byte_end(0), "cookie", call: true)
+            else
+              member("cookie", cookie.byte_end(0), delete_target)
+            end
           end
         else
           following = bytes[skip_space(pos)]?
@@ -241,6 +245,11 @@ module Noir
     private def reader_source(rhs, wrappers) : String?
       stop = identifier_end(rhs)
       return if stop == rhs
+      if @code.to_slice[rhs...stop] == "getCookie".to_slice
+        cookie = COOKIE.match_at_byte_index(@source, stop, @options) || return
+        return "cookie" if cookie[1] == ")" && container_end?(cookie.byte_end(0), wrappers)
+        return
+      end
       group, pos = property_at(stop) || return
       if group == "request" && @code.byte_slice(rhs, stop - rhs) == "ctx"
         body, pos = property_at(pos) || return
