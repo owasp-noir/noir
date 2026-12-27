@@ -1,7 +1,12 @@
+from flask import request
 from flask_appbuilder import BaseView
 from flask_appbuilder import BaseView as AppBuilderBaseView
 from flask_appbuilder.api import BaseApi, expose
 from flask_appbuilder.views import IndexView
+
+
+def read_filter(values):
+    return values.get("search")
 
 
 class DatabaseRestApi(BaseApi):
@@ -36,6 +41,16 @@ class ReportApi(BaseApi):
     @expose("/summary", methods=("GET",))
     def summary(self):
         return {}
+
+    @expose("/search", methods=("GET",))
+    def search(self):
+        values = request.args
+        return [read_filter(values) for item in items]
+
+    @expose("/search-local", methods=("GET",))
+    def search_local(self):
+        values = request.args
+        return [read_filter(values) for read_filter in local_parsers]
 
 
 class HealthView(AppBuilderBaseView):
