@@ -1,5 +1,5 @@
 fixture: fixtures/php/php/
-counts: {techs: 1, endpoints: 14}
+counts: {techs: 1, endpoints: 19}
 endpoints:
   - url: "/get.php"
     method: "GET"
@@ -72,3 +72,25 @@ endpoints:
     params:
       - {name: "data", type: "form"}
       - {name: "token", type: "cookie"}
+  - url: "/input_functions.php"
+    method: "GET"
+    params:
+      - {name: "label", type: "query"}
+      - {name: "page", type: "query"}
+      - {name: "CONTENT-TYPE", type: "header"}
+      - {name: "CONTENT-LENGTH", type: "header"}
+  - url: "/input_functions.php"
+    method: "POST"
+    params:
+      - {name: "submit", type: "form"}
+      - {name: "CONTENT-TYPE", type: "header"}
+      - {name: "CONTENT-LENGTH", type: "header"}
+  - url: "/decoded.php"
+    method: "GET"
+  - url: "/decoded.php"
+    method: "POST"
+    params:
+      - {name: "status", type: "json"}
+      - {name: "profile", type: "json"}
+  - url: "/assignments.php"
+    method: "GET"
