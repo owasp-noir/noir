@@ -1,4 +1,4 @@
-"""Compare two Linux Noir binaries on identical Flask projects in fresh processes."""
+"""Compare two Linux Noir binaries on identical Python projects in fresh processes."""
 
 import argparse
 import json
@@ -11,7 +11,7 @@ import tempfile
 import time
 
 
-def generate(root, count, files):
+def generate_flask(root, count, files):
     for part in range(files):
         code = ["from flask import Flask, request\napp = Flask(__name__)\n"]
         for i in range(part, count, files):
@@ -22,6 +22,32 @@ def items_{i}():
     return params.get("page"), request.headers.get("X-Trace")
 """)
         (root / ("app.py" if files == 1 else f"app{part}.py")).write_text("".join(code), encoding="utf-8")
+
+
+def generate_fastapi(root, count, files, programmatic=False):
+    # Keep the expected fields identical across revisions. Each route uses
+    # a different multiline alias from the same module.
+    (root / "app.py").write_text(
+        "from fastapi import FastAPI\napp = FastAPI()\n" +
+        "".join(f"from routes{part} import router as r{part}\napp.include_router(r{part})\n"
+                for part in range(files)), encoding="utf-8")
+    for part in range(files):
+        code = ["from typing import Annotated\nfrom fastapi import APIRouter, Header, Query\n"
+                "router = APIRouter()\n"]
+        for i in range(part, count, files):
+            decorator = "" if programmatic else f'@router.get("/items/{i}")'
+            code.append(f"""
+Page{i} = Annotated[
+    int, Query(alias="page")
+]
+
+{decorator}
+def items_{i}(page_number: Page{i}, trace: str = Header(alias="X-Trace")):
+    return page_number, trace
+""")
+            if programmatic:
+                code.append(f'router.add_api_route("/items/{i}", items_{i})\n')
+        (root / f"routes{part}.py").write_text("".join(code), encoding="utf-8")
 
 
 def measure(binary, root, count):
@@ -53,10 +79,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base", type=Path)
     parser.add_argument("candidate", type=Path)
+    parser.add_argument("--framework", choices=["flask", "fastapi"], default="flask")
+    parser.add_argument("--programmatic", action="store_true", help="use FastAPI add_api_route registrations")
     parser.add_argument("--routes", type=int, default=1000)
     parser.add_argument("--files", type=int, default=1)
     parser.add_argument("--pairs", type=int, default=8)
     args = parser.parse_args()
+    if args.programmatic and args.framework != "fastapi":
+        parser.error("--programmatic requires --framework fastapi")
     if not sys.platform.startswith("linux"):
         parser.error("peak RSS is reported in KiB on Linux")
     if args.pairs < 1 or not 1 <= args.files <= args.routes:
@@ -66,13 +96,17 @@ def main():
     samples = {name: [] for name, _ in binaries}
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        generate(root, args.routes, args.files)
+        if args.framework == "fastapi":
+            generate_fastapi(root, args.routes, args.files, args.programmatic)
+        else:
+            generate_flask(root, args.routes, args.files)
         for pair in range(args.pairs):
             for name, binary in (reversed(binaries) if pair % 2 else binaries):
                 samples[name].append(measure(binary, root, args.routes))
     medians = {name: {key: statistics.median(row[key] for row in rows) for key in rows[0]}
                for name, rows in samples.items()}
-    print(json.dumps({"routes": args.routes, "files": args.files, "medians": medians,
+    print(json.dumps({"framework": args.framework, "programmatic": args.programmatic,
+                      "routes": args.routes, "files": args.files, "medians": medians,
                       "samples": samples}, indent=2))
 
 
