@@ -243,6 +243,8 @@ module Analyzer::Javascript
             method_name = Noir::TreeSitter.node_text(callee, source)
           end
 
+          next unless method_name.in?("register", "route", "all") || HTTP_METHODS.includes?(method_name)
+
           args_node = Noir::TreeSitter.field(node, "arguments")
           args = [] of LibTreeSitter::TSNode
           if args_node
