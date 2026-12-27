@@ -1,0 +1,8 @@
+fixture: fixtures/kotlin/http4k_lexical_scope/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: /scope
+    method: GET
+    params:
+      - {name: page, type: query}
+      - {name: X-Token, type: header}
