@@ -163,4 +163,13 @@ describe "JavaScript request field sources" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"header", "x-token"}, {"header", "x-id"}])
   end
+
+  it "reads JSON from raw Hono requests without matching scalar results" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      const body = await c.req.raw.json(); body.name;
+      const { value } = await c.req.raw.json();
+      const other = await c.req.raw.text(); other.fake;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"json", "name"}, {"json", "value"}])
+  end
 end

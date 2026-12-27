@@ -253,7 +253,7 @@ module Noir
         if method == "raw"
           method, pos = property_at(pos) || return
           return "Headers" if method == "headers" && container_end?(pos, wrappers)
-          return
+          return unless method == "json"
         end
       end
       if method == "valid"
