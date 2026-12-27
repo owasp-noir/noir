@@ -59,12 +59,9 @@ module Noir
         bind(single, first)
       elsif params = TS.field(node, "parameters")
         TS.each_named_arg(params) do |param|
-          # A TypeScript this parameter is erased before invocation.
-          if first && (pattern = TS.field(param, "pattern"))
-            next if TS.node_type(pattern) == "this"
-          end
           bind(param, first)
-          first = nil
+          # A TypeScript this parameter is erased before invocation.
+          first = nil unless first && TS.field(param, "pattern").try { |pattern| TS.node_type(pattern) == "this" }
         end
       end
       if body = TS.field(node, "body")

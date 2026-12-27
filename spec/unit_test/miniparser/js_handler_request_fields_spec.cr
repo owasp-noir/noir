@@ -490,4 +490,17 @@ describe Noir::JSHandlerRequestFields do
     fields.cookie_params.should be_empty
     fields.has_body?.should be_false
   end
+
+  it "reads evaluated defaults in object and array assignment patterns" do
+    fields = ast_request_fields(<<-JS)
+      let a, b;
+      ({name: a = req.headers.token} = req.query);
+      [b = req.state.sid] = values;
+      a.fake; b.fake;
+      JS
+    fields.query_params.should eq(["name"])
+    fields.header_params.should eq(["token"])
+    fields.cookie_params.should eq(["sid"])
+    fields.has_body?.should be_false
+  end
 end
