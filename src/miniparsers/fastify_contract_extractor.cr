@@ -10,6 +10,12 @@ module Noir::FastifyContractExtractor
   record Lookup, table_name : String, table : Table?, literal_key : String?, helper : Helper?, url_property : String
   record Call, mount_offset : Int32?, line : Int32, keys : Array(String?)
 
+  # A plugin may destructure these methods and call them without a dot.
+  # Keep TS type arguments and optional calls. Comments are already blank.
+  def self.auxiliary_call?(source : String) : Bool
+    source.matches?(/\b(?:register|route|query)\s*(?:\?\.\s*)?[(<]/)
+  end
+
   # Only AST values are inspected. The caller supplies imported bindings
   # and keeps the extracted facts after the tree is closed.
   class Syntax

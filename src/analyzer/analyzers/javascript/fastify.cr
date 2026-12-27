@@ -45,6 +45,9 @@ module Analyzer::Javascript
         # The plugin-prefix, route-config and QUERY passes below read the
         # text with their own regexes; blanking comments keeps lines.
         content = Noir::JSRouteExtractor.strip_js_comments(read_file_content(path))
+        # Shared shorthand routes and the auxiliary config reader have
+        # different call shapes. Neither needs a tree for unrelated files.
+        next unless Noir::JSRouteExtractor.route_call_candidate?(content) || Contract.auxiliary_call?(content)
         next if Noir::JSRouteExtractor.other_shared_extractor_framework?(content, :fastify)
         facts = fastify_file_facts(path, content, include_callee)
         autoload_prefixes = autoload_prefixes_for(path, autoload_roots, content)

@@ -115,4 +115,11 @@ describe "Fastify route values" do
       const patch = 'PATCH'; const methods = ['GET', patch, other, 'PUT' as const];
       TS
   end
+
+  it "retains config readers and ignores ordinary helper files" do
+    {"route(opts)", "register<Plugin>(fn)", "query?.('/all', fn)"}.each do |source|
+      Noir::FastifyContractExtractor.auxiliary_call?(source).should be_true
+    end
+    Noir::FastifyContractExtractor.auxiliary_call?("export const format = (x) => x.trim();").should be_false
+  end
 end
