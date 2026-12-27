@@ -79,7 +79,7 @@ module Noir
           default = TS.field(pattern, "right") || TS.field(pattern, "value")
           visit(default) if default
           bind(inner, value) if inner
-        when "identifier", "shorthand_property_identifier_pattern"
+        when "identifier", "type_identifier", "shorthand_property_identifier_pattern"
           name = text(pattern)
           if value
             @bindings[name] = value
@@ -161,6 +161,11 @@ module Noir
       when "arrow_function", "function_expression", "function_declaration",
            "generator_function", "generator_function_declaration", "method_definition"
         scoped { function(node) }
+      when "class", "class_declaration"
+        scoped do
+          TS.field(node, "name").try { |name| bind(name, nil) }
+          TS.each_named_child(node) { |child| visit(child) }
+        end
       when "catch_clause"
         scoped { function(node) }
       when "for_in_statement"
@@ -178,10 +183,10 @@ module Noir
         end
       when "statement_block"
         scoped do
-          # Function declarations are visible throughout their block,
-          # including reads that precede the declaration in source order.
+          # Function and class names shadow outer bindings throughout the
+          # block, including before a class leaves its temporal dead zone.
           TS.each_named_child(node) do |child|
-            if TS.node_type(child).in?("function_declaration", "generator_function_declaration")
+            if TS.node_type(child).in?("function_declaration", "generator_function_declaration", "class_declaration")
               TS.field(child, "name").try { |name| bind(name, nil) }
             end
           end

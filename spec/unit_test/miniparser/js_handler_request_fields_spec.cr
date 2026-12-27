@@ -13,6 +13,16 @@ private def ast_request_fields(body : String)
 end
 
 describe Noir::JSHandlerRequestFields do
+  it "limits class expression names to their class and shadows class declarations" do
+    fields = ast_request_fields(<<-JS)
+      const Local = class req { value = req.query.fake; method() { return req.query.fake; } };
+      const Capture = class { value = req.query.captured; };
+      { req.query.before; class req { value = req.query.fake; } req.query.after; }
+      req.query.real;
+      JS
+    fields.query_params.should eq(["captured", "real"])
+  end
+
   it "honors hoisted function declarations without leaking block shadows" do
     fields = ast_request_fields(<<-JS)
       { req.query.before; function req() {} req.query.after; }
