@@ -73,19 +73,25 @@ module Noir
 
     class Call
       getter name : String, receiver : String, start : Int32, row : Int32, scope : Int32?,
-        previous : Int32?, assignment : String?, arguments : String,
+        previous : Int32?, assignment : String?,
         body : Int32?, finish : Int32, declaration : Bool
+      @arguments : String?
       @args : Array(Argument)?
 
       def initialize(@name : String, @receiver : String, @start : Int32, @row : Int32, @scope : Int32?,
-                     @previous : Int32?, @assignment : String?, @arguments : String,
+                     @previous : Int32?, @assignment : String?, @index : SwiftSourceIndex,
+                     @arguments_start : Int32, @arguments_finish : Int32,
                      @body : Int32?, @finish : Int32, @declaration : Bool)
       end
 
       # Most Swift calls are unrelated to routing. Split only the argument
       # lists a consumer actually requests, once per call.
+      def arguments : String
+        @arguments ||= @index.code_slice(@arguments_start, @arguments_finish)
+      end
+
       def args : Array(Argument)
-        @args ||= SwiftSourceIndex.arguments(arguments)
+        @args ||= SwiftSourceIndex.arguments(arguments, @index.masked_slice(@arguments_start, @arguments_finish))
       end
 
       def argument(label : String) : String?
@@ -135,6 +141,14 @@ module Noir
         next if name.in?("if", "guard", "for", "switch", "while", "catch", "else", "do", "in")
         read_call(name, match.begin, match.end - 1)
       end
+    end
+
+    def code_slice(start : Int32, finish : Int32) : String
+      @code[start...finish].join
+    end
+
+    def masked_slice(start : Int32, finish : Int32) : String
+      @masked[start...finish].join
     end
 
     def row(offset : Int32) : Int32
@@ -227,11 +241,12 @@ module Noir
         receiver = prefix.match(/([\w$]+(?:\.[\w$]+)*)\s*\.\s*\z/).try(&.[1]) || "" unless previous
       end
       binding = prefix.match(/\b(?:let|var)\s+(\w+)(?:\s*:[^;={}]+)?\s*=\s*(?:(?:try[?!]?|await)\s+)*(?:[\w$]+\s*\.\s*)*\z/).try(&.[1])
-      arguments = ""
+      arguments_start = arguments_finish = close
       if @masked[open] == '{'
         block = open
       else
-        arguments = @code[(open + 1)...close].join
+        arguments_start = open + 1
+        arguments_finish = close
         after = close + 1
         if declaration
           while after < @masked.size && !@masked[after].in?('{', '}', ';')
@@ -247,7 +262,7 @@ module Noir
       finish = block.try { |b| @close[b]? } || close
       @by_end[finish] = calls.size
       calls << Call.new(name, receiver, start, row(start), scope_at(start), previous, binding,
-        arguments, block, finish, declaration)
+        self, arguments_start, arguments_finish, block, finish, declaration)
     end
 
     ARGUMENTS = TopLevelSplit::Rules.new(
@@ -255,10 +270,10 @@ module Noir
             TopLevelSplit::Nest::Brace | TopLevelSplit::Nest::Angle,
       per_kind: true, clamp: true)
 
-    def self.arguments(text : String) : Array(Argument)
+    def self.arguments(text : String, mask : String? = nil) : Array(Argument)
       return [] of Argument if text.empty?
       chars = text.chars
-      mask = SwiftLexer.for(text).masked_source
+      mask ||= SwiftLexer.for(text).masked_source
       TopLevelSplit.split_spans(mask, ',', ARGUMENTS).compact_map do |part, start|
         source = chars[start, part.size].join.strip
         next if source.empty?

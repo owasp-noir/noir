@@ -2,6 +2,15 @@ require "spec"
 require "../../../src/miniparsers/swift_source_index"
 
 describe Noir::SwiftSourceIndex do
+  it "reads original argument spans with Unicode and comments intact" do
+    syntax = Noir::SwiftSourceIndex.new(%q(router.get(/* ignored */ #"한글,메뉴"#, use: handler)))
+    route = syntax.calls.first
+    route.args.first.literal.should eq("한글,메뉴")
+    route.argument("use").should eq("handler")
+    route.arguments.should_not contain("ignored")
+    syntax.calls.first.args.should eq(route.args)
+  end
+
   it "keeps nested generic arguments available to independent consumers" do
     syntax = Noir::SwiftSourceIndex.new(%q(router.get("a,b", use: build(Foo<Bar, Baz>.self, "value"))))
     route = syntax.calls.first
