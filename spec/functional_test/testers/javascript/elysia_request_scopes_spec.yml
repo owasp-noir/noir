@@ -1,0 +1,17 @@
+fixture: fixtures/javascript/elysia_request_scopes/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: "/js-request-hardening/elysia/search"
+    method: "GET"
+    params:
+      - {name: "omitted", type: "query"}
+      - {name: "page", type: "query"}
+      - {name: "term", type: "query"}
+  - url: "/js-request-hardening/elysia/scoped"
+    method: "GET"
+    params:
+      - {name: "real", type: "query"}
+  - url: "/js-request-hardening/elysia/headers"
+    method: "GET"
+    params:
+      - {name: "x-id", type: "header"}

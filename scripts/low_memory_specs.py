@@ -169,7 +169,7 @@ def compile_env(name, staged):
         env.setdefault("GC_INITIAL_HEAP_SIZE", "2G")
     # Collect more frequently for the group with the largest compiler heap.
     if name == "runner":
-        divisor = "32"
+        divisor = "24" if staged else "32"
     elif name == "app":
         divisor = "14"
     else:

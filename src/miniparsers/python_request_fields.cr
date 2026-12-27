@@ -31,6 +31,8 @@ module Noir::PythonRequestFields
     check_body = attrs["json_body"]? == "json"
     return result if index.reads.empty? && getters.empty? && !check_body && !attribute_methods && !json_helpers && !forwarded
     states = {} of Int32? => State
+    saved = nil.as(Hash(Int32, State)?)
+    root_scope = index.functions.first?.try(&.row)
     if bindings && (function = index.functions.first?)
       state = state_for(index, function.row, states, accessor)
       bindings.each { |name, type| state[name] = type }
@@ -41,8 +43,15 @@ module Noir::PythonRequestFields
       case event.kind
       when .assignment?
         assignment = index.assignments[event.index]
-        state = state_for(index, assignment.scope, states, accessor)
+        next if bindings && index.non_comprehension_scope(assignment.scope) != root_scope
+        evaluation_scope = index.assignment_evaluation_scope(event.index) || assignment.scope
+        state = state_for(index, evaluation_scope, states, accessor)
         type = binding_type(assignment.receiver, state, accessor, suffix, attrs)
+        if choices = assignment.choices
+          type = merge_bindings(binding_type(choices[0], state, accessor, suffix, attrs),
+            binding_type(choices[1], state, accessor, suffix, attrs))
+        end
+        state = state_for(index, assignment.scope, states, accessor) if evaluation_scope != assignment.scope
         if assignment.targets.empty?
           if assignment.conditional
             type = merge_bindings(binding_type(assignment.name, state, accessor, suffix, attrs), type)
@@ -54,13 +63,14 @@ module Noir::PythonRequestFields
       when .read?
         read = index.reads[event.index]
         # An uncalled inner function can close over the outer argument.
-        next if bindings && read.scope != index.functions.first?.try(&.row)
+        next if bindings && index.non_comprehension_scope(read.scope) != root_scope
         state = state_for(index, read.scope, states, accessor)
         type = binding_type(read.receiver, state, accessor, suffix, attrs)
         each_type(type) { |kind| result << {read.key, kind} unless kind.in?(REQUEST, REL_URL) }
       when .call?
         next if getters.empty? && !json_helpers && !forwarded
         call = index.calls[event.index]
+        next if bindings && index.non_comprehension_scope(call.scope) != root_scope
         if forwarded && call.receiver.empty? && !call.args.empty?
           state = state_for(index, call.scope, states, accessor)
           call.args.each_with_index do |arg, i|
@@ -90,6 +100,7 @@ module Noir::PythonRequestFields
       when .attribute?
         next if !attribute_methods && (!check_body || body_read)
         attr = index.attributes[event.index]
+        next if bindings && index.non_comprehension_scope(attr.scope) != root_scope
         next if attr.invoked
         if check_body && attr.name == "json_body"
           state = state_for(index, attr.scope, states, accessor)
@@ -102,20 +113,54 @@ module Noir::PythonRequestFields
           type = binding_type(attr.receiver, state, accessor, suffix, attrs)
           each_type(type) { |kind| result << {attr.name, kind} if kind.in?("query", "form") }
         end
+      when .invalidate?, .restore?
+        invalidation = index.invalidations[event.index]
+        next if bindings && index.non_comprehension_scope(invalidation.scope) != root_scope
+        state = state_for(index, invalidation.scope, states, accessor)
+        if event.kind.restore?
+          if previous = saved.try(&.delete(event.index))
+            previous.each { |name, type| state[name] = merge_bindings(type, state[name]?) }
+          end
+        else
+          if invalidation.temporary
+            previous = State.new
+            invalidation.names.each { |name| previous[name] = binding_type(name, state, accessor, suffix, attrs) }
+            (saved ||= {} of Int32 => State)[event.index] = previous
+          end
+          invalidation.names.each { |name| state[name] = nil } unless invalidation.conditional
+        end
+      when .definition?
+        declaration = index.scope_declaration(event.index) || next
+        next if bindings && index.non_comprehension_scope(declaration.scope) != root_scope
+        state = states[declaration.scope]?
+        if state.try(&.has_key?(declaration.name)) || declaration.name == accessor
+          state_for(index, declaration.scope, states, accessor)[declaration.name] = nil
+        end
       end
     end
     result << {"body", "json"} if body_read && result.none? { |_, type| type == "json" }
     result.uniq!
   end
 
+  @[AlwaysInline]
   private def state_for(index : PythonSourceIndex, scope : Int32?, states : Hash(Int32?, State),
                         accessor : String, depth : Int32 = 0) : State
-    if state = states[scope]?
-      return state
-    end
-    declaration = scope.try { |row| index.function_rows[row]? || index.class_rows[row]? }
+    states[scope]? || build_state(index, scope, states, accessor, depth)
+  end
+
+  private def build_state(index : PythonSourceIndex, scope : Int32?, states : Hash(Int32?, State),
+                          accessor : String, depth : Int32) : State
+    declaration = index.scope_declaration(scope)
     state = if declaration && depth < 32
-              if parent = declaration.scope
+              parent = declaration.scope
+              # Class attributes are visible while executing the class body,
+              # but a method/lambda/comprehension does not close over them.
+              unless index.class_rows.has_key?(declaration.row)
+                while parent && (outer = index.class_rows[parent]?)
+                  parent = outer.scope
+                end
+              end
+              if parent
                 state_for(index, parent, states, accessor, depth + 1).dup
               else
                 states[nil]?.try(&.dup) || State.new
@@ -123,11 +168,20 @@ module Noir::PythonRequestFields
             else
               State.new
             end
+    root_parameter = declaration && declaration.scope.nil? && index.function_rows.has_key?(declaration.row) &&
+                     declaration.params.any?(&.name.==(accessor))
+    if declaration && !index.class_rows.has_key?(declaration.row) && !(state.empty? && root_parameter)
+      index.local_names(declaration.row).try &.each { |name| state[name] = nil }
+    end
     declaration.try &.params.each do |param|
       # The framework's request parameter is a root reader; another parameter
       # of a nested helper shadows an inherited mapping or request alias.
       name = param.name.lchop("**").lchop('*')
-      state[name] = nil unless name == accessor
+      if param.name == accessor && root_parameter
+        state.delete(name)
+      else
+        state[name] = nil
+      end
     end
     states[scope] = state
   end

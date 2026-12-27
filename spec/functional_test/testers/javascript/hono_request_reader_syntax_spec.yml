@@ -1,0 +1,17 @@
+fixture: fixtures/javascript/hono_request_reader_syntax/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: "/js-request-hardening/hono/search"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+      - {name: "tag", type: "query"}
+      - {name: "x-id", type: "header"}
+  - url: "/js-request-hardening/hono/submit"
+    method: "POST"
+    params:
+      - {name: "name", type: "json"}
+  - url: "/js-request-hardening/hono/session"
+    method: "GET"
+    params:
+      - {name: "session", type: "cookie"}

@@ -1,6 +1,7 @@
 require "../ext/tree_sitter/tree_sitter"
 require "./rust_cfg"
 require "./rust_string_literal"
+require "./rust_attribute"
 
 # What a Rust file's top-level items bring into scope, read from the tree:
 #
@@ -25,8 +26,9 @@ module Noir::RustUseImports
     # The subset re-exported with `pub use`.
     getter pub_names = Set(String).new
     getter pub_globs = [] of String
-    # Top-level `fn` name => 1-based line of the name.
+    # Unambiguous top-level `fn` name => 1-based line of the name.
     getter fns = {} of String => Int32
+    getter ambiguous_fns = Set(String).new
     # Declared `mod name;` / `mod name { }` names.
     getter mods = Set(String).new
     # `#[path = "…"] mod name;` => that path.
@@ -42,51 +44,64 @@ module Noir::RustUseImports
 
   STR_TYPE_RE = /\A&(?:'static)?str\z/
 
-  PATH_ATTR_RE = /\A#\[\s*path\s*=\s*"([^"]+)"\s*\]\z/
-
   def self.parse(source : String) : Imports
+    Noir::TreeSitter.parse_rust(source) do |root|
+      return parse(root, source)
+    end
+    Imports.new
+  end
+
+  # Return only owned strings and line numbers; no borrowed nodes escape.
+  def self.parse(root : LibTreeSitter::TSNode, source : String) : Imports
     imports = Imports.new
     conflicting_consts = Set(String).new
-    Noir::TreeSitter.parse_rust(source) do |root|
-      crate_is_test_only = false
-      Noir::TreeSitter.each_named_child(root) do |item|
-        next unless Noir::TreeSitter.node_type(item) == "inner_attribute_item"
-        crate_is_test_only ||= RustCfg.test_only_attribute?(Noir::TreeSitter.node_text(item, source))
-      end
-      next if crate_is_test_only
+    crate_is_test_only = false
+    Noir::TreeSitter.each_named_child(root) do |item|
+      next unless Noir::TreeSitter.node_type(item) == "inner_attribute_item"
+      crate_is_test_only ||= RustCfg.test_only_attribute?(Noir::TreeSitter.node_text(item, source))
+    end
+    return imports if crate_is_test_only
 
-      attrs = [] of String
-      Noir::TreeSitter.each_named_child(root) do |item|
-        type = Noir::TreeSitter.node_type(item)
-        if type == "attribute_item"
-          attrs << Noir::TreeSitter.node_text(item, source).gsub(/\s+/, " ")
-          next
-        end
-        next if type == "line_comment" || type == "block_comment"
-        item_attrs = attrs
-        attrs = [] of String
-        next if item_attrs.any? { |attr| RustCfg.test_only_attribute?(attr) }
-        case type
-        when "use_declaration"
-          arg = Noir::TreeSitter.field(item, "argument") || next
-          pub = Noir::TreeSitter.node_text(item, source).starts_with?("pub")
-          collect(arg, "", pub, source, imports, 0)
-        when "function_item"
-          if name = Noir::TreeSitter.field(item, "name")
-            imports.fns[Noir::TreeSitter.node_text(name, source).lchop("r#")] ||= Noir::TreeSitter.node_start_row(name) + 1
-          end
-        when "mod_item"
-          name = Noir::TreeSitter.field(item, "name") || next
-          mod_name = Noir::TreeSitter.node_text(name, source)
-          imports.mods << mod_name
-          item_attrs.each do |attr|
-            if m = attr.match(PATH_ATTR_RE)
-              imports.mod_paths[mod_name] = m[1]
+    attrs = [] of LibTreeSitter::TSNode
+    Noir::TreeSitter.each_named_child(root) do |item|
+      type = Noir::TreeSitter.node_type(item)
+      if type == "attribute_item"
+        attrs << item
+        next
+      end
+      next if type == "line_comment" || type == "block_comment"
+      item_attrs = attrs
+      attrs = [] of LibTreeSitter::TSNode
+      next if item_attrs.any? { |attr| RustCfg.test_only_attribute?(Noir::TreeSitter.node_text(attr, source)) }
+      case type
+      when "use_declaration"
+        arg = Noir::TreeSitter.field(item, "argument") || next
+        pub = Noir::TreeSitter.node_text(item, source).starts_with?("pub")
+        collect(arg, "", pub, source, imports, 0)
+      when "function_item"
+        if name = Noir::TreeSitter.field(item, "name")
+          key = Noir::TreeSitter.node_text(name, source).lchop("r#")
+          unless imports.ambiguous_fns.includes?(key)
+            if imports.fns.has_key?(key)
+              imports.fns.delete(key)
+              imports.ambiguous_fns << key
+            else
+              imports.fns[key] = Noir::TreeSitter.node_start_row(name) + 1
             end
           end
-        when "const_item", "static_item"
-          add_const(item, source, imports, conflicting_consts)
         end
+      when "mod_item"
+        name = Noir::TreeSitter.field(item, "name") || next
+        mod_name = Noir::TreeSitter.node_text(name, source).lchop("r#")
+        imports.mods << mod_name
+        item_attrs.each do |attr|
+          attribute = RustAttribute.read(attr, source) || next
+          next unless attribute.name == "path"
+          value = attribute.value || next
+          RustStringLiteral.from_node(value, source).try { |path| imports.mod_paths[mod_name] = path }
+        end
+      when "const_item", "static_item"
+        add_const(item, source, imports, conflicting_consts)
       end
     end
     imports
@@ -112,12 +127,16 @@ module Noir::RustUseImports
     value = Noir::TreeSitter.field(item, "value") || return
     mutable = false
     Noir::TreeSitter.each_named_child(item) { |child| mutable ||= Noir::TreeSitter.node_type(child) == "mutable_specifier" }
-    return if mutable || !Noir::TreeSitter.node_text(type, source).gsub(/\s+/, "").matches?(STR_TYPE_RE)
+    return if mutable || !code_text(type, source).matches?(STR_TYPE_RE)
+    16.times do
+      break unless Noir::TreeSitter.node_type(value) == "parenthesized_expression"
+      value = Noir::TreeSitter.first_named_arg(value) || return
+    end
     case Noir::TreeSitter.node_type(value)
     when "string_literal", "raw_string_literal"
       RustStringLiteral.from_node(value, source).try { |text| ConstValue.new(text, false) }
     when "identifier", "scoped_identifier"
-      ConstValue.new(Noir::TreeSitter.node_text(value, source).gsub(/\s+/, ""), true)
+      ConstValue.new(code_text(value, source), true)
     end
   end
 
@@ -129,21 +148,25 @@ module Noir::RustUseImports
       path = Noir::TreeSitter.field(node, "path") || return
       alias_node = Noir::TreeSitter.field(node, "alias") || return
       local = Noir::TreeSitter.node_text(alias_node, source)
-      add(imports, local, self_path(join(prefix, Noir::TreeSitter.node_text(path, source))), pub) unless local == "_"
+      add(imports, local, self_path(join(prefix, code_text(path, source))), pub) unless local == "_"
     when "scoped_use_list"
-      inner = Noir::TreeSitter.field(node, "path").try { |p| join(prefix, Noir::TreeSitter.node_text(p, source)) } || prefix
+      inner = Noir::TreeSitter.field(node, "path").try { |p| join(prefix, code_text(p, source)) } || prefix
       list = Noir::TreeSitter.field(node, "list") || return
       collect(list, inner, pub, source, imports, depth + 1)
     when "use_list"
       Noir::TreeSitter.each_named_child(node) { |child| collect(child, prefix, pub, source, imports, depth + 1) }
     when "use_wildcard"
-      path = join(prefix, Noir::TreeSitter.node_text(node, source).rchop("*").rchop("::"))
+      path = join(prefix, code_text(node, source).rchop("*").rchop("::"))
       imports.globs << path
       imports.pub_globs << path if pub
     when "identifier", "scoped_identifier", "self", "crate", "super"
-      full = self_path(join(prefix, Noir::TreeSitter.node_text(node, source)))
+      full = self_path(join(prefix, code_text(node, source)))
       add(imports, full.split("::").last, full, pub)
     end
+  end
+
+  private def self.code_text(node : LibTreeSitter::TSNode, source : String) : String
+    RustCodeView.byte_view(Noir::TreeSitter.node_text(node, source), comments_only: true).gsub(/\s+/, "")
   end
 
   # `a::b::self` (from `use a::b::{self}`) names `a::b`.
@@ -165,7 +188,7 @@ module Noir::RustUseImports
   end
 
   private def self.join(prefix : String, path : String) : String
-    path = path.gsub(/\s+/, "").lchop("::")
+    path = path.lchop("::")
     return path if prefix.empty?
     return prefix if path.empty?
     "#{prefix}::#{path}"

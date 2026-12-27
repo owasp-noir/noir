@@ -1,0 +1,19 @@
+fixture: fixtures/javascript/hapi_request_scopes/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: "/js-request-hardening/hapi/search"
+    method: "GET"
+    params:
+      - {name: "omitted", type: "query"}
+      - {name: "page", type: "query"}
+      - {name: "real", type: "query"}
+      - {name: "x-id", type: "header"}
+  - url: "/js-request-hardening/hapi/numeric"
+    method: "GET"
+    params:
+      - {name: "2", type: "query"}
+      - {name: "0", type: "query"}
+  - url: "/js-request-hardening/hapi/scoped"
+    method: "GET"
+    params:
+      - {name: "real", type: "query"}

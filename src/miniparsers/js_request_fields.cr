@@ -9,31 +9,40 @@ module Noir
     include Enumerable(Field)
 
     @fields : Array(Field)?
+    @field_set : Set(Field)?
 
     def each(& : Field ->)
       @fields.try &.each { |field| yield field }
     end
 
     private def add(field : Field)
-      (@fields ||= [] of Field) << field
+      fields = @fields ||= [] of Field
+      if fields.size < 8
+        return if fields.includes?(field)
+      else
+        seen = @field_set ||= fields.to_set
+        return unless seen.add?(field)
+      end
+      fields << field
     end
 
-    TYPES = {"body" => "json", "query" => "query", "headers" => "header", "cookies" => "cookie", "params" => "path"}
+    TYPES           = {"body" => "json", "query" => "query", "headers" => "header", "cookies" => "cookie", "params" => "path"}
+    HONO_READERS    = {"json" => "json", "parseBody" => "form", "query" => "query", "queries" => "query", "header" => "header", "param" => "path"}
+    VALIDATED_TYPES = {"json" => "json", "form" => "form", "query" => "query", "header" => "header", "cookie" => "cookie", "param" => "path"}
+    TYPE_ARGS       = /\G\s*<[^()]*?>\s*(?=\()/
 
     # Only the first parameter of a handler can stand for the request.
     # A call like res.json({query: ...}) is not a parameter list.
     SIGNATURE    = /\A\s*(?:export\s+)?(?:default\s+)?(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:async\b\s*)?(function\b\s*[\w$]*\s*)?\(\s*\{/
     ARROW        = /\G(?:\s*:\s*[^{=;]+)?\s*=>/
     TARGET       = /\G\s*(\{|[A-Za-z_$][\w$]*)/
-    HONO         = /\G\s*\??\.\s*req\s*\??\.\s*(queries|query|header|param)(?![\w$])/
-    COOKIE       = /\G\s*\(\s*[\w$]+\s*,/
+    COOKIE       = /\G\s*(?:\?\.\s*)?\(\s*[\w$]+\s*,/
     ASSIGN       = /\G\s*(?::[^=;]+)?=\s*(?:await\s+)?/
     SOURCE       = /\G(request|req|(?:this\s*\??\.\s*)?ctx)(?![\w$])/
     CONTINUATION = /\G\s*(?:[.\[(]|\?\.)/
-    READER       = /\G(?:[\w$]+\s*\.\s*req\s*\.\s*(?:(json|parseBody)\s*(?:<[^()]*?>\s*)?\([^()]*\)|(query)\s*\(\s*\))|ctx\.request\.body\.json\s*\(\s*\))(?!\s*(?:[.\[(]|\?\.))/
     LOCAL        = /\G([A-Za-z_$][\w$]*)(?![\w$]|\s*(?:[.\[(]|\?\.))/
     WRITE        = /\G\s*=(?![=>])/
-    KEY          = /\G\s*(?:'([^'\\]+)'|"([^"\\]+)"|`([^`\\]+)`|([A-Za-z_$][\w$]*))\s*([\])])/
+    KEY          = /\G\s*(?:'([^'\\]+)'|"([^"\\]+)"|`([^`\\]+)`|([A-Za-z_$][\w$]*))\s*([\]),])/
     BINDING      = /\A\s*(?:([A-Za-z_$][\w$]*|\d+)|'([^'\\]+)'|"([^"\\]+)"|\[\s*(?:'([^'\\]+)'|"([^"\\]+)")\s*\])\s*(?=[:=]|\z)/
     RENAMED      = /\G:\s*(\{|[A-Za-z_$][\w$]*)/
     @pattern_end = 0
@@ -73,22 +82,28 @@ module Noir
     private def scan_reads
       bytes = @code.to_slice
       pos = 0
-      deleting = false
+      # Zero means a read. Positive values encode delete plus its wrapper
+      # count, keeping one argument on the ordinary member-read call path.
+      deletion = 0
       while pos < bytes.size
         start = pos
         pos = identifier_end(start)
         if start == pos
-          deleting = false unless bytes[pos].unsafe_chr.ascii_whitespace?
+          if deletion > 0 && bytes[pos] == '('.ord
+            deletion += 1
+          elsif !bytes[pos].unsafe_chr.ascii_whitespace?
+            deletion = 0
+          end
           pos += 1
           next
         end
-        delete_target = deleting
-        deleting = false
+        delete_target = deletion
+        deletion = 0
         next if dotted?(start)
         word = bytes[start...pos]
         case word
         when "delete".to_slice
-          deleting = true
+          deletion = 1
         when "const".to_slice, "let".to_slice, "var".to_slice
           if target = TARGET.match_at_byte_index(@code, pos, @options)
             pos = target.byte_end(0)
@@ -157,8 +172,8 @@ module Noir
       rhs = assignment.byte_end(0)
       if source = request_source(rhs)
         type, response_body = source
-      elsif reader = READER.match_at_byte_index(@source, rhs, @options)
-        type = reader[2]? ? "query" : (reader[1]? == "parseBody" ? "form" : "json")
+      elsif reader_type = reader_source(rhs)
+        type = reader_type
       elsif (aliases = @aliases) && (local = LOCAL.match_at_byte_index(@code, rhs, @options))
         type = aliases[local[1]]? || return
       else
@@ -172,6 +187,43 @@ module Noir
       elsif type
         bind(target, type)
       end
+    end
+
+    private def reader_source(rhs) : String?
+      stop = identifier_end(rhs)
+      return if stop == rhs
+      group, pos = property_at(stop) || return
+      if group == "request" && @code.byte_slice(rhs, stop - rhs) == "ctx"
+        body, pos = property_at(pos) || return
+        return unless body == "body"
+        method, pos = property_at(pos) || return
+        return unless method == "json"
+      else
+        return unless group == "req"
+        method, pos = property_at(pos) || return
+      end
+      if method == "valid"
+        type, stop = validated_reader(pos) || return
+        return type unless CONTINUATION.match_at_byte_index(@code, stop, @options)
+        return
+      end
+      type = HONO_READERS[method]? || return
+      pos = TYPE_ARGS.match_at_byte_index(@code, pos, @options).try(&.byte_end(0)) || pos
+      args = opening(pos, '(') || return
+      close = JSLiteralScanner.find_matching_paren_at_byte(@code, args - 1) || return
+      return if CONTINUATION.match_at_byte_index(@code, close + 1, @options)
+      if method.in?("query", "queries", "header", "param")
+        return unless @source.byte_slice(args, close - args).strip.empty?
+      end
+      type
+    end
+
+    private def validated_reader(pos)
+      args = opening(pos, '(') || return
+      match = KEY.match_at_byte_index(@source, args, @options) || return
+      return if match[5] != ")" || match[4]?
+      type = VALIDATED_TYPES[match[1]? || match[2]? || match[3]]? || return
+      {type, match.byte_end(0)}
     end
 
     private def bind(name, type)
@@ -205,7 +257,7 @@ module Noir
 
     # Property reads dominate typical handlers. Read an identifier in place
     # instead of allocating regex match data for each dot in the chain.
-    private def property_at(pos)
+    private def property_at(pos, expected : String? = nil)
       bytes = @code.to_slice
       pos = skip_space(pos)
       if bytes[pos]? == '?'.ord && bytes[pos + 1]? == '.'.ord
@@ -218,36 +270,44 @@ module Noir
       if bytes[pos]? == '['.ord
         match = KEY.match_at_byte_index(@source, pos + 1, @options) || return
         return if match[5] != "]" || match[4]? || match[3]?.try &.includes?("${")
-        return {match[1]? || match[2]? || match[3], match.byte_end(0)}
+        name = match[1]? || match[2]? || match[3]
+        return if expected && name != expected
+        return {name, match.byte_end(0)}
       end
       start = pos
       pos = identifier_end(start)
       return if start == pos
+      if expected
+        return unless bytes[start...pos] == expected.to_slice
+        return {expected, pos}
+      end
       {@code.byte_slice(start, pos - start), pos}
     end
 
-    private def receiver(word, pos, deleting)
-      if aliases = @aliases
+    private def alias_name(word, aliases)
+      # Most handlers have only one or two aliases. Compare those bytes in
+      # place, including misses, instead of allocating a String per receiver.
+      if aliases.size <= 4
+        aliases.each_key { |name| return name if word == name.to_slice }
+        nil
+      else
         name = String.new(word)
-        if type = aliases[name]?
+        name if aliases.has_key?(name)
+      end
+    end
+
+    private def receiver(word, pos, deletion)
+      if aliases = @aliases
+        if (name = alias_name(word, aliases)) && (type = aliases[name]?)
           if WRITE.match_at_byte_index(@code, pos, @options)
             aliases.delete(name) if pos > @pattern_end
           else
-            member(type, pos, deleting)
+            member(type, pos, deletion)
           end
           return
         end
       end
 
-      # A framework context may have any name, but Hono requires .req.
-      if hono = HONO.match_at_byte_index(@code, pos, @options)
-        case hono[1]
-        when "query", "queries" then accessor("query", hono.byte_end(0))
-        when "header"           then accessor("header", hono.byte_end(0))
-        when "param"            then accessor("path", hono.byte_end(0))
-        end
-        return
-      end
       # Egg controllers expose the Koa context on this.ctx. Keep other
       # object chains out, including unrelated cache.ctx and cache.req.
       context = word == "ctx".to_slice
@@ -256,14 +316,31 @@ module Noir
         return unless member_name == "ctx"
         context = true
       end
-      return unless context || word == "req".to_slice || word == "request".to_slice
-      prop, pos = property_at(pos) || return
+      known = context || word == "req".to_slice || word == "request".to_slice
+      prop, pos = property_at(pos, known ? nil : "req") || return
+      # Hono contexts can have any name. Use the same static-property reader
+      # for dotted, bracket and optional access, rather than a second grammar.
+      if prop == "req"
+        method, pos = property_at(pos) || return
+        case method
+        when "query", "queries" then accessor("query", pos, whole: true, deletion: deletion)
+        when "header"           then accessor("header", pos, whole: true, deletion: deletion)
+        when "param"            then accessor("path", pos, whole: true, deletion: deletion)
+        when "valid"
+          if validated = validated_reader(pos)
+            member(validated[0], validated[1], deletion)
+          end
+        end
+        return
+      end
+      return unless known
       if context && prop == "request"
         prop, pos = property_at(pos) || return
         if prop == "url"
-          if search = /\G\s*\.searchParams\.(?:getAll|get|has)/.match_at_byte_index(@code, pos, @options)
-            accessor("query", search.byte_end(0))
-          end
+          search, pos = property_at(pos) || return
+          return unless search == "searchParams"
+          method, pos = property_at(pos) || return
+          accessor("query", pos) if method.in?("getAll", "get", "has")
           return
         end
       elsif context
@@ -271,16 +348,27 @@ module Noir
         prop = "headers" if prop == "header"
       end
       if type = TYPES[prop]?
-        member(type, pos, deleting)
+        member(type, pos, deletion)
       elsif prop.in?("header", "get")
         accessor("header", pos)
       end
     end
 
-    private def member(type, pos, deleting)
-      return if deleting
+    private def deleted_leaf?(pos, deletion)
+      pos = skip_space(pos)
+      # Count only wrappers before the receiver. Matching every outer span
+      # would repeatedly scan nested delete expressions over the same bytes.
+      (deletion - 1).times do
+        return false unless @code.byte_at?(pos) == ')'.ord
+        pos = skip_space(pos + 1)
+      end
+      !CONTINUATION.match_at_byte_index(@code, pos, @options)
+    end
+
+    private def member(type, pos, deletion = 0)
       if property = property_at(pos)
         name, stop = property
+        return if deletion > 0 && deleted_leaf?(stop, deletion)
         return if WRITE.match_at_byte_index(@code, stop, @options)
         if call = opening(stop, '(')
           if type.in?("header", "cookie") && name.in?("get", "has")
@@ -290,7 +378,7 @@ module Noir
         end
         return if name == "length" && type == "json"
         add Field.new(name, type)
-      elsif type.in?("header", "cookie") && (bracket = opening(pos, '['))
+      elsif deletion == 0 && type.in?("header", "cookie") && (bracket = opening(pos, '['))
         # Symbolic header/cookie keys are retained as unresolved.
         key(bracket, type, call: false)
       end
@@ -305,14 +393,21 @@ module Noir
       pos + 1 if bytes[pos]? == delimiter.ord
     end
 
-    private def accessor(type, pos)
+    private def accessor(type, pos, whole = false, deletion = 0)
       call = opening(pos, '(') || return
+      if whole
+        close = skip_space(call)
+        if @code.byte_at?(close) == ')'.ord && @source.byte_slice(call, close - call).strip.empty?
+          member(type, close + 1, deletion)
+          return
+        end
+      end
       key(call, type, call: true)
     end
 
     private def key(pos, type, call)
       match = KEY.match_at_byte_index(@source, pos, @options) || return
-      return unless match[5] == (call ? ")" : "]")
+      return unless call ? match[5].in?(")", ",") : match[5] == "]"
       return if !call && (WRITE.match_at_byte_index(@code, match.byte_end(0), @options) || opening(match.byte_end(0), '('))
       return if match[3]?.try &.includes?("${")
       unresolved = !match[4]?.nil?

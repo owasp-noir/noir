@@ -1,0 +1,15 @@
+fixture: fixtures/rust/axum_metadata/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/api/search"
+    method: "GET"
+    params:
+      - {name: "firstName", type: "query"}
+      - {name: "wire-name", type: "query"}
+      - {name: "escaped-name", type: "query"}
+      - {name: "inboundOnly", type: "query"}
+      - {name: "offset", type: "query"}
+  - url: "/api/submit"
+    method: "POST"
+    params:
+      - {name: "input", type: "json"}
