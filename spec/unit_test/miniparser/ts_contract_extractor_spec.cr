@@ -97,4 +97,19 @@ describe Noir::TSContractExtractor do
     routes.map { |r| {r.method, r.path} }.should eq([{"POST", "/users"}])
     routes[0].params.should eq([{"name", "json"}])
   end
+
+  it "prefixes only the endpoints added before each Effect prefix" do
+    source = <<-TS
+      const first = HttpApiEndpoint.get("one", "/one")
+      const group = HttpApiGroup.make("group")
+        .add(first, HttpApiEndpoint.post("two", "/two"))
+        .prefix("/v1")
+        .add(HttpApiEndpoint.get("three", "/three"))
+      TS
+
+    routes = Noir::TSContractExtractor.effect(source, "api.ts")
+    routes.map { |r| {r.method, r.path} }.should eq([
+      {"GET", "/v1/one"}, {"POST", "/v1/two"}, {"GET", "/three"},
+    ])
+  end
 end
