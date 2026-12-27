@@ -64,7 +64,9 @@ module Analyzer::Javascript
         # "METHOD url" this file already emitted, for the auxiliary passes'
         # de-duplication (a Set: scanning the whole result per route was
         # quadratic).
-        recorded = Set(String).new
+        recorded = if facts && (!facts.route_configs.empty? || !facts.route_refs.empty? || (has_query_method && !facts.query_calls.empty?))
+                     Set(String).new
+                   end
         parser_endpoints.each_with_index do |parsed, index|
           # The shared JS parser emits `.query(` shorthand for any receiver
           # and without the addHttpMethod('QUERY') gate or plugin prefixes.
@@ -103,14 +105,18 @@ module Analyzer::Javascript
 
             mode = root ? (facts.try(&.root_modes[site]?) || "both") : nil
             emit_route(result, endpoint, mode)
-            recorded << "#{endpoint.method} #{endpoint.url}"
+            recorded << "#{endpoint.method} #{endpoint.url}" if recorded
           end
         end
 
-        if facts
-          contracts[path] = facts unless facts.contract_configs.empty?
+        contracts[path] = facts if facts && !facts.contract_configs.empty?
+        if recorded && facts
+          configs = facts.route_configs
+          unless facts.route_refs.empty?
+            configs = configs + imported_route_configs(path, content, facts.route_refs, include_callee)
+          end
           autoload_prefixes.each do |autoload_prefix|
-            extract_route_configs(path, content, result, recorded, include_callee, autoload_prefix, facts)
+            emit_route_configs(path, content, result, recorded, include_callee, autoload_prefix, facts, configs)
             if has_query_method
               extract_query_shorthand_routes(path, content, result, recorded, include_callee, autoload_prefix, facts)
             end
@@ -922,16 +928,6 @@ module Analyzer::Javascript
           emit_route(result, endpoint, qc.raw_url == "/" ? (ffacts.root_modes[qc.call_start]? || "both") : nil)
         end
       end
-    end
-
-    # Walks a file for `fastify.route({ ... })` registrations that the
-    # shared parser misses: the config object may span multiple lines,
-    # and `methods` may be an array. For each block, decode the method
-    # (or methods) and the url/path and emit one endpoint per method.
-    private def extract_route_configs(path : String, content : String, result : Array(Endpoint), recorded : Set(String), include_callee : Bool, autoload_prefix : String = "", facts : FastifyFileFacts? = nil)
-      ffacts = facts || fastify_file_facts(path, content, include_callee)
-      configs = ffacts.route_configs + imported_route_configs(path, content, ffacts.route_refs, include_callee)
-      emit_route_configs(path, content, result, recorded, include_callee, autoload_prefix, ffacts, configs)
     end
 
     private def emit_route_configs(path : String, content : String, result : Array(Endpoint), recorded : Set(String), include_callee : Bool, autoload_prefix : String, file_facts : FastifyFileFacts, configs : Array(FastifyRouteConfig))
