@@ -398,4 +398,17 @@ describe Noir::JSHandlerRequestFields do
     fields.cookie_params.should eq(["sid"])
     fields.has_body?.should be_false
   end
+
+  it "distinguishes logical assignment results from overwritten aliases" do
+    fields = ast_request_fields(<<-JS)
+      let q = req.query; (q ||= req.query.skipped).page;
+      q &&= req.headers; q.token;
+      let h = req.state; (h ??= other).sid;
+      let flag; flag &&= (h = other); h.kept;
+      JS
+    fields.query_params.should eq(["page"])
+    fields.header_params.should eq(["token"])
+    fields.cookie_params.should eq(["sid", "kept"])
+    fields.has_body?.should be_false
+  end
 end

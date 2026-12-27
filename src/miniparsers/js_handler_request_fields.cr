@@ -286,11 +286,21 @@ module Noir
         target = TS.field(node, "left") || return
         target = TS.unwrap_expression(target)
         value = visit(target)
-        TS.field(node, "right").try { |rhs| visit(rhs) }
         operator = TS.field(node, "operator").try { |op| text(op) }
-        if TS.node_type(target) == "identifier" && !(value && operator.in?("||=", "??="))
-          bind(target, nil, declaration: false)
+        right = TS.field(node, "right") || return
+        if operator.in?("||=", "??=", "&&=")
+          unless value
+            branch(right)
+            return
+          end
+          return value unless operator == "&&="
+          value = visit(right)
+        else
+          visit(right)
+          value = nil
         end
+        bind(target, value, declaration: false) if TS.node_type(target) == "identifier"
+        return value
       when "update_expression"
         argument = TS.field(node, "argument") || return
         argument = TS.unwrap_expression(argument)
