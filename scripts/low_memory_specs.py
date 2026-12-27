@@ -25,12 +25,13 @@ APP_SOURCE = Path("src/noir.cr")
 APP = Path("bin/noir")
 CLI_SPECS = {"spec/unit_test/cli/binary_surface_spec.cr",
              "spec/unit_test/cli/ai_fake_provider_spec.cr"}
-# Command helpers, report formatting and policy specs import the registry
-# but don't run the analyzer pipeline. Keep them with the component specs.
+# These specs import the registry but don't run the full analyzer pipeline.
 COMPONENT_SPECS = {f"spec/unit_test/{name}_spec.cr" for name in (
+    "analyzer/analyzers/javascript/express_unread_prefix",
+    "analyzer/elixir_phoenix_forward", "analyzer/mcp_endpoint_support",
     "cli/catalog", "cli/diff_command", "cli/inspect", "cli/router", "cli/tui_command",
     "ai_context/transitive_sinks", "compare/inputs", "output_builder/message_consumer",
-    "policy/document", "policy/evaluator",
+    "policy/document", "policy/evaluator", "tagger/framework_taggers/express_auth_resolution",
 )}
 FLAGS = ["--no-debug", "--link-flags=-Wl,--no-export-dynamic"]
 # Include the overlay edits in the compiler cache key. A try block would
@@ -45,12 +46,17 @@ EDGE = re.compile(r'^\s*("(?:[^"\\]|\\.)*") -> ("(?:[^"\\]|\\.)*")')
 def partition(units, graph, staged=False):
     # Ask Crystal which files pull in the full registry, including transitively
     # through CLI helpers. Verbose DOT preserves edges to already loaded files.
+    component_roots = {p for p in units if p.startswith("spec/unit_test/analyzer/")}
     parents = defaultdict(set)
     for line in graph.splitlines():
         match = EDGE.match(line)
         if match:
             parent, child = map(json.loads, match.groups())
             parents[child].add(parent)
+            # Compile concrete analyzers and optimizers with their direct
+            # consumers. Shared helpers can pull these in transitively.
+            if staged and parent in units and child.startswith(("src/analyzer/analyzers/", "src/optimizer/")):
+                component_roots.add(parent)
             # A spec requiring another spec must stay in the same binary.
             if child in units:
                 if parent in units:
@@ -74,7 +80,7 @@ def partition(units, graph, staged=False):
 
     # FileAnalyzer discovers concrete hooks via subclasses in the full build.
     runner = connected([registry, "spec/unit_test/models/analyzer_spec.cr"])
-    components = connected(p for p in units if p.startswith("spec/unit_test/analyzer/")) - runner
+    components = connected(component_roots) - runner
     cli = connected(units & CLI_SPECS) - runner - components
     core = units - cli - runner - components
     if staged:
