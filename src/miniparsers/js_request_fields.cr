@@ -185,7 +185,7 @@ module Noir
       root = SOURCE.match_at_byte_index(@code, rhs, @options) || return
       context = root[1].ends_with?("ctx")
       pos = root.byte_end(0)
-      property = property_at(pos)
+      property = property_at(pos, group: true)
       koa = context
       if context && property && property[0] == "request"
         context = false
@@ -332,7 +332,7 @@ module Noir
 
     # Property reads dominate typical handlers. Read an identifier in place
     # instead of allocating regex match data for each dot in the chain.
-    private def property_at(pos, expected : String? = nil, reuse : String? = nil)
+    private def property_at(pos, expected : String? = nil, reuse : String? = nil, group = false)
       bytes = @code.to_slice
       pos = skip_assertion(pos)
       if bytes[pos]? == '?'.ord && bytes[pos + 1]? == '.'.ord
@@ -355,6 +355,16 @@ module Noir
       if expected
         return unless bytes[start...pos] == expected.to_slice
         return {expected, pos}
+      end
+      # Reuse the common group strings across repeated request reads.
+      if group
+        case bytes[start...pos]
+        when "query".to_slice   then return {"query", pos}
+        when "body".to_slice    then return {"body", pos}
+        when "headers".to_slice then return {"headers", pos}
+        when "cookies".to_slice then return {"cookies", pos}
+        when "params".to_slice  then return {"params", pos}
+        end
       end
       return {reuse, pos} if reuse && bytes[start...pos] == reuse.to_slice
       {@code.byte_slice(start, pos - start), pos}
@@ -395,7 +405,7 @@ module Noir
         context = true
       end
       known = context || word == "req".to_slice || word == "request".to_slice
-      prop, pos = property_at(pos, known ? nil : "req") || return
+      prop, pos = property_at(pos, known ? nil : "req", group: known) || return
       # Hono contexts can have any name. Use the same static-property reader
       # for dotted, bracket and optional access, rather than a second grammar.
       if prop == "req"
