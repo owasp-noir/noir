@@ -674,6 +674,9 @@ module Analyzer::Javascript
       end
     end
 
+    # Comments are stripped after this gate, so only require the
+    # member name, not an immediately adjacent opening parenthesis.
+    MOUNT_HINT        = /\.\s*(?:all|use|route)\b|\.\s*\/[*\/]/
     MIDDLEWARE_ALL_RE = /\b(?!Promise\s*\.)([\w$]+)\s*\.\s*all\s*\(/
 
     # Process a single file for router mounts
@@ -693,8 +696,7 @@ module Analyzer::Javascript
       # full-content regex scans on the vast majority of files in a large
       # codebase (tests, helpers, UI components, fixtures), which contain
       # no router mounts at all.
-      return unless (@middleware && content.matches?(/\.\s*(?:all|use)\s*\(/)) || content.includes?(".use(") || content.includes?(".use (") ||
-                    content.includes?(".route(") || content.includes?(".route (") ||
+      return unless content.matches?(MOUNT_HINT, options: Noir::TextFile::MATCH_OPTIONS) ||
                     @forwarder_res.each_key.any? { |name| content.includes?(".#{name}(") }
       # A file that imports a *different* shared-extractor framework is not
       # ours to mount. Its own analyzer resolves its prefixes (koa.cr's
@@ -817,7 +819,7 @@ module Analyzer::Javascript
       # whose routes inherit the prefix. Same-file local children
       # (`const book = new Hono()`) aren't in require/function maps and are
       # handled by the parser's first-pass `.route(...)` scan instead.
-      scan_hono_route_mounts(content, main_file, locator, require_map, function_map)
+      scan_hono_route_mounts(content, code, main_file, locator, require_map, function_map)
 
       # Only deferred placements need this file's imports and local prefixes
       # again. Immediate placements have already consumed them.
@@ -1328,12 +1330,14 @@ module Analyzer::Javascript
 
     private def scan_hono_route_mounts(
       content : String,
+      code : String,
       main_file : String,
       locator : CodeLocator,
       require_map : Hash(String, String),
       function_map : Hash(String, String),
     )
       content.scan(HONO_ROUTE_MOUNT_RE) do |m|
+        next unless code.byte_at(m.byte_begin(0)) == '.'.ord
         next unless m.size >= 3
         prefix = m[1]
         child = m[2]
