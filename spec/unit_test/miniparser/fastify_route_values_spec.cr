@@ -38,13 +38,13 @@ describe "Fastify route values" do
   end
 
   it "rejects dynamic suffixes without minting a prefix route" do
-    fastify_value(<<-TS).should eq(nil)
+    fastify_value(<<-TS).should be_nil
       route('/api/' + process.env.ITEM);
       TS
   end
 
   it "does not fold other binary operators" do
-    fastify_value(<<-TS).should eq(nil)
+    fastify_value(<<-TS).should be_nil
       route('/a' || '/b');
       TS
   end
@@ -56,13 +56,13 @@ describe "Fastify route values" do
   end
 
   it "does not borrow an outer value across a parameter" do
-    fastify_value(<<-TS).should eq(nil)
+    fastify_value(<<-TS).should be_nil
       const url = '/top'; function mount(url: string) { route(url); }
       TS
   end
 
   it "rejects mutable path bindings" do
-    fastify_value(<<-TS).should eq(nil)
+    fastify_value(<<-TS).should be_nil
       let url = '/stale'; url = computed; route(url);
       TS
   end
@@ -74,7 +74,7 @@ describe "Fastify route values" do
   end
 
   it "rejects an alias cycle" do
-    fastify_value(<<-TS).should eq(nil)
+    fastify_value(<<-TS).should be_nil
       const url = path; const path = url; route({url});
       TS
   end
@@ -86,13 +86,13 @@ describe "Fastify route values" do
   end
 
   it "rejects templates with an unknown substitution" do
-    fastify_value(<<-TS).should eq(nil)
+    fastify_value(<<-TS).should be_nil
       const base = '/api'; route(`${base}/${unknown}`);
       TS
   end
 
   it "limits expansion of repeatedly doubled constants" do
-    fastify_value(<<-TS).should eq(nil)
+    fastify_value(<<-TS).should be_nil
       const a = '/a'; const b = a + a; const c = b + b; const d = c + c;
       const e = d + d; const f = e + e; const g = f + f; route(g);
       TS
@@ -117,14 +117,14 @@ describe "Fastify route values" do
   end
 
   it "retains config readers and ignores ordinary helper files" do
-    {"route(opts)", "register<Plugin>(fn)", "query?.('/all', fn)"}.each do |source|
+    {"route(opts)", "register<Plugin>(fn)", "query?.('/all', fn)", "(app.route)(opts)", "app.route!(opts)", "(app.route as Fn)(opts)"}.each do |source|
       Noir::FastifyContractExtractor.auxiliary_call?(source).should be_true
     end
     Noir::FastifyContractExtractor.auxiliary_call?("export const format = (x) => x.trim();").should be_false
   end
 
   it "respects parameters that shadow constants in class methods" do
-    fastify_value(<<-TS).should eq(nil)
+    fastify_value(<<-TS).should be_nil
       const url = '/outer'; class Routes { mount(url: string) { route(url); } }
       TS
   end

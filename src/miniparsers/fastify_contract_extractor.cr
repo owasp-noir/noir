@@ -13,7 +13,7 @@ module Noir::FastifyContractExtractor
   # A plugin may destructure these methods and call them without a dot.
   # Keep TS type arguments and optional calls. Comments are already blank.
   def self.auxiliary_call?(source : String) : Bool
-    source.matches?(/\b(?:register|route|query)\s*(?:\?\.\s*)?[(<]/)
+    source.matches?(/\b(?:register|route|query)\s*(?:\?\.\s*)?(?:[(<)!]|as\b|satisfies\b)/)
   end
 
   # Only AST values are inspected. The caller supplies imported bindings
