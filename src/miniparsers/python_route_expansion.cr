@@ -52,7 +52,9 @@ module Noir
     @globals = Env.new
     @helpers = {} of String => Node
     @expanded = {} of Tuple(Int32, String, String, Array(String)) => Call
-    @calls : Hash(Tuple(Int32, Int32), Call)
+    # The source index owns each Call. Store only offsets into its array
+    # so the span table does not duplicate these records for every module.
+    @call_indices : Hash(Tuple(Int32, Int32), Int32)
     @inactive = Set(Int32).new
 
     def self.registrations(source : String, index : Index, path = "", resolver : Resolver? = nil, linked = [] of Linked) : Array(Call)
@@ -64,7 +66,8 @@ module Noir
     end
 
     def initialize(@source : String, @index : Index, @path = "", @resolver : Resolver? = nil, @state = State.new)
-      @calls = @index.calls.to_h { |call| { {call.start_byte, call.end_byte}, call } }
+      @call_indices = Hash(Tuple(Int32, Int32), Int32).new(initial_capacity: @index.calls.size)
+      @index.calls.each_with_index { |call, i| @call_indices[{call.start_byte, call.end_byte}] = i }
     end
 
     private def text(node : Node) : String
@@ -78,7 +81,11 @@ module Noir
     end
 
     private def call_at(node : Node) : Call?
-      @calls[{LibTreeSitter.ts_node_start_byte(node).to_i, LibTreeSitter.ts_node_end_byte(node).to_i}]?
+      call_at(LibTreeSitter.ts_node_start_byte(node).to_i, LibTreeSitter.ts_node_end_byte(node).to_i)
+    end
+
+    private def call_at(start_byte : Int32, end_byte : Int32) : Call?
+      @call_indices[{start_byte, end_byte}]?.try { |i| @index.calls[i] }
     end
 
     protected def prepare(root : Node) : Nil

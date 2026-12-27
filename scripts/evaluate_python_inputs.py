@@ -1,4 +1,4 @@
-"""Score explicit Python fixture labels against a Noir executable. Requires PyYAML."""
+"""Score Python fixtures or compare a saved FastAPI scan with an OpenAPI contract. Requires PyYAML."""
 
 import argparse
 import json
@@ -8,7 +8,7 @@ import subprocess
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1] / "spec" / "functional_test"
-CHALLENGES = {"flask_item_views_spec.yml", "fastapi_class_methods_spec.yml"}
+CHALLENGES = {"fastapi_dependency_factories_spec.yml"}
 
 
 def labels(spec):
@@ -44,6 +44,43 @@ def score(tp, fp, fn):
 
     return dict(tp=tp, fp=fp, fn=fn, precision=ratio(tp, tp + fp),
                 recall=ratio(tp, tp + fn), f1=ratio(2 * tp, 2 * tp + fp + fn))
+
+
+def compare_openapi(report, contract, prefix="/"):
+    """Compare inline OpenAPI 3 parameters. Keep the reference outside the scan root."""
+    if report.get("errors") or not str(contract.get("openapi", "")).startswith("3."):
+        raise ValueError("Expected a successful scan and an OpenAPI 3 contract")
+    locations = {"query", "header", "path", "cookie"}
+    verbs = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
+    expected, found = [], []
+    for url, path in contract["paths"].items():
+        if not url.startswith(prefix):
+            continue
+        if "$ref" in path:
+            raise ValueError("Resolve path references before scoring")
+        for verb, operation in path.items():
+            if verb not in verbs:
+                continue
+            fields = path.get("parameters", []) + operation.get("parameters", [])
+            if any("$ref" in field for field in fields):
+                raise ValueError("Resolve parameter references before scoring")
+            expected.append({"method": verb.upper(), "url": url, "params": fields})
+    if not expected:
+        raise ValueError("No operations under the selected prefix")
+    for endpoint in report["endpoints"]:
+        technology = endpoint["details"]["technology"]
+        if technology in {"oas2", "oas3"}:
+            raise ValueError("Use a source-only scan without OpenAPI input")
+        url = endpoint["url"].replace("{*", "{")
+        if technology == "python_fastapi" and url.startswith(prefix):
+            params = [p for p in endpoint["params"] if p["param_type"] in locations]
+            found.append({"method": endpoint["method"], "url": url, "params": params})
+    results = {}
+    for metric, want, got in zip(("routes", "fields"), identities(expected, "in"),
+                                 identities(found, "param_type")):
+        results[metric] = score(len(want & got), len(got - want), len(want - got))
+        results[metric].update(extra=sorted(got - want), missing=sorted(want - got))
+    return results
 
 
 def evaluate(binary):
@@ -94,4 +131,14 @@ def evaluate(binary):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, nargs="?", default=Path("bin/noir"))
-    print(json.dumps(evaluate(parser.parse_args().binary.resolve()), indent=2))
+    parser.add_argument("--compare", nargs=2, type=Path, metavar=("REPORT", "OPENAPI"),
+                        help="compare a saved source-only FastAPI JSON scan with a separate OpenAPI 3 file")
+    parser.add_argument("--prefix", default="/", help="limit contract comparison to this path prefix")
+    args = parser.parse_args()
+    if args.compare:
+        report, contract = args.compare
+        results = compare_openapi(json.loads(report.read_text(encoding="utf-8")),
+                                  yaml.safe_load(contract.read_text(encoding="utf-8")), args.prefix)
+    else:
+        results = evaluate(args.binary.resolve())
+    print(json.dumps(results, indent=2))
