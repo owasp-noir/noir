@@ -376,11 +376,11 @@ module Noir
         return
       end
       if bytes[pos]? == '['.ord
-        match = KEY.match_at_byte_index(@source, pos + 1, @options) || return
-        return if match[5] != "]" || match[4]? || match[3]?.try &.includes?("${")
-        name = match[1]? || match[2]? || match[3]
+        name, stop = quoted_key(skip_space(pos + 1, @source), reuse: reuse || expected) || return
+        stop = skip_space(stop, @source)
+        return unless @source.byte_at?(stop) == ']'.ord
         return if expected && name != expected
-        return {name, match.byte_end(0)}
+        return {name, stop + 1}
       end
       start = pos
       pos = identifier_end(start)
