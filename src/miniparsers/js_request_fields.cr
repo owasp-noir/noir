@@ -65,11 +65,13 @@ module Noir
       byte.unsafe_chr.ascii_letter? || byte.unsafe_chr.in?('_', '$') || byte >= 128
     end
 
+    private def identifier_byte?(byte)
+      byte.unsafe_chr.ascii_alphanumeric? || byte.unsafe_chr.in?('_', '$') || byte >= 128
+    end
+
     private def identifier_end(pos)
       bytes = @code.to_slice
-      while pos < bytes.size
-        char = bytes[pos].unsafe_chr
-        break unless char.ascii_alphanumeric? || char.in?('_', '$') || bytes[pos] >= 128
+      while pos < bytes.size && identifier_byte?(bytes[pos])
         pos += 1
       end
       pos
@@ -92,17 +94,19 @@ module Noir
       # count, keeping one argument on the ordinary member-read call path.
       deletion = 0
       while pos < bytes.size
-        start = pos
-        pos = identifier_end(start)
-        if start == pos
-          if deletion > 0 && bytes[pos] == '('.ord
-            deletion += 1
-          elsif !bytes[pos].unsafe_chr.ascii_whitespace?
-            deletion = 0
+        while pos < bytes.size && !identifier_byte?(bytes[pos])
+          if deletion > 0
+            if bytes[pos] == '('.ord
+              deletion += 1
+            elsif !bytes[pos].unsafe_chr.ascii_whitespace?
+              deletion = 0
+            end
           end
           pos += 1
-          next
         end
+        break if pos == bytes.size
+        start = pos
+        pos = identifier_end(start + 1)
         delete_target = deletion
         deletion = 0
         next if dotted?(start)

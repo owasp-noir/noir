@@ -259,4 +259,12 @@ describe "JavaScript request keys" do
       req.headerMap('ignored'); req.query.get;
       JS
   end
+
+  it "preserves expression reads between long masked and punctuation runs" do
+    js_key_reads(<<-JS).should eq([{"query", "live"}, {"json", "title"}])
+      delete ( /* removed */ (req.query.gone) );
+      delete !((req.query.live));
+      fn('req.body.skip', ...[req.body.title]); // trailing spaces
+      JS
+  end
 end
