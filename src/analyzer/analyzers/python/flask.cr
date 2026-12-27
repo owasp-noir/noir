@@ -2041,13 +2041,13 @@ module Analyzer::Python
       syntax = Noir::PythonSourceIndex.parse(lines.join('\n'))
       return request_fields(syntax) unless path
       helpers = [] of Noir::PythonSourceIndex::Call if syntax.calls.any? { |call| call.args[1]?.try(&.strings) }
-      params = request_fields(syntax, helpers)
+      params = [] of Param
+      helper_request_params(syntax, path, method, 0, Set(HelperVisit).new, params, json_helpers: helpers)
       helpers.try &.each do |call|
         next unless reads_listed_keys?(path, call.callee)
         call.args[1].strings.try &.each { |key| params << Param.new(key, "", "json") }
       end
       return params if syntax.calls.empty?
-      helper_request_params(syntax, path, 0, Set(Tuple(::String, Int32)).new, params)
       reqparse_params(syntax, path, method, params)
       form_request_params(syntax, path, params)
       params
@@ -2075,30 +2075,46 @@ module Analyzer::Python
       end
     end
 
-    @helper_syntax = Hash(Tuple(::String, Int32), Noir::PythonSourceIndex).new
+    private alias HelperVisit = Tuple(::String, Int32, Int32, Noir::PythonRequestFields::Inputs)
+    @helper_syntax = Hash(Tuple(::String, Int32, ::String), Noir::PythonSourceIndex).new
 
-    # `request.*` reads in the functions the handler in `path`
-    # calls by name, and in theirs: two hops, so a module's thin wrapper
-    # over a shared helper (`order_results` → `base.order_results`) still
-    # counts. Calls are read off the syntax tree, so a name in a comment or
-    # string, or the `def` line itself, is not a call.
-    private def helper_request_params(syntax : Noir::PythonSourceIndex, path : ::String, depth : Int32,
-                                      seen : Set(Tuple(::String, Int32)), params : Array(Param)) : Nil
-      syntax.calls.each do |call|
+    # Keep the existing two-hop limit. A helper can run more than once
+    # with different mappings or keys, including in the same statement.
+    private def helper_request_params(syntax : Noir::PythonSourceIndex, path : ::String, method : ::String, depth : Int32,
+                                      seen : Set(HelperVisit), params : Array(Param), bindings : Noir::PythonRequestFields::Inputs? = nil,
+                                      json_helpers : Array(Noir::PythonSourceIndex::Call)? = nil) : Nil
+      if depth < 2 && syntax.calls.any?(&.receiver.empty?)
+        calls = Noir::PythonRequestFields::HelperCalls.new
+      end
+      constants = visible_strings(path) if syntax.key_reads || calls
+      Noir::PythonRequestFields.extract(syntax, "request", REQUEST_ATTRIBUTES,
+        bindings: bindings, helper_calls: calls, constants: constants, json_helpers: json_helpers).each do |name, type|
+        params << Param.new(name, "", type)
+      end
+      return unless calls
+      calls.each do |index, values|
+        call = syntax.calls[index]
         name = call.callee
-        next unless call.receiver.empty? && name.matches?(/\A[A-Za-z_]\w*\z/)
+        next unless name.matches?(/\A[A-Za-z_]\w*\z/)
         next if name.starts_with?("__") || Noir::PythonCalleeExtractor::BUILTINS.includes?(name)
-        next unless target = function_definition(path, name)
-        lines, row, file = target
-        key = {file, row}
-        next unless seen.add?(key)
+        lines, row, file = function_definition(path, name) || next
+        key = {file, row, method}
         unless helper = @helper_syntax[key]?
           declaration = python_syntax(lines).function_rows[row]? || next
-          helper = Noir::PythonSourceIndex.parse(lines[row..declaration.end_row].join('\n'))
+          scoped = Noir::PythonMethodGuard.lines_for(lines[row..declaration.end_row], method)
+          helper = Noir::PythonSourceIndex.parse(scoped.join('\n'))
           Noir::ExtractionResultCache.store_capped(@helper_syntax, key, helper, 256)
         end
-        params.concat(request_fields(helper))
-        helper_request_params(helper, file, depth + 1, seen, params) if depth < 1
+        function = helper.functions.first? || next
+        # A partial can bind leading arguments outside this call site.
+        expected_name = imported_declaration(path, name).try(&.[1]) || name
+        inputs = if function.name == expected_name
+                   Noir::PythonRequestFields.helper_inputs(function.params, call, values)
+                 else
+                   Noir::PythonRequestFields::Inputs.new
+                 end
+        next unless seen.add?({file, row, depth, inputs})
+        helper_request_params(helper, file, method, depth + 1, seen, params, inputs)
       end
     end
 

@@ -23,7 +23,7 @@ module Noir
         arg = call.argument(0, "obj") || return
         target = visible_binding(arg.value, scope, call.row)
         return unless target.is_a?(Declaration) && @function_rows.has_key?(target.row)
-        return if @decorators.has_key?(target.row)
+        return if decorators.has_key?(target.row)
         target.params
       when "inspect.Signature"
         return [] of Parameter if call.args.empty?
