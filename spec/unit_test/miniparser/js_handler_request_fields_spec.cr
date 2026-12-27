@@ -209,4 +209,16 @@ describe Noir::JSHandlerRequestFields do
     fields.cookie_params.should eq(["sid"])
     fields.has_body?.should be_false
   end
+
+  it "visits dynamic selectors even for unrelated receivers and writes" do
+    fields = ast_request_fields(<<-JS)
+      cache[req.query.which].ignored;
+      req.headers[req.query.key] = value;
+      delete req.state[req.headers.selector];
+      JS
+    fields.query_params.should eq(["which", "key"])
+    fields.header_params.should eq(["selector"])
+    fields.cookie_params.should be_empty
+    fields.has_body?.should be_false
+  end
 end

@@ -202,12 +202,18 @@ module Noir
         return
       when "identifier"
         return @bindings[text(node)]?
-      when "member_expression", "subscript_expression"
+      when "member_expression"
         receiver = TS.field(node, "object").try { |obj| visit(obj) }
-        property = TS.field(node, "property") || TS.field(node, "index") || return
-        key = literal_key(property)
-        visit(property) unless key
-        return member(receiver, key) unless skip_key
+        return if skip_key || !receiver
+        property = TS.field(node, "property") || return
+        return member(receiver, text(property)) if TS.node_type(property) == "property_identifier"
+      when "subscript_expression"
+        receiver = TS.field(node, "object").try { |obj| visit(obj) }
+        index = TS.field(node, "index") || return
+        if receiver && !skip_key && (key = literal_key(index))
+          return member(receiver, key)
+        end
+        visit(index)
       when "lexical_declaration", "variable_declaration"
         lexical = TS.node_type(node) == "lexical_declaration"
         TS.each_named_child(node) do |child|
