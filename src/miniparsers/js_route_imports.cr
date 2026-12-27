@@ -3,7 +3,7 @@ require "../utils/js_literal_scanner"
 module Noir::JSRouteImports
   # Match one ES import clause at a time. The default binding may be
   # followed by a named list or namespace in the same statement.
-  IMPORT = /(?<![\w$.])import\s+(?:([A-Za-z_$][\w$]*)\s*(?:,\s*(?=[{*])|(?=from\b)))?(?:\{([^{}]*)\}|\*\s*as\s+([A-Za-z_$][\w$]*))?\s*from\s*['"]([^'"\r\n]+)['"]/
+  IMPORT = /(?<![\w$.])import(?=\s|[{*])\s*(?:([A-Za-z_$][\w$]*)\s*(?:,\s*(?=[{*])|(?=from\b)))?(?:\{([^{}]*)\}|\*\s*as\s+([A-Za-z_$][\w$]*))?\s*from\s*['"]([^'"\r\n]+)['"]/
   ITEM   = /\A\s*([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?\s*\z/
 
   def self.each(source : String, &)

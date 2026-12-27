@@ -22,4 +22,12 @@ describe Noir::JSRouteImports do
       import { default as $router, users as $users } from './routes.js';
       JS
   end
+
+  it "handles compact imports without accepting type-only entries" do
+    router_bindings(<<-JS).should eq(["list:./routes:users", "pages:./pages:"])
+      import{type User, users as list}from'./routes';
+      import type { OnlyTypes } from './types';
+      import*as pages from './pages';
+      JS
+  end
 end
