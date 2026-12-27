@@ -10,6 +10,10 @@ module Analyzer::Ruby
     CANDIDATE = Regex.union("class", "mount", "ActiveSupport::Concern")
 
     @grape_concerns = {} of String => String
+    @constants = Noir::RubyConstantTable.new
+    @types = {} of String => {Index::Scope, Extractor::Place?}            # class -> what it sets
+    @mounts = {} of String => Array({String, Extractor::Place?})          # class -> who mounts it, and where
+    @places = {"" => Extractor::Place.new} of String => Extractor::Place? # class -> where its routes are, nil when not certain
 
     def analyze
       include_callee = callees_needed?
@@ -24,6 +28,7 @@ module Analyzer::Ruby
       # would lack their `/api/v4` mount prefix. Build a cross-file index of
       # Grape classes + the prefix each one inherits through the mount graph.
       index = build_grape_index
+      place_classes(collect_constants(index.classes), index.inherited)
       @grape_concerns = index.concerns
       concern_paths = index.concerns.values.to_set
 
@@ -151,6 +156,78 @@ module Analyzer::Ruby
       GrapeIndex.new(grape, inherited, concerns)
     end
 
+    # Fills the table from the files of `classes`, which it returns, then by name
+    # from those that define what their paths read.
+    private def collect_constants(classes : Set(String)) : Array(String)
+      sources = get_files_by_extension(".rb").reject { |path| ruby_non_production_path?(path) }
+      wanted, searched = Set(String).new, Set(String).new
+      files = sources.select do |path|
+        content = read_file_content(path)
+        next unless content.matches?(/\b(?:mount|included)\b/) || content.scan(/\bclass\s+([\w:]+)/).any? { |found| classes.includes?(grape_simple_class_name(found[1])) }
+        syntax = Index.parse(content)
+        names = syntax.calls.flat_map { |call| Extractor.constant_names(call, syntax.calls) }
+        next true if names.empty?
+        @constants.add(path, content, syntax)
+        wanted.concat(names).concat(@constants.dependencies(syntax.scopes.map { |scope| grape_simple_class_name(scope.name) }.to_set))
+      end
+      10.times do
+        return files if wanted.empty?
+        # In slices, as a long regular expression does not compile.
+        patterns = wanted.reject(&.size.>(100)).each_slice(50).map { |names| Noir::RubyConstantTable.search_pattern(names) }.to_a
+        sources.each do |path|
+          content = read_file_content(path)
+          @constants.add(path, content, Index.parse(content)) if patterns.any? { |pattern| content.matches?(pattern) }
+        end
+        wanted = @constants.dependencies(searched.concat(wanted)) - searched
+      end
+      # Still open: a definition may be missing, so no constant is certain.
+      @constants = Noir::RubyConstantTable.new
+      files
+    end
+
+    # Finds where each class is served, by full name, for paths with constants.
+    private def place_classes(files : Array(String), literal : Hash(String, String)) : Nil
+      mounts = files.flat_map do |path|
+        content = read_file_content(path)
+        syntax = Index.parse(content)
+        view = @constants.view(path, syntax.scopes)
+        syntax.types.group_by(&.name).each do |name, types|
+          @places[name] = nil if @types.has_key?(name) # another app's, or reopened
+          @types[name] = {syntax.scopes[types.max_by(&.superclass.size).scope], Extractor.settings_at(name, nil, syntax.calls, view)}
+        end
+        Extractor.extract(syntax, view).reject(&.target.empty?).map { |entry| {entry, entry.call.scope.try { |id| syntax.scopes[id].nesting }, rails_router_source?(content)} }
+      end
+      mounts.each do |entry, nesting, rails|
+        place = entry.place
+        # A block around a mount in Rails routes is no Grape namespace: only the
+        # mount path is read, as `build_grape_index` does.
+        place = place.try { |known| Extractor::Place.new(mount: known.mount) } unless nesting || (rails && entry.call.ancestors.size < 2)
+        name = locate_class(entry.target, nesting || [] of String)
+        next (@mounts[name] ||= [] of {String, Extractor::Place?}) << {entry.call.owner, place} if name
+        @types.each_key { |type| @places[type] = nil if type.ends_with?("::#{entry.target}") }
+      end
+      @types.each_key { |name| place_of(name, literal) }
+    end
+
+    private def locate_class(name : String, nesting : Array(String)) : String?
+      (name.starts_with?("::") ? [name.lchop("::")] : nesting.map { |scope| "#{scope}::#{name}" } << name).find { |full| @types.has_key?(full) }
+    end
+
+    private def place_of(name : String, literal : Hash(String, String)) : Extractor::Place?
+      return @places[name]? if @places.has_key?(name) || !@types.has_key?(name)
+      @places[name] = nil # ends a cycle
+      outers = (@mounts[name]? || [{"", Extractor::Place.new}]).map { |owner, place| (place_of(owner, literal) || return) + (place || return) }
+      # Of several mounts, one that `build_grape_index` read well is kept.
+      place = outers.find { |outer| !outer.constant && outer.parts.join('/') == literal[grape_simple_class_name(name)] } || outers.find(&.constant) || outers.first
+      # A superclass hands down what it sets, but not where it is mounted.
+      scope = @types[name][0]
+      if parent = locate_class(scope.superclass, scope.nesting[1..])
+        return if @mounts.has_key?(parent)
+        place += (place_of(parent, literal) || return) + (@types[parent][1] || return)
+      end
+      @places[name] = place
+    end
+
     private def resolve_grape_concern(name : String) : String?
       name = name.lchop("::")
       return @grape_concerns[name] if @grape_concerns.has_key?(name)
@@ -167,19 +244,20 @@ module Analyzer::Ruby
     end
 
     private def process_file(path : String, syntax : Index, index : GrapeIndex, include_callee : Bool,
-                             inherited : Array(String) = [] of String, include_sites : Array(PathInfo) = [] of PathInfo) : Nil
-      Extractor.extract(syntax).each do |entry|
+                             inherited : Array(String) = [] of String, include_sites : Array(PathInfo) = [] of PathInfo, outer : Extractor::Place? = nil) : Nil
+      Extractor.extract(syntax, @constants.view(path, syntax.scopes)).each do |entry|
         call = entry.call
         owner = grape_simple_class_name(call.owner)
         next if include_sites.empty? && !index.classes.includes?(owner)
         parts = inherited.empty? ? [index.inherited[owner]] : inherited
-        parts = parts + entry.prefixes
+        place = (outer || @places[call.owner]? || (Extractor::Place.new if parts.all?(&.empty?))).try { |around| entry.place.try { |inner| around + inner } }
+        parts = place && place.constant ? place.parts : parts + entry.prefixes
         if call.name == "include"
           ref = call.arguments.first?.try(&.text) || next
           concern = resolve_grape_concern(ref) || next
           next if concern == path || include_sites.any?(&.path.==(concern)) || include_sites.size >= 4
           sites = include_sites + [PathInfo.new(path, call.line)]
-          process_file(concern, Index.parse(read_file_content(concern)), index, include_callee, parts, sites)
+          process_file(concern, Index.parse(read_file_content(concern)), index, include_callee, parts, sites, place)
           next
         end
 

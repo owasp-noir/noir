@@ -1,0 +1,9 @@
+# `authenticate` adds no path, so the mount path and the constant version stay.
+# `/api` is the mount itself, from the Rails routes.
+fixture: fixtures/ruby/grape_constant_rails_mount/
+counts: {endpoints: 2}
+endpoints:
+  - url: "/api/v1/users"
+    method: "GET"
+  - url: "/api"
+    method: "GET"

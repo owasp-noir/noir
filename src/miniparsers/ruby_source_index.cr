@@ -48,7 +48,7 @@ module Noir
     end
     record Call, name : String, receiver : String, arguments : Array(Argument),
       line : Int32, start_byte : Int32, end_byte : Int32, body : String?, body_line : Int32,
-      ancestors : Array(Int32), owner : String, parameters : Array(String), scope : Int32?, in_method : Bool, has_block : Bool, collection : Argument? do
+      ancestors : Array(Int32), owner : String, parameters : Array(String), scope : Int32?, in_method : Bool, has_block : Bool, collection : Argument?, conditional : Bool = false do
       def signature : String
         head = receiver.empty? ? name : "#{receiver}.#{name}"
         arguments.empty? ? head : "#{head} #{arguments.join(", ", &.text)}"
@@ -73,6 +73,9 @@ module Noir
 
     record Scope, name : String, superclass : String, nesting : Array(String)
 
+    # Code under one of these may not run.
+    BRANCHES = %w[if unless if_modifier unless_modifier conditional case case_match while until while_modifier until_modifier rescue rescue_modifier]
+
     getter assignments = {} of String => Argument
     getter scopes = [] of Scope
     getter constants = Set(String).new
@@ -96,8 +99,9 @@ module Noir
       TS.parse_ruby(source) { |root| collect(root, source, [] of Int32, nil, false) }
     end
 
-    private def collect(node : LibTreeSitter::TSNode, source : String, ancestors : Array(Int32), scope : Int32?, in_method : Bool)
+    private def collect(node : LibTreeSitter::TSNode, source : String, ancestors : Array(Int32), scope : Int32?, in_method : Bool, conditional = false)
       kind = TS.node_type(node)
+      conditional ||= kind.in?(BRANCHES) || (kind == "binary" && AST.field_text(node, "operator", source).in?("&&", "||", "and", "or"))
       owner = scope ? @scopes[scope].name : ""
       if kind.in?("class", "module")
         nesting = scope ? @scopes[scope].nesting : [] of String
@@ -130,7 +134,7 @@ module Noir
         index = @calls.size
         @calls << Call.new(AST.field_text(node, "method", source), receiver.try { |part| RubySourceIndex.receiver_name(part, source) }.to_s, args,
           line(node), LibTreeSitter.ts_node_start_byte(node).to_i, LibTreeSitter.ts_node_end_byte(node).to_i,
-          body.try { |part| TS.node_text(part, source) }, body.try { |part| line(part) } || line(node), ancestors.dup, owner, parameters(block, source), scope, in_method, !block.nil?, collection)
+          body.try { |part| TS.node_text(part, source) }, body.try { |part| line(part) } || line(node), ancestors.dup, owner, parameters(block, source), scope, in_method, !block.nil?, collection, conditional)
         ancestors << index
       elsif kind == "assignment"
         if (right = TS.field(node, "right")) && TS.node_type(right).in?("string", "simple_symbol", "array", "symbol_array", "string_array", "hash")
@@ -149,7 +153,7 @@ module Noir
         end
       end
 
-      TS.each_named_child(node) { |child| collect(child, source, ancestors, scope, in_method) }
+      TS.each_named_child(node) { |child| collect(child, source, ancestors, scope, in_method, conditional) }
       ancestors.pop if kind == "call"
     end
 
