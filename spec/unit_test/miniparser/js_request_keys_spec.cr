@@ -43,4 +43,12 @@ describe "JavaScript request keys" do
     fields.map(&.unresolved).should eq([true, true, true, false])
     fields.map { |field| {field.type, field.name} }.should eq([{"header", "헤더"}, {"header", "鍵"}, {"cookie", "이름"}, {"header", "헤더"}])
   end
+
+  it "ignores asserted symbolic writes and calls while retaining comparisons" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      req.headers[OUT]! = value; req.cookies[FN]!();
+      req.headers[CHECK]! === value; req.cookies[READ]!.trim();
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"header", "CHECK"}, {"cookie", "READ"}])
+  end
 end

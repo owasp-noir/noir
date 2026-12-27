@@ -591,7 +591,10 @@ module Noir
       stop = skip_space(stop, @source)
       delimiter = @source.byte_at?(stop)
       return unless call ? delimiter.in?(')'.ord, ','.ord) : delimiter == ']'.ord
-      return if !call && (write_at?(stop + 1) || opening(stop + 1, '('))
+      unless call
+        suffix = skip_assertion(stop + 1)
+        return if write_at?(suffix) || opening(suffix, '(')
+      end
       add Field.new(name, type, unresolved)
     end
   end
