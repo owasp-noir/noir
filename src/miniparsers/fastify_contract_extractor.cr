@@ -262,7 +262,7 @@ module Noir::FastifyContractExtractor
       scope = TreeSitter.parent(identifier)
       while scope
         type = node_type(scope)
-        if type == "statement_block" || type == "program" || FUNCTIONS.includes?(type)
+        if type == "statement_block" || type == "program" || type == "method_definition" || FUNCTIONS.includes?(type)
           bindings = @scopes[{offset(scope), type}] ||= scope_bindings(scope, type)
           if value = bindings[name]?
             return value
@@ -274,7 +274,7 @@ module Noir::FastifyContractExtractor
 
     private def scope_bindings(scope : Node, type : String) : Hash(String, Node)
       bindings = Hash(String, Node).new
-      if FUNCTIONS.includes?(type)
+      if type == "method_definition" || FUNCTIONS.includes?(type)
         parameters(scope).each { |pattern| record_pattern(bindings, pattern) }
         return bindings
       end

@@ -122,4 +122,10 @@ describe "Fastify route values" do
     end
     Noir::FastifyContractExtractor.auxiliary_call?("export const format = (x) => x.trim();").should be_false
   end
+
+  it "respects parameters that shadow constants in class methods" do
+    fastify_value(<<-TS).should eq(nil)
+      const url = '/outer'; class Routes { mount(url: string) { route(url); } }
+      TS
+  end
 end
