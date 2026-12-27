@@ -2,6 +2,113 @@ require "spec"
 require "../../../src/miniparsers/swift_source_index"
 
 describe Noir::SwiftSourceIndex do
+  it "keeps class modifiers out of nominal type scopes" do
+    source = %q(class Controller { class func register(_ app: Application) { app.get("x", use: self.show) }; class func show(req: Request) {} })
+    index = Noir::SwiftSourceIndex.new(source)
+    route = index.calls.find!(&.name.==("get"))
+    index.enclosing_type(route.scope).should eq("Controller")
+    index.handler("self.show", route.scope).should_not be_nil
+    property = %q(class Controller { class var value: Int { return 1 } })
+    index = Noir::SwiftSourceIndex.new(property)
+    index.enclosing_type(index.scope_at(property.index!("return"))).should eq("Controller")
+  end
+
+  it "bypasses structural caching for oversized sources" do
+    source = " " * (Noir::SwiftSourceIndex::MAX_MEMO_BYTES + 1)
+    first = Noir::SwiftSourceIndex.for(source)
+    Noir::SwiftSourceIndex.for(source).should_not be(first)
+  ensure
+    Noir::ExtractionResultCache.clear_all
+  end
+
+  it "shares structural indexes across passes and clears them between scans" do
+    source = %q(router.get("cached", use: show))
+    first = Noir::SwiftSourceIndex.for(source)
+    Noir::SwiftSourceIndex.for(source.dup).should be(first)
+    first.calls.first.args.first.literal.should eq("cached")
+    Noir::ExtractionResultCache.clear_all
+    Noir::SwiftSourceIndex.for(source).should_not be(first)
+  ensure
+    Noir::ExtractionResultCache.clear_all
+  end
+
+  it "evicts old structural indexes within the entry budget" do
+    source = %q(router.get("oldest"))
+    first = Noir::SwiftSourceIndex.for(source)
+    Noir::SwiftSourceIndex::MAX_MEMO_ENTRIES.times { |i| Noir::SwiftSourceIndex.for(%(router.get("#{i}"))) }
+    Noir::SwiftSourceIndex.for(source).should_not be(first)
+    Noir::SwiftSourceIndex.for(source).calls.first.args.first.literal.should eq("oldest")
+  ensure
+    Noir::ExtractionResultCache.clear_all
+  end
+  it "leaves ambiguous overloaded handlers unresolved" do
+    syntax = Noir::SwiftSourceIndex.new(%q(func show(req: Request) {}; func show(value: Int) {}))
+    syntax.handler("show").should be_nil
+    syntax.handler("Missing.show").should be_nil
+  end
+
+  it "resolves declarations without mixing their bodies" do
+    syntax = Noir::SwiftSourceIndex.new(%q(func one(req: Request) { req.query["one"] }; struct C { func two(req: Request) { req.headers["two"] } }))
+    declaration = syntax.handler("C.two").not_nil!
+    syntax.body(declaration.body.not_nil!)[0].should contain(%q(req.headers["two"]))
+    syntax.handler("missing").should be_nil
+    syntax.handler("one").not_nil!.name.should eq("one")
+  end
+
+  it "preserves aligned code buffers with nested comments and Unicode strings" do
+    source = "// 한글\r\nlet value = \"메뉴\" /* outer /* inner */ end */; use(value)"
+    lexer = Noir::SwiftLexer.new(source)
+    lexer.code_chars.size.should eq(source.size)
+    lexer.code_source.should contain("\"메뉴\"")
+    lexer.code_source.should_not contain("inner")
+    lexer.code_source.count('\n').should eq(1)
+    Noir::SwiftSourceIndex.new(source).calls.last.arguments.should eq("value")
+  end
+
+  it "reads original argument spans with Unicode and comments intact" do
+    syntax = Noir::SwiftSourceIndex.new(%q(router.get(/* ignored */ #"한글,메뉴"#, use: handler)))
+    route = syntax.calls.first
+    route.args.first.literal.should eq("한글,메뉴")
+    route.argument("use").should eq("handler")
+    route.arguments.should_not contain("ignored")
+    syntax.calls.first.args.should eq(route.args)
+  end
+
+  it "keeps nested generic arguments available to independent consumers" do
+    syntax = Noir::SwiftSourceIndex.new(%q(router.get("a,b", use: build(Foo<Bar, Baz>.self, "value"))))
+    route = syntax.calls.first
+    route.argument("use").should eq(%q(build(Foo<Bar, Baz>.self, "value")))
+    syntax.calls.last.args.last.literal.should eq("value")
+    route.args.first.literal.should eq("a,b")
+  end
+
+  it "decodes raw escapes only when the hash count matches" do
+    Noir::SwiftSourceIndex.string_literal(%q(#"a\n\#n\#"b"#)).should eq("a\\n\n\"b")
+    Noir::SwiftSourceIndex.string_literal(%q(##"\##u{1F680}"##)).should eq("🚀")
+    Noir::SwiftSourceIndex.string_literal(%q(#"\##(literal)"#)).should eq(%q(\##(literal)))
+  end
+
+  it "decodes Unicode scalars and rejects invalid Unicode escapes" do
+    Noir::SwiftSourceIndex.string_literal(%q("\u{D55C}\u{AE00}/\u{1F680}")).should eq("한글/🚀")
+    [%q("\u{}"), %q("\u{D800}"), %q("\u{110000}"), %q("\u{xyz}"), %q("\u{123456789}")].each do |text|
+      Noir::SwiftSourceIndex.string_literal(text).should be_nil
+    end
+  end
+
+  it "decodes Swift escapes without treating escaped interpolation as code" do
+    Noir::SwiftSourceIndex.string_literal(%q("a\tb\n\"c\\d")).should eq("a\tb\n\"c\\d")
+    Noir::SwiftSourceIndex.string_literal(%q("\\(literal)")).should eq("\\(literal)")
+    Noir::SwiftSourceIndex.string_literal(%q("bad\q")).should be_nil
+  end
+
+  it "rejects partial literals, interpolation and unterminated escapes" do
+    [%q("a" + "b"), %q("user\(id)"), %q("bad\"), %q("""multi"""), "\"two\nlines\""].each do |text|
+      Noir::SwiftSourceIndex.string_literal(text).should be_nil
+    end
+    Noir::SwiftSourceIndex.string_literal(%q("it's valid")).should eq("it's valid")
+    Noir::SwiftSourceIndex.string_literal(%q("")).should eq("")
+  end
+
   it "requires matching hash delimiters and skips interpolation" do
     Noir::SwiftSourceIndex::Argument.new(nil, %q(##"한글"##)).literal.should eq("한글")
     Noir::SwiftSourceIndex::Argument.new(nil, %q(#"a"# + #"b"#)).literal.should be_nil

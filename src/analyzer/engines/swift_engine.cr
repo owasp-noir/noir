@@ -1,4 +1,5 @@
 require "../../miniparsers/swift_source_index"
+require "../../miniparsers/swift_request_extractor"
 require "../../models/analyzer"
 
 require "./file_scan_engine"
@@ -119,19 +120,16 @@ module Analyzer::Swift
     end
 
     alias SwiftCall = Noir::SwiftSourceIndex::Call
-    alias Bindings = Hash(Tuple(Int32?, String), String)
+    alias Bindings = Hash(Tuple(Int32?, String), String?)
 
     # The same receiver can be rebound by a nested group. Resolve it in
     # lexical order and let the binding expire with its owning closure.
     private def receiver_prefix(index : Noir::SwiftSourceIndex, bindings : Bindings, call : SwiftCall) : String?
-      parts = call.receiver.split('.')
-      variable = parts.last
-      variable = parts[-2] if variable == "routes" && parts.size > 1
+      variable = call.receiver.empty? ? "self" : call.receiver.rchop(".routes").lchop("self.")
       scope = call.scope
       loop do
-        if found = bindings[{scope, variable}]?
-          return found
-        end
+        key = {scope, variable}
+        return bindings[key] if bindings.has_key?(key)
         break unless scope
         scope = index.parents[scope]?
       end
@@ -144,12 +142,30 @@ module Analyzer::Swift
     protected def initial_bindings(index : Noir::SwiftSourceIndex, bindings : Bindings) : Nil
     end
 
+    protected def swift_root_router?(call : SwiftCall) : Bool
+      call.name.in?("Router", "Application", "RouteCollection") && call.receiver.in?("", "Vapor", "Kitura", "Hummingbird")
+    end
+
+    protected def swift_group_path(call : SwiftCall) : String?
+      parse_route_path(call.arguments)
+    end
+
+    protected def swift_fluent_router_call?(call : SwiftCall) : Bool
+      false
+    end
+
     protected def swift_routes(path : String, parameter : Regex, groups : Array(String), builder : Bool = false) : Array(Endpoint)
-      index = Noir::SwiftSourceIndex.new(read_file_content(path))
+      index = Noir::SwiftSourceIndex.for(read_file_content(path))
       base = configured_base_for(path)
-      handlers = index.handlers
       bindings = Bindings.new
+      typed_variables = Regex.new("\\b(?:let|var)\\s+#{parameter.source}")
+      index.lexer.masked_source.scan(typed_variables) do |match|
+        bindings[{index.scope_at(match.begin), match[1]}] = ""
+      end
       initial_bindings(index, bindings)
+      index.parents.each_key do |open|
+        index.closure_parameters(open).each { |name| bindings[{open, name}] = nil }
+      end
       chains = {} of Int32 => String
       assignments = {} of Int32 => String
       builders = {} of Int32 => String
@@ -161,8 +177,9 @@ module Analyzer::Swift
       endpoints = [] of Endpoint
       index.calls.each_with_index do |call, id|
         owner = index.enclosing_type(call.scope)
-        if call.declaration
+        if call.declaration?
           if open = call.body
+            call.parameter_names.each { |name| bindings[{open, name}] = nil }
             call.arguments.scan(parameter) { |m| bindings[{open, m[1]}] = controller_prefix(base, owner, call.name) }
           end
           next
@@ -173,37 +190,53 @@ module Analyzer::Swift
           next
         end
 
-        if call.name.in?("Router", "Application", "RouteCollection")
+        if swift_root_router?(call)
           prefix = call.name == "RouteCollection" ? controller_prefix(base, owner, nil) : ""
-          # Computed properties can return RouteCollection(...).get(...).post(...)
-          # directly, without assigning the collection to a local variable.
-          chains[id] = prefix if builder && call.name == "RouteCollection" && call.receiver.empty?
+          # Constructed routers can continue directly into registration chains.
+          chains[id] = prefix
           if variable = call.assignment
+            assignments[id] = variable
             bindings[{call.scope, variable}] = prefix
           end
           next
         end
 
+        if (variable = call.assignment) && !groups.includes?(call.name)
+          bindings[{call.scope, variable}] = if type = call.assignment_type
+                                               "#{variable}: #{type}".matches?(parameter) ? "" : nil
+                                             end
+        end
+
         if builder && call.receiver.empty? && (scope = call.scope) && (prefix = builders[scope]?)
           if call.name == "RouteGroup" && (open = call.body)
-            builders[open] = normalized_route_join(prefix, parse_route_path(call.arguments))
+            if group_path = swift_group_path(call)
+              builders[open] = normalized_route_join(prefix, group_path)
+            end
           elsif call.name.in?("Get", "Post", "Put", "Patch", "Delete", "Head")
-            add_swift_route(endpoints, index, handlers, path, call, prefix, call.name.upcase, call.arguments)
+            add_swift_route(endpoints, index, path, call, prefix, call.name.upcase, call.arguments)
           end
           next
         end
 
-        prefix = call.previous.try { |previous| chains[previous]? } || receiver_prefix(index, bindings, call)
+        prefix = if previous = call.previous
+                   chains[previous]?
+                 else
+                   receiver_prefix(index, bindings, call)
+                 end
         if groups.includes?(call.name)
-          next unless prefix || (call.receiver.empty? && call.name == "grouped")
-          joined = normalized_route_join(prefix || "", parse_route_path(call.arguments))
+          next unless prefix
+          group_path = swift_group_path(call)
+          unless group_path
+            if variable = call.assignment || call.previous.try { |prev| assignments[prev]? }
+              bindings[{call.scope, variable}] = nil
+            end
+            next
+          end
+          joined = normalized_route_join(prefix, group_path)
           chains[id] = joined
           if variable = call.assignment || call.previous.try { |prev| assignments[prev]? }
             assignments[id] = variable
             bindings[{call.scope, variable}] = joined
-            # Vapor also recognizes a grouped router name in sibling
-            # functions. Only its name survives, never a path or middleware.
-            bindings[{nil, variable}] ||= "" if call.name == "grouped"
           end
           if open = call.body
             bindings[{open, index.closure_param(open)}] = joined
@@ -212,49 +245,66 @@ module Analyzer::Swift
         end
 
         next unless prefix
-        chains[id] = prefix
+        if swift_fluent_router_call?(call)
+          chains[id] = prefix
+          if variable = call.assignment || call.previous.try { |prev| assignments[prev]? }
+            assignments[id] = variable
+            bindings[{call.scope, variable}] = prefix
+          end
+          next
+        end
         methods, args = swift_methods(call)
-        methods.each { |method| add_swift_route(endpoints, index, handlers, path, call, prefix, method, args) }
+        if methods.empty?
+          if variable = call.previous.try { |prev| assignments[prev]? }
+            bindings[{call.scope, variable}] = nil
+          end
+          next
+        end
+        chains[id] = prefix
+        if variable = call.previous.try { |prev| assignments[prev]? }
+          assignments[id] = variable
+        end
+        methods.each { |method| add_swift_route(endpoints, index, path, call, prefix, method, args) }
       end
       endpoints
     end
 
+    protected def swift_request_rules : Noir::SwiftRequestExtractor::Rules
+      {} of Tuple(Int32, String, Char) => String
+    end
+
     private def add_swift_route(endpoints : Array(Endpoint), index : Noir::SwiftSourceIndex,
-                                handlers : Hash(String, Tuple(String, Int32)), path : String, call : SwiftCall,
+                                path : String, call : SwiftCall,
                                 prefix : String, method : String, args : String) : Nil
-      url = normalized_route_join(prefix, parse_route_path(args))
+      route_path = parse_route_path(args) || return
+      url = normalized_route_join(prefix, route_path)
       endpoint = Endpoint.new(url, method, Details.new(PathInfo.new(path, call.row + 1)))
       extract_path_params(url, endpoint)
       handler = call.argument("use") || call.argument("handler")
-      body = if handler
-               name = handler.lchop("self.")
-               handlers[name]? || handlers[name.split('.').last]?
-             elsif open = call.body
-               index.body(open)
-             end
-      if body
-        existing = endpoint.params.select(&.param_type.==("path")).map(&.name).to_set
+      inline = call.argument_body("use") || call.argument_body("handler")
+      if call.name == "webSocket"
+        handler ||= call.argument("onUpgrade")
+        inline ||= call.argument_body("onUpgrade")
+      end
+      declaration = handler.try { |name| index.handler(name, call.scope) } unless inline
+      open = inline || (handler ? declaration.try(&.body) : call.body)
+      if root = open
+        body = index.body(root)
         lexer = Noir::SwiftLexer.for(body[0])
-        lexer.code_lines.each_with_index do |line, row|
-          extract_params_from_line(line, lexer.masked_lines[row]? || line, endpoint, existing)
+        parameters = declaration.try(&.parameter_names) || index.closure_parameters(root)
+        parameters = ["$0", "$1"] if parameters.empty?
+        visible = ->(name : String, relative : Int32) do
+          index.request_parameter_visible?(name, root, root + 1 + relative)
+        end
+        Noir::SwiftRequestExtractor.extract(body[0], swift_request_rules, parameters, lexer, visible).each do |name, kind|
+          endpoint.push_param(Param.new(name, "", kind))
         end
         if callees_needed?
-          callees = Noir::SwiftCalleeExtractor.callees_for_body(body[0], path, body[1])
+          callees = Noir::SwiftCalleeExtractor.callees_for_body(body[0], path, body[1], lexer)
           Noir::SwiftCalleeExtractor.attach_to(endpoint, callees)
         end
       end
       endpoints << endpoint
-    end
-
-    # Keep matches anchored to executable Swift code while parameter keys are
-    # read from the original line. The lexer keeps both views column-aligned.
-    protected def swift_call_in_code?(line : String,
-                                      masked_line : String,
-                                      match : Regex::MatchData,
-                                      receiver : String) : Bool
-      start = match.begin(0) || 0
-      finish = start + receiver.size
-      line[start...finish] == masked_line[start...finish]
     end
   end
 end

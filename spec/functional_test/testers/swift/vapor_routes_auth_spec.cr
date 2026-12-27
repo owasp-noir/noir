@@ -23,7 +23,6 @@ describe "Vapor shorthand groups, multi-line routes, unresolved paths, and auth 
       "GET /api/packages/:owner/:repository",
       "GET /channels",
       "GET /me",
-      "GET /not-in-this-function",
       "GET /previous-only",
       "GET /profile",
       "GET /search",
@@ -32,6 +31,7 @@ describe "Vapor shorthand groups, multi-line routes, unresolved paths, and auth 
     ])
     routes.should_not contain("GET /")
     routes.should_not contain("POST /")
+    routes.should_not contain("GET /not-in-this-function")
 
     guards_of = ->(method : String, url : String) do
       endpoint = app.endpoints.find! { |candidate| candidate.method == method && candidate.url == url }
@@ -44,6 +44,5 @@ describe "Vapor shorthand groups, multi-line routes, unresolved paths, and auth 
     guards_of.call("GET", "/profile").should_not be_empty
     guards_of.call("GET", "/previous-only").should_not be_empty
     guards_of.call("GET", "/api/packages/:owner/:repository").should be_empty
-    guards_of.call("GET", "/not-in-this-function").should be_empty
   end
 end

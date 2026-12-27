@@ -6,7 +6,7 @@ func previous(_ app: Application) throws {
 }
 
 func routes(_ app: Application) throws {
-    // Grouped only in `previous`. The guard must not cross the function.
+    // Grouped only in `previous`. Neither the route nor its guard may escape.
     outside.get("not-in-this-function", use: Missing.show)
 
     app.group("api") {

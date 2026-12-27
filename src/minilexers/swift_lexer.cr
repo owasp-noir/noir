@@ -24,28 +24,55 @@ module Noir
 
     MAX_INTERPOLATION_DEPTH = 64
 
+    MAX_MEMO_ENTRIES = 128
+    MAX_MEMO_BYTES   = 4 * 1024 * 1024
+
     @@memo = Hash(UInt64, SwiftLexer).new
+    @@memo_bytes = 0_i64
     @@memo_mutex = Mutex.new
 
     ExtractionResultCache.register_clearer do
-      @@memo_mutex.synchronize { @@memo.clear }
-    end
-
-    def self.for(source : String) : SwiftLexer
-      key = ExtractionResultCache.source_fingerprint(source)
-      ExtractionResultCache.fetch(@@memo, key, @@memo_mutex) do
-        SwiftLexer.new(source)
+      @@memo_mutex.synchronize do
+        @@memo.clear
+        @@memo_bytes = 0_i64
       end
     end
 
+    def self.for(source : String) : SwiftLexer
+      return new(source) if source.bytesize > MAX_MEMO_BYTES
+      key = ExtractionResultCache.source_fingerprint(source)
+      @@memo_mutex.synchronize do
+        if (hit = @@memo[key]?) && hit.source == source
+          return hit
+        end
+      end
+      value = new(source)
+      @@memo_mutex.synchronize do
+        if hit = @@memo[key]?
+          return hit if hit.source == source
+          @@memo_bytes -= hit.source.bytesize
+          @@memo.delete(key)
+        end
+        while @@memo.size >= MAX_MEMO_ENTRIES || @@memo_bytes + source.bytesize > MAX_MEMO_BYTES
+          _, oldest = @@memo.shift
+          @@memo_bytes -= oldest.source.bytesize
+        end
+        @@memo[key] = value
+        @@memo_bytes += source.bytesize
+      end
+      value
+    end
+
     getter chars : Array(Char)
+    getter source : String
+    @code_chars : Array(Char)?
     @interp_depth : Int32
     @masked_lines : Array(String)?
     @masked_source : String?
     @code_lines : Array(String)?
     @code_source : String?
 
-    def initialize(source : String)
+    def initialize(@source : String)
       @chars = source.chars
       @size = @chars.size
       @masked = @chars.dup
@@ -153,6 +180,8 @@ module Noir
       hashes = c == '#' ? hash_run(start) : 0
       quote_pos = start + hashes
 
+      return mask_regex(start, hashes) if hashes > 0 && @chars[quote_pos]? == '/'
+
       # If '#' is not followed by '"', it is an identifier/directive (e.g. #if, #selector)
       if quote_pos >= @size || @chars[quote_pos] != '"'
         return start + (hashes > 0 ? hashes : 1)
@@ -165,6 +194,40 @@ module Noir
       else
         mask_single_string(start, hashes)
       end
+    end
+
+    # Extended regexes have explicit #/.../# delimiters, so recognizing
+    # them never mistakes division for a literal. Interpolation is code.
+    private def mask_regex(start : Int32, hashes : Int32) : Int32
+      i = start + hashes + 1
+      span_start = start
+      while i < @size
+        char = @chars[i]
+        if char == '/' && check_hashes(i + 1, hashes)
+          finish = i + hashes + 1
+          @spans << {:regex, span_start, finish}
+          return finish
+        elsif char == '\\' && check_hashes(i + 1, hashes) && @chars[i + hashes + 1]? == '(' && @interp_depth < MAX_INTERPOLATION_DEPTH
+          @spans << {:regex, span_start, i + hashes + 2}
+          @interp_depth += 1
+          i = scan_interpolation(i + hashes + 2, hashes)
+          @interp_depth -= 1
+          span_start = i
+          next
+        elsif char == '\\'
+          @masked[i] = ' '
+          i += 1
+          if i < @size
+            @masked[i] = ' ' unless @chars[i].in?('\n', '\r')
+            i += 1
+          end
+          next
+        end
+        @masked[i] = ' ' unless char.in?('\n', '\r')
+        i += 1
+      end
+      @spans << {:regex, span_start, i}
+      i
     end
 
     private def mask_single_string(start : Int32, hashes : Int32) : Int32
@@ -380,23 +443,28 @@ module Noir
       @masked_lines ||= masked_source.lines
     end
 
-    # Source with comments blanked to spaces, but string literals kept intact.
-    def code_source : String
-      @code_source ||= begin
+    # The parser can share the aligned character buffer directly. In the
+    # common comment-free case neither another array nor a string is needed.
+    def code_chars : Array(Char)
+      @code_chars ||= begin
         if @spans.none? { |(kind, _, _)| kind == :comment }
-          @chars.join
+          @chars
         else
           chars = @chars.dup
           @spans.each do |(kind, start, finish)|
             next unless kind == :comment
             (start...finish).each do |idx|
-              next if idx >= @size
-              chars[idx] = ' ' unless chars[idx] == '\n' || chars[idx] == '\r'
+              chars[idx] = ' ' unless chars[idx].in?('\n', '\r')
             end
           end
-          chars.join
+          chars
         end
       end
+    end
+
+    # Source with comments blanked to spaces, but string literals intact.
+    def code_source : String
+      @code_source ||= code_chars.same?(@chars) ? @source : code_chars.join
     end
 
     def code_lines : Array(String)

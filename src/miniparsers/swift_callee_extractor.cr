@@ -21,9 +21,10 @@ module Noir::SwiftCalleeExtractor
   RECEIVER_CALL_REGEX = /([A-Za-z_]\w*(?:\??\.[A-Za-z_]\w*)+)\s*(\(|\{)/
   BARE_CALL_REGEX     = /(?<![.\w])([A-Za-z_]\w*)\s*(\(|\{)/
 
-  def callees_for_body(body : String, file_path : String, start_line : Int32) : Array(Entry)
+  def callees_for_body(body : String, file_path : String, start_line : Int32,
+                       lexer : Noir::SwiftLexer? = nil) : Array(Entry)
     entries = [] of Entry
-    lexer = Noir::SwiftLexer.for(body)
+    lexer ||= Noir::SwiftLexer.for(body)
 
     lexer.masked_lines.each_with_index do |line, index|
       scan_line(line, file_path, start_line + index, entries)
@@ -180,6 +181,8 @@ module Noir::SwiftCalleeExtractor
 
   private def scan_line(line : String, file_path : String, line_number : Int32, entries : Array(Entry))
     line.scan(RECEIVER_CALL_REGEX) do |match|
+      start = match.byte_begin(1)
+      next if start > 0 && line.byte_at(start - 1) == '@'.ord
       name = match[1]
       delimiter = match[2]
       if delimiter == "{"
@@ -192,6 +195,8 @@ module Noir::SwiftCalleeExtractor
     end
 
     line.scan(BARE_CALL_REGEX) do |match|
+      start = match.byte_begin(1)
+      next if start > 0 && line.byte_at(start - 1) == '@'.ord
       name = match[1]
       delimiter = match[2]
       if delimiter == "{"

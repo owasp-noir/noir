@@ -1,0 +1,10 @@
+fixture: fixtures/swift/vapor_precision/
+counts: {techs: 1, endpoints: 7}
+endpoints:
+  - {"url": "/it's/ab", "method": "GET", "params": [{"name": "q", "type": "query"}, {"name": "X-Token", "type": "header"}]}
+  - {"url": "/trace", "method": "TRACE"}
+  - {"url": "/socket", "method": "GET", "params": [{"name": "Authorization", "type": "header"}]}
+  - {"url": "/inline", "method": "GET", "params": [{"name": "session", "type": "cookie"}]}
+  - {"url": "/api/body", "method": "POST", "params": [{"name": "body", "type": "json"}]}
+  - {"url": "/extension", "method": "GET"}
+  - {"url": "/async", "method": "GET"}
