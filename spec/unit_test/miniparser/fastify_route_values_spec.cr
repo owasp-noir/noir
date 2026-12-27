@@ -85,4 +85,10 @@ describe "Fastify route values" do
       const e = d + d; const f = e + e; const g = f + f; route(g);
       TS
   end
+
+  it "uses the nearest constant inside an exported plugin" do
+    fastify_value(<<-TS).should eq("/inner")
+      const path = '/outer'; export function mount() { const path = '/inner'; route(path); }
+      TS
+  end
 end
