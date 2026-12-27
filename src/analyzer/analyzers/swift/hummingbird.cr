@@ -25,9 +25,11 @@ module Analyzer::Swift
     end
 
     PARAMETER_RULES = {
-      {0, "uri.queryParameters", '['} => "query",
-      {0, "headers", '['}             => "header",
-      {0, "cookies", '['}             => "cookie",
+      {0, "uri.queryParameters.get", '('} => "query",
+      {0, "headers.first", '('}           => "header",
+      {0, "uri.queryParameters", '['}     => "query",
+      {0, "headers", '['}                 => "header",
+      {0, "cookies", '['}                 => "cookie",
     }
 
     protected def swift_request_rules : Noir::SwiftRequestExtractor::Rules

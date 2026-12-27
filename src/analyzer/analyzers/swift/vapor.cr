@@ -9,9 +9,12 @@ module Analyzer::Swift
     ROUTER_EXTENSION_PATTERN = /\bextension\s+(?:Vapor\.)?(?:RoutesBuilder|Router)\b[^{}]*\{/
 
     PARAMETER_RULES = {
-      {0, "query", '['}   => "query",
-      {0, "headers", '['} => "header",
-      {0, "cookies", '['} => "cookie",
+      {0, "query.get", '('}      => "query",
+      {0, "headers.first", '('}  => "header",
+      {0, "parameters.get", '('} => "path",
+      {0, "query", '['}          => "query",
+      {0, "headers", '['}        => "header",
+      {0, "cookies", '['}        => "cookie",
     }
 
     protected def swift_request_rules : Noir::SwiftRequestExtractor::Rules

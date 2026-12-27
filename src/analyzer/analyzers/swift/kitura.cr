@@ -8,6 +8,7 @@ module Analyzer::Swift
     ROUTER_PARAM_PATTERN = /\b([A-Za-z_]\w*)\s*:\s*Router\b/
 
     PARAMETER_RULES = {
+      {0, "headers.first", '('}   => "header",
       {0, "queryParameters", '['} => "query",
       {0, "headers", '['}         => "header",
       {0, "cookies", '['}         => "cookie",

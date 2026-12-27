@@ -13,6 +13,25 @@ ensure
 end
 
 describe "Swift route precision" do
+  it "reads multiline typed query and header lookups" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Vapor.new(create_test_options), <<-SWIFT)
+      func routes(_ app: Application) {
+        app.get("typed") { incoming in
+          let q = try incoming /* receiver */ .query.get(
+            String.self,
+            at: #"q"#
+          )
+          let token = incoming.headers.first(name: "X-Token")
+          let id = incoming.parameters.get("id", as: UUID.self)
+          return "ok"
+        }
+      }
+      SWIFT
+    endpoints.first.params.map { |p| {p.name, p.param_type} }.sort.should eq([
+      {"q", "query"}, {"X-Token", "header"}, {"id", "path"},
+    ].sort)
+  end
+
   it "binds renamed and implicit request parameters across frameworks" do
     cases = [
       {Analyzer::Swift::Vapor.new(create_test_options), %q(let router = Router(); router.get("q") { incoming in incoming.query["q"] }; router.get("implicit") { $0.query["q"] })},
