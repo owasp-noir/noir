@@ -4,7 +4,7 @@ require "../utils/url_path"
 module Noir::PadrinoRouteExtractor
   extend self
 
-  record Route, path : String, method : String, line : Int32, body : String, body_line : Int32, app : String
+  record Route, path : String, method : String, line : Int32, body : String, body_line : Int32, app : String, parameters : Array(String) = [] of String
   record Mount, keys : Array(String), prefix : String
 
   def extract(source : String) : Array(Route)
@@ -41,7 +41,7 @@ module Noir::PadrinoRouteExtractor
              else
                next
              end
-      Route.new(path, call.name.upcase, call.line, call.body.to_s, call.body_line, app)
+      Route.new(path, call.name.upcase, call.line, call.body.to_s, call.body_line, app, call.parameters)
     end
   end
 

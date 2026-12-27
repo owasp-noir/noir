@@ -1,4 +1,4 @@
-require "../ext/tree_sitter/tree_sitter"
+require "./ruby_source_index"
 
 module Noir::RubyCaseBranches
   # Project top-level case statements onto their literal string choices.
@@ -14,7 +14,7 @@ module Noir::RubyCaseBranches
       Noir::TreeSitter.each_named_child(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "case"
         value = Noir::TreeSitter.field(node, "value") || next
-        next unless Noir::TreeSitter.node_text(value, source) == "#{receiver}.#{method}"
+        next unless Noir::RubySourceIndex.receiver_name(value, source) == "#{receiver}.#{method}"
         Noir::TreeSitter.each_named_child(node) do |arm|
           next unless Noir::TreeSitter.node_type(arm) == "when"
           names = literal_choices(arm, source)
@@ -30,7 +30,15 @@ module Noir::RubyCaseBranches
       result[choice] = String.build do |io|
         offset = 0
         spans.each do |span|
-          io << source.byte_slice(offset, span.begin - offset) << '\n'
+          io << source.byte_slice(offset, span.begin - offset)
+          # Keep original source lines for callees without retaining the
+          # discarded handler text. A semicolon separates empty inline arms.
+          lines = source.to_slice[span.begin, span.end - span.begin].count(0x0a_u8)
+          if lines == 0
+            io << ';'
+          else
+            lines.times { io << '\n' }
+          end
           offset = span.end
         end
         io << source.byte_slice(offset)
@@ -42,14 +50,17 @@ module Noir::RubyCaseBranches
   end
 
   # Only narrow a case over the block argument while all references are
-  # plain reads. Assignments, destructuring and shadowing block parameters
+  # plain reads. Receiver assignments, destructuring and shadowing parameters
   # can give the same name a different value.
   private def self.rebound?(root : LibTreeSitter::TSNode, receiver : String, source : String) : Bool
     ambiguous = false
     Noir::TreeSitter.walk(root) do |node|
       next unless Noir::TreeSitter.node_type(node) == "identifier" && Noir::TreeSitter.node_text(node, source) == receiver
       parent = Noir::TreeSitter.parent(node) || next
-      ambiguous = true unless {"call", "element_reference", "argument_list"}.includes?(Noir::TreeSitter.node_type(parent))
+      kind = Noir::TreeSitter.node_type(parent)
+      read = {"call", "element_reference", "argument_list", "parenthesized_statements", "right_assignment_list"}.includes?(kind)
+      read ||= kind.in?("assignment", "operator_assignment") && Noir::TreeSitter.field(parent, "right").try(&.id) == node.id
+      ambiguous = true unless read
     end
     ambiguous
   end

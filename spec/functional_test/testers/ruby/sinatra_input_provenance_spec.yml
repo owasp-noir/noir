@@ -1,0 +1,25 @@
+fixture: fixtures/ruby/sinatra_input_provenance/
+counts: {techs: 1, endpoints: 7}
+endpoints:
+  - url: /api/query
+    method: GET
+    params:
+      - {name: page, type: query}
+      - {name: sort, type: query}
+      - {name: X-Trace, type: header}
+  - url: /api/body
+    method: POST
+    params:
+      - {name: title, type: json}
+      - {name: author, type: json}
+      - {name: category, type: json}
+  - url: /api/mixed
+    method: POST
+    params:
+      - {name: page, type: query}
+      - {name: name, type: json}
+      - {name: sid, type: cookie}
+  - {url: /api/related, method: LINK, params: [{name: target, type: query}]}
+  - {url: /api/related, method: UNLINK}
+  - {url: /api/callback, method: GET}
+  - {url: /api/shadowed, method: GET, params: [{name: sid, type: cookie}]}

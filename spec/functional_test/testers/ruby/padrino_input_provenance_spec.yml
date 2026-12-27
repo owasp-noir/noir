@@ -1,0 +1,9 @@
+fixture: fixtures/ruby/padrino_input_provenance/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: /payload
+    method: POST
+    params:
+      - {name: page, type: query}
+      - {name: name, type: json}
+  - {url: /shadowed, method: POST, params: [{name: sid, type: cookie}]}

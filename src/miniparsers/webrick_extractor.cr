@@ -34,14 +34,23 @@ module Noir::WebrickExtractor
     source = handler.body
     fields = RubyRequestExtractor.extract(source, {
       request => "header", "#{request}.header" => "header", "#{request}.query" => "query",
-    })
-    RubySourceIndex.parse(source).calls.each do |call|
-      next unless call.receiver == "#{request}.cookies"
-      next unless (binding = call.parameters.first?) && (body = call.body)
-      choices(body, "#{binding}.name").each { |key| fields << Parameter.new(key, "cookie") }
+    }, body_request: (request if handler.verb.in?("POST", "PUT", "PATCH")))
+    # Preserve collection/cookie/body ordering while sharing the body parse.
+    body_fields = nil.as(Array(Parameter)?)
+    fields.reject! do |field|
+      next false unless field.type.in?("json", "form")
+      (body_fields ||= [] of Parameter) << field
+      true
     end
-    if handler.verb.in?("POST", "PUT", "PATCH")
-      fields.concat(RubyBodyExtractor.extract(source, request))
+    if source.includes?("cookies")
+      RubySourceIndex.parse(source).calls.each do |call|
+        next unless call.receiver == "#{request}.cookies"
+        next unless (binding = call.parameters.first?) && (body = call.body)
+        choices(body, "#{binding}.name").each { |key| fields << Parameter.new(key, "cookie") }
+      end
+    end
+    if parsed = body_fields
+      fields.concat(parsed)
     end
     fields.uniq
   end

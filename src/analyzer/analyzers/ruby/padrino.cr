@@ -19,7 +19,7 @@ module Analyzer::Ruby
         Noir::PadrinoRouteExtractor.extract(source).each do |route|
           mount = lookup_mount_prefix(mounts, route.app)
           url = mount.empty? ? route.path : "#{mount}#{route.path == "/" ? "" : route.path}"
-          params = Noir::RubyRequestExtractor.extract(route.body).compact_map do |param|
+          params = Noir::RubyRequestExtractor.extract(route.body, shadowed: route.parameters, body_request: "request").compact_map do |param|
             next if param.type == "query" && RESERVED_PARAMS.includes?(param.name)
             Param.new(param.name, "", param.type)
           end

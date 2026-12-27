@@ -1,0 +1,13 @@
+fixture: fixtures/ruby/roda_input_provenance/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: /query
+    method: GET
+    params:
+      - {name: page, type: query}
+      - {name: X-Trace, type: header}
+  - url: /payload
+    method: POST
+    params:
+      - {name: title, type: json}
+      - {name: author, type: json}

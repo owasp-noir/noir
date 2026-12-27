@@ -21,11 +21,7 @@ module Noir::RodaRouteExtractor
       "#{request}.GET" => "query", "#{request}.POST" => "form", "#{request}.env" => "rack_env",
     }
     collections.delete("params") if request == "params"
-    fields = RubyRequestExtractor.extract(body, collections, shadowed: route.shadowed)
-    unless route.shadowed.try(&.includes?(request))
-      fields.concat(RubyBodyExtractor.extract(body, request))
-    end
-    fields.uniq!
+    RubyRequestExtractor.extract(body, collections, shadowed: route.shadowed, body_request: request)
   end
 
   def extract(source : String) : Array(Route)
