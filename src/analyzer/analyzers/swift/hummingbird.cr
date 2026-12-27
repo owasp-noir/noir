@@ -43,6 +43,10 @@ module Analyzer::Swift
       swift_routes(path, ROUTER_PARAM_PATTERN, ["group"], builder: true)
     end
 
+    protected def swift_fluent_router_call?(call : SwiftCall) : Bool
+      call.name == "add" && call.args.size == 1 && call.args.first.label == "middleware"
+    end
+
     private def swift_methods(call : SwiftCall) : Tuple(Array(String), String)
       if call.name == "on"
         methods = [] of String

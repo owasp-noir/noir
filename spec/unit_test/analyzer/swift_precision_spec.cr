@@ -333,4 +333,18 @@ describe "Swift route precision" do
       SWIFT
     endpoints.first.params.should be_empty
   end
+  it "preserves Hummingbird middleware chains with exact API labels" do
+    endpoints = swift_precision_scan(Analyzer::Swift::Hummingbird.new(create_test_options), <<-SWIFT)
+      let router = Router()
+      router.add(middleware: AuthMiddleware()).get("root")
+      let api = router.group("api").add(middleware: AuthMiddleware())
+      api.get("users")
+      let other = router.add(middleware: AuthMiddleware()).group("v2")
+      other.get("items")
+      router.add(service: Client()).get("fake-label")
+      router.unrelated(middleware: AuthMiddleware()).get("fake-method")
+      service.router.add(middleware: AuthMiddleware()).get("fake-receiver")
+      SWIFT
+    endpoints.map(&.url).should eq(["/root", "/api/users", "/v2/items"])
+  end
 end

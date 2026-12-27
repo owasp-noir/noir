@@ -150,6 +150,10 @@ module Analyzer::Swift
       parse_route_path(call.arguments)
     end
 
+    protected def swift_fluent_router_call?(call : SwiftCall) : Bool
+      false
+    end
+
     protected def swift_routes(path : String, parameter : Regex, groups : Array(String), builder : Bool = false) : Array(Endpoint)
       index = Noir::SwiftSourceIndex.for(read_file_content(path))
       base = configured_base_for(path)
@@ -240,6 +244,14 @@ module Analyzer::Swift
         end
 
         next unless prefix
+        if swift_fluent_router_call?(call)
+          chains[id] = prefix
+          if variable = call.assignment || call.previous.try { |prev| assignments[prev]? }
+            assignments[id] = variable
+            bindings[{call.scope, variable}] = prefix
+          end
+          next
+        end
         methods, args = swift_methods(call)
         next if methods.empty?
         chains[id] = prefix
