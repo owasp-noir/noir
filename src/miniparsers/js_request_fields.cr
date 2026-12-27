@@ -34,20 +34,20 @@ module Noir
 
     # Only the first parameter of a handler can stand for the request.
     # A call like res.json({query: ...}) is not a parameter list.
-    SIGNATURE     = /\A\s*(?:export\s+)?(?:default\s+)?(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:async\b\s*)?(function\b\s*[\w$]*\s*)?\(\s*\{/
-    ARROW         = /\G(?:\s*:\s*[^{=;]+)?\s*=>/
-    TARGET        = /\G\s*(\{|[A-Za-z_$][\w$]*)/
-    COOKIE        = /\G\s*(?:\?\.\s*)?\(\s*[\w$]+\s*([,)])/
-    SIGNED_COOKIE = /\G\s*(?:\?\.\s*)?\(\s*[\w$]+\s*,\s*(?:[\w$]+(?:\s*\.\s*[\w$]+)*|'[^'\\]*'|"[^"\\]*")\s*([,)])/
-    ASSIGN        = /\G\s*(?::[^=;]+)?=\s*(?:await\s+)?/
-    SOURCE        = /\G(request|req|(?:this\s*\??\.\s*)?ctx)(?![\w$])/
-    CONTINUATION  = /\G\s*(?:[.\[(]|\?\.)/
-    LOCAL         = /\G([A-Za-z_$][\w$]*)(?![\w$]|\s*(?:[.\[(]|\?\.))/
-    IDENTIFIER    = /[\p{L}\p{Nl}_$][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}$\x{200c}\x{200d}]*/
-    BINDING       = /\A\s*(#{IDENTIFIER}|\d+)\s*(?=[:=]|\z)/
-    RENAMED       = /\G:\s*(\{|#{IDENTIFIER})/
-    REST          = /\A\s*\.\.\.\s*(#{IDENTIFIER})\s*\z/
-    OVERWRITE     = /\G(?:\+\+|--|(?:\*\*|>>>?|<<|&&|[-+*\/%&|^])=)/
+    SIGNATURE        = /\A\s*(?:export\s+)?(?:default\s+)?(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:async\b\s*)?(function\b\s*[\w$]*\s*)?\(\s*\{/
+    ARROW            = /\G(?:\s*:\s*[^{=;]+)?\s*=>/
+    COOKIE           = /\G\s*(?:\?\.\s*)?\(\s*[\w$]+\s*([,)])/
+    SIGNED_COOKIE    = /\G\s*(?:\?\.\s*)?\(\s*[\w$]+\s*,\s*(?:[\w$]+(?:\s*\.\s*[\w$]+)*|'[^'\\]*'|"[^"\\]*")\s*([,)])/
+    ASSIGN           = /\G\s*(?::[^=;]+)?=\s*(?:await\s+)?/
+    SOURCE           = /\G(request|req|(?:this\s*\??\.\s*)?ctx)(?![\w$])/
+    CONTINUATION     = /\G\s*(?:[.\[(]|\?\.)/
+    LOCAL            = /\G([A-Za-z_$][\w$]*)(?![\w$]|\s*(?:[.\[(]|\?\.))/
+    IDENTIFIER       = /[\p{L}\p{Nl}_$][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}$\x{200c}\x{200d}]*/
+    WHOLE_IDENTIFIER = /\A#{IDENTIFIER}\z/
+    BINDING          = /\A\s*(#{IDENTIFIER}|\d+)\s*(?=[:=]|\z)/
+    RENAMED          = /\G:\s*(\{|#{IDENTIFIER})/
+    REST             = /\A\s*\.\.\.\s*(#{IDENTIFIER})\s*\z/
+    OVERWRITE        = /\G(?:\+\+|--|(?:\*\*|>>>?|<<|&&|[-+*\/%&|^])=)/
     @pattern_end = 0
     @aliases : Hash(String, String)?
     @options : Regex::MatchOptions
@@ -61,6 +61,10 @@ module Noir
       @options = @source.valid_encoding? ? Regex::MatchOptions::NO_UTF_CHECK : Regex::MatchOptions::None
       signature if @code.includes?('{')
       scan_reads
+    end
+
+    private def identifier_start?(byte)
+      byte.unsafe_chr.ascii_letter? || byte.unsafe_chr.in?('_', '$') || byte >= 128
     end
 
     private def identifier_end(pos)
@@ -109,9 +113,14 @@ module Noir
         when "delete".to_slice
           deletion = 1
         when "const".to_slice, "let".to_slice, "var".to_slice
-          if target = TARGET.match_at_byte_index(@code, pos, @options)
-            pos = target.byte_end(0)
-            declaration(target[1], pos)
+          target = skip_space(pos)
+          if bytes[target]? == '{'.ord
+            pos = target + 1
+            declaration("{", pos)
+          elsif (first = bytes[target]?) && identifier_start?(first)
+            pos = identifier_end(target)
+            name = @code.byte_slice(target, pos - target)
+            declaration(name, pos) if name.ascii_only? || name.matches?(WHOLE_IDENTIFIER)
           end
         when "getCookie".to_slice, "getSignedCookie".to_slice
           reader = word == "getCookie".to_slice ? COOKIE : SIGNED_COOKIE
@@ -604,10 +613,10 @@ module Noir
       else
         return unless type.in?("cookie", "header")
         first = @source.byte_at?(pos) || return
-        return unless first.unsafe_chr.ascii_letter? || first.unsafe_chr.in?('_', '$') || first >= 128
+        return unless identifier_start?(first)
         stop = identifier_end(pos)
         name = @source.byte_slice(pos, stop - pos)
-        return if !name.ascii_only? && !name.matches?(/\A#{IDENTIFIER}\z/)
+        return if !name.ascii_only? && !name.matches?(WHOLE_IDENTIFIER)
         return if name.in?("true", "false", "null", "undefined", "this", "super")
         unresolved = true
         stop = skip_space(stop, @source)
