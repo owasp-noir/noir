@@ -124,4 +124,12 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "ok"}])
   end
+
+  it "unwraps grouped literal properties and container keys" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      req[(('query'))][('page')]; req.body?.[( /* label */ 'title' )];
+      req.query[('ignore', other)]; req.body[('prefix') + name];
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "page"}, {"json", "title"}])
+  end
 end

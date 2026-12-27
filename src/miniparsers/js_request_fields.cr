@@ -298,6 +298,24 @@ module Noir
       type
     end
 
+    # Grouping is transparent only when every wrapper closes before
+    # the key delimiter. Never reduce a call or a binary expression.
+    private def literal_key(pos, source = @source, reuse : String? = nil)
+      pos = skip_space(pos, source)
+      depth = 0
+      while source.byte_at?(pos) == '('.ord
+        depth += 1
+        pos = skip_space(pos + 1, source)
+      end
+      name, stop = JSRequestKey.read(source, pos, reuse) || return
+      depth.times do
+        stop = skip_space(stop, source)
+        return unless source.byte_at?(stop) == ')'.ord
+        stop += 1
+      end
+      {name, stop}
+    end
+
     private def validated_reader(pos)
       args = opening(pos, '(') || return
       name, stop = JSRequestKey.read(@source, skip_space(args, @source)) || return
@@ -355,7 +373,7 @@ module Noir
         return
       end
       if bytes[pos]? == '['.ord
-        name, stop = JSRequestKey.read(@source, skip_space(pos + 1, @source), reuse: reuse || expected) || return
+        name, stop = literal_key(pos + 1, reuse: reuse || expected) || return
         stop = skip_space(stop, @source)
         return unless @source.byte_at?(stop) == ']'.ord
         return if expected && name != expected
