@@ -202,4 +202,13 @@ describe "JavaScript request field sources" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"cookie", "sid"}, {"cookie", "theme"}, {"cookie", "locale"}, {"cookie", "user"}])
   end
+
+  it "allows grouped maps after expression keywords but not method calls" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      function read(){ return (req.query).term; }
+      await (req.headers).token; cache.return(req.query).fake;
+      delete (req.query).removed; delete (req.query).user.name;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "term"}, {"header", "token"}, {"query", "user"}])
+  end
 end

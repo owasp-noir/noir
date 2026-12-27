@@ -451,7 +451,17 @@ module Noir
         end
         if before > 0
           prev = @code.byte_at(before - 1)
-          break if prev.unsafe_chr.ascii_alphanumeric? || prev >= 128 || prev.unsafe_chr.in?('_', '$', ']', ')', '.')
+          break if prev.unsafe_chr.in?(']', ')', '.')
+          if prev.unsafe_chr.ascii_alphanumeric? || prev >= 128 || prev.unsafe_chr.in?('_', '$')
+            first = before - 1
+            while first > 0
+              byte = @code.byte_at(first - 1)
+              break unless byte.unsafe_chr.ascii_alphanumeric? || byte >= 128 || byte.unsafe_chr.in?('_', '$')
+              first -= 1
+            end
+            break if dotted?(first)
+            break unless @code.to_slice[first...before].in?("return".to_slice, "delete".to_slice, "await".to_slice, "throw".to_slice)
+          end
         end
         pos = skip_space(pos + 1)
         deletion -= 1 if deletion > 1
