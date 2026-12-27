@@ -765,3 +765,181 @@ test's three-second limit by 41 ms. It passed two of three standalone
 retries. The full serial rerun passed 14,256 unit and 44,336 functional
 examples with no failures, errors or pending examples. The limit and
 test code were unchanged.
+
+## FastAPI dependency factories
+
+Rounds 273–322 compare development builds from `330722eb9` and this
+branch. A round is one separately checked behavior or measurement. The
+two fixtures added in rounds 223–272 now count toward the controls.
+
+| Round | Check | Expected behavior |
+| --- | --- | --- |
+| 273 | Repeat the Airflow source-only scan. | Reproduce 115 missing operation parameters. |
+| 274 | Generate the new fixture's OpenAPI in FastAPI 0.115.12. | Freeze 18 operations and 26 fields. |
+| 275 | Score the unmodified binary. | Reproduce a spurious JSON body and 25 missing fields. |
+| 276 | Pass a positional string. | Bind the declared query alias. |
+| 277 | Supply a keyword. | Match the formal name. |
+| 278 | Omit a defaulted argument. | Distinguish omission from an unknown expression. |
+| 279 | Pass a caller constant. | Read the binding at the call site. |
+| 280 | Reuse the factory. | Keep the two invocations independent. |
+| 281 | Declare a fixed cookie alias. | Preserve it regardless of the factory argument. |
+| 282 | Interpolate prefix and suffix strings. | Recover both range bounds. |
+| 283 | Add an f-string conversion. | Skip unsupported formatting. |
+| 284 | Read a dynamic attribute. | Avoid guessing the runtime name. |
+| 285 | Mix unknown and known fields. | Keep independent inputs and suppress the internal placeholder. |
+| 286 | Reassign the argument. | Capture the value at the inner definition. |
+| 287 | Capture an earlier local marker. | Later changes to its argument have no effect. |
+| 288 | Vary a default across branches. | Keep the common location and name. |
+| 289 | Vary the alias across branches. | Decline to pick an arm. |
+| 290 | Vary the input location. | Decline to combine different locations. |
+| 291 | Define a decoy function. | Use only the returned callable. |
+| 292 | Replace the function before returning. | Suppress the previous signature. |
+| 293 | Return different callables. | Reject ambiguous control flow. |
+| 294 | Call the inner function. | Distinguish a returned value from a callable. |
+| 295 | Unpack unknown arguments. | Avoid guessing positional bindings. |
+| 296 | Nest a call in another argument. | Match only the dependency expression itself. |
+| 297 | Use Security with a named dependency. | Resolve the correct module and callable. |
+| 298 | Call a method on a constructed object. | Separate constructor and method arguments. |
+| 299 | Use a local factory. | Recover its query name. |
+| 300 | Rename an imported factory. | Find its original declaration. |
+| 301 | Qualify a factory by module. | Follow the explicit import. |
+| 302 | Name both dependency and factory arguments. | Keep the inner argument binding. |
+| 303 | Use a defaulted factory parameter. | Emit the default query name. |
+| 304 | Supply a module literal. | Keep the caller's value across files. |
+| 305 | Use two dependencies on one route. | Keep both query names. |
+| 306 | Use a range dependency. | Emit two names from one bound argument. |
+| 307 | Import multiline Annotated aliases. | Resolve the defining module even after renaming. |
+| 308 | Read a header via Security. | Preserve its external name and location. |
+| 309 | Capture a cookie marker. | Follow its local binding. |
+| 310 | Select between two defaults. | Emit one external field. |
+| 311 | Instantiate a sorting helper. | Follow its bound method. |
+| 312 | Attach a dependency to a route decorator. | Include fields without a handler argument. |
+| 313 | Bind a path variable. | Avoid an extra query parameter. |
+| 314 | Reuse the dependency without the path variable. | Restore the query parameter. |
+| 315 | Return a function with its own dependency. | Include both levels within the depth limit. |
+| 316 | Cross three locations, four declarations and four argument forms. | Compare 48 generated operations with FastAPI. |
+| 317 | Replay the fully labeled controls. | Check 209 routes and 283 fields. |
+| 318 | Check the contract scorer. | Reject mixed scans and unresolved references. |
+| 319 | Compare external applications. | Measure typed fields independently from route counts. |
+| 320 | Time one FastAPI router module. | Include multiline alias lookup in CLI measurements. |
+| 321 | Distribute the aliases across eight router modules. | Exercise repeated module changes. |
+| 322 | Rerun the Flask workload and both applications. | Compare wall time, CPU and process peak RSS. |
+
+### Independent accuracy checks
+
+Use `scripts/evaluate_python_inputs.py` on both binaries as above. To
+repeat the contract comparison, scan the 156 Airflow Python sources
+described in rounds 223–272. Supply the wheel's separate OpenAPI file.
+The scorer uses inline operation and path parameters, reports unmatched
+names on both sides, and rejects unresolved parameter or path references.
+
+```sh
+bin/noir scan "$SOURCE_ONLY_ROOT" --strict --no-log -f json > tmp/fastapi.json
+python3 scripts/evaluate_python_inputs.py --compare tmp/fastapi.json "$OPENAPI" --prefix /api/v2/
+python3 -m unittest scripts.tests.test_evaluate_python_inputs
+```
+
+| Typed fields | Reference | Base TP / extra / missing | Branch TP / extra / missing |
+| --- | ---: | ---: | ---: |
+| Fully labeled controls | 283 | 283 / 0 / 0 | 283 / 0 / 0 |
+| New factory fixture | 26 | 1 / 1 / 25 | 26 / 0 / 0 |
+| Generated factory combinations | 48 | 0 / 0 / 48 | 48 / 0 / 0 |
+| Airflow Core 3.0.6 public operations | 335 | 220 / 0 / 115 | 305 / 73 / 30 |
+
+All route sets matched. Code review found an imported static method that
+shared a name with a module function. The regression checks that the class
+method and static method produce a cookie and header without leaking the
+unrelated function's query input. For the new fixture, compare the labels with
+`app.openapi()` from the fixture's app module in FastAPI 0.115.12. The
+generated combinations used Query, Header and Cookie with direct defaults,
+local markers, Annotated parameters and formatted suffixes. Each was
+called with a positional argument, keyword, omitted default and module
+constant. The reference came from FastAPI's generated contract.
+
+On Airflow, recall against the contract rose from 65.67% to 91.04%.
+Strict contract precision fell from 100% to 80.69%. Keep the 73 unmatched
+fields visible in this comparison. An independent Python AST check matched
+each handler and decorator by file and line, followed the imported
+dependency factory and inspected its returned function for a direct
+`Request` read. These account for all 73 differences.
+
+| Source | Read | Operations |
+| --- | --- | ---: |
+| `logging/decorators.py`, action_logging | content-type header | 36 |
+| `logging/decorators.py`, action_logging | logical_date query | 36 |
+| `core_api/security.py`, requires_access_configuration | section query | 1 |
+
+These fields are read in source without a corresponding operation
+parameter. A static read does not guarantee execution on every request.
+All 30 remaining misses are aliases derived from an object's runtime
+`.name`, 18 via direct calls and 12 via type aliases. Guessing from a Python
+attribute could select a different name from the one mapped by an ORM. No application-specific names are
+used by the analyzer. The httpbin control still matched all 81 route
+identities and 21 selected positives.
+
+### CLI benchmarks for rounds 273–322
+
+Use the same build, CPU pinning and eight alternating pairs as in the
+previous CLI comparison. The generated FastAPI projects have one app
+module and the requested number of router modules. Each handler uses a
+distinct multiline annotation alias. Both binaries must report the same
+GET routes, query and header fields. The programmatic case registers
+each handler with `add_api_route` instead of decorating the definition.
+
+```sh
+taskset -c 2 python3 scripts/benchmark_python_cli.py "$BASE" bin/noir --framework fastapi --routes 160
+taskset -c 2 python3 scripts/benchmark_python_cli.py "$BASE" bin/noir --framework fastapi --routes 160 --files 8
+taskset -c 2 python3 scripts/benchmark_python_cli.py "$BASE" bin/noir --framework fastapi --routes 320 --programmatic
+taskset -c 2 python3 scripts/benchmark_python_cli.py "$BASE" bin/noir
+```
+
+| Workload | Base wall ms | Branch wall ms | Base CPU ms | Branch CPU ms | Base KiB | Branch KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 160 decorators, one router module | 1122.22 | 713.77 | 1092.10 | 705.98 | 51156 | 53884 |
+| 160 decorators, eight router modules | 757.29 | 683.17 | 730.78 | 680.91 | 50934 | 52732 |
+| 320 programmatic routes | 3884.69 | 1037.75 | 3820.53 | 1019.93 | 56088 | 56990 |
+| 1,000 Flask decorators | 1009.37 | 962.01 | 974.85 | 958.75 | 72486 | 75106 |
+| httpbin | 769.51 | 718.86 | 745.73 | 717.00 | 53188 | 56004 |
+| Airflow API | 2569.62 | 2485.23 | 2520.68 | 2431.94 | 66548 | 69606 |
+
+Use the indexed annotation expression to avoid repeatedly folding every
+line in its module. The programmatic path also reuses source lines for
+handler lookup. When callee output is off, both registration styles skip
+copying the remaining lines of a file to extract the callee block. A
+separate comparison with `--include callee` verified identical output
+for decorated and programmatic handlers with multiline signatures.
+
+Programmatic registration took 73.3% less wall time. The single-module
+decorator case took 36.4% less, and the eight-module case took 9.8% less.
+Airflow took 3.3% less wall time while emitting more fields. Process peak
+RSS increased by 1.6–5.3% across all six workloads. The external scans
+checked each build against its own initial output. Small differences can
+vary with machine load.
+
+In a separate diagnostic run, set `GC_PRINT_STATS=1` for four alternating
+pairs and count Boehm collections and the largest reported heap size
+(`Grow heap to`) for each process. The table shows medians. These runs
+are excluded from the timings above. The managed heap is only part of
+the process RSS.
+
+| Workload | Base collections | Branch collections | Base heap KiB | Branch heap KiB |
+| --- | ---: | ---: | ---: | ---: |
+| 320 programmatic routes | 55 | 12 | 14116 | 10592 |
+| 160 decorators, one router module | 16 | 10 | 7880 | 7904 |
+| Airflow API | 19 | 17 | 25028 | 25028 |
+| httpbin | 10 | 10 | 10540 | 10540 |
+
+A second diagnostic sampled Linux `/proc/<pid>/status` every 4 ms for
+four alternating pairs. At each process's highest sampled RSS, median
+file-backed RSS rose by 1,744–3,430 KiB across these four workloads.
+Median anonymous RSS fell by 1,686 KiB for programmatic registration
+and rose by 774 KiB for Airflow. Sampling can miss short peaks. Use the
+process high-water marks in the timing table for capacity planning.
+
+### Local validation
+
+The focused parser suite passed 26 examples, and the Python functional
+filter passed 494 examples. The full suite passed 14,505 unit and
+44,559 functional examples with no pending cases. The seven Python
+scorer tests, format and lint checks, and the Crystal fixture smoke scan
+(136 endpoints) also passed.

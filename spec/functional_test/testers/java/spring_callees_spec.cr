@@ -62,10 +62,17 @@ expected_endpoints = [
   # `default` interface method no controller overrides.
   Endpoint.new("/api/catalog/ping", "GET"),
 
-  # `@InitBinder` disallows `id` / `*.id`; the `@ControllerAdvice`
-  # disallows `secret` for every controller.
+  # Spring runs advice first. The local setter replaces the denied list
+  # for the pet attribute, while other attributes keep the advice settings.
   Endpoint.new("/binder/pets", "POST", [
     Param.new("name", "", "form"),
+    Param.new("secret", "", "form"),
+    Param.new("owner.city", "", "form"),
+  ]),
+  Endpoint.new("/binder/others", "POST", [
+    Param.new("id", "", "form"),
+    Param.new("name", "", "form"),
+    Param.new("owner.id", "", "form"),
     Param.new("owner.city", "", "form"),
   ]),
   Endpoint.new("/binder/lookup", "GET", [Param.new("id", "", "query")]),
@@ -104,7 +111,10 @@ describe "Spring annotation handlers", tags: "functional" do
     pets = tester.endpoints.find! { |ep| ep.method == "POST" && ep.url == "/binder/pets" }
     pets.params.map(&.name).should_not contain("id")
     pets.params.map(&.name).should_not contain("owner.id")
-    pets.params.map(&.name).should_not contain("secret")
+    pets.params.map(&.name).should contain("secret")
+    other = tester.endpoints.find! { |ep| ep.method == "POST" && ep.url == "/binder/others" }
+    other.params.map(&.name).should_not contain("secret")
+    other.params.map(&.name).should contain("owner.id")
     lookup = tester.endpoints.find! { |ep| ep.method == "GET" && ep.url == "/binder/lookup" }
     lookup.params.map(&.name).should eq(["id"])
   end

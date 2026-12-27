@@ -1,0 +1,6 @@
+fixture: fixtures/kotlin/http4k_bindings/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - {url: "/public/ping", method: "GET"}
+  - {url: "/save", method: "POST"}
+  - {url: "/live", method: "GET"}

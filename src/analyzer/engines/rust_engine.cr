@@ -137,11 +137,24 @@ module Analyzer::Rust
         # A virtual workspace can declare shared dependencies, but it is not
         # a crate and must not make every source beneath it analyzer-owned.
         next unless package_directories.includes?(manifest.root)
-        inherited = aliases[crate_scope_for(manifest.path)]? unless aliases.empty?
+        inherited = inherited_aliases(manifest.root, aliases) unless aliases.empty?
         next unless dependencies.any? { |name| Noir::CargoDependency.package_uses?(manifest.content, name, inherited) }
         roots << manifest.root
       end
       roots
+    end
+
+    # Only the nearest workspace can supply workspace.dependencies. Stop
+    # there even if it declares no aliases. Keep crate_scope_for broader:
+    # nested projects can import shared structs via path dependencies.
+    private def inherited_aliases(dir : String, aliases : Hash(String, Hash(String, String))) : Hash(String, String)?
+      manifests = cargo_manifest_dirs
+      loop do
+        return aliases[dir]? if manifests[dir]?
+        parent = File.dirname(dir)
+        return if parent == dir
+        dir = parent
+      end
     end
 
     # The key that scopes a project-wide mount / prefix index for `path`: its

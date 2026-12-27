@@ -1,0 +1,13 @@
+fixture: fixtures/kotlin/http4k_contracts/
+counts: {techs: 1, endpoints: 6}
+endpoints:
+  - {url: "/v1/schema/openapi.json", method: "GET"}
+  - {url: "/v2/schema/openapi.json", method: "GET"}
+  - {url: "/v1/health", method: "GET"}
+  - {url: "/v2/health", method: "GET"}
+  - url: "/v1/find"
+    method: "POST"
+    params: [{name: "q", type: "query"}]
+  - url: "/v2/find"
+    method: "POST"
+    params: [{name: "q", type: "query"}]

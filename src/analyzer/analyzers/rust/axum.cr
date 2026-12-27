@@ -102,12 +102,11 @@ module Analyzer::Rust
         function_index = build_function_index(root, source, test_regions)
         handler_context_cache = {} of String => HandlerContext
         local_handlers = {} of Tuple(Int32, String) => LibTreeSitter::TSNode
-        router_functions = build_router_function_index(root, source, test_regions, local_handlers)
+        router_functions, ambiguous = build_router_function_index(root, source, test_regions, local_handlers)
         # Most files in an Axum crate are support code. Method-router aliases
         # are only needed when a file mentions a route; skip that index for
         # the rest without adding another AST pass.
         bindings = Noir::RustBindings.new(source, test_regions)
-        ambiguous = duplicate_function_names(root, source, test_regions)
         forwarders = route_forwarders(function_index, source, ambiguous)
         merged_router_names = Set(String).new
         # Ordinary flat routers do not need three whole-tree mount walks.
@@ -1094,21 +1093,27 @@ module Analyzer::Rust
     private def build_router_function_index(root : LibTreeSitter::TSNode,
                                             source : String,
                                             test_regions : Array(Tuple(Int32, Int32)),
-                                            local_handlers : Hash(Tuple(Int32, String), LibTreeSitter::TSNode)) : Hash(String, LibTreeSitter::TSNode)
+                                            local_handlers : Hash(Tuple(Int32, String), LibTreeSitter::TSNode)) : Tuple(Hash(String, LibTreeSitter::TSNode), Set(String))
       index = {} of String => LibTreeSitter::TSNode
+      # The same walk sees nested functions and duplicate leaf names.
+      # Count names before checking the body so incomplete items still
+      # prevent an ambiguous cross-file relocation.
+      seen = Set(String).new
+      ambiguous = Set(String).new
       walk(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "function_item"
         next if RustEngine.inside_test_region?(node, test_regions)
-        name = function_name(node, source)
+        name = function_name(node, source) || next
+        ambiguous.add(name) unless seen.add?(name)
         body_node = Noir::TreeSitter.field(node, "body")
-        next unless name && body_node
+        next unless body_node
         index[name] = body_node unless index.has_key?(name)
         parent = Noir::TreeSitter.parent(node)
         if parent && Noir::TreeSitter.node_type(parent) == "block"
           local_handlers[{LibTreeSitter.ts_node_start_byte(parent).to_i, name}] = node
         end
       end
-      index
+      {index, ambiguous}
     end
 
     private def function_name(function : LibTreeSitter::TSNode, source : String) : String?
@@ -1665,24 +1670,6 @@ module Analyzer::Rust
         result[kleaf] = prefixes if kbase == base && kmod == mod
       end
       result
-    end
-
-    # Function names that appear more than once in a file (e.g. a top-level
-    # `fn router` plus a nested `mod x { fn router }`). Bare-name routing
-    # machinery can't tell them apart, so cross-nest relocation skips them.
-    private def duplicate_function_names(root : LibTreeSitter::TSNode,
-                                         source : String,
-                                         test_regions : Array(Tuple(Int32, Int32))) : Set(String)
-      seen = Set(String).new
-      dups = Set(String).new
-      walk(root) do |node|
-        next unless Noir::TreeSitter.node_type(node) == "function_item"
-        next if RustEngine.inside_test_region?(node, test_regions)
-        if name = function_name(node, source)
-          dups.add(name) unless seen.add?(name)
-        end
-      end
-      dups
     end
 
     private def node_byte_range(node : LibTreeSitter::TSNode) : ByteRange

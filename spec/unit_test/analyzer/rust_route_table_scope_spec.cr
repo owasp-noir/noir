@@ -16,6 +16,43 @@ ensure
 end
 
 describe "Actix route table scope", tags: "functional" do
+  it "uses the inner workspace's dependency aliases in nested projects" do
+    actix_table_project({
+      "Cargo.toml"              => "[workspace]\nexclude = [\"nested\"]\n[workspace.dependencies]\nouter = {package = \"actix-web\", version = \"4\"}",
+      "nested/Cargo.toml"       => "[workspace]\nmembers = [\"app\", \"other\"]\n[workspace.dependencies]\ninner = {package = \"actix-web\", version = \"4\"}\nouter = \"1\"",
+      "nested/app/Cargo.toml"   => "[package]\nname = \"app\"\n[dependencies]\ninner.workspace = true",
+      "nested/app/src/lib.rs"   => %(#[get("/inner")] fn inner() {}),
+      "nested/other/Cargo.toml" => "[package]\nname = \"other\"\n[dependencies]\nouter.workspace = true",
+      "nested/other/src/lib.rs" => %(#[get("/wrong")] fn wrong() {}),
+    }) do |analyzer|
+      analyzer.analyze.map(&.url).should eq(["/inner"])
+    end
+  end
+
+  it "stops inheritance at a workspace with no renames" do
+    actix_table_project({
+      "Cargo.toml"            => "[workspace]\nexclude = [\"nested\"]\n[workspace.dependencies]\nweb = {package = \"actix-web\", version = \"4\"}",
+      "nested/Cargo.toml"     => "[workspace]\nmembers = [\"app\"]\n[workspace.dependencies]\nweb = \"1\"",
+      "nested/app/Cargo.toml" => "[package]\nname = \"app\"\n[dependencies]\nweb.workspace = true",
+      "nested/app/src/lib.rs" => %(#[get("/wrong")] fn wrong() {}),
+    }) do |analyzer|
+      analyzer.analyze.should be_empty
+    end
+  end
+
+  it "keeps shared request fields visible across a nested workspace boundary" do
+    actix_table_project({
+      "Cargo.toml"            => "[workspace]\nmembers = [\"wire\"]\nexclude = [\"nested\"]",
+      "wire/Cargo.toml"       => "[package]\nname = \"wire\"",
+      "wire/src/lib.rs"       => %(pub struct CreateItem { pub title: String }),
+      "nested/Cargo.toml"     => "[workspace]\nmembers = [\"app\"]",
+      "nested/app/Cargo.toml" => "[package]\nname = \"app\"\n[dependencies]\nactix-web = \"4\"\nwire = {path = \"../../wire\"}",
+      "nested/app/src/lib.rs" => %(use wire::*; #[post("/item")] async fn create(payload: web::Json<CreateItem>) {}),
+    }) do |analyzer|
+      analyzer.analyze.first.params.map(&.name).should eq(["title"])
+    end
+  end
+
   it "does not mount a same-named table in an independent crate" do
     manifest = "[package]\nname = \"service\"\nversion = \"1.0.0\"\n[dependencies]\nactix-web = \"4\""
     actix_table_project({

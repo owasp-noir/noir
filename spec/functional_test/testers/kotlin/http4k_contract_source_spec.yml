@@ -1,0 +1,10 @@
+fixture: fixtures/kotlin/http4k_contract_source/
+counts: {techs: 1, endpoints: 1}
+options:
+  include_callee: true
+endpoints:
+  - url: "/internal/message"
+    method: "GET"
+    params: [{name: "session", type: "cookie"}]
+    callees:
+      - {name: "req.cookie", path: "./spec/functional_test/fixtures/kotlin/http4k_contract_source/Message.kt", line: 10}

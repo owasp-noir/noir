@@ -61,27 +61,42 @@ module Analyzer::Kotlin
       Noir::FileRole.classify(relative_path, TEST_SOURCES).test?
     end
 
-    # Return Java files whose class names appear in Kotlin source. The path
-    # lists come from CodeLocator's basename index, so large mixed-language
-    # projects only parse Java classes the Kotlin files actually reference.
-    def self.referenced_java_files(kotlin_sources : Array(Tuple(String, String, String)),
-                                   &configured_base_for : String -> String) : Array(String)
-      references_by_base = Hash(String, Set(String)).new
-      kotlin_sources.each do |_path, base, source|
-        names = referenced_java_type_names(source)
-        next if names.empty?
-        (references_by_base[base] ||= Set(String).new).concat(names)
+    # Collect references during the Kotlin pass, retaining type names
+    # instead of every source buffer. No Java files means no masking or
+    # basename lookups are needed, even for large Kotlin-only projects.
+    class JavaReferences
+      @by_base = Hash(String, Set(String)).new
+      @enabled = !CodeLocator.instance.files_by_extension(".java").empty?
+
+      def add(base : String, source : String) : Nil
+        return unless @enabled
+        names = KotlinEngine.referenced_java_type_names(source)
+        (@by_base[base] ||= Set(String).new).concat(names) unless names.empty?
       end
 
-      referenced = Set(String).new
-      references_by_base.each do |base, names|
-        names.each do |name|
-          CodeLocator.instance.files_by_basename("#{name}.java").each do |path|
-            referenced << path if configured_base_for.call(path) == base
+      def files(&configured_base_for : String -> String) : Array(String)
+        return [] of String if @by_base.empty?
+        referenced = Set(String).new
+        @by_base.each do |base, names|
+          names.each do |name|
+            CodeLocator.instance.files_by_basename("#{name}.java").each do |path|
+              referenced << path if configured_base_for.call(path) == base
+            end
           end
         end
+        referenced.to_a.sort!
       end
-      referenced.to_a.sort!
+    end
+
+    # All supported http4k registrations use one of these identifiers.
+    # Reject model and client files before allocating masks or parsing.
+    def self.http4k_source_roles(content : String) : Tuple(Bool, Bool)
+      return {false, false} unless content.includes?("bind") || content.includes?("routes") || content.includes?("contract")
+      return {false, false} unless content.includes?("org.http4k") || content.includes?("bindContract")
+      code = Noir::KotlinSourceMask.visible(content)
+      contract = code.includes?("bindContract")
+      routes = code.includes?("org.http4k") && (code.includes?("bind") || code.includes?("routes") || code.includes?("contract"))
+      {routes, contract}
     end
 
     # Only executable Kotlin references can pull a Java file into the
