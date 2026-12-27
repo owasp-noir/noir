@@ -12,18 +12,43 @@ module Noir
       end
     end
 
+    # Accept one complete literal only. Concatenation, interpolation and
+    # malformed endings cannot supply a statically known path or key.
     def self.string_literal(text : String) : String?
-      if text.starts_with?('#')
-        hashes = text.index('"') || return
-        prefix = text[0, hashes]
-        return unless prefix.each_char.all? { |char| char == '#' } && text.size >= 2 * (hashes + 1)
-        closing = '"' + prefix
-        return unless text.ends_with?(closing)
-        body = text[(hashes + 1)...-(hashes + 1)]
-        return if body.includes?(closing) || body.starts_with?(%("")) || body.includes?("\\#{prefix}(")
-        return body
+      chars = text.chars
+      hashes = 0
+      while chars[hashes]? == '#'
+        hashes += 1
       end
-      text[1...-1] if text.size >= 2 && text.starts_with?('"') && text.ends_with?('"')
+      return unless chars[hashes]? == '"'
+      return if chars[hashes + 1]? == '"' && chars[hashes + 2]? == '"'
+
+      result = String::Builder.new
+      i = hashes + 1
+      while i < chars.size
+        char = chars[i]
+        return if char.in?('\n', '\r')
+        if char == '"' && literal_hashes?(chars, i + 1, hashes)
+          return i + hashes + 1 == chars.size ? result.to_s : nil
+        elsif char == '\\' && literal_hashes?(chars, i + 1, hashes)
+          target = i + hashes + 1
+          escaped = chars[target]? || return
+          return if escaped == '(' || escaped.in?('\n', '\r')
+          result << char
+          hashes.times { result << '#' }
+          result << escaped
+          i = target + 1
+        else
+          result << char
+          i += 1
+        end
+      end
+      nil
+    end
+
+    private def self.literal_hashes?(chars : Array(Char), start : Int32, count : Int32) : Bool
+      count.times { |offset| return false unless chars[start + offset]? == '#' }
+      true
     end
 
     record Call, name : String, receiver : String, start : Int32, row : Int32, scope : Int32?,
