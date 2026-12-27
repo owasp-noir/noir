@@ -126,6 +126,8 @@ module Noir
       @shadows : Hash(String, Array(Tuple(UInt32, UInt32)))?
 
       getter grammar : Grammar
+      property effect_bindings : EffectBindings?
+      property? nested_effect = false
 
       def initialize(@source : String, @root : LibTreeSitter::TSNode, path : String)
         @grammar = GRAMMARS[TreeSitter.js_family_language(path)]
@@ -141,13 +143,21 @@ module Noir
 
       def visible_decl(node : LibTreeSitter::TSNode, name : String) : LibTreeSitter::TSNode?
         decl = @decls[name]? || return
+        decl unless shadowed?(node, name)
+      end
+
+      def shadowed?(node, name) : Bool
         shadows = @shadows ||= index_shadows(@root)
         if ranges = shadows[name]?
           offset = LibTreeSitter.ts_node_start_byte(node)
           range = ranges.bsearch { |span| span[0] <= offset }
-          return if range && offset < range[1]
+          return true if range && offset < range[1]
         end
-        decl
+        false
+      end
+
+      def scope?(type)
+        FUNCTION_SCOPES.includes?(type) || CLASS_SCOPES.includes?(type) || type.in?("statement_block", "switch_body", "catch_clause", "for_statement", "for_in_statement")
       end
 
       # ts_node_parent searches from the root on every step. Index only
@@ -158,11 +168,11 @@ module Noir
         stack = [root]
         while scope = stack.pop?
           type = @grammar.type(scope)
-          if FUNCTION_SCOPES.includes?(type) || CLASS_SCOPES.includes?(type) || type.in?("statement_block", "switch_body", "catch_clause", "for_statement", "for_in_statement")
+          if scope?(type)
             start = LibTreeSitter.ts_node_start_byte(scope)
             finish = LibTreeSitter.ts_node_end_byte(scope)
             scope_bindings(scope).each do |name|
-              next unless @decls.has_key?(name)
+              next unless @decls.has_key?(name) || @effect_bindings.try(&.includes?(name))
               ranges = shadows[name] ||= [] of Tuple(UInt32, UInt32)
               # Right-to-left preorder gives decreasing starts. Discard
               # nested ranges already covered by an enclosing binding.
@@ -444,21 +454,32 @@ module Noir
     # --- Effect HttpApi ----------------------------------------------------
 
     def effect(source : String, path : String = "") : Array(Route)
-      extract(source, path) { |node, ctx| effect_routes(node, ctx) }
+      return [] of Route unless source.includes?("HttpApiEndpoint")
+      if source.includes?("HttpApiGroup") && (routes = EffectLiterals.new(source).read)
+        return routes
+      end
+      extract(source, path, effect: true) { |node, ctx| effect_routes(node, ctx) }
     end
 
     # `.prefix(p)` applies to the endpoints already added to its receiver,
     # matching `HttpApiGroup.prefix` / `HttpApi.prefix`; `.add(Group)`
     # resolves a group declared elsewhere in the file.
     private def effect_routes(node : LibTreeSitter::TSNode, ctx : Context) : Array(Route)
-      return descend(node) { |child| effect_routes(child, ctx) } unless ctx.grammar.type(node) == "call_expression"
+      kind = ctx.grammar.type(node)
+      unless kind == "call_expression"
+        # Top-level chains never cross a lexical scope. Defer the full
+        # shadow index until a nested use actually needs a lookup.
+        ctx.nested_effect = true if ctx.scope?(kind)
+        return descend(node) { |child| effect_routes(child, ctx) }
+      end
 
       function = TreeSitter.field(node, ctx.grammar.function_id) || return [] of Route
       args = TreeSitter.field(node, ctx.grammar.arguments_id)
 
       # HttpApiEndpoint.get("remove")`/users/${idParam}`
       if args && ctx.grammar.type(args) == "template_string" && (endpoint = effect_endpoint(function, ctx))
-        return [Route.new(endpoint[0], template_path(args, ctx), endpoint[1])]
+        path = template_path(args, ctx) || return [] of Route
+        return [Route.new(endpoint[0], path, endpoint[1])]
       end
 
       links = chain_links(node, ctx)
@@ -481,14 +502,17 @@ module Noir
           next
         end
 
-        added = [] of Route
-        each_arg(call, ctx) { |arg| added.concat(effect_routes(arg, ctx)) }
         if property == "prefix" && (prefix = first_arg(call, ctx).try { |arg| string_value(arg, ctx) })
           routes.each { |route| route.path = URLPath.join(prefix, route.path) }
-        elsif (type = EFFECT_FIELDS[property]?) && (schema = first_arg(call, ctx))
-          routes.each { |route| effect_fields(route, type, schema, ctx) }
+        elsif !routes.empty? && (type = EFFECT_FIELDS[property]?) && (schema = first_arg(call, ctx))
+          fields = schema_fields(schema, ctx)
+          routes.each do |route|
+            location = type == "payload" ? (QUERY_METHODS.includes?(route.method) ? "query" : "json") : type
+            route.add_fields(fields, location)
+          end
+        else
+          each_arg(call, ctx) { |arg| routes.concat(effect_routes(arg, ctx)) }
         end
-        routes.concat(added)
       end
       routes
     end
@@ -507,15 +531,51 @@ module Noir
     end
 
     # A group named elsewhere in the file: `.add(UsersGroup)`, `AdminGroup.prefix("/admin")`.
-    private def effect_operand(node : LibTreeSitter::TSNode, ctx : Context) : Array(Route)
+    private def effect_operand(node : LibTreeSitter::TSNode, ctx : Context, depth = 0) : Array(Route)
       return effect_routes(node, ctx) unless ctx.grammar.type(node) == "identifier"
-      ctx.resolve(node) { |decl| effect_routes(decl, ctx) }
+      return [] of Route if depth >= MAX_ALIAS_DEPTH
+      ctx.resolve(node) do |decl|
+        if ctx.grammar.type(decl) == "identifier" && ctx.constants.includes?(text(node, ctx))
+          effect_operand(decl, ctx, depth + 1)
+        else
+          effect_routes(decl, ctx)
+        end
+      end
     end
 
-    private def effect_fields(route : Route, type : String, schema : LibTreeSitter::TSNode, ctx : Context)
-      # Effect sends a GET/HEAD payload as URL search params.
-      type = QUERY_METHODS.includes?(route.method) ? "query" : "json" if type == "payload"
-      route.add_fields(schema_fields(schema, ctx), type)
+    private def effect_module?(node, expected, ctx, depth = 0) : Bool
+      return false if depth > MAX_ALIAS_DEPTH
+      case ctx.grammar.type(node)
+      when "identifier"
+        name = text(node, ctx)
+        if ctx.decls.has_key?(name)
+          decl = ctx.static_decl(node) || return false
+          return effect_module?(decl, expected, ctx, depth + 1)
+        end
+        return false unless ctx.effect_bindings.try(&.[name]) == expected
+        !ctx.nested_effect? || !ctx.shadowed?(node, name)
+      when "member_expression"
+        property = TreeSitter.field(node, ctx.grammar.property_id) || return false
+        return false unless text(property, ctx) == expected
+        object = TreeSitter.field(node, ctx.grammar.object_id) || return false
+        effect_module?(ctx.grammar.unwrap(object), "*", ctx, depth + 1)
+      when "call_expression"
+        effect_require?(node, expected, ctx)
+      else
+        false
+      end
+    end
+
+    private def effect_require?(node, expected, ctx) : Bool
+      return false unless ctx.grammar.type(node) == "call_expression"
+      function = TreeSitter.field(node, ctx.grammar.function_id) || return false
+      return false unless ctx.grammar.type(function) == "identifier" && text(function, ctx) == "require"
+      arg = first_arg(node, ctx) || return false
+      return false unless ctx.grammar.type(arg) == "string"
+      from = TreeSitter.decode_string_literal(arg, ctx.source)
+      return EffectBindings::ROOTS.includes?(from) if expected == "*"
+      root, _, mod = from.rpartition('/')
+      EffectBindings::ROOTS.includes?(root) && mod == expected
     end
 
     private def effect_endpoint(call : LibTreeSitter::TSNode, ctx : Context) : Tuple(String, Int32)?
@@ -526,24 +586,40 @@ module Noir
       object = TreeSitter.field(function, ctx.grammar.object_id).try { |node| ctx.grammar.unwrap(node) }
       # Type first: every link of a long chain has the whole chain before
       # it as its receiver, and copying that text per link went quadratic.
-      return unless object && ctx.grammar.type(object) == "identifier" && text(object, ctx) == "HttpApiEndpoint"
+      return unless object && effect_module?(object, "HttpApiEndpoint", ctx)
       {method, TreeSitter.node_start_row(property) + 1}
     end
 
     # `/users/${idParam}` with `idParam = HttpApiSchema.param("id", ...)`
     # becomes `/users/:id`.
-    private def template_path(template : LibTreeSitter::TSNode, ctx : Context) : String
+    private def template_path(template : LibTreeSitter::TSNode, ctx : Context) : String?
       String.build do |io|
         TreeSitter.each_named_child(template) do |part|
           if ctx.grammar.type(part) == "template_substitution"
-            name = text(part, ctx)[2..-2].strip
-            param = ctx.visible_decl(part, name).try { |decl| call_property(decl, ctx) == "param" ? first_arg(decl, ctx) : nil }
-            io << ':' << (param.try { |p| string_value(p, ctx) } || name)
+            expr = TreeSitter.first_named_arg(part) || return
+            name = effect_param(ctx.grammar.unwrap(expr), ctx) || return
+            io << ':' << name
           else
-            io << text(part, ctx)
+            io << TreeSitter.unescape(text(part, ctx))
           end
+          return if io.bytesize > MAX_EXPANDED_STRING_BYTES
         end
       end
+    end
+
+    private def effect_param(expr, ctx, depth = 0) : String?
+      return if depth > MAX_ALIAS_DEPTH
+      if ctx.grammar.type(expr) == "identifier"
+        # Bare imported schema references have no local definition.
+        name = text(expr, ctx)
+        return name unless ctx.decls.has_key?(name)
+        decl = ctx.static_decl(expr) || return
+        return effect_param(decl, ctx, depth + 1)
+      end
+      return unless call_property(expr, ctx) == "param"
+      object = receiver(expr, ctx) || return
+      return unless effect_module?(object, "HttpApiSchema", ctx)
+      first_arg(expr, ctx).try { |arg| string_value(arg, ctx) }
     end
 
     # --- @hono/zod-openapi -------------------------------------------------
@@ -605,12 +681,13 @@ module Noir
     # Parses `source` and hands each top-level declaration to `collect`.
     # A declaration another router resolved is dropped from the result, so
     # it is reported once, under the outer router's prefix.
-    private def extract(source : String, path : String, &collect : LibTreeSitter::TSNode, Context -> Array(Route)) : Array(Route)
+    private def extract(source : String, path : String, *, effect = false, &collect : LibTreeSitter::TSNode, Context -> Array(Route)) : Array(Route)
       result = [] of Route
       return result if source.empty?
 
       TreeSitter.parse_js_family(source, path) do |root|
         ctx = Context.new(source, root, path)
+        ctx.effect_bindings = EffectBindings.new(source) if effect
         roots = [] of Tuple(String?, LibTreeSitter::TSNode)
         each_top_level(root, ctx) do |name, node|
           ctx.decls[name] = node if name
@@ -634,14 +711,18 @@ module Noir
         if TreeSitter.node_type(stmt) == "export_statement"
           stmt = TreeSitter.field(stmt, "declaration") || TreeSitter.field(stmt, "value") || stmt
         end
+        ctx.effect_bindings.try(&.record(stmt))
         case TreeSitter.node_type(stmt)
         when "lexical_declaration", "variable_declaration"
           TreeSitter.each_named_child(stmt) do |declarator|
             name = TreeSitter.field(declarator, "name")
             value = TreeSitter.field(declarator, "value")
             next unless name && value
-            if TreeSitter.node_type(name) == "identifier" && ctx.source.byte_slice(LibTreeSitter.ts_node_start_byte(stmt).to_i, 5) == "const"
-              ctx.constants << text(name, ctx)
+            if TreeSitter.node_type(name) == "identifier"
+              ctx.constants << text(name, ctx) if ctx.source.byte_slice(LibTreeSitter.ts_node_start_byte(stmt).to_i, 5) == "const"
+            elsif (bindings = ctx.effect_bindings) && TreeSitter.node_type(name) == "object_pattern"
+              immutable = ctx.source.byte_slice(LibTreeSitter.ts_node_start_byte(stmt).to_i, 5) == "const"
+              bindings.destructure(name, immutable && effect_require?(value, "*", ctx))
             end
             yield (TreeSitter.node_type(name) == "identifier" ? text(name, ctx) : nil), TreeSitter.unwrap_expression(value)
           end
@@ -1001,3 +1082,5 @@ module Noir
 end
 
 require "./hono_openapi"
+require "./ts_effect_bindings"
+require "./ts_effect_literals"
