@@ -16,7 +16,7 @@ module Noir
           name = reuse && bytes[start...pos] == reuse.to_slice ? reuse : source.byte_slice(start, pos - start)
           return {name, pos + 1}
         end
-        return if byte.in?(10, 13)
+        return if byte < 32 || byte == 127
         return escaped(bytes, start, pos, quote) if byte == '\\'.ord
         return if quote == '`'.ord && byte == '$'.ord && bytes[pos + 1]? == '{'.ord
         pos += 1
@@ -84,7 +84,7 @@ module Noir
           return {io.to_s, pos} unless io.bytesize == 0
           return
         end
-        return if byte.in?(10, 13)
+        return if byte < 32 || byte == 127
         return if quote == '`'.ord && byte == '$'.ord && bytes[pos]? == '{'.ord
         if byte == '\\'.ord
           byte = bytes[pos]? || return

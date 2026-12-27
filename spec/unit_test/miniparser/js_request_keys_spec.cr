@@ -117,4 +117,11 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "🚀"}, {"header", "x-a"}])
   end
+
+  it "treats raw and escaped control characters consistently" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      req.get('bad	key'); req.body['bad\\x09key']; req.query['ok'];
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "ok"}])
+  end
 end
