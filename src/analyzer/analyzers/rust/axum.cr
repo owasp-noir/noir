@@ -29,10 +29,8 @@ module Analyzer::Rust
     alias HandlerContext = NamedTuple(params: Array(Param), callees: Array(Noir::RustCalleeExtractor::Entry), handler: Handler?)
     alias ByteRange = Tuple(Int32, Int32)
 
-    # Precompiled union for build_cross_nest_index's per-file evidence gate,
-    # so it costs a single PCRE2 match instead of three naive substring
-    # scans.
-    CROSS_NEST_EVIDENCE_RE = Regex.union(".nest(", ".nest_api_service(", ".merge(")
+    # Accept whitespace and comments before arguments, even across files.
+    CROSS_NEST_EVIDENCE_RE = /\b(?:nest(?:_api_service)?|merge)\s*[(\/]/
 
     # Verbs accepted as the inner handler call (`get(...)`, `post(...)`,
     # …). Anything outside this set is treated as `GET` to match the
@@ -76,6 +74,8 @@ module Analyzer::Rust
       super
     end
 
+    ROUTE_EVIDENCE_RE = /(?:\b(?:route|api_route(?:_with)?|route_service|nest_service|fallback(?:_service)?)\s*[(\/]|RouteBuilder|RouterBuilder|utoipa::path)/
+
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
       # Path-based test filtering now lives in
@@ -85,6 +85,9 @@ module Analyzer::Rust
       # `#[cfg(test)] mod tests { ... }` blocks, which a path filter
       # alone can't tell apart.
       source = read_file_content(path)
+      # Cross-file mounts have already been indexed. Only these registration
+      # forms can emit locally, regardless of trivia before their arguments.
+      return endpoints unless source.matches?(ROUTE_EVIDENCE_RE)
       include_callee = callees_needed?
 
       # `#[cfg(test)] mod tests { ... let app = Router::new().route(...); }`
@@ -98,15 +101,24 @@ module Analyzer::Rust
       Noir::TreeSitter.parse_rust(source) do |root|
         function_index = build_function_index(root, source, test_regions)
         handler_context_cache = {} of String => HandlerContext
-        router_functions = build_router_function_index(root, source, test_regions)
+        local_handlers = {} of Tuple(Int32, String) => LibTreeSitter::TSNode
+        router_functions = build_router_function_index(root, source, test_regions, local_handlers)
         # Most files in an Axum crate are support code. Method-router aliases
         # are only needed when a file mentions a route; skip that index for
         # the rest without adding another AST pass.
         bindings = Noir::RustBindings.new(source, test_regions)
         ambiguous = duplicate_function_names(root, source, test_regions)
+        forwarders = route_forwarders(function_index, source, ambiguous)
         merged_router_names = Set(String).new
-        mounted_router_names = collect_mounted_router_names(root, source, path, test_regions, bindings, ambiguous, merged_router_names)
-        mounted_router_ranges = mounted_router_value_ranges(root, source, path, test_regions, bindings)
+        # Ordinary flat routers do not need three whole-tree mount walks.
+        has_mounts = source.matches?(CROSS_NEST_EVIDENCE_RE)
+        if has_mounts
+          mounted_router_names = collect_mounted_router_names(root, source, path, test_regions, bindings, ambiguous, merged_router_names)
+          mounted_router_ranges = mounted_router_value_ranges(root, source, path, test_regions, bindings)
+        else
+          mounted_router_names = Set(String).new
+          mounted_router_ranges = [] of ByteRange
+        end
 
         # Cross-file nest: a router-builder fn DEFINED in this file is mounted
         # under a path prefix by a `.nest("/p", var=mod::fn())` in another
@@ -128,36 +140,46 @@ module Analyzer::Rust
           mounted_router_names.add(fn_name)
           relocated[fn_name] = prefixes
         end
-        nested_router_prefixes = collect_nested_router_prefixes(root, source, path, test_regions, "", mounted_router_names, bindings, mounted_router_ranges, merged_router_names)
+        nested_router_prefixes = if has_mounts
+                                   collect_nested_router_prefixes(root, source, path, test_regions, "", mounted_router_names, bindings, mounted_router_ranges, merged_router_names)
+                                 else
+                                   {} of String => Array(String)
+                                 end
         relocated.each do |fn_name, prefixes|
           bucket = (nested_router_prefixes[fn_name] ||= [] of String)
           prefixes.each { |p| bucket << p unless bucket.includes?(p) }
         end
 
-        walk_router_builders(root, source, path, "", test_regions, mounted_router_names, bindings, mounted_router_ranges) do |node, prefix|
-          route = extract_route(node, source, path, bindings, router_functions)
-          next unless route
+        emit = ->(node : LibTreeSitter::TSNode, prefix : String) do
+          if route = extract_route(node, source, path, bindings, router_functions)
+            path_str, handlers = route
+            path_str = nest_join(prefix, path_str) unless prefix.empty?
+            handlers.each do |raw_verb, handler_name|
+              # `axum::routing::any(handler)` and service mounts emit
+              # the verb "ANY" — fan out into the canonical seven so
+              # SARIF / Postman / OpenAPI consumers see real HTTP
+              # methods rather than a non-HTTP "ANY" string.
+              RustEngine.fan_out_verbs(raw_verb).each do |verb|
+                details = Details.new(PathInfo.new(path, call_line(node)))
+                endpoint = Endpoint.new(path_str, verb, details)
+                Noir::URLPath.add_params(endpoint, path_str, *PATH_SLOTS)
 
-          path_str, handlers = route
-          path_str = nest_join(prefix, path_str) unless prefix.empty?
-          handlers.each do |raw_verb, handler_name|
-            # `axum::routing::any(handler)` and service mounts emit
-            # the verb "ANY" — fan out into the canonical seven so
-            # SARIF / Postman / OpenAPI consumers see real HTTP
-            # methods rather than a non-HTTP "ANY" string.
-            RustEngine.fan_out_verbs(raw_verb).each do |verb|
-              details = Details.new(PathInfo.new(path, call_line(node)))
-              endpoint = Endpoint.new(path_str, verb, details)
-              Noir::URLPath.add_params(endpoint, path_str, *PATH_SLOTS)
+                if handler_name
+                  if local = local_handler_at(node, handler_name, local_handlers)
+                    context = handler_context_for_function(local, source, path, include_callee)
+                    endpoint.handler = attach_cached_handler_context(endpoint, context)
+                  else
+                    endpoint.handler = attach_handler_context(endpoint, function_index, source, path, handler_name, include_callee, handler_context_cache)
+                  end
+                end
 
-              if handler_name
-                endpoint.handler = attach_handler_context(endpoint, function_index, source, path, handler_name, include_callee, handler_context_cache)
+                endpoints << endpoint
               end
-
-              endpoints << endpoint
             end
           end
+          nil
         end
+        walk_router_builders(root, source, path, "", test_regions, mounted_router_names, bindings, mounted_router_ranges, forwarders, &emit)
 
         processed_mounts = Set(String).new
         mount_queue = [] of Tuple(String, String)
@@ -183,27 +205,9 @@ module Analyzer::Rust
           router_function = router_functions[router_name]?
           next unless router_function
 
-          walk_router_builders(router_function, source, path, prefix, test_regions, Set(String).new, bindings, mounted_router_ranges) do |node, active_prefix|
-            route = extract_route(node, source, path, bindings, router_functions)
-            next unless route
+          walk_router_builders(router_function, source, path, prefix, test_regions, Set(String).new, bindings, mounted_router_ranges, forwarders, &emit)
 
-            path_str, handlers = route
-            path_str = nest_join(active_prefix, path_str) unless active_prefix.empty?
-            handlers.each do |raw_verb, handler_name|
-              RustEngine.fan_out_verbs(raw_verb).each do |verb|
-                details = Details.new(PathInfo.new(path, call_line(node)))
-                endpoint = Endpoint.new(path_str, verb, details)
-                Noir::URLPath.add_params(endpoint, path_str, *PATH_SLOTS)
-
-                if handler_name
-                  endpoint.handler = attach_handler_context(endpoint, function_index, source, path, handler_name, include_callee, handler_context_cache)
-                end
-
-                endpoints << endpoint
-              end
-            end
-          end
-
+          next unless has_mounts
           collect_nested_router_prefixes(router_function, source, path, test_regions, prefix, Set(String).new, bindings, mounted_router_ranges, merged_router_names).each do |nested_name, prefixes|
             # A router whose body nests another router resolved (by bare name)
             # back to itself — e.g. `user_routes::create_routes` nesting
@@ -248,6 +252,45 @@ module Analyzer::Rust
       "unauthenticated_delete", "unauthenticated_patch", "unauthenticated_head",
       "unauthenticated_options", "unauthenticated_any", "unauthenticated_query",
     }
+
+    # Some apps keep each handler next to a call to a tiny local helper.
+    # Verify that both arguments reach Router::new().route unchanged. A
+    # function named "route" alone does not establish an HTTP registration.
+    private def route_forwarders(index : Hash(String, LibTreeSitter::TSNode), source : String,
+                                 ambiguous : Set(String)) : Set(String)
+      names = Set(String).new
+      return names unless source.includes?("MethodRouter")
+      index.each do |name, function|
+        next if name.includes?("::") || ambiguous.includes?(name)
+        params = Noir::TreeSitter.field(function, "parameters")
+        body = Noir::TreeSitter.field(function, "body")
+        next unless params && body
+        args = named_children(params)
+        next unless args.size == 2
+        type = Noir::TreeSitter.field(args[1], "type")
+        next unless type && Noir::TreeSitter.node_text(type, source).matches?(/(?:^|::)MethodRouter\b/)
+        call = block_tail_expression(body)
+        next unless call && field_call_name(call, source) == "route"
+        receiver = chain_receiver(call)
+        next unless receiver && Noir::TreeSitter.node_text(receiver, source).matches?(/(?:^|::)Router::new\(\)$/)
+        passed = named_arguments(call)
+        next unless passed.size == 2
+        forwarded = args.each_with_index.all? do |arg, i|
+          pattern = Noir::TreeSitter.field(arg, "pattern")
+          pattern && Noir::TreeSitter.node_text(pattern, source) == Noir::TreeSitter.node_text(passed[i], source)
+        end
+        names << name if forwarded
+      end
+      names
+    end
+
+    private def forwarded_route?(call : LibTreeSitter::TSNode, source : String,
+                                 names : Set(String), bindings : Noir::RustBindings) : Bool
+      return false if names.empty?
+      fn = Noir::TreeSitter.field(call, "function")
+      return false unless fn && Noir::TreeSitter.node_type(fn) == "identifier"
+      names.includes?(Noir::TreeSitter.node_text(fn, source)) && bindings.lookup(fn).nil?
+    end
 
     private def router_emit?(call : LibTreeSitter::TSNode, source : String) : Bool
       name = field_call_name(call, source)
@@ -296,7 +339,8 @@ module Analyzer::Rust
                                      test_regions : Array(Tuple(Int32, Int32)),
                                      mounted_router_names : Set(String),
                                      bindings : Noir::RustBindings,
-                                     skip_ranges : Array(ByteRange) = [] of ByteRange,
+                                     skip_ranges : Array(ByteRange),
+                                     forwarders : Set(String),
                                      &block : LibTreeSitter::TSNode, String ->)
       # Let initializers entered through a `.nest(.., name)` and not yet
       # finished; their `leaving` marker pops once the subtree is done.
@@ -330,7 +374,7 @@ module Analyzer::Rust
           # `extract_route` knows how to read each shape and returns
           # `nil` for anything else. Treating them uniformly here keeps
           # the receiver-chain walk single-pass.
-          if router_emit?(node, source)
+          if router_emit?(node, source) || forwarded_route?(node, source, forwarders, bindings)
             block.call(node, prefix)
             stack << {receiver, prefix, skip_ranges, nil, false} if receiver
             next
@@ -616,8 +660,8 @@ module Analyzer::Rust
     private def extract_route(call : LibTreeSitter::TSNode, source : String, file_path : String,
                               bindings : Noir::RustBindings,
                               router_functions : Hash(String, LibTreeSitter::TSNode)) : Tuple(String, Array(Tuple(String, String?)))?
-      kind = field_call_name(call, source)
-      return unless kind
+      # The walker only yields free calls to verified forwarding functions.
+      kind = field_call_name(call, source) || "route"
 
       case kind
       when "route", "api_route", "api_route_with"
@@ -887,6 +931,11 @@ module Analyzer::Rust
     end
 
     private def callable_text(node : LibTreeSitter::TSNode, source : String) : String?
+      # Handler::layer and Handler::with_state wrap the same callable.
+      while Noir::TreeSitter.node_type(node) == "call_expression"
+        return unless field_call_name(node, source).in?("layer", "with_state")
+        node = chain_receiver(node) || return
+      end
       case Noir::TreeSitter.node_type(node)
       when "identifier", "scoped_identifier"
         Noir::TreeSitter.node_text(node, source)
@@ -1044,7 +1093,8 @@ module Analyzer::Rust
 
     private def build_router_function_index(root : LibTreeSitter::TSNode,
                                             source : String,
-                                            test_regions : Array(Tuple(Int32, Int32))) : Hash(String, LibTreeSitter::TSNode)
+                                            test_regions : Array(Tuple(Int32, Int32)),
+                                            local_handlers : Hash(Tuple(Int32, String), LibTreeSitter::TSNode)) : Hash(String, LibTreeSitter::TSNode)
       index = {} of String => LibTreeSitter::TSNode
       walk(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "function_item"
@@ -1053,6 +1103,10 @@ module Analyzer::Rust
         body_node = Noir::TreeSitter.field(node, "body")
         next unless name && body_node
         index[name] = body_node unless index.has_key?(name)
+        parent = Noir::TreeSitter.parent(node)
+        if parent && Noir::TreeSitter.node_type(parent) == "block"
+          local_handlers[{LibTreeSitter.ts_node_start_byte(parent).to_i, name}] = node
+        end
       end
       index
     end
@@ -1108,6 +1162,25 @@ module Analyzer::Rust
           build_function_index(child, source, test_regions, scope, index)
         end
       end
+    end
+
+    # Separate builder functions can each declare their own fn handler().
+    # Only a block enclosing this call can supply that function.
+    private def local_handler_at(node : LibTreeSitter::TSNode, name : String,
+                                 handlers : Hash(Tuple(Int32, String), LibTreeSitter::TSNode)) : LibTreeSitter::TSNode?
+      return if handlers.empty? || name.includes?("::")
+      while parent = Noir::TreeSitter.parent(node)
+        case Noir::TreeSitter.node_type(parent)
+        when "function_item"
+          break
+        when "block"
+          if handler = handlers[{LibTreeSitter.ts_node_start_byte(parent).to_i, name}]?
+            return handler
+          end
+        end
+        node = parent
+      end
+      nil
     end
 
     private def attach_handler_context(endpoint : Endpoint,

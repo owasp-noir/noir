@@ -670,6 +670,22 @@ module Noir::RustRequestGuards
     end
   end
 
+  # A mandatory typed credential rejects a missing header even if the
+  # application maps the error to a generic 400. Only unwrap map_err,
+  # which preserves failure. Do not treat optional extraction as a guard.
+  AUTH_HEADER = /\A\w+\s*\.\s*extract\s*::\s*<\s*TypedHeader\s*<\s*(?:\w+::)*Authorization\s*<\s*(?:\w+::)*(?:Bearer|Basic)\s*>\s*>\s*>\s*\(\s*\)\s*\.\s*await\z/
+
+  private def self.requires_auth_header?(node : LibTreeSitter::TSNode, source : String) : Bool
+    value = Noir::TreeSitter.first_named_arg(node) || return false
+    if Noir::TreeSitter.node_type(value) == "call_expression"
+      fn = Noir::TreeSitter.field(value, "function") || return false
+      field = Noir::TreeSitter.field(fn, "field") || return false
+      return false unless Noir::TreeSitter.node_text(field, source) == "map_err"
+      value = Noir::TreeSitter.field(fn, "value") || return false
+    end
+    Noir::TreeSitter.node_type(value) == "await_expression" && Noir::TreeSitter.node_text(value, source).matches?(AUTH_HEADER)
+  end
+
   # `err`: the node is the error a returned `Err(...)` / `.ok_or(...)`
   # carries. `in_let`: the node is a `let` initializer, whose `Err` is
   # bound rather than returned unless a `?` propagates it.
@@ -729,7 +745,11 @@ module Noir::RustRequestGuards
         end
       end
     when "try_expression"
-      if called = guard_called(Noir::TreeSitter.node_text(node, source))
+      text = Noir::TreeSitter.node_text(node, source)
+      if text.includes?("TypedHeader") && requires_auth_header?(node, source)
+        sites << Site.new(SiteKind::Direct, nil, cond)
+      end
+      if called = guard_called(text)
         sites << Site.new(SiteKind::Delegate, called, cond)
       end
       if unit = called_unit(node, walk)

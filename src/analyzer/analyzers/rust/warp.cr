@@ -46,6 +46,7 @@ module Analyzer::Rust
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
       source = read_file_content(path)
+      return endpoints unless source.includes?("path") && source.includes?("warp::")
       include_callee = callees_needed?
       test_regions = RustEngine.collect_cfg_test_regions(source)
 
@@ -83,8 +84,8 @@ module Analyzer::Rust
           end
           next unless warp_chain?(value, source)
           byte = LibTreeSitter.ts_node_start_byte(value).to_i
-          next if seen.includes?(byte)
-          seen.add(byte)
+          next unless seen.add?(byte)
+          next if mounts[:shared_paths].includes?(byte)
 
           # `a.or(b)` is two routes, not one: build each alternative on
           # its own so their path segments and verbs don't merge.
@@ -93,6 +94,12 @@ module Analyzer::Rust
             # The calls chained after the `.or` apply to every alternative:
             # `a.or(b).unify().and(warp::post())`.
             parts = lead.then(branch_filter_parts(branch, source, mounts[:route_fns])).then(suffix)
+
+            if parts.method
+              if shared = mounts[:method_paths][LibTreeSitter.ts_node_start_byte(branch).to_i]?
+                parts = shared.then(parts)
+              end
+            end
 
             # `warp::path("api").and(backend(config))` is a mount, not a
             # leaf — its real routes live in the mounted fns (emitted with
@@ -229,6 +236,9 @@ module Analyzer::Rust
       end
       let_prefix = Hash(String, Array(String)).new
       prefix_lets = Set(String).new
+      shared_paths = Set(Int32).new
+      method_paths = {} of Int32 => FilterParts
+      bindings = Noir::RustBindings.new(source, test_regions)
       unless lets.empty?
         walk(root) do |node|
           next unless Noir::TreeSitter.node_type(node) == "call_expression"
@@ -240,20 +250,47 @@ module Analyzer::Rust
           # inline (`warp::path("api").and(..)`), making the let holding the
           # whole chain the prefix-only binding.
           if Noir::TreeSitter.node_type(recv) == "identifier"
+            # A path filter can be reused for several methods. Resolve at
+            # the use site so nested blocks and shadowing stay independent.
+            if shared = shared_method_path(node, recv, source, bindings)
+              origin, parts = shared
+              shared_paths << LibTreeSitter.ts_node_start_byte(origin).to_i
+              method_paths[LibTreeSitter.ts_node_start_byte(recv).to_i] = parts
+              next
+            end
             recv_key = let_key(node, Noir::TreeSitter.node_text(recv, source), fn_ranges)
             next unless recv_value = lets[recv_key]?
           else
             recv_value = recv
             recv_key = enclosing_let_key(node, source, fn_ranges)
           end
-          prefix = extract_prefix_path(recv_value, source)
-          next if prefix.empty?
+          # An explicit method can combine the same filters at the root
+          # and below a path, e.g. get().and(api.or(list)).
+          root_method = call_function_text(recv_value, source) == "warp::get"
+          prefix = root_method ? "" : extract_prefix_path(recv_value, source)
+          next if !root_method && prefix.empty?
           args = Noir::TreeSitter.field(node, "arguments")
           next unless args
           targets = Set(String).new
-          collect_route_lets(args, source, node, lets, fn_ranges, targets, Set(String).new)
+          if root_method
+            # Only immediate alternatives are root registrations. In
+            # get().and(prefix.and(list)) the list still has its prefix.
+            pending = [Noir::TreeSitter.first_named_arg(args)].compact
+            while arg = pending.pop?
+              if Noir::TreeSitter.node_type(arg) == "identifier"
+                targets << let_key(node, Noir::TreeSitter.node_text(arg, source), fn_ranges)
+              elsif warp_field_name(arg, source) == "or"
+                warp_receiver(arg).try { |left| pending << left }
+                Noir::TreeSitter.field(arg, "arguments").try do |arguments|
+                  Noir::TreeSitter.first_named_arg(arguments).try { |right| pending << right }
+                end
+              end
+            end
+          else
+            collect_route_lets(args, source, node, lets, fn_ranges, targets, Set(String).new)
+          end
           next if targets.empty?
-          prefix_lets << recv_key if recv_key
+          prefix_lets << recv_key if recv_key && !root_method
           targets.each do |target|
             bucket = (let_prefix[target] ||= [] of String)
             bucket << prefix unless bucket.includes?(prefix)
@@ -262,7 +299,34 @@ module Analyzer::Rust
       end
 
       {route_fns: route_fns, mount_prefix: mount_prefix, fn_ranges: fn_ranges,
-       let_prefix: let_prefix, prefix_lets: prefix_lets}
+       let_prefix: let_prefix, prefix_lets: prefix_lets, shared_paths: shared_paths, method_paths: method_paths}
+    end
+
+    private def warp_method?(node : LibTreeSitter::TSNode, source : String) : Bool
+      verb = call_function_text(node, source)
+      !!(verb && verb.starts_with?("warp::") && HTTP_VERBS.includes?(verb.lchop("warp::")))
+    end
+
+    # `let path = warp::path!("items" / u64); path.and(warp::post())`.
+    # Only bare paths are reusable here. An already decorated filter can
+    # have its own handler, predicate or alternatives.
+    private def shared_method_path(call : LibTreeSitter::TSNode, receiver : LibTreeSitter::TSNode,
+                                   source : String, bindings : Noir::RustBindings)
+      args = Noir::TreeSitter.field(call, "arguments")
+      arg = args.try { |a| Noir::TreeSitter.first_named_arg(a) }
+      return unless arg && Noir::TreeSitter.node_type(arg) == "call_expression"
+      return unless warp_method?(arg, source)
+      value = bindings.resolve(receiver)
+      case Noir::TreeSitter.node_type(value)
+      when "macro_invocation"
+        return unless path_macro?(value, source)
+      when "call_expression"
+        return unless call_function_text(value, source) == "warp::path"
+      else
+        return
+      end
+      parts = collect_filter_parts([value], source, false, nil)
+      {value, parts} unless parts.path_parts.empty?
     end
 
     private def composed_mount_prefixes(name : String, edges : Hash(String, Array(Tuple(String, String))),
@@ -636,8 +700,14 @@ module Analyzer::Rust
             end
           when "call_expression"
             fn_text = call_function_text(node, source)
-            next unless fn_text
-
+            case fn_text || call_function_text_from_generic_call(node, source)
+            when "warp::header"
+              name = first_string_arg(Noir::TreeSitter.field(node, "arguments"), source)
+              late_params << Param.new(name, "", "header") if name && !late_params.any? { |p| p.name == name && p.param_type == "header" }
+            when "warp::cookie"
+              name = first_string_arg(Noir::TreeSitter.field(node, "arguments"), source)
+              late_params << Param.new(name, "", "cookie") if name && !late_params.any? { |p| p.name == name && p.param_type == "cookie" }
+            end
             case fn_text
             when "warp::get"     then method = "GET"
             when "warp::post"    then method = "POST"
@@ -676,26 +746,6 @@ module Analyzer::Rust
             if text == "warp::path::param"
               param_count += 1
             end
-          end
-        end
-      end
-
-      # Walk again for warp::header(...) / warp::cookie(...) names —
-      # the call_expression's function side may be a `generic_function`
-      # (turbofish present) or a plain `scoped_identifier`.
-      parts.each do |value|
-        walk(value) do |node|
-          next unless Noir::TreeSitter.node_type(node) == "call_expression"
-          fn_text = call_function_text(node, source) || call_function_text_from_generic_call(node, source)
-          next unless fn_text
-
-          case fn_text
-          when "warp::header"
-            name = first_string_arg(Noir::TreeSitter.field(node, "arguments"), source)
-            late_params << Param.new(name, "", "header") if name && !late_params.any? { |p| p.name == name && p.param_type == "header" }
-          when "warp::cookie"
-            name = first_string_arg(Noir::TreeSitter.field(node, "arguments"), source)
-            late_params << Param.new(name, "", "cookie") if name && !late_params.any? { |p| p.name == name && p.param_type == "cookie" }
           end
         end
       end

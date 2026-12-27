@@ -496,6 +496,24 @@ describe "RustAuthTagger" do
     axum_guarded_urls({"src/main.rs" => src}, ["/logged", "/limited", "/session", "/inline"]).should eq(["/inline", "/session"])
   end
 
+  it "keeps admin layers off a public route with the same local path" do
+    src = AXUM_REQUIRE_AUTH + <<-RUST
+      fn app() -> Router {
+          Router::new().route("/keys", get(list))
+              .nest("/admin", management())
+              .nest("/ops", management())
+      }
+      fn management() -> Router {
+          Router::new().route("/keys", delete(clear))
+              .layer(middleware::from_fn(require_auth))
+      }
+      #[cfg(test)]
+      fn fixture() { Router::new().merge(management()); }
+      RUST
+    paths = ["/keys", "/admin/keys", "/ops/keys", "/other/keys"]
+    axum_guarded_urls({"src/main.rs" => src}, paths).should eq(["/admin/keys", "/ops/keys"])
+  end
+
   it "guards with a middleware that extracts a refusing guard, also through `Result` and `?`" do
     src = <<-RUST
       struct CurrentUser;
@@ -524,15 +542,26 @@ describe "RustAuthTagger" do
           debug!("{ctx:?}");
           next.run(req).await
       }
+      async fn check(req: Request, next: Next) -> Result<Response> {
+          req.extract_parts::<CurrentUser>().await?;
+          Ok(next.run(req).await)
+      }
+      async fn probe(req: Request, next: Next) -> Result<Response> {
+          if enabled { req.extract_parts::<CurrentUser>().await?; }
+          let _ = req.extract_parts::<CurrentUser>().await;
+          Ok(next.run(req).await)
+      }
       fn app() -> Router {
           Router::new()
               .route("/login", get(a))
               .route_layer(middleware::from_fn(require_login))
               .merge(Router::new().route("/rpc", post(b)).route_layer(middleware::from_fn(mw_ctx_require)))
+              .merge(Router::new().route("/check", get(d)).layer(middleware::from_fn(check)))
+              .merge(Router::new().route("/probe", get(e)).layer(middleware::from_fn(probe)))
               .merge(Router::new().route("/open", get(c)).route_layer(middleware::from_fn(mw_ctx_resolve)))
       }
       RUST
-    axum_guarded_urls({"src/main.rs" => src}, ["/login", "/rpc", "/open"]).should eq(["/login", "/rpc"])
+    axum_guarded_urls({"src/main.rs" => src}, ["/login", "/rpc", "/open", "/check", "/probe"]).should eq(["/check", "/login", "/rpc"])
   end
 
   it "reads the mounts of the called fn only, not a same-named fn in another mod" do
