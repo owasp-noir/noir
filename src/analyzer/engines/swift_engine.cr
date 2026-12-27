@@ -169,11 +169,16 @@ module Analyzer::Swift
         end
       end
       endpoints = [] of Endpoint
+      handlers = {} of Int32 => HandlerDetails
       references = index.references
       cursor = 0
       index.calls.each_with_index do |call, id|
         while (ref = references[cursor]?) && ref.offset <= call.start
-          bindings[{ref.scope, ref.name}] = receiver_prefix(index, bindings, ref.target, ref.scope, ref.offset)
+          prefix = receiver_prefix(index, bindings, ref.target, ref.scope, ref.offset)
+          if type = ref.type
+            prefix = "#{ref.name}: #{type}".matches?(parameter) ? (prefix || "") : nil
+          end
+          bindings[{ref.scope, ref.name}] = prefix
           cursor += 1
         end
         if call.declaration?
@@ -212,7 +217,7 @@ module Analyzer::Swift
               builders[open] = normalized_route_join(prefix, group_path)
             end
           elsif call.name.in?("Get", "Post", "Put", "Patch", "Delete", "Head")
-            add_swift_route(endpoints, index, path, call, prefix, call.name.upcase, call.args)
+            add_swift_route(endpoints, index, path, call, handlers, prefix, [call.name.upcase])
           end
           next
         end
@@ -264,23 +269,42 @@ module Analyzer::Swift
         if variable = call.previous.try { |prev| assignments[prev]? }
           assignments[id] = variable
         end
-        args = call.args
-        methods.each { |method| add_swift_route(endpoints, index, path, call, prefix, method, args) }
+        add_swift_route(endpoints, index, path, call, handlers, prefix, methods)
       end
       endpoints
+    end
+
+    protected def swift_request_properties : Noir::SwiftRequestExtractor::Properties?
+      nil
     end
 
     protected def swift_request_rules : Noir::SwiftRequestExtractor::Rules
       {} of Tuple(Int32, String, Char) => String
     end
 
+    private record HandlerDetails, fields : Array(Noir::SwiftRequestExtractor::Field),
+      callees : Array(Noir::SwiftCalleeExtractor::Entry)?
+
     private def add_swift_route(endpoints : Array(Endpoint), index : Noir::SwiftSourceIndex,
-                                path : String, call : SwiftCall,
-                                prefix : String, method : String, args : Array(SwiftArgument)) : Nil
-      route_path = swift_route_path(call, args) || return
+                                path : String, call : SwiftCall, handlers : Hash(Int32, HandlerDetails),
+                                prefix : String, methods : Array(String)) : Nil
+      route_path = swift_route_path(call, call.args) || return
       url = normalized_route_join(prefix, route_path)
-      endpoint = Endpoint.new(url, method, Details.new(PathInfo.new(path, call.row + 1)))
-      extract_path_params(url, endpoint)
+      details = handler_details(index, path, call, handlers)
+      methods.each do |method|
+        endpoint = Endpoint.new(url, method, Details.new(PathInfo.new(path, call.row + 1)))
+        extract_path_params(url, endpoint)
+        if details
+          details.fields.each { |name, kind| endpoint.push_param(Param.new(name, "", kind)) }
+          if callees = details.callees
+            Noir::SwiftCalleeExtractor.attach_to(endpoint, callees)
+          end
+        end
+        endpoints << endpoint
+      end
+    end
+
+    private def handler_details(index : Noir::SwiftSourceIndex, path : String, call : SwiftCall, handlers : Hash(Int32, HandlerDetails)) : HandlerDetails?
       handler = call.argument("use") || call.argument("handler")
       inline = call.argument_body("use") || call.argument_body("handler")
       if call.name == "webSocket"
@@ -290,22 +314,19 @@ module Analyzer::Swift
       declaration = handler.try { |name| index.handler(name, call.scope) } unless inline
       open = inline || (handler ? declaration.try(&.body) : call.body)
       if root = open
+        if declaration && (cached = handlers[root]?)
+          return cached
+        end
         body = index.body(root)
         lexer = Noir::SwiftLexer.for(body[0])
         parameters = declaration.try(&.parameter_names) || index.closure_parameters(root)
         parameters = ["$0", "$1"] if parameters.empty?
-        visible = ->(name : String, relative : Int32) do
-          index.request_parameter_visible?(name, root, root + 1 + relative)
-        end
-        Noir::SwiftRequestExtractor.extract(body[0], swift_request_rules, parameters, lexer, visible).each do |name, kind|
-          endpoint.push_param(Param.new(name, "", kind))
-        end
-        if callees_needed?
-          callees = Noir::SwiftCalleeExtractor.callees_for_body(body[0], path, body[1], lexer)
-          Noir::SwiftCalleeExtractor.attach_to(endpoint, callees)
-        end
+        fields = Noir::SwiftRequestExtractor.extract(body[0], swift_request_rules, parameters, lexer, index, root, swift_request_properties)
+        callees = Noir::SwiftCalleeExtractor.callees_for_body(body[0], path, body[1], lexer) if callees_needed?
+        details = HandlerDetails.new(fields, callees)
+        handlers[root] = details if declaration
+        details
       end
-      endpoints << endpoint
     end
   end
 end

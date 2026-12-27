@@ -56,6 +56,7 @@ module Noir
     # Accept one complete literal only. Concatenation, interpolation and
     # malformed endings cannot supply a statically known path or key.
     def self.string_literal(text : String) : String?
+      return unless text.starts_with?('"') || text.starts_with?('#')
       if text.starts_with?('"') && text.ends_with?('"') && text.bytesize >= 2
         inner = text.byte_slice(1, text.bytesize - 2)
         return inner unless inner.includes?('"') || inner.includes?('\\') || inner.includes?('\n') || inner.includes?('\r')
@@ -223,14 +224,11 @@ module Noir
     end
 
     def code_slice(start : Int32, finish : Int32) : String
-      return @lexer.code_source.byte_slice(start, finish - start) if @lexer.source.bytesize == @code.size
-      @code[start...finish].join
+      @lexer.code_slice(start, finish)
     end
 
     def masked_slice(start : Int32, finish : Int32) : String
-      mask = @lexer.masked_source
-      return mask.byte_slice(start, finish - start) if mask.bytesize == @masked.size
-      @masked[start...finish].join
+      @lexer.masked_slice(start, finish)
     end
 
     def row(offset : Int32) : Int32
@@ -338,27 +336,63 @@ module Noir
       i
     end
 
+    MAX_REFERENCE_HOPS = 32
+
+    @reference_lookup : Hash(Tuple(Int32?, String), Reference)?
+
+    private def reference_lookup
+      @reference_lookup ||= references.index_by { |ref| {ref.scope, ref.name} }
+    end
+
     def request_parameter_visible?(name : String, root : Int32, offset : Int32) : Bool
+      !request_origin(name, root, offset, [name]).nil?
+    end
+
+    # Resolve immutable aliases at the initializer, before a later local
+    # can shadow their target. Each hop moves to an earlier source offset.
+    def request_origin(name : String, root : Int32, offset : Int32, parameters : Array(String)) : Tuple(Int32, String)?
       closure_parameters(root)
-      return false if offset < (@closure_header_ends[root]? || root + 1)
       bindings = request_bindings
-      scope = scope_at(offset)
-      loop do
-        if finish = bindings.variables[{scope, name}]?
-          return false if finish < offset
+      prefix = ""
+      MAX_REFERENCE_HOPS.times do
+        return if name == "_" || offset < (@closure_header_ends[root]? || root + 1)
+        scope = scope_at(offset)
+        while scope
+          if (finish = bindings.variables[{scope, name}]?) && finish < offset
+            ref = reference_lookup[{scope, name}]? || return
+            return if ref.offset >= offset
+            name, _, path = ref.target.partition('.')
+            prefix = "#{path}.#{prefix}" unless path.empty?
+            offset = ref.offset
+            break
+          end
+          if scope == root
+            position = parameters.index(name) || return
+            return {position, prefix}
+          end
+          return if bindings.functions[scope]?.try(&.includes?(name))
+          return if closure_parameters(scope).includes?(name)
+          if name.starts_with?('$')
+            previous = previous_token(scope - 1)
+            return if bindings.closures.includes?(scope) ||
+                      (previous >= 0 && @masked[previous].in?('=', '[', ',', '(', ':'))
+          end
+          scope = parents[scope]?
         end
-        if scope && scope != root
-          return false if bindings.functions[scope]?.try(&.includes?(name))
-          return false if closure_parameters(scope).includes?(name)
-          previous = previous_token(scope - 1)
-          implicit = bindings.closures.includes?(scope) ||
-                     (previous >= 0 && @masked[previous].in?('=', '[', ',', '(', ':'))
-          return false if name.starts_with?('$') && implicit
-        end
-        break if scope == root || scope.nil?
-        scope = parents[scope]?
+        return unless scope
       end
-      true
+      nil
+    end
+
+    def subscript_text(open : Int32) : String?
+      return unless @masked[open]? == '['
+      finish = @close[open]? || return
+      code_slice(open + 1, finish).strip
+    end
+
+    def qualified_at?(start : Int32) : Bool
+      previous = previous_token(start - 1)
+      previous >= 0 && @masked[previous] == '.'
     end
 
     def closure_at(open : Int32, length : Int32) : Int32?
@@ -426,34 +460,38 @@ module Noir
       masked_slice(Math.max(0, open - 160), open)
     end
 
-    record Reference, name : String, target : String, scope : Int32?, offset : Int32
+    record Reference, name : String, target : String, scope : Int32?, offset : Int32, type : String?
 
     # Only complete immutable references. A following dot on a continuation
     # line belongs to a call chain and must be handled by the call walker.
+    @references : Array(Reference)?
+
     def references : Array(Reference)
+      @references ||= read_references
+    end
+
+    private def read_references : Array(Reference)
       result = [] of Reference
-      @lexer.scan_syntax(/\blet\s+([a-zA-Z_]\w*)\s*=\s*([\w$]+(?:\.[\w$]+)*)[ \t]*(?=;|\}|\r?\n(?!\s*\.)|\z)/) do |match, start, finish|
-        result << Reference.new(match[1], match[2], scope_at(start), finish)
+      @lexer.scan_syntax(/\blet\s+([a-zA-Z_]\w*)(?:\s*:\s*([\w.]+))?\s*=\s*([\w$]+(?:\s*\.\s*[\w$]+)*)[ \t]*(?=;|\}|\r?\n(?!\s*\.)|\z)/) do |match, start, finish|
+        target = match[3]
+        target = target.gsub(/\s+/, "") if target.each_char.any?(&.whitespace?)
+        result << Reference.new(match[1], target, scope_at(start), finish, match[2]?)
       end
       result
     end
 
-    record Property, wrapper : String, arguments : String, name : String, scope : Int32?, row : Int32
+    record Property, wrapper : String, arguments : String, name : String, scope : Int32?, row : Int32, type : String?
 
     # Property wrappers can span many lines. Only bind the immediately
     # following declaration and keep the enclosing type's scope.
     def properties : Array(Property)
       result = [] of Property
-      @lexer.masked_source.scan(/@(\w+)\s*(\()?/) do |match|
-        finish = if match[2]?
-                   (@close[match.end - 1]? || next) + 1
-                 else
-                   match.end
-                 end
-        text = @masked[finish, Math.min(@masked.size - finish, 256)].join
-        member = text.match(/\A\s*(?:(?:public|private|fileprivate|internal|static|final|lazy)\s+)*var\s+(\w+)/) || next
-        args = match[2]? ? @code[match.end...(finish - 1)].join : ""
-        result << Property.new(match[1], args, member[1], scope_at(match.begin), row(finish + member.begin(1)))
+      @lexer.scan_syntax(/@(?:ArgumentParser\.)?(\w+)\s*(\()?/) do |match, start, stop|
+        finish = match[2]? ? (@close[stop - 1]? || next) + 1 : stop
+        text = code_slice(finish, Math.min(@masked.size, finish + 256))
+        member = text.match(/\A\s*(?:(?:public|private|fileprivate|internal|static|final|lazy)\s+)*var\s+(\w+)(?:\s*:\s*(\w+))?/) || next
+        args = match[2]? ? code_slice(stop, finish - 1) : ""
+        result << Property.new(match[1], args, member[1], scope_at(start), row(finish + member.begin(1)), member[2]?)
       end
       result
     end
@@ -607,24 +645,34 @@ module Noir
 
     def self.arguments(text : String, mask : String? = nil) : Array(Argument)
       return [] of Argument if text.empty?
-      chars, effective_mask = if mask
-                                {text.chars, mask}
-                              else
-                                lexer = SwiftLexer.for(text)
-                                {lexer.code_chars, lexer.masked_source}
-                              end
-      TopLevelSplit.split_spans(effective_mask, ',', ARGUMENTS).compact_map do |part, start|
-        raw = chars[start, part.size].join
-        leading = raw.size - raw.lstrip.size
-        source = raw.strip
-        next if source.empty?
-        if match = source.match(/\A(\w+)\s*:/)
-          tail = source[match.end..]
-          offset = start + leading + match.end + tail.size - tail.lstrip.size
-          Argument.new(match[1], tail.strip, offset)
-        else
-          Argument.new(nil, source, start + leading)
+      unless mask
+        lexer = SwiftLexer.for(text)
+        text = lexer.code_source
+        mask = lexer.masked_source
+      end
+      unless mask.includes?(',')
+        result = [] of Argument
+        if item = argument(text, 0)
+          result << item
         end
+        return result
+      end
+      chars = text.chars if text.bytesize != text.size
+      TopLevelSplit.split_spans(mask, ',', ARGUMENTS).compact_map do |part, start|
+        raw = chars ? chars[start, part.size].join : text.byte_slice(start, part.size)
+        argument(raw, start)
+      end
+    end
+
+    private def self.argument(raw : String, start : Int32) : Argument?
+      stripped = raw.lstrip
+      return if stripped.empty?
+      first = start + raw.size - stripped.size
+      source = stripped.rstrip
+      if source.includes?(':') && (match = source.match(/\A(\w+)\s*:\s*/))
+        Argument.new(match[1], source[match.end..], first + match.end)
+      else
+        Argument.new(nil, source, first)
       end
     end
   end

@@ -1,8 +1,9 @@
 fixture: fixtures/swift/kitura_precision/
-counts: {techs: 1, endpoints: 5}
+counts: {techs: 1, endpoints: 6}
 endpoints:
   - {"url": "/it's/:id", "method": "GET", "params": [{"name": "id", "type": "path"}, {"name": "q", "type": "query"}, {"name": "X-Token", "type": "header"}, {"name": "session", "type": "cookie"}]}
   - {"url": "/body", "method": "POST", "params": [{"name": "body", "type": "json"}]}
   - {"url": "/inline", "method": "GET", "params": [{"name": "q", "type": "query"}]}
   - {"url": "/filter", "method": "GET", "params": [{"name": "tag", "type": "query"}]}
   - {"url": "/version", "method": "GET"}
+  - {"url": "/alias", "method": "GET", "params": [{"name": "session", "type": "cookie"}, {"name": "tag", "type": "query"}]}

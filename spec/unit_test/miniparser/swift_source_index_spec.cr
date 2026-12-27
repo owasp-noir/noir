@@ -205,4 +205,53 @@ describe Noir::SwiftSourceIndex do
     lexer.masked_source.should be(source)
     lexer.code_source.should be(source)
   end
+
+  it "keeps single-argument offsets through comments and Unicode" do
+    source = %q( /* 한글 */ use:  { req in handle(req) })
+    arg = Noir::SwiftSourceIndex.arguments(source).first
+    arg.offset.should eq(source.index!('{'))
+    arg.label.should eq("use")
+    Noir::SwiftSourceIndex.arguments(" /* nothing */ ").should be_empty
+  end
+
+  it "preserves closure offsets in ASCII and multibyte argument lists" do
+    ["menu", "메뉴"].each do |path|
+      source = %(router.get("#{path}", use: { req in req }))
+      call = Noir::SwiftSourceIndex.new(source).calls.first
+      call.argument_body("use").should eq(source.index!('{'))
+    end
+  end
+
+  it "distinguishes labels from colons inside plain route arguments" do
+    args = Noir::SwiftSourceIndex.arguments("  \":id\", method:  .get  ")
+    args.first.label.should be_nil
+    args.last.text.should eq(".get")
+    args.last.offset.should eq("  \":id\", method:  .get  ".index!('.'))
+  end
+
+  it "reads the correct line for a wrapped property after multibyte code" do
+    index = Noir::SwiftSourceIndex.new("let 이름 = 0\n@Option(help: \"메뉴\")\nvar output: String")
+    item = index.properties.first
+    item.row.should eq(2)
+    item.arguments.should eq(%q(help: "메뉴"))
+  end
+
+  it "slices code and mask independently when only one contains Unicode" do
+    source = %q("한글" /* 글 */ value)
+    view = Noir::SwiftLexer.new(source)
+    view.code_slice(0, 4).should eq(%q("한글"))
+    view.masked_slice(0, 4).should eq(%q("  "))
+    view.code_slice(source.index!("value"), source.size).should eq("value")
+  end
+
+  it "shares immutable reference scans among consumers" do
+    index = Noir::SwiftSourceIndex.new("let second = first\nlet third = second")
+    index.references.map(&.target).should eq(["first", "second"])
+    index.references.should be(index.references)
+  end
+
+  it "keeps comments and module qualifiers transparent to property wrappers" do
+    index = Noir::SwiftSourceIndex.new("@ArgumentParser.Option /* field */ var name: String")
+    index.properties.map { |p| {p.wrapper, p.name} }.should eq([{"Option", "name"}])
+  end
 end

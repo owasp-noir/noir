@@ -30,3 +30,14 @@ api.get("/filter") { request, response, next in
 router.get /* separator */ ("/version") { request, response, next in next() }
 router.routes.get("/wrong-property")
 func fetch(_ label: String = "client: Router") { client.get("/default") }
+
+router.get("/alias") { request, response, next in
+    let incoming = request
+    let cookies = incoming.cookies
+    let headers = response.headers
+    let session = cookies["session"]
+    let ignored = headers["X-Response"]
+    let values = incoming.queryParametersMultiValues
+    let tags = values["tag"]
+    next()
+}
