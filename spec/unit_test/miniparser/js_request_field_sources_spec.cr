@@ -172,4 +172,13 @@ describe "JavaScript request field sources" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"json", "name"}, {"json", "value"}])
   end
+
+  it "tracks Hono FormData methods but omits generated fields" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      const form = await c.req.formData(); form.get('name'); form.getAll('files');
+      const raw = await c.req.raw.formData(); raw.has('active');
+      form.append('fake', value); form.local; form.delete('fake'); const {size} = raw;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"form", "name"}, {"form", "files"}, {"form", "active"}])
+  end
 end

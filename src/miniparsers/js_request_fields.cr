@@ -27,7 +27,7 @@ module Noir
     end
 
     TYPES           = {"body" => "json", "query" => "query", "headers" => "header", "cookies" => "cookie", "signedCookies" => "cookie", "params" => "path"}
-    HONO_READERS    = {"json" => "json", "parseBody" => "form", "query" => "query", "queries" => "query", "header" => "header", "param" => "path"}
+    HONO_READERS    = {"json" => "json", "parseBody" => "form", "formData" => "FormData", "query" => "query", "queries" => "query", "header" => "header", "param" => "path"}
     VALIDATED_TYPES = {"json" => "json", "form" => "form", "query" => "query", "header" => "header", "cookie" => "cookie", "param" => "path"}
     TYPE_ARGS       = /\G\s*<[^()]*?>\s*(?=\()/
 
@@ -230,7 +230,7 @@ module Noir
       end
 
       if object
-        return if type.in?("searchParams", "Headers")
+        return if type.in?("searchParams", "Headers", "FormData")
         @pattern_end = last
         destructure(@source.byte_slice(pos, last - pos), type, skip_body: !!response_body, koa: !!koa)
       elsif type
@@ -253,7 +253,7 @@ module Noir
         if method == "raw"
           method, pos = property_at(pos) || return
           return "Headers" if method == "headers" && container_end?(pos, wrappers)
-          return unless method == "json"
+          return unless method.in?("json", "formData")
         end
       end
       if method == "valid"
@@ -465,6 +465,7 @@ module Noir
     private def member(type, pos, deletion = 0)
       return collection("query", pos) if type == "searchParams"
       return collection("header", pos) if type == "Headers"
+      return collection("form", pos) if type == "FormData"
       if property = property_at(pos)
         name, stop = property
         stop = skip_assertion(stop)
