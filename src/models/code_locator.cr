@@ -1,3 +1,4 @@
+require "compress/deflate"
 require "../utils/file_extension"
 require "../utils/path_scope"
 require "../utils/text_file"
@@ -16,6 +17,36 @@ class CodeLocator
   # through to `File.read`.
   DEFAULT_CONTENT_CACHE_BUDGET = 512_i64 * 1024 * 1024
 
+  # Large Rust workspaces register generated and unrelated crates before
+  # Cargo selects the files an adapter will actually read. Keep their
+  # detector snapshots compact until a consumer needs the original bytes.
+  private class PackedSource
+    # Leave small scans and short source files on the plain string path.
+    MIN_CACHE_BYTES = 32 * 1024 * 1024
+    MIN_FILE_BYTES  = 16 * 1024
+
+    def initialize(@bytes : Bytes, @size : Int32)
+    end
+
+    def self.pack(content : String) : String | PackedSource
+      io = IO::Memory.new
+      Compress::Deflate::Writer.open(io, level: Compress::Deflate::BEST_SPEED) do |writer|
+        writer.write(content.to_slice)
+      end
+      return content if io.size >= content.bytesize // 2
+      new(io.to_slice.dup, content.bytesize)
+    end
+
+    def unpack : String
+      String.new(@size) do |buffer|
+        Compress::Deflate::Reader.open(IO::Memory.new(@bytes)) do |reader|
+          reader.read_fully(Slice.new(buffer, @size))
+        end
+        {@size, 0}
+      end
+    end
+  end
+
   @logger : NoirLogger
   @s_map : Hash(String, String)
   @a_map : Hash(String, Array(String))
@@ -23,7 +54,7 @@ class CodeLocator
   @extension_index_built : Bool
   @basename_index : Hash(String, Array(String))
   @basename_index_built : Bool
-  @file_contents : Hash(String, String)
+  @file_contents : Hash(String, String | PackedSource)
   @content_cache_budget : Int64
   @content_cache_used : Int64
   @content_cache_skipped : Int32
@@ -59,7 +90,7 @@ class CodeLocator
     @basename_index = Hash(String, Array(String)).new
     @basename_index_built = false
 
-    @file_contents = Hash(String, String).new
+    @file_contents = Hash(String, String | PackedSource).new
     @content_cache_budget = resolve_content_cache_budget
     @content_cache_used = 0_i64
     @content_cache_skipped = 0
@@ -179,7 +210,7 @@ class CodeLocator
     @a_map.delete(MEDIA_FILES)
     # Hash#clear keeps its backing storage. A long-lived locator should not
     # carry the capacity of its largest file set into every later scan.
-    @file_contents = Hash(String, String).new
+    @file_contents = Hash(String, String | PackedSource).new
     @content_cache_used = 0_i64
     @content_cache_skipped = 0
     @binary_paths = Set(String).new
@@ -213,10 +244,10 @@ class CodeLocator
   def register_file(path : String, content : String)
     register_path(path)
 
-    cache_content(path, content)
+    cache_content(path, content, snapshot: true)
   end
 
-  private def cache_content(path : String, content : String)
+  private def cache_content(path : String, content : String, *, snapshot = false)
     return if @content_cache_budget <= 0
     return if @file_contents.has_key?(path)
     size = content.bytesize.to_i64
@@ -224,13 +255,24 @@ class CodeLocator
       @content_cache_skipped += 1
       return
     end
-    @file_contents[path] = content
+    # Charge the original size so promotion never exceeds the configured
+    # budget. Avoid compressing small files and on-demand reads.
+    pack = snapshot && size >= PackedSource::MIN_FILE_BYTES &&
+           @content_cache_used >= PackedSource::MIN_CACHE_BYTES && path.ends_with?(".rs")
+    @file_contents[path] = pack ? PackedSource.pack(content) : content
     @content_cache_used += size
   end
 
   # Returns cached content without opening the file.
   def content_for(path : String) : String?
-    @file_contents[path]?
+    @read_lock.synchronize { cached_content(path) }
+  end
+
+  # Promote a compact snapshot once, under the same lock as lazy reads.
+  private def cached_content(path : String) : String?
+    entry = @file_contents[path]?
+    return entry unless entry.is_a?(PackedSource)
+    @file_contents[path] = entry.unpack
   end
 
   # Resolve an import or other derived path back to its spelling in the scan.
@@ -263,7 +305,7 @@ class CodeLocator
     end
 
     @read_lock.synchronize do
-      if cached = content_for(path)
+      if cached = cached_content(path)
         return cached
       end
       return if @binary_paths.includes?(path)

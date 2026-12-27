@@ -39,6 +39,36 @@ describe "content cache" do
     locator.content_for("/tmp/noir-cache-spec-a.py").should eq("print('hello')")
   end
 
+  it "preserves Rust snapshots, admission order and the original byte budget across reads" do
+    previous = ENV["NOIR_CONTENT_CACHE_MAX_MB"]?
+    ENV["NOIR_CONTENT_CACHE_MAX_MB"] = "33"
+    begin
+      locator = CodeLocator.new
+      chunk = "a" * (1024 * 1024)
+      32.times { |i| locator.register_file("other-#{i}.txt", chunk) }
+      source = "// 한글\r\nfn route() {}\n" * 2048
+      locator.register_file("routes.rs", source)
+      locator.register_file("routes.rs", "replacement")
+      locator.register_file("too_big.rs", "b" * (1024 * 1024))
+      snapshot = locator.content_for("routes.rs").not_nil!
+      snapshot.should eq(source)
+      locator.content_for("too_big.rs").should be_nil
+      locator.with_scan_files do
+        first = locator.read_source("routes.rs").not_nil!
+        first.should be(snapshot)
+        locator.read_source("routes.rs").should be(first)
+      end
+      stats = locator.content_cache_stats
+      stats[:bytes].should eq(32 * 1024 * 1024 + source.bytesize)
+      stats[:files].should eq(33)
+      stats[:skipped].should eq(1)
+      locator.reset_files
+      locator.content_for("routes.rs").should be_nil
+    ensure
+      ENV["NOIR_CONTENT_CACHE_MAX_MB"] = previous
+    end
+  end
+
   it "content_for returns nil for paths that were never registered" do
     locator = CodeLocator.new
     locator.content_for("/does/not/exist.rb").should be_nil

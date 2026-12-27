@@ -69,6 +69,86 @@ describe "Rust project route composition", tags: "functional" do
     actix.map(&.url).sort!.should eq(["/live", "/page"])
   end
 
+  it "reads static Actix registrations from an invoked application macro once" do
+    routes = rust_project_routes(Analyzer::Rust::ActixWeb, <<-RUST)
+      // 사용자
+      #[macro_export]
+      macro_rules! build_app {
+          ($state:expr) => {
+              App::new().app_data($state)
+                  .service(web::resource("/live").route(web::get().to(live)))
+                  .service(web::scope("/api").route("/save", web::post().to(save)))
+                  .route($state, web::get().to(other))
+          };
+      }
+      fn live() {}
+      fn save() {}
+      fn serve() { build_app!(state); build_app!(other); }
+      RUST
+    routes.map { |r| {r.method, r.url, r.handler.try(&.name), r.details.code_paths.first.line} }.sort_by!(&.[1]).should eq([
+      {"POST", "/api/save", "save", 7},
+      {"GET", "/live", "live", 6},
+    ])
+  end
+
+  it "resolves macro crate constants and constrained path parameters" do
+    routes = rust_project_routes(Analyzer::Rust::ActixWeb, <<-RUST)
+      const TARGET: &str = "/item/{item:[a-f0-9]{32}}/{page:[0-9]{1,3}}";
+      macro_rules! make {
+          () => { App::new().service(web::resource($crate::TARGET).route(web::get().to(load))) }
+      }
+      fn serve() { make!(); }
+      RUST
+    routes.map(&.url).should eq(["/item/{item}/{page}"])
+    routes.first.params.map(&.name).should eq(["item", "page"])
+  end
+
+  it "does not treat an unknown resource as its enclosing scope" do
+    routes = rust_project_routes(Analyzer::Rust::ActixWeb, <<-RUST)
+      fn serve() {
+          App::new().service(web::scope("/api")
+              .service(web::resource(dynamic()).route(web::post().to(save)))
+              .service(web::resource(&prefix("/path")).to(save))
+              .service(web::resource("").route(web::get().to(index))));
+      }
+      RUST
+    routes.map { |r| {r.method, r.url} }.should eq([{"GET", "/api"}])
+  end
+
+  it "keeps literal empty resources at each level of a nested Actix scope" do
+    routes = rust_project_routes(Analyzer::Rust::ActixWeb, <<-RUST)
+      fn configure(cfg: &mut web::ServiceConfig) {
+          cfg.service(web::scope("/objects")
+              .service(web::resource("").route(web::get().to(index)))
+              .service(web::scope("/{id}").service(web::resource(r"")
+                  .route(web::get().to(show)).route(web::delete().to(remove)))));
+      }
+      RUST
+    routes.map { |r| {r.method, r.url} }.sort!.should eq([
+      {"DELETE", "/objects/{id}"}, {"GET", "/objects"}, {"GET", "/objects/{id}"},
+    ])
+  end
+
+  it "ignores unused, shadowed, qualified, test-only and multi-arm App macros" do
+    routes = rust_project_routes(Analyzer::Rust::ActixWeb, <<-RUST)
+      macro_rules! unused { () => { App::new().route("/unused", web::get().to(h)) } }
+      macro_rules! mock { () => { App::new().route("/mock", web::get().to(h)) } }
+      macro_rules! choice {
+          (a) => { App::new().route("/a", web::get().to(h)) };
+          (b) => { App::new().route("/b", web::get().to(h)) };
+      }
+      macro_rules! duplicate { () => { App::new().route("/first", web::get().to(h)) } }
+      macro_rules! duplicate { () => { App::new().route("/second", web::get().to(h)) } }
+      #[cfg(test)]
+      fn test_app() { mock!(); }
+      fn serve() {
+          other::unused!(); choice!(a); duplicate!();
+          App::new().route("/live", web::get().to(h));
+      }
+      RUST
+    routes.map(&.url).should eq(["/live"])
+  end
+
   it "keeps local Axum handlers separate through forwarding, nesting and merging" do
     routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
       fn mount(p: &str, methods: MethodRouter<()>) -> Router {

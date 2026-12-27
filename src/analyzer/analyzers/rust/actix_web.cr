@@ -98,6 +98,9 @@ module Analyzer::Rust
         return routes_macro_endpoints(path, source, include_callee)
       end
       test_regions = RustEngine.collect_cfg_test_regions(source)
+      if builder && source.includes?("macro_rules") && source.includes?("App::new")
+        source = app_builder_source(source, test_regions)
+      end
 
       Noir::TreeSitter.parse_rust(source) do |root|
         scoped_services = collect_service_registrations(root, source, test_regions, path)
@@ -168,7 +171,7 @@ module Analyzer::Rust
                 methods.each do |raw_verb|
                   RustEngine.fan_out_verbs(raw_verb).each do |verb|
                     endpoint = Endpoint.new(canonical, verb, details)
-                    extract_path_params(rp, endpoint)
+                    extract_path_params(endpoint.url, endpoint)
                     if handler_name
                       endpoint.handler = attach_builder_handler_context(endpoint, handler_name, function_index, source, path, include_callee)
                     end
@@ -189,7 +192,7 @@ module Analyzer::Rust
               details = Details.new(PathInfo.new(path, call_line(call)))
               route_paths.flat_map { |route_path| configure_route_paths(route_path, call, configure_ranges, path) }.each do |rp|
                 endpoint = Endpoint.new(canonicalize_actix_path(rp), verb, details)
-                extract_path_params(rp, endpoint)
+                extract_path_params(endpoint.url, endpoint)
                 if handler_name
                   endpoint.handler = attach_builder_handler_context(endpoint, handler_name, function_index, source, path, include_callee)
                 end
@@ -202,6 +205,67 @@ module Analyzer::Rust
 
       endpoints.concat(routes_macro_endpoints(path, source, include_callee))
       endpoints
+    end
+
+    # A same-file factory macro may return the entire App. Tree-sitter
+    # otherwise treats its routes as opaque tokens. Expose only a single
+    # unambiguous arm with a live, unqualified invocation after it. Keep
+    # the original byte positions so cfg regions and source locations work.
+    private def app_builder_source(source : String, test_regions : Array(Tuple(Int32, Int32))) : String
+      masks = [] of Tuple(Int32, Int32)
+      Noir::TreeSitter.parse_rust(source) do |root|
+        used = {} of String => Int32
+        definitions = Hash(String, Int32).new(0)
+        Noir::TreeSitter.walk(root) do |node|
+          case Noir::TreeSitter.node_type(node)
+          when "macro_definition"
+            name = Noir::TreeSitter.field(node, "name") || next
+            definitions[Noir::TreeSitter.node_text(name, source)] += 1
+          when "macro_invocation"
+            next if RustEngine.inside_test_region?(node, test_regions)
+            name = Noir::TreeSitter.field(node, "macro") || next
+            used[Noir::TreeSitter.node_text(name, source)] = node_byte(node)
+          end
+        end
+
+        Noir::TreeSitter.each_named_child(root) do |node|
+          next unless Noir::TreeSitter.node_type(node) == "macro_definition"
+          next if RustEngine.inside_test_region?(node, test_regions)
+          name = Noir::TreeSitter.field(node, "name") || next
+          key = Noir::TreeSitter.node_text(name, source)
+          next unless definitions[key] == 1
+          finish = LibTreeSitter.ts_node_end_byte(node).to_i
+          next unless (used[key]? || -1) >= finish
+          arm = app_builder_arm(node, source) || next
+          masks << {node_byte(node), node_byte(arm)}
+          masks << {LibTreeSitter.ts_node_end_byte(arm).to_i, finish}
+        end
+      end
+      return source if masks.empty?
+
+      String.new(source.bytesize) do |buffer|
+        bytes = Slice.new(buffer, source.bytesize)
+        source.to_slice.copy_to(bytes)
+        masks.each do |start, finish|
+          (start...finish).each do |i|
+            bytes[i] = ' '.ord.to_u8 unless bytes[i].in?('\n'.ord, '\r'.ord)
+          end
+        end
+        {source.bytesize, 0}
+      end
+    end
+
+    private def app_builder_arm(node : LibTreeSitter::TSNode, source : String) : LibTreeSitter::TSNode?
+      rules = [] of LibTreeSitter::TSNode
+      Noir::TreeSitter.each_named_child(node) do |child|
+        rules << child if Noir::TreeSitter.node_type(child) == "macro_rule"
+      end
+      return unless rules.size == 1
+      arm = Noir::TreeSitter.field(rules.first, "right") || return
+      body = Noir::TreeSitter.node_text(arm, source)
+      return unless body.matches?(/\A\{\s*(?:actix_web::)?App::new\s*\(/)
+      return if body.includes?("$(")
+      arm
     end
 
     # Resolve sub mounts once in their Cargo scope. A workspace may mount
@@ -271,7 +335,7 @@ module Analyzer::Rust
             route = prefix + entry.path
             route = "/" if route.empty?
             endpoint = Endpoint.new(canonicalize_actix_path(route), verb, Details.new(PathInfo.new(path, entry.line)))
-            extract_path_params(route, endpoint)
+            extract_path_params(endpoint.url, endpoint)
             if context = resolved_handler_context(handler, path, include_callee)
               context[:params].each { |param| endpoint.push_param(param) }
               attach_rust_callees(endpoint, context[:callees]) if include_callee
@@ -314,7 +378,7 @@ module Analyzer::Rust
       details = Details.new(PathInfo.new(file_path, attr_row))
       endpoint = Endpoint.new(canonicalize_actix_path(route_path), method, details)
 
-      extract_path_params(route_path, endpoint)
+      extract_path_params(endpoint.url, endpoint)
       endpoint.handler = rust_handler(function, source, file_path)
       extract_function_params(function, source, endpoint, file_path)
       attach_handler_callees(function, source, file_path, endpoint) if include_callee
@@ -920,7 +984,7 @@ module Analyzer::Rust
         case Noir::TreeSitter.node_type(fn)
         when "identifier", "scoped_identifier"
           if Noir::TreeSitter.node_text(fn, source).split("::").last == "resource"
-            seg = scope_call_segment(cursor, source, path) || ""
+            seg = scope_call_segment(cursor, source, path) || return
             return {cursor, seg}
           end
           return
@@ -1078,6 +1142,9 @@ module Analyzer::Rust
           name = Noir::TreeSitter.node_text(fn, source).split("::").last
           if name == "scope" || name == "resource"
             seg = scope_call_segment(cursor, source, path)
+            # An unresolved resource is not a registration at its parent.
+            # A literal empty segment still explicitly selects that root.
+            return if name == "resource" && seg.nil?
             full = scope_prefixes[node_byte(cursor)]? || seg
             return unless full
             return {name == "scope" ? :scope : :resource, full}
@@ -1271,7 +1338,7 @@ module Analyzer::Rust
     #   `{tail:.*}` -> `{tail}`
     #   `{rest}*`   -> `{rest}` (tail-match suffix)
     private def canonicalize_actix_path(route : String) : String
-      route.gsub(/\{([^{}:]+)(?::[^{}]*)?\}\*?/) { "{#{$~[1].strip}}" }
+      route.gsub(/\{([^{}:]+)(?::(?:[^{}]|\{\d+(?:,\d*)?\})*)?\}\*?/) { "{#{$~[1].strip}}" }
     end
 
     # Walks the receiver chain looking for the nearest enclosing
@@ -1471,7 +1538,7 @@ module Analyzer::Rust
         end
         return
       end
-      resolve_rust_str(first, source, path)
+      path_arg_text(first, source, path)
     end
 
     # Walk the function's `parameters` once and tag the endpoint with
