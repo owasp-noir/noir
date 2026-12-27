@@ -1,5 +1,5 @@
 fixture: fixtures/typescript/ts_rest_accuracy/
-counts: {techs: 1, endpoints: 6}
+counts: {techs: 1, endpoints: 8}
 endpoints:
   - url: "/v1/api/items/:id"
     method: GET
@@ -30,3 +30,13 @@ endpoints:
     method: GET
     params:
       - {name: q, type: query}
+  - url: /v3/search
+    method: GET
+    params:
+      - {name: q, type: query}
+      - {name: page, type: query}
+  - url: /v3/write
+    method: POST
+    params:
+      - {name: title, type: json}
+      - {name: content, type: json}

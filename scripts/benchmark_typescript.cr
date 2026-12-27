@@ -6,6 +6,8 @@ require "../src/miniparsers/ts_decorator_extractor"
 # as time so a faster GC schedule cannot masquerade as less parser work.
 size = (ARGV[0]? || "400").to_i
 iterations = (ARGV[1]? || "7").to_i
+template_size = (ARGV[2]? || "200").to_i
+abort "expected positive size and iterations, template size >= 4" unless size > 0 && iterations > 0 && template_size >= 4
 schema = "z.object({#{(0...80).map { |i| "field#{i}: z.string()" }.join(',')}})"
 routes = (0...size).map { |i| "r#{i}: { method: 'POST', path: '/items/:id/#{i}', body: Shared }" }.join(',')
 source = "const Shared = #{schema}; const contract = c.router({#{routes}})"
@@ -15,54 +17,63 @@ decorated = "@Controller('items') class Items { #{(0...size).map { |i| "@Get('#{
 effect_size = size * 150
 effect = "const g = HttpApiGroup.make('g')#{".add(HttpApiEndpoint.get('a', '/a'))" * effect_size}\n"
 
-{"shared_schema" => source, "inline_schema" => inline, "no_decorators" => plain, "decorated" => decorated, "effect_chain" => effect}.each do |name, input|
+# Include CPU time so scheduling delays are visible. Check the full
+# extraction outside the measured region, including parameter order.
+private def measure(name, size, iterations, input, &)
   samples = [] of Float64
+  cpu = [] of Float64
   allocations = [] of UInt64
   iterations.times do
     GC.collect
+    cpu_start = Process.times
     before = GC.stats.total_bytes
-    count = 0
-    elapsed = Time.measure do
-      if name == "effect_chain"
-        count = Noir::TSContractExtractor.effect(input, "api.ts").size
-      elsif name.ends_with?("schema")
-        extracted = Noir::TSContractExtractor.ts_rest(input, "contract.ts")
-        raise "wrong parameter count" unless extracted.all? { |route| route.params.size == 80 }
-        count = extracted.size
-      else
-        classes = Noir::TsDecoratorExtractor.extract(input, "helpers.ts")
-        count = classes.sum(&.methods.size)
-      end
-    end
-    expected_count = name == "effect_chain" ? effect_size : (name == "no_decorators" ? 0 : size)
-    raise "wrong route count: #{count}" unless count == expected_count
+    started = Time.instant
+    result = yield input
+    elapsed = Time.instant - started
+    allocated = GC.stats.total_bytes - before
+    cpu_end = Process.times
     samples << elapsed.total_milliseconds
-    allocations << GC.stats.total_bytes - before
+    cpu << (cpu_end.utime + cpu_end.stime - cpu_start.utime - cpu_start.stime) * 1000
+    allocations << allocated
+
+    case result
+    when Array(Noir::TSContractExtractor::Route)
+      raise "wrong route count for #{name}" unless result.size == size
+      result.each_with_index do |route, i|
+        case name
+        when "effect_chain"
+          raise "wrong literal endpoint" unless route.method == "GET" && route.path == "/a" && route.params.empty?
+        when "effect_template"
+          raise "wrong template endpoint" unless route.method == "GET" && route.path == "/v1/items/#{i}" && route.params.empty?
+        else
+          raise "wrong schema route" unless route.method == "POST" && route.path == "/items/:id/#{i}"
+          raise "wrong schema fields" unless route.params == EXPECTED_FIELDS
+        end
+      end
+    else
+      count = result.sum(&.methods.size)
+      raise "wrong method count" unless count == (name == "no_decorators" ? 0 : size)
+    end
   end
-  puts({scenario: name, size: name == "effect_chain" ? effect_size : size, median_ms: samples.sort[samples.size // 2], median_bytes: allocations.sort[allocations.size // 2]}.to_json)
+  mid = iterations // 2
+  puts({scenario: name, size: size, median_ms: samples.sort[mid], median_cpu_ms: cpu.sort[mid], median_bytes: allocations.sort[mid]}.to_json)
 end
+
+EXPECTED_FIELDS = (0...80).map { |i| {"field#{i}", "json"} }
+{"shared_schema" => source, "inline_schema" => inline}.each do |name, input|
+  measure(name, size, iterations, input) { |text| Noir::TSContractExtractor.ts_rest(text, "contract.ts") }
+end
+{"no_decorators" => plain, "decorated" => decorated}.each do |name, input|
+  measure(name, size, iterations, input) { |text| Noir::TsDecoratorExtractor.extract(text, "helpers.ts") }
+end
+measure("effect_chain", effect_size, iterations, effect) { |text| Noir::TSContractExtractor.effect(text, "api.ts") }
 
 # The literal chain above never looks up a binding. Measure increasing
 # template chains separately, with the same route count on both revisions.
-template_size = (ARGV[2]? || "200").to_i
 {template_size // 4, template_size // 2, template_size}.each do |length|
   input = String.build do |io|
     io << "const base = '/v1'; const g = HttpApiGroup.make('g')"
     length.times { |i| io << ".add(HttpApiEndpoint.get('r#{i}', `${base}/items/#{i}`))" }
   end
-  samples = [] of Float64
-  allocations = [] of UInt64
-  iterations.times do
-    GC.collect
-    before = GC.stats.total_bytes
-    started = Time.instant
-    routes = Noir::TSContractExtractor.effect(input, "api.ts")
-    samples << (Time.instant - started).total_milliseconds
-    allocations << GC.stats.total_bytes - before
-    raise "wrong template route count" unless routes.size == length
-    routes.each_with_index do |route, index|
-      raise "wrong template route" unless route.method == "GET" && route.path == "/v1/items/#{index}"
-    end
-  end
-  puts({scenario: "effect_template", size: length, median_ms: samples.sort[samples.size // 2], median_bytes: allocations.sort[allocations.size // 2]}.to_json)
+  measure("effect_template", length, iterations, input) { |text| Noir::TSContractExtractor.effect(text, "api.ts") }
 end

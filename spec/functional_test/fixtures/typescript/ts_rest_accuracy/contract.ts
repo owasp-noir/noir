@@ -56,3 +56,18 @@ export const v2 = c.router({
   ...items,
   read: { method: 'GET', path: '/current', query: query.pick({ q: include }) },
 }, options);
+
+const searchOptions = {
+  method: 'GET',
+  path: '/search',
+  query: z.object({ ...query.shape, page: z.number() }).omit({ id: true }),
+} as const;
+const writeOptions = {
+  method: 'POST',
+  path: '/write',
+  body: z.object({ title: z.string() }).or(z.object({ content: z.string() })),
+} as const;
+export const extra = c.router({
+  search: c.query(searchOptions),
+  write: c.mutation(writeOptions),
+}, { pathPrefix: '/v3' });
