@@ -63,7 +63,15 @@ module Noir
           first = nil
         end
       end
-      TS.field(node, "body").try { |body| visit(body) }
+      if body = TS.field(node, "body")
+        if TS.node_type(body) == "statement_block"
+          # A function's scope already isolates its entire body. The root
+          # handler also has no caller bindings to restore after extraction.
+          TS.descend { block_body(body) }
+        else
+          visit(body)
+        end
+      end
     end
 
     private def text(node)
@@ -168,6 +176,17 @@ module Noir
       TS.field(node, "increment").try { |increment| visit(increment) }
     end
 
+    private def block_body(node) : Nil
+      # Function and class names shadow outer bindings throughout the
+      # block, including before a class leaves its temporal dead zone.
+      TS.each_named_child(node) do |child|
+        if TS.node_type(child).in?("function_declaration", "generator_function_declaration", "class_declaration")
+          TS.field(child, "name").try { |name| bind(name, nil) }
+        end
+      end
+      TS.each_named_child(node) { |child| visit(child) }
+    end
+
     private def read(node, skip_key) : Symbol?
       case TS.node_type(node)
       when "type_alias_declaration", "interface_declaration", "type_annotation", "type_arguments", "type_parameters", "type_query"
@@ -260,16 +279,7 @@ module Noir
           for_loop(node)
         end
       when "statement_block"
-        scoped(preserve_writes: true) do
-          # Function and class names shadow outer bindings throughout the
-          # block, including before a class leaves its temporal dead zone.
-          TS.each_named_child(node) do |child|
-            if TS.node_type(child).in?("function_declaration", "generator_function_declaration", "class_declaration")
-              TS.field(child, "name").try { |name| bind(name, nil) }
-            end
-          end
-          TS.each_named_child(node) { |child| visit(child) }
-        end
+        scoped(preserve_writes: true) { block_body(node) }
       else
         TS.each_named_child(node) { |child| visit(child) }
       end
