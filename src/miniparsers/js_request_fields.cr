@@ -32,7 +32,6 @@ module Noir
     ASSIGN       = /\G\s*(?::[^=;]+)?=\s*(?:await\s+)?/
     SOURCE       = /\G(request|req|(?:this\s*\??\.\s*)?ctx)(?![\w$])/
     CONTINUATION = /\G\s*(?:[.\[(]|\?\.)/
-    READER       = /\G(?:[\w$]+\s*\.\s*req\s*\.\s*(?:(json|parseBody)\s*(?:<[^()]*?>\s*)?\([^()]*\)|(query)\s*\(\s*\))|ctx\.request\.body\.json\s*\(\s*\))(?!\s*(?:[.\[(]|\?\.))/
     LOCAL        = /\G([A-Za-z_$][\w$]*)(?![\w$]|\s*(?:[.\[(]|\?\.))/
     WRITE        = /\G\s*=(?![=>])/
     KEY          = /\G\s*(?:'([^'\\]+)'|"([^"\\]+)"|`([^`\\]+)`|([A-Za-z_$][\w$]*))\s*([\])])/
@@ -161,8 +160,6 @@ module Noir
         type, response_body = source
       elsif reader_type = reader_source(rhs)
         type = reader_type
-      elsif reader = READER.match_at_byte_index(@source, rhs, @options)
-        type = reader[2]? ? "query" : (reader[1]? == "parseBody" ? "form" : "json")
       elsif (aliases = @aliases) && (local = LOCAL.match_at_byte_index(@code, rhs, @options))
         type = aliases[local[1]]? || return
       else
@@ -182,8 +179,15 @@ module Noir
       stop = identifier_end(rhs)
       return if stop == rhs
       group, pos = property_at(stop) || return
-      return unless group == "req"
-      method, pos = property_at(pos) || return
+      if group == "request" && @code.byte_slice(rhs, stop - rhs) == "ctx"
+        body, pos = property_at(pos) || return
+        return unless body == "body"
+        method, pos = property_at(pos) || return
+        return unless method == "json"
+      else
+        return unless group == "req"
+        method, pos = property_at(pos) || return
+      end
       if method == "valid"
         type, stop = validated_reader(pos) || return
         return type unless CONTINUATION.match_at_byte_index(@code, stop, @options)

@@ -6,6 +6,15 @@ private def hardened_js_reads(source : String)
 end
 
 describe "JavaScript request field syntax" do
+  it "follows Oak JSON readers with optional and bracket properties" do
+    hardened_js_reads(<<-JS).should eq([{"json", "title"}, {"json", "name"}])
+      const data = await ctx?.request?.body?.json?.(); data.title;
+      const { name } = await ctx['request']['body']['json']();
+      const other = cache.request.body.json(); other.fake;
+      const scalar = ctx.request.body.json().value; scalar.fake;
+      JS
+  end
+
   it "reads validated Hono inputs without guessing dynamic targets or scalar aliases" do
     hardened_js_reads(<<-JS).should eq([{"query", "page"}, {"json", "name"}, {"form", "upload"}, {"header", "x-id"}, {"query", "single"}])
       const query = c.req.valid('query'); query.page;
