@@ -1,0 +1,12 @@
+import express from 'express';
+import primary, { secondary as named } from './mixed.js';
+import { default as renamed } from './default.js';
+import * as bundle from './bundle.js';
+import { type Model, admin } from './admin.js';
+const app = express();
+app.use('/one', primary);
+app.use('/two', named);
+app.use('/three', renamed);
+app.use('/four', bundle.files);
+app.use('/five', admin);
+const message = "app.use('/fake', admin)";

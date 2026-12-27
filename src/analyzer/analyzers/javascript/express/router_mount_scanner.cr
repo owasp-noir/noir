@@ -715,11 +715,15 @@ module Analyzer::Javascript
       # commented-out mount must not add one. Lines and columns are kept.
       content = Noir::JSRouteExtractor.strip_js_comments(content)
 
+      # Search only executable receivers. Keep the source for the path
+      # and module arguments at the same byte offsets.
+      code = Noir::JSLiteralScanner.blank_literals(content, preserve_template_expressions: true)
+
       # Promise.all is common in UI code. It passes the raw call gate but
       # never registers middleware. Check the same receiver the .all pass
       # reads, after blanking comments that may separate a receiver and dot.
-      return unless content.matches?(/\.\s*(?:use|route)\s*\(/) ||
-                    content.matches?(MIDDLEWARE_ALL_RE) ||
+      return unless code.matches?(/\.\s*(?:use|route)\s*\(/) ||
+                    code.matches?(MIDDLEWARE_ALL_RE) ||
                     @forwarder_res.each_key.any? { |name| content.includes?(".#{name}(") }
 
       deferred_start = global_deferred_mounts.size
@@ -739,7 +743,7 @@ module Analyzer::Javascript
       end
 
       if middleware = @middleware
-        content.scan(MIDDLEWARE_ALL_RE) do |match|
+        code.scan(MIDDLEWARE_ALL_RE) do |match|
           args = split_at_top_level_commas(extract_use_call_args(content, match.byte_end(0)))
           next if args.size < 2
           first = args.shift
@@ -755,13 +759,13 @@ module Analyzer::Javascript
       # Scan for mount calls with explicit path prefixes. Express-style
       # `.use('/prefix', router)` and Hono-style `.route('/prefix', childApp)`
       # both contribute cross-file prefixes to the same locator table.
-      scan_literal_mount_calls(content, "use", main_file, locator,
+      scan_literal_mount_calls(content, code, "use", main_file, locator,
         require_map, function_map, var_to_function, var_prefix, global_deferred_mounts, prefix_constants)
-      scan_literal_mount_calls(content, "route", main_file, locator,
+      scan_literal_mount_calls(content, code, "route", main_file, locator,
         require_map, function_map, var_to_function, var_prefix, global_deferred_mounts, prefix_constants)
       @forwarder_res.each_key do |name|
         next unless content.includes?(".#{name}(")
-        scan_literal_mount_calls(content, name, main_file, locator,
+        scan_literal_mount_calls(content, code, name, main_file, locator,
           require_map, function_map, var_to_function, var_prefix, global_deferred_mounts, prefix_constants)
       end
 
@@ -774,7 +778,7 @@ module Analyzer::Javascript
       # The negative lookahead `(?!\s*['"])` prevents matching calls that have a
       # string literal as the first argument, avoiding double processing with the above scan.
       use_call = @framework == :express ? /([\w$]+)\s*\.\s*use\s*\(/ : /(\w+)\.use\s*\(/
-      content.scan(use_call) do |m|
+      code.scan(use_call) do |m|
         next unless m.size >= 2
 
         caller = m[1]
@@ -944,6 +948,7 @@ module Analyzer::Javascript
 
     private def scan_literal_mount_calls(
       content : String,
+      code : String,
       call_name : String,
       main_file : String,
       locator : CodeLocator,
@@ -955,7 +960,7 @@ module Analyzer::Javascript
       prefix_constants : Hash(String, String),
     )
       if (@framework == :express && call_name != "route") || (@framework == :hono && call_name == "route")
-        content.scan(/([\w$]+)\s*\.\s*#{Regex.escape(call_name)}\s*\(/) do |m|
+        code.scan(/([\w$]+)\s*\.\s*#{Regex.escape(call_name)}\s*\(/) do |m|
           args = extract_use_call_args(content, m.byte_end(0))
           first = first_top_level_argument(args)
           next unless @framework == :hono ? first.bytesize < args.bytesize : explicit_mount_prefix_args?(args, prefix_constants)
@@ -972,6 +977,7 @@ module Analyzer::Javascript
 
       string_re, backtick_re, ident_re, array_re = MOUNT_RES[call_name]? || @forwarder_res[call_name]
       content.scan(string_re) do |m|
+        next if code.byte_at(m.byte_begin(0)) == 32
         next unless m.size >= 3
 
         caller = m[1]
@@ -983,6 +989,7 @@ module Analyzer::Javascript
       end
 
       content.scan(backtick_re) do |m|
+        next if code.byte_at(m.byte_begin(0)) == 32
         next unless m.size >= 3
 
         caller = m[1]
@@ -997,6 +1004,7 @@ module Analyzer::Javascript
       end
 
       content.scan(ident_re) do |m|
+        next if code.byte_at(m.byte_begin(0)) == 32
         next unless m.size >= 3
 
         prefix = prefix_constants[m[2]]?
@@ -1010,6 +1018,7 @@ module Analyzer::Javascript
       end
 
       content.scan(array_re) do |m|
+        next if code.byte_at(m.byte_begin(0)) == 32
         next unless m.size >= 3
 
         caller = m[1]
