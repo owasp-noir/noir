@@ -40,6 +40,21 @@ module Noir
       end
     end
 
+    # Handler visits retain several TSNode values per level. In unoptimized
+    # builds that can exhaust a fiber stack before the shared walker limit.
+    # Count from handler entry so a long enclosing route chain costs no more.
+    MAX_HANDLER_DEPTH = 256
+    @depth_limit : Int32 = Fiber.current.noir_ts_walk_depth + MAX_HANDLER_DEPTH
+
+    private def descend(&)
+      fiber = Fiber.current
+      if fiber.noir_ts_walk_depth >= @depth_limit
+        fiber.noir_ts_walk_cutoffs &+= 1
+        return
+      end
+      TS.descend { yield }
+    end
+
     @bindings = {} of String => Symbol
     @scopes = [] of BindingScope
 
@@ -71,7 +86,7 @@ module Noir
         if TS.node_type(body) == "statement_block"
           # A function's scope already isolates its entire body. The root
           # handler also has no caller bindings to restore after extraction.
-          TS.descend { block_body(body) }
+          descend { block_body(body) }
         else
           visit(body)
         end
@@ -115,7 +130,7 @@ module Noir
     # A nil value shadows any outer binding of the same name, including
     # parameters of callbacks nested inside the handler.
     private def bind(pattern, value, declaration = true) : Nil
-      TS.descend do
+      descend do
         case TS.node_type(pattern)
         when "required_parameter", "optional_parameter", "assignment_pattern", "object_assignment_pattern"
           inner = TS.field(pattern, "pattern") || TS.field(pattern, "left")
@@ -177,7 +192,7 @@ module Noir
     end
 
     private def visit(node : Node, skip_key = false, kind = TS.node_type(node)) : Symbol?
-      TS.descend do
+      descend do
         case kind
         when "parenthesized_expression", "as_expression", "satisfies_expression", "non_null_expression", "type_assertion"
           node = TS.unwrap_expression(node)
@@ -222,10 +237,86 @@ module Noir
     private def statement(node) : Nil
       kind = TS.node_type(node)
       if kind == "statement_block"
-        TS.descend { scoped(preserve_writes: true) { block_body(node) } }
+        descend { scoped(preserve_writes: true) { block_body(node) } }
       else
         visit(node, kind: kind)
       end
+    end
+
+    private def declare(node, kind) : Nil
+      lexical = kind == "lexical_declaration"
+      TS.each_named_child(node) do |child|
+        next unless TS.node_type(child) == "variable_declarator"
+        target = TS.field(child, "name") || next
+        value = TS.field(child, "value").try { |rhs| visit(rhs) }
+        bind(target, value, lexical)
+      end
+    end
+
+    private def assign(node) : Symbol?
+      target = TS.field(node, "left") || return
+      target = TS.unwrap_expression(target)
+      # Resolve a property reference before the RHS can reassign its base.
+      property = TS.node_type(target).in?("member_expression", "subscript_expression")
+      visit(target, skip_key: true) if property
+      value = TS.field(node, "right").try { |rhs| visit(rhs) }
+      bind(target, value, declaration: false) unless property
+      value
+    end
+
+    private def binary(node) : Symbol?
+      lhs = TS.field(node, "left") || return
+      left = visit(lhs)
+      operator = TS.field(node, "operator").try { |op| text(op) }
+      right = TS.field(node, "right") || return
+      if operator == "in"
+        receiver = visit(right)
+        member(receiver, literal_key(lhs)) if receiver
+      elsif operator.in?("??", "||", "&&")
+        # A known request or field map is a truthy object.
+        return operator == "&&" ? visit(right) : left if left
+        branch(right)
+      else
+        visit(right)
+      end
+      nil
+    end
+
+    private def compound(node) : Symbol?
+      target = TS.field(node, "left") || return
+      target = TS.unwrap_expression(target)
+      value = visit(target)
+      operator = TS.field(node, "operator").try { |op| text(op) }
+      right = TS.field(node, "right") || return
+      if operator.in?("||=", "??=", "&&=")
+        unless value
+          branch(right)
+          return
+        end
+        return value unless operator == "&&="
+        value = visit(right)
+      else
+        visit(right)
+        value = nil
+      end
+      bind(target, value, declaration: false) if TS.node_type(target) == "identifier"
+      value
+    end
+
+    private def object_copy(node) : Symbol?
+      # Only a single spread preserves the entire set of input keys.
+      # With additional entries a local value might override a key.
+      copied = nil.as(Symbol?)
+      count = 0
+      TS.each_named_arg(node) do |entry|
+        count += 1
+        if TS.node_type(entry) == "spread_element"
+          copied = TS.first_named_arg(entry).try { |item| visit(item) }
+        else
+          visit(entry)
+        end
+      end
+      return copied if count == 1 && copied.in?(:query, :header, :cookie)
     end
 
     private def read(node, kind, skip_key) : Symbol?
@@ -249,37 +340,11 @@ module Noir
         end
         visit(index)
       when "lexical_declaration", "variable_declaration"
-        lexical = kind == "lexical_declaration"
-        TS.each_named_child(node) do |child|
-          next unless TS.node_type(child) == "variable_declarator"
-          target = TS.field(child, "name") || next
-          value = TS.field(child, "value").try { |rhs| visit(rhs) }
-          bind(target, value, lexical)
-        end
+        declare(node, kind)
       when "assignment_expression"
-        target = TS.field(node, "left") || return
-        target = TS.unwrap_expression(target)
-        # Resolve a property reference before the RHS can reassign its base.
-        property = TS.node_type(target).in?("member_expression", "subscript_expression")
-        visit(target, skip_key: true) if property
-        value = TS.field(node, "right").try { |rhs| visit(rhs) }
-        bind(target, value, declaration: false) unless property
-        return value
+        return assign(node)
       when "binary_expression"
-        lhs = TS.field(node, "left") || return
-        left = visit(lhs)
-        operator = TS.field(node, "operator").try { |op| text(op) }
-        right = TS.field(node, "right") || return
-        if operator == "in"
-          receiver = visit(right)
-          member(receiver, literal_key(lhs)) if receiver
-        elsif operator.in?("??", "||", "&&")
-          # A known request or field map is a truthy object.
-          return operator == "&&" ? visit(right) : left if left
-          branch(right)
-        else
-          visit(right)
-        end
+        return binary(node)
       when "if_statement"
         TS.field(node, "condition").try { |condition| visit(condition) }
         TS.field(node, "consequence").try { |arm| branch(arm) }
@@ -296,43 +361,14 @@ module Noir
         TS.each_named_arg(node) { |argument| value = visit(argument) }
         return value
       when "augmented_assignment_expression"
-        target = TS.field(node, "left") || return
-        target = TS.unwrap_expression(target)
-        value = visit(target)
-        operator = TS.field(node, "operator").try { |op| text(op) }
-        right = TS.field(node, "right") || return
-        if operator.in?("||=", "??=", "&&=")
-          unless value
-            branch(right)
-            return
-          end
-          return value unless operator == "&&="
-          value = visit(right)
-        else
-          visit(right)
-          value = nil
-        end
-        bind(target, value, declaration: false) if TS.node_type(target) == "identifier"
-        return value
+        return compound(node)
       when "update_expression"
         argument = TS.field(node, "argument") || return
         argument = TS.unwrap_expression(argument)
         visit(argument)
         bind(argument, nil, declaration: false) if TS.node_type(argument) == "identifier"
       when "object"
-        # Only a single spread preserves the entire set of input keys.
-        # With additional entries a local value might override a key.
-        copied = nil.as(Symbol?)
-        count = 0
-        TS.each_named_arg(node) do |entry|
-          count += 1
-          if TS.node_type(entry) == "spread_element"
-            copied = TS.first_named_arg(entry).try { |item| visit(item) }
-          else
-            visit(entry)
-          end
-        end
-        return copied if count == 1 && copied.in?(:query, :header, :cookie)
+        return object_copy(node)
       when "call_expression"
         TS.field(node, "function").try { |callee| visit(callee, skip_key: true) }
         TS.field(node, "arguments").try { |args| visit(args) }

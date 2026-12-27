@@ -206,6 +206,12 @@ describe Noir::JSHandlerRequestFields do
     fields.header_params.should eq(["unused", "x-id"])
   end
 
+  it "bounds deep expressions and still visits later statements" do
+    chain = "req.query" + ".next" * 3000
+    blocks = "{" * 1500 + "work();" + "}" * 1500
+    expect_handler_fields("#{chain}; #{blocks} req.query.after;", query: ["after"])
+  end
+
   it "binds consecutive declarators in order and preserves var writes" do
     expect_handler_fields(<<-JS, query: ["term"], headers: ["token"], cookies: ["sid"])
       let q = req.query, h = req.headers, alias = q;
