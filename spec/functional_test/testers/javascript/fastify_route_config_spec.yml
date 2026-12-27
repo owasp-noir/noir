@@ -27,5 +27,5 @@ endpoints:
     method: "POST"
     params:
       - {name: "title", type: "json"}
-  - url: "/"
+  - url: "/x"
     method: "GET"

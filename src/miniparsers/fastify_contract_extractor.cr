@@ -20,6 +20,21 @@ module Noir::FastifyContractExtractor
     def initialize(@source : String)
     end
 
+    # Never emit just the left operand of an unresolved URL. Both sides
+    # must be static strings. Bound recursion on malformed input.
+    def route_string(node : Node, depth = 0) : String?
+      return if depth >= 16
+      node = unwrap(node)
+      return literal(node) unless node_type(node) == "binary_expression"
+      operator = TreeSitter.field(node, "operator") || return
+      return unless text(operator) == "+"
+      left = TreeSitter.field(node, "left") || return
+      right = TreeSitter.field(node, "right") || return
+      lhs = route_string(left, depth + 1) || return
+      rhs = route_string(right, depth + 1) || return
+      lhs + rhs
+    end
+
     # A route dedicated to replying 405 with an Allow header describes
     # unsupported methods. Only accept a single, unconditional reply chain.
     def method_rejection?(config : Node) : Bool

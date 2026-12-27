@@ -456,7 +456,7 @@ module Analyzer::Javascript
 
         url = ""
         if u_val = extract_prop_value(config_node, "url", source) || extract_prop_value(config_node, "path", source)
-          url = decode_fastify_route_url(u_val, source) || ""
+          url = Contract::Syntax.new(source).route_string(u_val) || ""
         end
 
         if contract || (!methods.empty? && !url.empty?)
@@ -504,8 +504,7 @@ module Analyzer::Javascript
           handler_step = Noir::JSRouteExtractor.options_handler(config_text).try do |step, at|
             {step, Noir::TreeSitter.node_start_row(config_node) + 1 + config_text[0, at].count('\n')}
           end
-          # A leading slash from '/' + dynamic is only a partial path.
-          mode = if contract || (url == "/" && u_val && decode_string(u_val, source) == "/")
+          mode = if contract || url == "/"
                    root_mode(config_node, source)
                  else
                    "slash"
@@ -1011,27 +1010,6 @@ module Analyzer::Javascript
         end
       end
       nil
-    end
-
-    private def decode_fastify_route_url(node : LibTreeSitter::TSNode, source : String) : String?
-      unwrapped = Noir::TreeSitter.unwrap_expression(node)
-      if str = decode_string(unwrapped, source)
-        return str
-      end
-
-      # For non-literal expressions (e.g. `'/' + 'x'`), match main's behavior:
-      # main regex-scanned `/(?:url|path)\s*:\s*['"]([^'"]+)['"]/` on the config text,
-      # which extracted the leading string literal if the value started with one,
-      # and skipped the route if it did not.
-      curr = unwrapped
-      while Noir::TreeSitter.node_type(curr) == "binary_expression"
-        if left = Noir::TreeSitter.field(curr, "left")
-          curr = Noir::TreeSitter.unwrap_expression(left)
-        else
-          break
-        end
-      end
-      decode_string(curr, source)
     end
 
     private def extract_schema_params_from_node(node : LibTreeSitter::TSNode, declarations : Hash(String, LibTreeSitter::TSNode), source : String, path : String, depth : Int32 = 0) : Array(Param)
