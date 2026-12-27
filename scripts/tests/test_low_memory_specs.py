@@ -36,7 +36,8 @@ class LowMemorySpecsTest(unittest.TestCase):
         (self.root / "src/noir.cr").write_text('puts "hello"')
         self.bindings = self.root / "stdlib/compiler/crystal/semantic/bindings.cr"
         self.bindings.parent.mkdir(parents=True)
-        self.bindings.write_text(": SmallNodeList = SmallNodeList.new\n" * 2)
+        self.bindings.write_text(": SmallNodeList = SmallNodeList.new\n" * 2
+                                 + "@observers.try &.reject! &.same?(observer)\n")
         (self.root / "stdlib/VERSION").write_text("1.22.0")
         cc = self.root / "cc"
         cc.write_text("""#!/bin/sh
@@ -64,6 +65,7 @@ elif args[0] == "build" and "scripts/spec_compiler.cr" in args:
     assert (overlay / "VERSION").read_text() == "1.22.0"
     bindings = overlay / "compiler/crystal/semantic/bindings.cr"
     assert bindings.read_text().count("CompactNodeList.new") == 2
+    assert "@observers.reject! &.same?(observer)" in bindings.read_text()
     assert os.environ["CRYSTAL_CONFIG_PATH"] == "lib:stdlib"
     assert "-O1" in args and "-Dwithout_interpreter" in args
     assert "--single-module" not in args and args[args.index("--threads")+1] == "4"
@@ -171,7 +173,7 @@ echo {group} >> runs
     @unittest.skipUnless(sys.platform == "linux" and os.uname().machine == "x86_64", "staged builds need x86-64")
     def test_staged_compiler_and_components_are_cached_separately(self):
         self.execute(staged=True)
-        self.assertEqual(self.lines("builds"), ["runner 1 32", "components 1 6", "core 1 6"])
+        self.assertEqual(self.lines("builds"), ["runner 2 32", "components 2 6", "core 2 6"])
         self.assertEqual(self.lines("runner.gc"), [""])
         self.assertEqual(self.lines("components.gc"), [""])
         self.assertEqual(self.lines("core.gc"), ["1"])
@@ -181,7 +183,7 @@ echo {group} >> runs
         self.assertNotIn('require "./unit_test/analyzer/one_spec.cr"', self.lines("runner.cr"))
         (self.root / "spec/unit_test/analyzer/one_spec.cr").write_text("# edited")
         self.execute(staged=True)
-        self.assertEqual(self.lines("builds")[3:], ["components 1 6"])
+        self.assertEqual(self.lines("builds")[3:], ["components 2 6"])
         self.assertEqual(self.lines("compilers"), ["compiled"])
         self.execute()
         self.execute(staged=True, BAD_GRAPH="1")
@@ -204,12 +206,12 @@ echo {group} >> runs
             self.assertNotIn(line, self.lines("components.cr" if group == "runner" else "runner.cr"))
         (self.root / "spec/unit_test/cli/inspect_spec.cr").write_text("# edited")
         self.execute(staged=True, HELPERS="1")
-        self.assertEqual(self.lines("builds")[3:], ["components 1 6"])
+        self.assertEqual(self.lines("builds")[3:], ["components 2 6"])
         self.execute(staged=True, HELPERS="1", NOIR_REBUILD_SPECS="1",
-                     GC_INITIAL_HEAP_SIZE="256M", GC_FREE_SPACE_DIVISOR="12")
+                     GC_INITIAL_HEAP_SIZE="256M", GC_FREE_SPACE_DIVISOR="12", GC_MARKERS="3")
         self.assertEqual(self.lines("core.gc"), ["12"])
         self.assertEqual(self.lines("heaps")[-3:], ["256M"] * 3)
-        self.assertEqual(self.lines("builds")[-3:], [g + " 1 12" for g in ("runner", "components", "core")])
+        self.assertEqual(self.lines("builds")[-3:], [g + " 3 12" for g in ("runner", "components", "core")])
 
     @unittest.skipUnless(sys.platform == "linux" and os.uname().machine == "x86_64", "staged builds need x86-64")
     def test_compact_app_shares_driver_but_not_test_inputs(self):
@@ -241,6 +243,9 @@ echo {group} >> runs
         original = self.bindings.read_text()
         self.execute(app=True)
         self.assertEqual(self.bindings.read_text(), original)
+        self.bindings.write_text(original.replace("reject!", "delete"))
+        (self.root / "scripts/spec_compiler.cr").write_text("# changed helper")
+        self.execute(False, staged=True)
         self.bindings.write_text("# different Crystal layout")
         (self.root / "scripts/spec_compiler.cr").write_text("# new helper")
         self.execute(False, staged=True)

@@ -133,17 +133,29 @@ class Crystal::Program
 end
 
 module Crystal
-  # Every node has two binding lists. Keep the common zero and one element
-  # cases in a single pointer, allocating an array only on the second push.
+  # Each AST node has two binding lists. Keep zero or one entry in
+  # a single pointer. Two entries share one allocation without a
+  # separate array buffer. Larger lists grow as usual.
   struct CompactNodeList
     include Enumerable(ASTNode)
 
-    @entries : (ASTNode | Array(ASTNode))?
+    private class Pair
+      getter first : ASTNode
+      getter second : ASTNode
+
+      def initialize(@first, @second)
+      end
+    end
+
+    @entries : (ASTNode | Pair | Array(ASTNode))?
 
     def each(& : ASTNode ->)
       case entries = @entries
       when ASTNode
         yield entries
+      when Pair
+        yield entries.first
+        yield entries.second
       when Array
         entries.each { |node| yield node }
       end
@@ -153,6 +165,8 @@ module Crystal
       case entries = @entries
       when ASTNode
         1
+      when Pair
+        2
       when Array
         entries.size
       else
@@ -165,7 +179,9 @@ module Crystal
       when Nil
         @entries = node
       when ASTNode
-        @entries = [entries, node] of ASTNode
+        @entries = Pair.new(entries, node)
+      when Pair
+        @entries = [entries.first, entries.second, node] of ASTNode
       when Array
         entries << node
       end
@@ -176,6 +192,12 @@ module Crystal
       case entries = @entries
       when ASTNode
         @entries = nil if yield entries
+      when Pair
+        if yield entries.first
+          @entries = (yield entries.second) ? nil : entries.second
+        elsif yield entries.second
+          @entries = entries.first
+        end
       when Array
         entries.reject! { |node| yield node }
       end
