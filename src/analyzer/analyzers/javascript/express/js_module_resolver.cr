@@ -1,4 +1,5 @@
 require "../../../../models/code_locator"
+require "../express_constants"
 
 module Analyzer::Javascript
   # Resolves a JS/TS `require('./x')` / `import ... from './x'` specifier
@@ -18,6 +19,9 @@ module Analyzer::Javascript
     # source through a `.js`-family specifier. Map each JS extension to the
     # TS source extension(s) it can stand in for.
     JS_TO_TS_EXT = {".js" => [".ts", ".tsx"], ".jsx" => [".tsx"], ".mjs" => [".mts"], ".cjs" => [".cts"]}
+
+    EXTENSIONS  = {".js", ".ts", ".jsx", ".tsx"}
+    INDEX_FILES = {"index.js", "index.ts", "index.jsx", "index.tsx"}
 
     def self.resolve(from_file : String, require_path : String, root : String) : String?
       is_relative = require_path.starts_with?(".")
@@ -50,9 +54,8 @@ module Analyzer::Javascript
       # naming idioms (`foo.route`, `bar.controller`, `baz.service`)
       # unresolvable. Instead, skip the extension search only when the
       # path already ends with a recognized JS/TS extension.
-      known_js_exts = [".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".mts", ".cts"]
-      unless known_js_exts.any? { |ext| require_path.ends_with?(ext) }
-        [".js", ".ts", ".jsx", ".tsx"].each do |ext|
+      unless ExpressConstants::JS_EXTENSIONS.any? { |ext| require_path.ends_with?(ext) }
+        EXTENSIONS.each do |ext|
           with_ext = "#{resolved}#{ext}"
           return with_ext if locator.source_file?(with_ext)
         end
@@ -70,7 +73,7 @@ module Analyzer::Javascript
       # Swap the JS extension for its TS counterpart before giving up.
       JS_TO_TS_EXT.each do |js_ext, ts_exts|
         next unless require_path.ends_with?(js_ext)
-        base = resolved[0...(resolved.size - js_ext.size)]
+        base = resolved.rchop(js_ext)
         ts_exts.each do |ts_ext|
           candidate = "#{base}#{ts_ext}"
           return candidate if locator.source_file?(candidate)
@@ -79,7 +82,7 @@ module Analyzer::Javascript
 
       # Case 3: The path is a directory, look for an index file
       if File.directory?(resolved)
-        ["index.js", "index.ts", "index.jsx", "index.tsx"].each do |index_file|
+        INDEX_FILES.each do |index_file|
           index_path = File.join(resolved, index_file)
           return index_path if locator.source_file?(index_path)
         end
