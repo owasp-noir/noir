@@ -113,7 +113,7 @@ module Noir
             key(cookie.byte_end(0), "cookie", call: true)
           end
         else
-          next unless bytes[skip_space(pos)]?.try(&.unsafe_chr.in?('.', '?', '[', '='))
+          next unless bytes[skip_space(pos)]?.try(&.unsafe_chr.in?('.', '?', '[', '=', ')'))
           receiver(word, pos, delete_target)
         end
       end
@@ -152,12 +152,17 @@ module Noir
     # object. Allow nullish and logical fallback idioms used for absent maps.
     DERIVED_VALUE = /\G(?:[.\[(=<>+*\/%&^~-]|!(?==)|\?(?!\?)|\|(?!\|)|(?:in|instanceof)\b)/
 
-    private def container_end?(pos)
-      !DERIVED_VALUE.match_at_byte_index(@code, skip_space(pos), @options)
+    private def container_end?(pos, wrappers)
+      pos = skip_space(pos)
+      wrappers.times do
+        return false unless @code.byte_at?(pos) == ')'.ord
+        pos = skip_space(pos + 1)
+      end
+      !DERIVED_VALUE.match_at_byte_index(@code, pos, @options)
     end
 
     # An alias must point to a whole container, never to a field below it.
-    private def request_source(rhs)
+    private def request_source(rhs, wrappers)
       root = SOURCE.match_at_byte_index(@code, rhs, @options) || return
       context = root[1].ends_with?("ctx")
       pos = root.byte_end(0)
@@ -173,7 +178,7 @@ module Noir
         name = "headers" if context && name == "header"
         type = TYPES[name]? || return
       end
-      return unless container_end?(pos)
+      return unless container_end?(pos, wrappers)
       {type, context && !type}
     end
 
@@ -182,13 +187,18 @@ module Noir
       last = object ? (JSLiteralScanner.find_matching_brace_at_byte(@code, pos - 1) || return) : pos - 1
       assignment = ASSIGN.match_at_byte_index(@code, last + 1, @options) || return
       rhs = assignment.byte_end(0)
-      if source = request_source(rhs)
+      wrappers = 0
+      while @code.byte_at?(rhs) == '('.ord
+        wrappers += 1
+        rhs = skip_space(rhs + 1)
+      end
+      if source = request_source(rhs, wrappers)
         type, response_body = source
-      elsif reader_type = reader_source(rhs)
+      elsif reader_type = reader_source(rhs, wrappers)
         type = reader_type
       elsif (aliases = @aliases) && (local = LOCAL.match_at_byte_index(@code, rhs, @options))
         type = aliases[local[1]]?
-        unless type && container_end?(local.byte_end(0))
+        unless type && container_end?(local.byte_end(0), wrappers)
           @aliases.try &.delete(target)
           return
         end
@@ -205,7 +215,7 @@ module Noir
       end
     end
 
-    private def reader_source(rhs) : String?
+    private def reader_source(rhs, wrappers) : String?
       stop = identifier_end(rhs)
       return if stop == rhs
       group, pos = property_at(stop) || return
@@ -220,7 +230,7 @@ module Noir
       end
       if method == "valid"
         type, stop = validated_reader(pos) || return
-        return type if container_end?(stop)
+        return type if container_end?(stop, wrappers)
         return
       end
       type = HONO_READERS[method]? || return
@@ -232,7 +242,7 @@ module Noir
       else
         close = JSLiteralScanner.find_matching_paren_at_byte(@code, args - 1) || return
       end
-      return unless container_end?(close + 1)
+      return unless container_end?(close + 1, wrappers)
 
       type
     end
@@ -316,12 +326,13 @@ module Noir
     end
 
     private def receiver(word, pos, deletion)
+      start = pos - word.size
       if aliases = @aliases
         if (name = alias_name(word, aliases)) && (type = aliases[name]?)
           if write_at?(pos)
             aliases.delete(name) if pos > @pattern_end
           else
-            member(type, pos, deletion)
+            container_member(type, pos, deletion, start)
           end
           return
         end
@@ -367,10 +378,34 @@ module Noir
         prop = "headers" if prop == "header"
       end
       if type = TYPES[prop]?
-        member(type, pos, deletion)
+        container_member(type, pos, deletion, start)
       elsif prop.in?("header", "get")
         accessor("header", pos)
       end
+    end
+
+    # Cross a closing parenthesis only when it groups the receiver. A
+    # property's base in transform(req.query).key is the call result.
+    private def container_member(type, pos, deletion, start)
+      pos = skip_space(pos)
+      while @code.byte_at?(pos) == ')'.ord
+        while start > 0 && @code.byte_at(start - 1).unsafe_chr.ascii_whitespace?
+          start -= 1
+        end
+        break unless start > 0 && @code.byte_at(start - 1) == '('.ord
+        start -= 1
+        before = start
+        while before > 0 && @code.byte_at(before - 1).unsafe_chr.ascii_whitespace?
+          before -= 1
+        end
+        if before > 0
+          prev = @code.byte_at(before - 1)
+          break if prev.unsafe_chr.ascii_alphanumeric? || prev >= 128 || prev.unsafe_chr.in?('_', '$', ']', ')', '.')
+        end
+        pos = skip_space(pos + 1)
+        deletion -= 1 if deletion > 1
+      end
+      member(type, pos, deletion)
     end
 
     private def deleted_leaf?(pos, deletion)

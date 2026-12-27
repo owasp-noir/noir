@@ -53,4 +53,24 @@ describe "JavaScript request field sources" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "page"}])
   end
+  it "follows parenthesized containers only through complete wrappers" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      const q = ((req.query)); q.page;
+      const h = (c.req.header()); h.token;
+      const copy = (q); copy.term;
+      const { id } = (req.params);
+      const scalar = (req.query).user; scalar.fake;
+      const combined = (req.query, local); combined.fake;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "page"}, {"header", "token"}, {"query", "term"}, {"path", "id"}, {"query", "user"}])
+  end
+
+  it "separates grouped receivers from call results" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      const q = req.query; ((q)).term;
+      transform(req.query).fake; wrap((q)).fake; cache.get(req.headers).fake;
+      (req.headers)['x-id'];
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "term"}, {"header", "x-id"}])
+  end
 end
