@@ -93,7 +93,7 @@ module Noir::FastifyContractExtractor
     end
 
     def each_method(node : Node, allow_single : Bool, &)
-      node = unwrap(node)
+      node = constant_value(node) || return
       if node_type(node) == "array"
         TreeSitter.each_named_arg(node) do |child|
           route_string(child).try { |name| yield name.downcase }
