@@ -148,6 +148,14 @@ module Noir
       destructure(@source.byte_slice(open + 1, last - open - 1), nil)
     end
 
+    # An operator can turn a request map into a boolean, scalar or unrelated
+    # object. Allow nullish and logical fallback idioms used for absent maps.
+    DERIVED_VALUE = /\G(?:[.\[(=<>+*\/%&^~-]|!(?==)|\?(?!\?)|\|(?!\|)|(?:in|instanceof)\b)/
+
+    private def container_end?(pos)
+      !DERIVED_VALUE.match_at_byte_index(@code, skip_space(pos), @options)
+    end
+
     # An alias must point to a whole container, never to a field below it.
     private def request_source(rhs)
       root = SOURCE.match_at_byte_index(@code, rhs, @options) || return
@@ -165,7 +173,7 @@ module Noir
         name = "headers" if context && name == "header"
         type = TYPES[name]? || return
       end
-      return if CONTINUATION.match_at_byte_index(@code, pos, @options)
+      return unless container_end?(pos)
       {type, context && !type}
     end
 
