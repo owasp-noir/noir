@@ -16,7 +16,7 @@ module Noir
       Noir::TreeSitter.each_named_child(root) do |declaration|
         next unless Noir::TreeSitter.node_type(declaration) == "import_declaration"
         Noir::TreeSitter.walk(declaration) do |node|
-          next unless Noir::TreeSitter.node_type(node) == "import_spec"
+          next unless Noir::TreeSitter.go_node_type(node) == "import_spec"
 
           alias_name : String? = nil
           import_path : String? = nil
@@ -154,7 +154,7 @@ module Noir
                                       shadows : Hash(String, Array(GoNameShadow))) : Hash(String, Array(Range(Int32, Int32)))
       muxes = Hash(String, Array(Range(Int32, Int32))).new
       Noir::TreeSitter.walk(function) do |node|
-        next unless Noir::TreeSitter.node_type(node) == "call_expression"
+        next unless Noir::TreeSitter.go_node_type(node) == "call_expression"
         callee = Noir::TreeSitter.field(node, "function") || next
         call_offset = LibTreeSitter.ts_node_start_byte(node).to_i
 
@@ -349,7 +349,7 @@ module Noir
           found
         end
         Noir::TreeSitter.walk(root) do |node|
-          node_type = Noir::TreeSitter.node_type(node)
+          node_type = Noir::TreeSitter.go_node_type(node)
           # The pre-order walk visits a table loop before its calls, so the
           # route pass can collect table metadata as it reaches each loop.
           if track_tables && node_type == "for_statement"
@@ -692,7 +692,7 @@ module Noir
       alias_sources = Hash(String, Array(String)).new
       root_scope = LibTreeSitter.ts_node_start_byte(root).to_i...LibTreeSitter.ts_node_end_byte(root).to_i
       Noir::TreeSitter.walk(root) do |node|
-        node_type = Noir::TreeSitter.node_type(node)
+        node_type = Noir::TreeSitter.go_node_type(node)
         collect_go_name_shadow(node, node_type, root, source, relevant_names, shadows)
         case node_type
         when "parameter_declaration"
@@ -1426,7 +1426,7 @@ module Noir
 
       # First pass: find any local variables assigned from *.Method (e.g. `m := r.Method` or `method = r.Method`)
       Noir::TreeSitter.walk(body_node) do |node|
-        case Noir::TreeSitter.node_type(node)
+        case Noir::TreeSitter.go_node_type(node)
         when "short_var_declaration", "assignment_statement", "var_spec"
           left = Noir::TreeSitter.field(node, "left")
           right = Noir::TreeSitter.field(node, "right")
@@ -1443,7 +1443,7 @@ module Noir
 
       # Second pass: look for `==`, `!=` comparisons and `switch` statements
       Noir::TreeSitter.walk(body_node) do |node|
-        case Noir::TreeSitter.node_type(node)
+        case Noir::TreeSitter.go_node_type(node)
         when "binary_expression"
           op = Noir::TreeSitter.field(node, "operator")
           next unless op

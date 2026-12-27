@@ -325,7 +325,7 @@ module Noir
         end
         next if unused.empty?
         Noir::TreeSitter.walk(root) do |node|
-          next unless Noir::TreeSitter.node_type(node) == "identifier"
+          next unless Noir::TreeSitter.go_node_type(node) == "identifier"
           name = Noir::TreeSitter.node_text(node, source)
           next unless unused.includes?(name)
           parent = Noir::TreeSitter.parent(node) || next
@@ -359,6 +359,16 @@ module Noir
     private def collect_handler_arg_texts(arg : LibTreeSitter::TSNode, source : String, sink : Array(String))
       arg = Noir::TreeSitter.unwrap_expression(arg)
       case Noir::TreeSitter.node_type(arg)
+      when "selector_expression"
+        # Comments between a package and its handler are legal Go. Keep
+        # the qualifier intact for imported handler lookup.
+        raw = Noir::TreeSitter.node_text(arg, source)
+        if raw.includes?('/') && (receiver = Noir::TreeSitter.field(arg, "operand")) &&
+           Noir::TreeSitter.node_type(receiver) == "identifier" && (field = Noir::TreeSitter.field(arg, "field"))
+          raw = "#{Noir::TreeSitter.node_text(receiver, source)}.#{Noir::TreeSitter.node_text(field, source)}"
+        end
+        sink << raw
+        return
       when "variadic_argument"
         Noir::TreeSitter.each_named_child(arg) { |child| collect_handler_arg_texts(child, source, sink) }
         return
@@ -438,31 +448,41 @@ module Noir
         string_values = collect_string_values(root, source, string_seed)
         mux_chained_operands = Set(String).new
 
-        drop_local_self_regroups(group_prefixes, self_regroups(root, source, group_method)) unless group_prefixes.empty?
+        group_bindings = source.includes?('=') && (source.includes?(group_method) ||
+                                                   group_aliases.any? { |name| source.includes?(name) } || extra_group_methods.any? { |name| source.includes?(name) })
+        if group_bindings && !group_prefixes.empty?
+          drop_local_self_regroups(group_prefixes, self_regroups(root, source, group_method))
+        end
 
         # Sub-app mounts (Fiber `app.Mount("/mnt", micro)`) bind the mounted
         # app's variable to the prefix. Collected before the group walk so
         # groups derived from the mounted app inherit it.
-        collect_mounts(root, source, group_prefixes, mount_methods, string_values) unless mount_methods.empty?
+        collect_mounts(root, source, group_prefixes, mount_methods, string_values) if mount_methods.any? { |name| source.includes?(name) }
 
         # The whole-file map may select another function's local with the
         # same name. Keep that reported placement, with its by-name evidence.
         declarations = Hash(UInt32, String).new
         first_prefix = Hash(String, String).new
         conflicting = Set(String).new
-        Noir::TreeSitter.walk(root) do |node|
-          next unless group_assignment_node?(node)
-          name = collect_group(node, source, group_prefixes, group_method, group_aliases, string_values, extra_group_methods)
-          next unless name && (prefix = group_prefixes[name]?)
-          declarations[LibTreeSitter.ts_node_start_byte(node)] = prefix
-          conflicting << name if first_prefix.put_if_absent(name) { prefix } != prefix
+        if group_bindings
+          Noir::TreeSitter.walk(root) do |node|
+            next unless group_assignment_node?(node)
+            name = collect_group(node, source, group_prefixes, group_method, group_aliases, string_values, extra_group_methods)
+            next unless name && (prefix = group_prefixes[name]?)
+            declarations[LibTreeSitter.ts_node_start_byte(node)] = prefix
+            conflicting << name if first_prefix.put_if_absent(name) { prefix } != prefix
+          end
         end
 
         # Closure-scoped groups (Iris `Party("/x", func(p){...})` /
         # `PartyFunc("/x", func(p){...})`) — collected after the flat
         # group map so a closure receiver that is itself a package-level
         # group resolves correctly.
-        closure_groups = closure_group_methods.empty? ? [] of ClosureGroup : collect_closure_groups(root, source, closure_group_methods, group_prefixes)
+        closure_groups = if closure_group_methods.any? { |name| source.includes?(name) }
+                           collect_closure_groups(root, source, closure_group_methods, group_prefixes)
+                         else
+                           [] of ClosureGroup
+                         end
 
         subrouters = [] of SubrouterDecl
         mux_helpers = mux_route_helpers(root, source) if handlefunc_methods
@@ -471,7 +491,7 @@ module Noir
           Noir::TreeSitter.walk(root) do |node|
             collect_subrouter_decl(node, source, subrouters)
             collect_mux_closure(node, source, mux_closures) if mux_closures
-            next unless Noir::TreeSitter.node_type(node) == "call_expression"
+            next unless Noir::TreeSitter.go_node_type(node) == "call_expression"
             next unless mux_route_chain_call?(node, source)
             function = Noir::TreeSitter.field(node, "function")
             next unless function
@@ -506,7 +526,7 @@ module Noir
         # until the next possible binding change in the pre-order walk.
         static_bindings = Hash({UInt32, String}, Bool).new unless static_methods.empty? || group_prefixes.empty?
         Noir::TreeSitter.walk(root) do |node|
-          kind = Noir::TreeSitter.node_type(node)
+          kind = Noir::TreeSitter.go_node_type(node)
           if static_bindings && !static_bindings.empty? && {"short_var_declaration", "assignment_statement", "var_spec"}.includes?(kind)
             static_bindings.clear
           end
@@ -620,7 +640,7 @@ module Noir
         names = Set(String).new
         Noir::TreeSitter.parse_go(source) do |root|
           Noir::TreeSitter.walk(root) do |node|
-            list = case Noir::TreeSitter.node_type(node)
+            list = case Noir::TreeSitter.go_node_type(node)
                    when "short_var_declaration", "assignment_statement"
                      Noir::TreeSitter.field(node, "left")
                    when "var_spec"
@@ -642,7 +662,7 @@ module Noir
     # `var name = ...` or a parameter. `var name *echo.Group` binds nothing.
     private def each_binding(name : String, root : LibTreeSitter::TSNode, source : String, &block : LibTreeSitter::TSNode ->)
       Noir::TreeSitter.walk(root) do |node|
-        names = case Noir::TreeSitter.node_type(node)
+        names = case Noir::TreeSitter.go_node_type(node)
                 when "short_var_declaration", "assignment_statement" then Noir::TreeSitter.field(node, "left")
                 when "var_spec"                                      then node if Noir::TreeSitter.field(node, "value")
                 when "parameter_declaration"                         then node
@@ -658,7 +678,7 @@ module Noir
                                mount_methods : Array(String),
                                string_values : Hash(String, String))
       Noir::TreeSitter.walk(root) do |node|
-        next unless Noir::TreeSitter.node_type(node) == "call_expression"
+        next unless Noir::TreeSitter.go_node_type(node) == "call_expression"
         function = Noir::TreeSitter.field(node, "function")
         next unless function && Noir::TreeSitter.node_type(function) == "selector_expression"
         operand = Noir::TreeSitter.field(function, "operand")
@@ -783,7 +803,7 @@ module Noir
       right = Noir::TreeSitter.field(node, var_spec ? "value" : "right")
       return unless left && right
       name_node = identifier_or_first_child(left)
-      current = Noir::TreeSitter.first_named_child(right)
+      current = Noir::TreeSitter.first_named_arg(right).try { |arg| Noir::TreeSitter.unwrap_expression(arg) }
       return unless name_node && current && Noir::TreeSitter.node_type(name_node) == "identifier"
       grouped = false
       while Noir::TreeSitter.node_type(current) == "call_expression"
@@ -793,7 +813,7 @@ module Noir
         operand = Noir::TreeSitter.field(function, "operand")
         break unless field && operand
         grouped ||= Noir::TreeSitter.node_text(field, source) == group_method
-        current = operand
+        current = Noir::TreeSitter.unwrap_expression(operand)
       end
       return unless grouped
       name = Noir::TreeSitter.node_text(name_node, source)
@@ -829,7 +849,7 @@ module Noir
     private def declared_names(decl : LibTreeSitter::TSNode, source : String) : Set(String)
       names = Set(String).new
       Noir::TreeSitter.walk(decl) do |node|
-        case Noir::TreeSitter.node_type(node)
+        case Noir::TreeSitter.go_node_type(node)
         when "parameter_declaration", "var_spec"
           Noir::TreeSitter.each_named_child(node) do |child|
             names << Noir::TreeSitter.node_text(child, source) if Noir::TreeSitter.node_type(child) == "identifier"
@@ -895,7 +915,7 @@ module Noir
       builders = [] of {String, RouterBuilder}
       Noir::TreeSitter.parse_go(source) do |root|
         Noir::TreeSitter.walk(root) do |node|
-          next unless {"function_declaration", "method_declaration"}.includes?(Noir::TreeSitter.node_type(node))
+          next unless {"function_declaration", "method_declaration"}.includes?(Noir::TreeSitter.go_node_type(node))
           name_node = Noir::TreeSitter.field(node, "name")
           params = Noir::TreeSitter.field(node, "parameters")
           next unless name_node && params
@@ -961,7 +981,7 @@ module Noir
       Noir::TreeSitter.parse_go(source) do |root|
         literals = [] of {String, String, String, LibTreeSitter::TSNode}
         Noir::TreeSitter.walk(root) do |node|
-          case Noir::TreeSitter.node_type(node)
+          case Noir::TreeSitter.go_node_type(node)
           when "composite_literal"
             type_node = Noir::TreeSitter.field(node, "type") || next
             qualifier, _, name = Noir::TreeSitter.node_text(type_node, source).rpartition('.')
@@ -1037,7 +1057,7 @@ module Noir
       groups = Hash(String, String).new
       bindings = Hash(String, Int32).new(0)
       Noir::TreeSitter.walk(function) do |node|
-        case Noir::TreeSitter.node_type(node)
+        case Noir::TreeSitter.go_node_type(node)
         when "parameter_declaration"
           collect_engine_param(node, source, roots)
         when "range_clause"
@@ -1117,7 +1137,7 @@ module Noir
         values = nil
         scope_groups = builder_param_groups(root, source, scopes)
         Noir::TreeSitter.walk(root) do |node|
-          next unless Noir::TreeSitter.node_type(node) == "call_expression"
+          next unless Noir::TreeSitter.go_node_type(node) == "call_expression"
           fn = Noir::TreeSitter.field(node, "function")
           next unless fn
           fn_text = Noir::TreeSitter.node_text(fn, source)
@@ -1254,7 +1274,7 @@ module Noir
       found = false
       Noir::TreeSitter.walk(function) do |node|
         next if found
-        case Noir::TreeSitter.node_type(node)
+        case Noir::TreeSitter.go_node_type(node)
         when "parameter_declaration", "var_spec"
           Noir::TreeSitter.each_named_child(node) do |id|
             found ||= Noir::TreeSitter.node_type(id) == "identifier" && Noir::TreeSitter.node_text(id, source) == name
@@ -1279,7 +1299,7 @@ module Noir
       local_slices = Hash({UInt32, String}, Bool).new
       Noir::TreeSitter.parse_go(source) do |root|
         Noir::TreeSitter.walk(root) do |node|
-          next unless Noir::TreeSitter.node_type(node) == "assignment_statement"
+          next unless Noir::TreeSitter.go_node_type(node) == "assignment_statement"
           left = Noir::TreeSitter.field(node, "left").try { |l| Noir::TreeSitter.first_named_child(l) }
           call = Noir::TreeSitter.field(node, "right").try { |r| Noir::TreeSitter.first_named_child(r) }
           next unless left && call && Noir::TreeSitter.node_type(left) == "identifier" && Noir::TreeSitter.node_type(call) == "call_expression"
@@ -1365,7 +1385,7 @@ module Noir
           if handlefunc_methods
             Noir::TreeSitter.walk(body) do |node|
               collect_subrouter_decl(node, source, subrouters)
-              next unless Noir::TreeSitter.node_type(node) == "call_expression" && mux_route_chain_call?(node, source)
+              next unless Noir::TreeSitter.go_node_type(node) == "call_expression" && mux_route_chain_call?(node, source)
               operand = Noir::TreeSitter.field(node, "function").try { |fn| Noir::TreeSitter.field(fn, "operand") }
               chained << node_key(operand) if operand && Noir::TreeSitter.node_type(operand) == "call_expression"
             end
@@ -1375,7 +1395,7 @@ module Noir
           string_calls = StringRangeCalls.new
           tables = collect_table_loops(root, source, string_values, string_calls)
           Noir::TreeSitter.walk(body) do |node|
-            next unless Noir::TreeSitter.node_type(node) == "call_expression"
+            next unless Noir::TreeSitter.go_node_type(node) == "call_expression"
             decode = ->(values : Hash(String, String)) do
               if handlefunc_methods
                 chained.includes?(node_key(node)) ? [] of Route : decode_handlefunc_methods_call(node, source, group_prefixes, values, subrouters)
@@ -1426,7 +1446,7 @@ module Noir
       result = Hash(String, Array(String)).new
       Noir::TreeSitter.parse_go(source) do |root|
         Noir::TreeSitter.walk(root) do |node|
-          next unless Noir::TreeSitter.node_type(node) == "method_declaration"
+          next unless Noir::TreeSitter.go_node_type(node) == "method_declaration"
           receiver = Noir::TreeSitter.field(node, "receiver")
           name_node = Noir::TreeSitter.field(node, "name")
           next unless receiver && name_node
@@ -1470,7 +1490,7 @@ module Noir
       names = Set(String).new
       Noir::TreeSitter.parse_go(source) do |root|
         Noir::TreeSitter.walk(root) do |node|
-          case Noir::TreeSitter.node_type(node)
+          case Noir::TreeSitter.go_node_type(node)
           when "short_var_declaration", "assignment_statement", "var_spec"
             collect_engine_assignment(node, source, names)
           when "parameter_declaration"
@@ -1499,7 +1519,7 @@ module Noir
       Noir::TreeSitter.parse_go(source) do |root|
         string_values = collect_string_values(root, source, string_seed)
         Noir::TreeSitter.walk(root) do |node|
-          case Noir::TreeSitter.node_type(node)
+          case Noir::TreeSitter.go_node_type(node)
           when "short_var_declaration", "assignment_statement", "var_spec"
             collect_engine_assignment(node, source, names)
             collect_group(node, source, group_prefixes, group_method, group_aliases, string_values, group_candidates: group_candidates)
@@ -1780,7 +1800,7 @@ module Noir
       loops = [] of TableLoop
       return loops unless source.includes?("range")
       Noir::TreeSitter.walk(root) do |node|
-        next unless Noir::TreeSitter.node_type(node) == "for_statement"
+        next unless Noir::TreeSitter.go_node_type(node) == "for_statement"
         if table = table_loop(node, root, source, string_values, string_calls)
           loops << table
         end
@@ -1900,7 +1920,7 @@ module Noir
         end
         scopes.each do |scope|
           Noir::TreeSitter.walk(scope) do |node|
-            kind = Noir::TreeSitter.node_type(node)
+            kind = Noir::TreeSitter.go_node_type(node)
             next unless kind == "short_var_declaration" || kind == "var_spec"
             target = Noir::TreeSitter.field(node, kind == "var_spec" ? "name" : "left")
             value = Noir::TreeSitter.field(node, kind == "var_spec" ? "value" : "right")
@@ -1922,7 +1942,7 @@ module Noir
           next unless {"function_declaration", "method_declaration"}.includes?(Noir::TreeSitter.node_type(decl))
           next unless Noir::TreeSitter.field(decl, "name").try { |n| Noir::TreeSitter.node_text(n, source) } == name
           Noir::TreeSitter.walk(decl) do |node|
-            next unless Noir::TreeSitter.node_type(node) == "return_statement"
+            next unless Noir::TreeSitter.go_node_type(node) == "return_statement"
             returned << (Noir::TreeSitter.first_named_child(node).try { |list| Noir::TreeSitter.first_named_child(list) } || node)
           end
         end
@@ -1945,7 +1965,7 @@ module Noir
         names = [] of String
         embedded = false
         Noir::TreeSitter.walk(type_node) do |node|
-          next unless Noir::TreeSitter.node_type(node) == "field_declaration"
+          next unless Noir::TreeSitter.go_node_type(node) == "field_declaration"
           before = names.size
           Noir::TreeSitter.each_named_child(node) do |child|
             names << Noir::TreeSitter.node_text(child, source) if Noir::TreeSitter.node_type(child) == "field_identifier"
@@ -1957,7 +1977,7 @@ module Noir
         name = Noir::TreeSitter.node_text(type_node, source)
         declared = nil
         Noir::TreeSitter.walk(root) do |node|
-          next unless Noir::TreeSitter.node_type(node) == "type_spec"
+          next unless Noir::TreeSitter.go_node_type(node) == "type_spec"
           next unless Noir::TreeSitter.field(node, "name").try { |n| Noir::TreeSitter.node_text(n, source) } == name
           declared = Noir::TreeSitter.field(node, "type")
         end
@@ -2132,7 +2152,7 @@ module Noir
     end
 
     private def group_assignment_node?(node : LibTreeSitter::TSNode) : Bool
-      case Noir::TreeSitter.node_type(node)
+      case Noir::TreeSitter.go_node_type(node)
       when "short_var_declaration", "assignment_statement", "var_spec"
         true
       else
@@ -2163,8 +2183,9 @@ module Noir
       # `expression_list` wraps both sides; the single-variable case has
       # one named child on each side.
       var_name_node = identifier_or_first_child(left)
-      rhs_node = Noir::TreeSitter.first_named_child(right)
-      return unless var_name_node && rhs_node
+      rhs = Noir::TreeSitter.first_named_arg(right)
+      return unless var_name_node && rhs
+      rhs_node = Noir::TreeSitter.unwrap_expression(rhs)
       # `api.BaseRoutes.Users = ...Subrouter()` binds a field path the same way.
       return unless var_name = receiver_key(var_name_node, source)
       return unless Noir::TreeSitter.node_type(rhs_node) == "call_expression"
@@ -2239,18 +2260,22 @@ module Noir
       args = Noir::TreeSitter.field(rhs_node, "arguments")
       return unless args
 
-      prefix = nil
-      Noir::TreeSitter.each_named_arg(args) do |arg|
-        prefix = path_expr_text(arg, source, string_values)
-        next unless prefix
-        break
-      end
-      prefix ||= unread_group_prefix(Noir::TreeSitter.first_named_arg(args), source, string_values) unless groups.has_key?(var_name)
+      first = Noir::TreeSitter.first_named_arg(args) || return
+      prefix = path_expr_text(first, source, string_values)
+      prefix ||= unread_group_prefix(first, source, string_values) unless groups.has_key?(var_name)
       return unless prefix
 
-      # Stack onto parent group's prefix when it's known.
+      # A named group can also be the final link of an inline chain.
+      parent_node = Noir::TreeSitter.unwrap_expression(parent_node)
       if (parent_name = receiver_key(parent_node, source)) && (parent_prefix = groups[parent_name]?)
         prefix = group_join(parent_prefix, prefix)
+      elsif Noir::TreeSitter.node_type(parent_node) == "call_expression" &&
+            (chain = group_chain_operand_info(parent_node, source, groups, group_method, group_aliases, string_values, Set(String).new))
+        root, segments = chain
+        prefix = group_join(segments, prefix) unless segments.empty?
+        if base = groups[root]?
+          prefix = group_join(base, prefix)
+        end
       end
 
       groups[var_name] = prefix
@@ -2380,9 +2405,14 @@ module Noir
         elsif arg_index == 0
           # Only the first positional argument is a route path. A later string may belong
           # to an unrelated call such as `cache.Put(ctx, "key", val)`.
-          raw_path = route_path_text(arg, source, string_values)
-          raw_path ||= path_with_dynamic_segment(arg, source, string_values) if groups.has_key?(router_name)
-          unread = !raw_path.nil? && unread_base?(arg, source, string_values)
+          # Resolve complete paths once. Only partial reads need to
+          # inspect later arguments and mark an unknown base.
+          raw_path = path_expr_text(arg, source, string_values)
+          unless raw_path
+            raw_path = route_path_text(arg, source, string_values)
+            raw_path ||= path_with_dynamic_segment(arg, source, string_values) if groups.has_key?(router_name)
+            unread = !raw_path.nil?
+          end
         elsif Noir::TreeSitter.node_type(arg) != "interpreted_string_literal" &&
               Noir::TreeSitter.node_type(arg) != "raw_string_literal"
           # First non-string positional arg after the path is treated as
@@ -2550,7 +2580,9 @@ module Noir
                                     group_method : String,
                                     group_aliases : Array(String),
                                     string_values : Hash(String, String),
-                                    router_fields : Set(String)) : Tuple(String, String)?
+                                    router_fields : Set(String), depth : Int32 = 0) : Tuple(String, String)?
+      return if depth > 128
+      operand = Noir::TreeSitter.unwrap_expression(operand)
       case Noir::TreeSitter.node_type(operand)
       when "identifier"
         {Noir::TreeSitter.node_text(operand, source), ""}
@@ -2567,7 +2599,7 @@ module Noir
         end
       when "call_expression"
         accessor_call_info(operand, source, router_fields) ||
-          group_chain_operand_info(operand, source, groups, group_method, group_aliases, string_values, router_fields)
+          group_chain_operand_info(operand, source, groups, group_method, group_aliases, string_values, router_fields, depth + 1)
       end
     end
 
@@ -2838,7 +2870,7 @@ module Noir
                                          group_method : String,
                                          group_aliases : Array(String),
                                          string_values : Hash(String, String),
-                                         router_fields : Set(String)) : Tuple(String, String)?
+                                         router_fields : Set(String), depth : Int32 = 0) : Tuple(String, String)?
       function = Noir::TreeSitter.field(call, "function")
       return unless function
       return unless Noir::TreeSitter.node_type(function) == "selector_expression"
@@ -2854,7 +2886,7 @@ module Noir
       # (the verb's operand is the `.Use(...)` call) would resolve to
       # nil and the route would be dropped.
       if PASSTHROUGH_CHAIN_METHODS.includes?(method_name)
-        return router_operand_info(parent, source, groups, group_method, group_aliases, string_values, router_fields)
+        return router_operand_info(parent, source, groups, group_method, group_aliases, string_values, router_fields, depth + 1)
       end
 
       # `extra_group_methods` contributes to named group bindings, not this
@@ -2865,34 +2897,24 @@ module Noir
       if method_name == group_method
         args = Noir::TreeSitter.field(call, "arguments")
         return unless args
-        Noir::TreeSitter.each_named_arg(args) do |arg|
-          prefix = path_expr_text(arg, source, string_values) || ""
-          break unless prefix.empty?
-        end
-        if prefix.empty? && (first = Noir::TreeSitter.first_named_arg(args)) && string_expr_text(first, source, string_values).nil?
-          prefix = unread_group_prefix(first, source, string_values) || ""
-        end
-        return if prefix.empty?
+        first = Noir::TreeSitter.first_named_arg(args) || return
+        prefix = path_expr_text(first, source, string_values) || unread_group_prefix(first, source, string_values) || return
       end
 
-      parent_info = router_operand_info(parent, source, groups, group_method, group_aliases, string_values, router_fields)
+      parent_info = router_operand_info(parent, source, groups, group_method, group_aliases, string_values, router_fields, depth + 1)
       return unless parent_info
       router_name, parent_prefix = parent_info
       chain_prefix = prefix.empty? ? parent_prefix : group_join(parent_prefix, prefix)
       {router_name, chain_prefix}
     end
 
-    # Decode `<router>.<handle_method>("METHOD", "/path", handler)` —
-    # i.e. httprouter's `router.Handle("GET", "/x", h)` or Echo's `e.Add("QUERY", "/x", h)`.
-    # Distinct from `decode_verb_call` because the first positional argument is the
-    # method, not the path. Returns nil when the shape doesn't match.
     # `[]string{"PUT", http.MethodPatch}` -> `"PUT|PATCH"`, the
     # pipe-separated form Goyave's `Route` also accepts as a string.
     private def method_list(literal : LibTreeSitter::TSNode, source : String) : String
       verbs = [] of String
       if body = Noir::TreeSitter.field(literal, "body")
         Noir::TreeSitter.walk(body) do |node|
-          case Noir::TreeSitter.node_type(node)
+          case Noir::TreeSitter.go_node_type(node)
           when "interpreted_string_literal", "raw_string_literal", "selector_expression"
             verb = decode_method_token(node, source)
             verbs << verb unless verb.empty?
@@ -2902,6 +2924,36 @@ module Noir
       verbs.join('|')
     end
 
+    # Handle, Add, Match and HandleMany all use (methods, path, handlers...).
+    # Stop on an unread path so a later argument cannot stand in for it.
+    private def method_route_arguments(args, source, values, &)
+      path = nil
+      handler = ""
+      handler_row = nil
+      handlers = [] of String
+      position = 0
+      Noir::TreeSitter.each_named_arg(args) do |arg|
+        case position
+        when 0
+          yield Noir::TreeSitter.unwrap_expression(arg)
+        when 1
+          path = path_expr_text(arg, source, values) || return
+          return if path.empty?
+        else
+          next if Noir::TreeSitter.node_type(arg).in?("interpreted_string_literal", "raw_string_literal")
+          handler = Noir::TreeSitter.node_text(arg, source) if handler.empty?
+          handler_row = Noir::TreeSitter.node_start_row(arg)
+          collect_handler_arg_texts(arg, source, handlers)
+        end
+        position += 1
+      end
+      {path, handler, handler_row, handlers} if path && !handlers.empty?
+    end
+
+    # Decode `<router>.<handle_method>("METHOD", "/path", handler)` —
+    # i.e. httprouter's `router.Handle("GET", "/x", h)` or Echo's `e.Add("QUERY", "/x", h)`.
+    # Distinct from `decode_verb_call` because the first positional argument is the
+    # method, not the path. Returns nil when the shape doesn't match.
     private def decode_handle_call(call : LibTreeSitter::TSNode,
                                    source : String,
                                    groups : Hash(String, String),
@@ -2929,71 +2981,28 @@ module Noir
       args = Noir::TreeSitter.field(call, "arguments")
       return unless args
 
-      method_lit = nil
-      path_lit = nil
-      handler_text = ""
-      handler_args = [] of String
-      # With `method_reader` the first argument is the method slot: a name
-      # it does not read leaves the route unread rather than taking the
-      # path for the method.
-      slot = !method_reader.nil?
-      Noir::TreeSitter.each_named_arg(args) do |arg|
-        if slot && method_reader && Noir::TreeSitter.node_type(arg) == "identifier"
-          slot = false
-          value = method_reader.read(arg)
-          method_lit = value.verbs.first if value && !value.slice
-          # A name that spells a verb (`MethodGet`), read as before.
-          method_lit ||= decode_method_token(arg, source).presence
-          next if method_lit
-          return
-        end
-        slot = false
-        # A route table's field (`r.Handle(rt.method, rt.path, rt.handler)`),
-        # bound by `table_routes`.
-        if path_lit.nil? && Noir::TreeSitter.node_type(arg) == "selector_expression" &&
-           (bound = string_values[Noir::TreeSitter.node_text(arg, source)]?)
-          method_lit.nil? ? (method_lit = bound) : (path_lit = bound)
-          next
-        end
-        case Noir::TreeSitter.node_type(arg)
-        when "interpreted_string_literal", "raw_string_literal"
-          if method_lit.nil?
-            method_lit = decode_string_literal(arg, source)
-          elsif path_lit.nil?
-            path_lit = decode_string_literal(arg, source)
-          end
-        when "selector_expression"
-          # The idiomatic constant form `router.Handle(http.MethodPut,
-          # "/x", h)` — resolve via the shared http.MethodX helper.
-          if method_lit.nil?
-            candidate = decode_method_token(arg, source)
-            method_lit = candidate unless candidate.empty?
-          end
-          collect_handler_arg_texts(arg, source, handler_args) unless path_lit.nil?
-        else
-          if method_lit.nil?
-            candidate = if Noir::TreeSitter.node_type(arg) == "composite_literal"
-                          method_list(arg, source)
-                        else
-                          decode_method_token(arg, source)
-                        end
-            method_lit = candidate unless candidate.empty?
-          end
-          unless path_lit.nil?
-            handler_text = Noir::TreeSitter.node_text(arg, source) if handler_text.empty?
-            collect_handler_arg_texts(arg, source, handler_args)
-          end
-        end
+      method_lit = ""
+      parts = method_route_arguments(args, source, string_values) do |arg|
+        method_lit = case Noir::TreeSitter.node_type(arg)
+                     when "identifier"
+                       value = method_reader.try(&.read(arg))
+                       value && !value.slice ? value.verbs.first : decode_method_token(arg, source)
+                     when "composite_literal"
+                       method_list(arg, source)
+                     when "selector_expression"
+                       string_values[Noir::TreeSitter.node_text(arg, source)]? || decode_method_token(arg, source)
+                     else
+                       decode_method_token(arg, source)
+                     end
+        return if method_lit.empty?
       end
-
-      return unless method_lit && path_lit
-      return if method_lit.empty? || path_lit.empty?
-
+      return unless parts
+      path_lit, handler_text, handler_row, handler_args = parts
       base_prefix = groups[router_name]? || ""
       base_prefix = group_join(base_prefix, chain_prefix) unless chain_prefix.empty?
-      resolved = base_prefix.empty? ? (path_lit.empty? ? "/" : path_lit) : group_join(base_prefix, path_lit)
+      resolved = base_prefix.empty? ? path_lit : group_join(base_prefix, path_lit)
 
-      Route.new(
+      route = Route.new(
         router_name,
         method_lit.upcase,
         resolved,
@@ -3003,6 +3012,8 @@ module Noir
         offset: LibTreeSitter.ts_node_end_byte(call).to_i,
         handler_args: handler_args,
       )
+      route.handler_row = handler_row
+      route
     end
 
     # Like `decode_handle_call` but the method argument lists several
@@ -3037,71 +3048,35 @@ module Noir
       return empty unless args
 
       verbs = [] of String
-      path_lit = nil
-      handler_text = ""
-      handler_row = nil
-      handler_args = [] of String
-      # With `methods_var` the first argument is the methods slot: a value
-      # it does not read leaves the route unread rather than taking the
-      # path for a verb.
-      first = !methods_var.nil?
-      slot = !method_reader.nil?
-      Noir::TreeSitter.each_named_arg(args) do |arg|
-        type = Noir::TreeSitter.node_type(arg)
-        if slot && method_reader && type == "identifier"
-          value = method_reader.read(arg)
-          return empty unless value && value.slice
-          verbs = value.verbs.dup
-          slot = false
-          next
-        end
-        slot = false
-        string_arg = type == "interpreted_string_literal" || type == "raw_string_literal"
-        if first && type == "identifier" && methods_var && echo_receiver?(operand, source) &&
-           (resolved = methods_var.call(Noir::TreeSitter.node_text(arg, source)))
-          verbs = resolved.dup
-          first = false
-          next
-        end
-        # Every argument after the path is a handler (middleware first).
-        if !path_lit.nil? && !string_arg
-          handler_text = Noir::TreeSitter.node_text(arg, source) if handler_text.empty?
-          handler_row = Noir::TreeSitter.node_start_row(arg)
-          collect_handler_arg_texts(arg, source, handler_args)
-          next
-        end
-        case type
-        when "interpreted_string_literal", "raw_string_literal"
-          if verbs.empty? && path_lit.nil?
-            s = decode_string_literal(arg, source)
-            verbs = s.split(/[\s,]+/).map(&.strip.upcase).reject(&.empty?)
-          elsif path_lit.nil?
-            path_lit = decode_string_literal(arg, source)
+      parts = method_route_arguments(args, source, string_values) do |arg|
+        case Noir::TreeSitter.node_type(arg)
+        when "identifier"
+          if method_reader
+            value = method_reader.read(arg)
+            return empty unless value && value.slice
+            verbs = value.verbs.dup
+          elsif methods_var && echo_receiver?(operand, source)
+            verbs = methods_var.call(Noir::TreeSitter.node_text(arg, source)).try(&.dup) || return empty
           end
+        when "interpreted_string_literal", "raw_string_literal"
+          verbs = decode_string_literal(arg, source).split(/[\s,]+/).map(&.strip.upcase).reject(&.empty?)
         when "composite_literal"
-          if verbs.empty? && path_lit.nil?
-            body = Noir::TreeSitter.field(arg, "body") || arg
-            Noir::TreeSitter.each_named_child(body) do |elem|
-              v = decode_method_token(elem, source)
-              verbs << v unless v.empty?
-            end
+          body = Noir::TreeSitter.field(arg, "body") || return empty
+          Noir::TreeSitter.each_named_arg(body) do |elem|
+            verb = decode_method_token(elem, source)
+            verbs << verb unless verb.empty?
           end
         when "selector_expression"
-          if verbs.empty? && path_lit.nil?
-            candidate = decode_method_token(arg, source)
-            verbs << candidate unless candidate.empty?
-          end
+          verb = decode_method_token(arg, source)
+          verbs << verb unless verb.empty?
         end
-        return empty if first && verbs.empty?
-        first = false
+        return empty if verbs.empty?
       end
-
-      return empty if verbs.empty? || path_lit.nil?
-      return empty if path_lit.empty?
-
+      return empty unless parts
+      path_lit, handler_text, handler_row, handler_args = parts
       base_prefix = groups[router_name]? || ""
       base_prefix = group_join(base_prefix, chain_prefix) unless chain_prefix.empty?
-      resolved = base_prefix.empty? ? (path_lit.empty? ? "/" : path_lit) : group_join(base_prefix, path_lit)
+      resolved = base_prefix.empty? ? path_lit : group_join(base_prefix, path_lit)
 
       verbs.map do |verb|
         route = Route.new(router_name, verb, resolved, path_lit, handler_text,
@@ -3138,7 +3113,7 @@ module Noir
                                        groups : Hash(String, String)) : Array(ClosureGroup)
       result = [] of ClosureGroup
       Noir::TreeSitter.walk(root) do |node|
-        next unless Noir::TreeSitter.node_type(node) == "call_expression"
+        next unless Noir::TreeSitter.go_node_type(node) == "call_expression"
         function = Noir::TreeSitter.field(node, "function")
         next if function.nil?
         next unless Noir::TreeSitter.node_type(function) == "selector_expression"
@@ -3512,6 +3487,7 @@ module Noir
         return lexical_string(node, name, source, values, depth, partial) if values.has_key?(LEXICAL_BINDINGS)
         values[name]?
       when "binary_expression"
+        return unless Noir::GoBinding.node_field(node, "operator", source) == "+"
         left = Noir::TreeSitter.field(node, "left")
         right = Noir::TreeSitter.field(node, "right")
         return unless left && right
@@ -3540,10 +3516,8 @@ module Noir
         function = Noir::TreeSitter.field(node, "function")
         args = Noir::TreeSitter.field(node, "arguments")
         return unless function && args
-        # `path.Join(uriAdmin, "/lists")`: the stdlib join, every element
-        # resolved, joined with `/` and cleaned of doubled and trailing ones.
-        fn_text = Noir::TreeSitter.node_text(function, source)
         if values.has_key?(ENV_BINDINGS)
+          fn_text = Noir::TreeSitter.node_text(function, source)
           if fallback = values["env:#{fn_text}()"]?
             return fallback
           end
@@ -3558,26 +3532,11 @@ module Noir
             end
           end
         end
-        if fn_text == "path.Join"
-          parts = [] of String
-          Noir::TreeSitter.each_named_arg(args) do |a|
-            part = string_expr_text(a, source, values, depth + 1)
-            return unless part
-            parts << part
-          end
-          joined = parts.reject(&.empty?).join('/')
-          return joined.empty? ? joined : Path.posix(joined).normalize.to_s
+        operation = call_basename(function, source)
+        if package = path_library(function, source, operation)
+          return path_call(package, operation, args, source, values, depth)
         end
-        # `g.Group(fmt.Sprintf("/admin/%s", name))`. A path-shaped format
-        # keeps its literal parts; a verb whose argument resolves is that
-        # text, and one that does not is a `{name}` placeholder. Without
-        # this the group is dropped and its routes lose the whole prefix
-        # chain. Formats with no `/` (log lines) stay unresolved.
-        if fn_text == "fmt.Sprintf" || fn_text == "Sprintf"
-          return sprintf_format(args, source, values, depth)
-        end
-        name = Noir::TreeSitter.node_type(function) == "selector_expression" ? Noir::TreeSitter.field(function, "field") : function
-        return unless name && (template = values["#{Noir::TreeSitter.node_text(name, source)}()"]?)
+        template = values["#{operation}()"]? || return
         arg = nil
         count = 0
         Noir::TreeSitter.each_named_arg(args) do |a|
@@ -3657,7 +3616,7 @@ module Noir
       return false unless values.has_key?(UNREAD_WRAPPERS)
       found = false
       Noir::TreeSitter.walk(expr) do |node|
-        case Noir::TreeSitter.node_type(node)
+        case Noir::TreeSitter.go_node_type(node)
         when "identifier"
           found = true if values.has_key?("#{UNREAD_PREFIX}#{Noir::TreeSitter.node_text(node, source)}")
         when "call_expression"
@@ -3768,72 +3727,6 @@ module Noir
       end
     end
 
-    # `%s` / `%d` / `%v` / `%q` (optional flags and a numeric width) and
-    # `%%`. A resolved argument is substituted; anything else becomes
-    # `{name}` from the argument (`strings.ToLower(name)` → `{name}`,
-    # `n.GetName()` → `{GetName}`). Formats with no `/` stay unresolved.
-    private def sprintf_format(args : LibTreeSitter::TSNode, source : String, values : Hash(String, String), depth : Int32) : String?
-      format_node = nil
-      arg_nodes = [] of LibTreeSitter::TSNode
-      Noir::TreeSitter.each_named_arg(args) do |arg|
-        if format_node.nil?
-          format_node = arg
-        else
-          arg_nodes << arg
-        end
-      end
-      return unless format_node
-      format = string_expr_text(format_node, source, values, depth + 1)
-      return unless format && format.includes?('/')
-      seen = Hash(String, Int32).new
-      slot = 0
-      i = 0
-      String.build do |io|
-        while i < format.bytesize
-          if format.byte_at(i) != 37_u8
-            j = i
-            while j < format.bytesize && format.byte_at(j) != 37_u8
-              j += 1
-            end
-            io << format.byte_slice(i, j - i)
-            i = j
-            next
-          end
-          if i + 1 < format.bytesize && format.byte_at(i + 1) == 37_u8
-            io << '%'
-            i += 2
-            next
-          end
-          verb = format.byte_slice(i).match(SPRINTF_VERB)
-          return unless verb
-          node = arg_nodes[slot]?
-          return unless node
-          io << sprintf_slot(node, source, values, depth, seen)
-          slot += 1
-          i += verb[0].size
-        end
-      end
-    end
-
-    # One conversion, not an indexed `%[1]s` or a `*` width.
-    # `U` sits at the end of the class: next to `e` it spells a word the
-    # spell checker rejects, and order inside a class does not matter.
-    SPRINTF_VERB = /\A%[#+\- 0]*\d*(?:\.\d+)?[vTtbcdoOqxXeEfFgGspU]/
-
-    private def sprintf_slot(node : LibTreeSitter::TSNode, source : String, values : Hash(String, String), depth : Int32, seen : Hash(String, Int32)) : String
-      if text = string_expr_text(node, source, values, depth + 1)
-        return text
-      end
-      case Noir::TreeSitter.node_type(node)
-      when "int_literal", "float_literal", "imaginary_literal", "rune_literal"
-        return Noir::TreeSitter.node_text(node, source)
-      end
-      name = safe_placeholder(placeholder_name(node, source))
-      n = seen[name]?
-      seen[name] = (n || 0) + 1
-      "{#{n ? "#{name}#{n + 1}" : name}}#{UNREAD_PREFIX}"
-    end
-
     # The identifier a dynamic segment is named for: the variable, the
     # selector's field, or the single argument of a wrapper call.
     private def placeholder_name(node : LibTreeSitter::TSNode, source : String, depth : Int32 = 0) : String
@@ -3872,7 +3765,7 @@ module Noir
         field = Noir::TreeSitter.field(function, "field")
         return Noir::TreeSitter.node_text(field, source) if field
       end
-      Noir::TreeSitter.node_text(function, source).split('.').last
+      Noir::TreeSitter.node_text(function, source)
     end
 
     private def safe_placeholder(name : String) : String
@@ -3986,19 +3879,18 @@ module Noir
       end
     end
 
-    # Tree-sitter splits string literals into quote and content nodes. Interpreted
-    # literals (`"foo"`) expose an `interpreted_string_literal_content`
-    # named child; raw literals (`` `foo` ``) keep their contents as the
-    # whole node text minus the backticks. We concatenate content children
-    # for interpreted literals (decoding their `escape_sequence` children,
-    # so `"[\\_\\-]"` is the `[\_\-]` Go builds) and strip backticks for
-    # raw literals.
+    # Decode from the source slice once. Fall back to recovered child
+    # tokens for incomplete literals.
     private def decode_string_literal(node : LibTreeSitter::TSNode, source : String) : String
-      case Noir::TreeSitter.node_type(node)
+      text = Noir::TreeSitter.node_text(node, source)
+      case Noir::TreeSitter.go_node_type(node)
       when "interpreted_string_literal"
-        buf = String.build do |io|
+        if text.bytesize >= 2 && text.ends_with?('"') && !Noir::TreeSitter.node_has_error?(node)
+          return Noir::GoStringLiteral.decode_content(text.byte_slice(1, text.bytesize - 2))
+        end
+        String.build do |io|
           Noir::TreeSitter.each_named_child(node) do |child|
-            case Noir::TreeSitter.node_type(child)
+            case Noir::TreeSitter.go_node_type(child)
             when "interpreted_string_literal_content"
               io << Noir::TreeSitter.node_text(child, source)
             when "escape_sequence"
@@ -4006,10 +3898,10 @@ module Noir
             end
           end
         end
-        buf
       when "raw_string_literal"
-        text = Noir::TreeSitter.node_text(node, source)
-        text.starts_with?('`') && text.ends_with?('`') ? text[1..-2].delete('\r') : text
+        return text unless text.bytesize >= 2 && text.starts_with?('`') && text.ends_with?('`')
+        content = text.byte_slice(1, text.bytesize - 2)
+        content.includes?('\r') ? content.delete('\r') : content
       else
         ""
       end

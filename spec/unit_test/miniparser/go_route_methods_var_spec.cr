@@ -98,7 +98,7 @@ describe "Noir::TreeSitterGoRouteExtractor extract_routes methods_vars" do
     match_routes(source).should eq(["POST /admin/config", "PUT /admin/config", "GET /inline"])
   end
 
-  it "leaves other callers as they were" do
-    match_routes(source, methods_vars: false).should eq(["/X /y", "GET /inline"])
+  it "never shifts a path into an unknown method slot when variable lookup is disabled" do
+    match_routes(source, methods_vars: false).should eq(["GET /inline"])
   end
 end

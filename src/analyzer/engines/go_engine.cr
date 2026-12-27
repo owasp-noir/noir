@@ -309,6 +309,12 @@ module Analyzer::Go
 
       relevant_by_dir = Hash(String, Array(String)).new
       files_by_dir.each do |dir, paths|
+        # No prefix can be exported without a group assignment. If one
+        # exists, keep every sibling that can disambiguate its receiver.
+        unless paths.any? { |path| file_contents[path].includes?(group_method) && file_contents[path].includes?('=') }
+          relevant_by_dir[dir] = [] of String
+          next
+        end
         relevant_by_dir[dir] = if import_marker
                                  paths.select do |p|
                                    (c = file_contents[p]?) && (framework_import?(c, import_marker) || group_decl_file?(c, group_method, string_seed, group_call, group_seed_call))

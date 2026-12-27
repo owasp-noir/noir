@@ -160,3 +160,107 @@ scripts/compile_gate.sh crystal build scripts/go_binding_benchmark.cr \
 - The author review covered duplicate tags, selection before schema expansion, recursive pointers, promoted fields reached along multiple paths, and independent handling of JSON and form inputs. The field walker bounds the active embedding path at 32. Custom JSON unmarshaling methods and application-specific validation remain outside these checks.
 - The CLI matched the endpoint counts and parameter sets in all 122 Go YAML testers. The new HTTP fixture also compiled with Go 1.24.4. The Crystal fixture smoke scan and `just check` passed.
 - The local compact suite passed 58,053 of 58,054 examples. The unchanged TypeScript Effect timing test took 4.54 seconds against a three-second limit. Isolated runs took 4.87 seconds with the earlier local suite binary and 3.75 seconds with the updated one. The route count was correct. No timing thresholds were changed.
+
+## Route expressions and scan cost
+
+The benchmark compares main `d32826d93c6ec56e85d8c4dc56a3c3ee53ec16fc` with the Go changes on that revision. During review the branch was rebased onto `bce2cc8e34b81f8b72680fa48145731f33a324e5` and reused the shared grammar table helper introduced upstream. The [route expression spec](../spec/unit_test/miniparser/go_route_expressions_spec.cr) runs each of the following 54 cases in isolation against the same method and path expectations on both builds. Several cases exercise the same parser change. The baseline passed 9 of 54, with 21 extra and 38 missed method/path pairs. The update passed 54 of 54. Each set difference is counted per case, so one incorrect path may contribute to both counts. These targeted checks do not estimate precision or recall on arbitrary Go projects.
+
+Go 1.24.4 independently evaluated the 22 positive standard library expressions in rounds 1–32. All agreed with the expected strings. Additional tests cover imports, shadowing, unresolved segments, comments, mounted apps, Chi and net/http. A [Gin fixture](../spec/functional_test/fixtures/go/gin_route_expressions/) combines package constants, aliased handlers, nested groups and parameter reads.
+
+| Round | Behavior | Baseline extra | Baseline missed | Updated |
+|---|---|---:|---:|---|
+| 1 | cleans dot segments | 0 | 1 | Pass |
+| 2 | keeps root when cleaning excess parents | 0 | 1 | Pass |
+| 3 | joins static segments | 0 | 0 | Pass |
+| 4 | requires every path segment | 0 | 0 | Pass |
+| 5 | trims a prefix once | 0 | 1 | Pass |
+| 6 | trims a suffix once | 0 | 1 | Pass |
+| 7 | leaves a nonmatching suffix intact | 0 | 1 | Pass |
+| 8 | trims whitespace around a route | 0 | 1 | Pass |
+| 9 | lowercases a static segment | 0 | 1 | Pass |
+| 10 | uppercases a static segment | 0 | 1 | Pass |
+| 11 | joins a literal string slice | 0 | 1 | Pass |
+| 12 | joins static references | 0 | 1 | Pass |
+| 13 | retains empty join elements | 0 | 1 | Pass |
+| 14 | rejects a dynamic join element | 0 | 0 | Pass |
+| 15 | rejects indexed slice elements | 0 | 0 | Pass |
+| 16 | combines strings with Sprint | 0 | 1 | Pass |
+| 17 | rejects partial Sprint arguments | 0 | 0 | Pass |
+| 18 | reads an indexed format | 0 | 1 | Pass |
+| 19 | continues after an explicit index | 0 | 1 | Pass |
+| 20 | allows reuse of indexed arguments | 0 | 1 | Pass |
+| 21 | rejects an extra unindexed argument | 1 | 0 | Pass |
+| 22 | rejects missing format arguments | 0 | 0 | Pass |
+| 23 | rejects index zero | 0 | 0 | Pass |
+| 24 | keeps escaped percent literals | 0 | 0 | Pass |
+| 25 | formats a zero padded version | 1 | 1 | Pass |
+| 26 | reads a hexadecimal integer | 1 | 1 | Pass |
+| 27 | reads an octal integer | 1 | 1 | Pass |
+| 28 | removes integer separators | 1 | 1 | Pass |
+| 29 | formats hexadecimal digits | 1 | 1 | Pass |
+| 30 | does not format a string as a decimal | 1 | 0 | Pass |
+| 31 | does not format an integer as a string | 1 | 0 | Pass |
+| 32 | bounds format padding | 1 | 0 | Pass |
+| 33 | keeps a static method path | 0 | 1 | Pass |
+| 34 | combines a path constant in Handle | 0 | 1 | Pass |
+| 35 | reads a grouped Add path | 0 | 1 | Pass |
+| 36 | expands Match on a path variable | 0 | 2 | Pass |
+| 37 | reads a package path in Match | 0 | 1 | Pass |
+| 38 | resolves multiple verbs on a composed path | 0 | 2 | Pass |
+| 39 | rejects late path literals in Handle | 1 | 0 | Pass |
+| 40 | rejects late path literals in Match | 1 | 0 | Pass |
+| 41 | rejects a method registration without a handler | 1 | 0 | Pass |
+| 42 | rejects a method list without a handler | 1 | 0 | Pass |
+| 43 | keeps a group assigned from a chain | 1 | 1 | Pass |
+| 44 | stacks a chain onto a bound group | 1 | 1 | Pass |
+| 45 | keeps a middleware link in a group assignment | 1 | 1 | Pass |
+| 46 | unwraps a group initializer | 1 | 1 | Pass |
+| 47 | unwraps a parenthesized route receiver | 0 | 1 | Pass |
+| 48 | retains a parenthesized group chain | 0 | 1 | Pass |
+| 49 | keeps a comment before a group call | 0 | 0 | Pass |
+| 50 | keeps a readable empty inline group | 0 | 1 | Pass |
+| 51 | does not promote a middleware literal to a group prefix | 1 | 1 | Pass |
+| 52 | does not use a comparison as a path | 1 | 0 | Pass |
+| 53 | resolves a format inside a group | 1 | 1 | Pass |
+| 54 | resolves a joined path inside a group | 1 | 1 | Pass |
+
+### Framework examples
+
+Only Go source and module files were retained from the following snapshots, excluding vendor directories. No example application was started. In the five directories below we checked the method and path of each explicitly registered endpoint against the source, preserving trailing slashes.
+
+| Source | Revision | Sample | Routes |
+|---|---|---|---:|
+| gin-gonic/examples | `5d3f65bee2bb00548a0f9f3b06bc0384fc6d3d0a` | `group-routes` | 5 |
+| go-chi/chi | `3a33ba578e0dd93444e0ff386cc26e665d92e31e` | `_examples/router-walk`, `_examples/versions` | 10 |
+| labstack/echox | `dd871fab1241127d4294bc386bff598fde310fdb` | `cookbook/crud` | 5 |
+| gofiber/recipes | `5ea59c270ad1448e169dbbd211d2fcdb371e54b5` | `dynamic-routing` | 6 |
+
+Both binaries returned exactly these 26 routes. Full scans of all four snapshots (570 files, with Chi limited to `_examples`) returned the same 463 endpoints, comparing method, URL and sorted parameter names and types. The remaining endpoints were compared for stability without independent labels.
+
+### End-to-end measurements
+
+Linux, Crystal 1.22.0, `just build-compact` on both revisions. Copy each executable to a fresh path. Run `scan <roots...> -f json --no-log` in separate processes, with JSON written to a temporary file. Discard one warmup per executable and alternate order across five pairs. Report medians of wall time through process exit and Linux `wait4` maximum RSS. No concurrent builds ran during these measurements.
+
+| Workload | Baseline seconds | Updated seconds | Baseline peak KiB | Updated peak KiB |
+|---|---:|---:|---:|---:|
+| Four example roots | 14.429 | 12.212 | 106800 | 111076 |
+| Generated Gin package | 6.750 | 5.874 | 67796 | 69568 |
+
+The generated package has one file registering 200 literal GET routes and 200 separate handler files. Each handler reads a query parameter and makes 80 unrelated context writes. Both builds returned the same 200 endpoints and parameters.
+
+Median elapsed time fell by 15.4% and 13.0% respectively. Peak RSS **increased** by 4.0% and 2.6%. In the first trial, comparing a copied baseline with the original build output, the increases were about 12 MiB. Sampling Linux `RssFile` and `RssAnon` on the generated input showed that copying the same updated executable changed file-backed RSS by about 12 MiB with little change to anonymous RSS. The table uses copies for both executables. Wall time varied across runs on this host. These results do not establish a universal speedup or a peak memory saving.
+
+### Parser allocations
+
+Call `Noir::TreeSitterGoRouteExtractor.extract_routes(source)` on a single function with the indicated statements, replacing `N` by a unique index. Build the source before measuring. With Crystal 1.22.0 and `--no-debug`, collect garbage before each call and take the delta in `GC.stats.total_bytes` through the call. Discard a warmup and take the median of five calls. Both versions returned one route per registration and none for unrelated calls.
+
+| Repeated Go statements | Count | Baseline allocated bytes | Updated allocated bytes |
+|---|---:|---:|---:|
+| `r.GET("/itemN", handler)` | 100 | 428400 | 247568 |
+| `r.GET("/itemN", handler)` | 1000 | 3983408 | 2190112 |
+| `ctx.Set("keyN", val)` | 100 | 120416 | 13248 |
+| `ctx.Set("keyN", val)` | 1000 | 1171376 | 114992 |
+| `gN := r.Group("/vN")` followed by `gN.GET("/items", handler)` | 100 | 781824 | 458320 |
+| Same group and route | 1000 | 7345760 | 4126992 |
+
+The parser skips passes when no corresponding binding or registration is possible, reuses grammar symbol names and reads fully resolved paths once. The allocation measurements cover the Crystal heap during parsing. Native allocations, retained memory and other scan stages can affect peak RSS independently.

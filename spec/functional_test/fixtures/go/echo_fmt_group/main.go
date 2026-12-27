@@ -18,7 +18,7 @@ func main() {
 
 	ag := e.Group("/admin", RequireAdmin)
 	entities := ag.Group("/entity")
-	name := "User"
+	name := os.Getenv("ENTITY_NAME")
 	ng := entities.Group(fmt.Sprintf("/%s", strings.ToLower(name)))
 	ng.GET("", list)
 	ng.GET("/add", add)
