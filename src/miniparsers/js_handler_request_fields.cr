@@ -258,17 +258,14 @@ module Noir
           TS.each_named_child(node) { |child| visit(child) }
         end
       when "catch_clause"
-        scoped(preserve_writes: true) { function(node) }
+        scoped { function(node) }
       when "for_in_statement"
         TS.field(node, "right").try { |rhs| visit(rhs) }
         kind = TS.field(node, "kind").try { |declaration| text(declaration) }
-        if kind.in?("let", "const")
-          scoped(preserve_writes: true) do
-            TS.field(node, "left").try { |lhs| bind(lhs, nil) }
-            TS.field(node, "body").try { |body| visit(body) }
-          end
-        else
-          TS.field(node, "left").try { |lhs| bind(lhs, nil, declaration: false) }
+        # The iterable may be empty. Do not overwrite the pre-loop binding
+        # outside this speculative traversal of an iteration.
+        scoped do
+          TS.field(node, "left").try { |lhs| bind(lhs, nil, declaration: kind.in?("let", "const")) }
           TS.field(node, "body").try { |body| visit(body) }
         end
       when "for_statement"
@@ -279,7 +276,10 @@ module Noir
           for_loop(node)
         end
       when "statement_block"
-        scoped(preserve_writes: true) { block_body(node) }
+        # A branch, loop or exception block may never execute. Keep its
+        # writes isolated until branch joins can represent every outcome.
+        parent = TS.parent(node).try { |owner| TS.node_type(owner) }
+        scoped(preserve_writes: parent.in?("statement_block", "program")) { block_body(node) }
       else
         TS.each_named_child(node) { |child| visit(child) }
       end

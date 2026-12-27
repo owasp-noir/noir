@@ -13,6 +13,19 @@ private def ast_request_fields(body : String)
 end
 
 describe Noir::JSHandlerRequestFields do
+  it "retains possible input aliases after conditional and exception blocks" do
+    fields = ast_request_fields(<<-JS)
+      let q = req.query;
+      if (flag) { q = other; } q.afterIf;
+      while (flag) { q = other; } q.afterLoop;
+      try { work(); } catch (error) { q = other; } q.afterCatch;
+      switch (flag) { case 1: { q = other; break; } } q.afterSwitch;
+      { q = other; } q.local;
+      req.query.real;
+      JS
+    fields.query_params.should eq(["afterIf", "afterLoop", "afterCatch", "afterSwitch", "real"])
+  end
+
   it "restores nested aliases and unbound declarations without leaking closure writes" do
     fields = ast_request_fields(<<-JS)
       let q = req.query;
@@ -36,16 +49,16 @@ describe Noir::JSHandlerRequestFields do
     fields.header_params.should eq(["x-method"])
   end
 
-  it "distinguishes lexical loop declarations from assignment and var loop targets" do
+  it "shadows iteration targets while preserving pre-loop aliases on an empty iterable" do
     fields = ast_request_fields(<<-JS)
-      let q = req.query; for (q of list) log(q.fake); q.fake;
-      var h = req.headers; for (var h in object) log(h.fake); h.fake;
+      let q = req.query; for (q of list) log(q.local); q.possible;
+      var h = req.headers; for (var h in object) log(h.local); h['x-possible'];
       for (const req of list) log(req.query.fake);
-      let input = req.query; for (let item of list) { input = other; } input.fake;
+      let input = req.query; for (let item of list) { input = other; } input.after;
       req.query.real;
       JS
-    fields.query_params.should eq(["real"])
-    fields.header_params.should be_empty
+    fields.query_params.should eq(["possible", "after", "real"])
+    fields.header_params.should eq(["x-possible"])
   end
 
   it "follows the last sequence value while retaining preceding operand reads" do
