@@ -347,4 +347,15 @@ describe "Swift route precision" do
       SWIFT
     endpoints.map(&.url).should eq(["/root", "/api/users", "/v2/items"])
   end
+
+  it "invalidates assigned router chains after unknown results" do
+    cases = [
+      {Analyzer::Swift::Vapor.new(create_test_options), %q(let router = Router(); let fake = router.grouped("unknown").unrelated(); fake.get("fake"); let constructed = Router().unrelated(); constructed.get("fake-constructor"); router.get("real") { req in "ok" }), ["/real"]},
+      {Analyzer::Swift::Kitura.new(create_test_options), %q(let constructed = Router().unrelated(); constructed.get("fake-constructor"); let router = Router(); router.get("real") { request, response, next in next() }), ["/real"]},
+      {Analyzer::Swift::Hummingbird.new(create_test_options), %q(let router = Router(); let fake = router.group("unknown").unrelated(); fake.get("fake"); let constructed = Router().unrelated(); constructed.get("fake-constructor"); let registered = router.group("registered").get("first") { _, _ in "ok" }.unrelated(); registered.get("fake-after-verb"); router.get("real") { _, _ in "ok" }), ["/registered/first", "/real"]},
+    ]
+    cases.each do |analyzer, source, expected|
+      swift_precision_scan(analyzer, source).map(&.url).should eq(expected)
+    end
+  end
 end

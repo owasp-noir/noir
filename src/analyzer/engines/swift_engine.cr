@@ -195,6 +195,7 @@ module Analyzer::Swift
           # Constructed routers can continue directly into registration chains.
           chains[id] = prefix
           if variable = call.assignment
+            assignments[id] = variable
             bindings[{call.scope, variable}] = prefix
           end
           next
@@ -253,8 +254,16 @@ module Analyzer::Swift
           next
         end
         methods, args = swift_methods(call)
-        next if methods.empty?
+        if methods.empty?
+          if variable = call.previous.try { |prev| assignments[prev]? }
+            bindings[{call.scope, variable}] = nil
+          end
+          next
+        end
         chains[id] = prefix
+        if variable = call.previous.try { |prev| assignments[prev]? }
+          assignments[id] = variable
+        end
         methods.each { |method| add_swift_route(endpoints, index, path, call, prefix, method, args) }
       end
       endpoints
