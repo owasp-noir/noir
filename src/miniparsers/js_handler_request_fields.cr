@@ -26,6 +26,9 @@ module Noir
     end
 
     private def function(node, first = nil) : Nil
+      # A named function expression sees its own name, even when an outer
+      # request binding has that name. Object method keys are not bindings.
+      TS.field(node, "name").try { |name| bind(name, nil) }
       if single = TS.field(node, "parameter")
         bind(single, first)
       elsif params = TS.field(node, "parameters")

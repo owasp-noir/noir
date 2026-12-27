@@ -13,6 +13,16 @@ private def ast_request_fields(body : String)
 end
 
 describe Noir::JSHandlerRequestFields do
+  it "shadows a captured request with a function expression name but not a method key" do
+    fields = ast_request_fields(<<-JS)
+      const read = function req() { return req.query.fake; };
+      const stream = function* req() { yield req.query.fake; };
+      const capture = function named() { return req.query.real; };
+      const object = { req() { return req.query.method; } };
+      JS
+    fields.query_params.should eq(["real", "method"])
+  end
+
   it "limits lexical for bindings to the loop and reads the body before the increment" do
     fields = ast_request_fields(<<-JS)
       for (let req = other; req.ok; req = next) log(req.query.fake);
