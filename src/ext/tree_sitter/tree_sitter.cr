@@ -502,8 +502,15 @@ module Noir::TreeSitter
     end
   end
 
+  private KOTLIN_NODE_TYPES = node_types(LibTreeSitter.tree_sitter_kotlin)
   private PYTHON_NODE_TYPES = node_types(LibTreeSitter.tree_sitter_python)
   private RUBY_NODE_TYPES   = node_types(LibTreeSitter.tree_sitter_ruby)
+
+  # Kotlin parse trees only. Error nodes are outside the grammar table.
+  @[AlwaysInline]
+  def self.kotlin_node_type(node : LibTreeSitter::TSNode) : String
+    KOTLIN_NODE_TYPES[LibTreeSitter.ts_node_symbol(node).to_i]? || node_type(node)
+  end
 
   # The symbol table is specific to the Ruby grammar.
   @[AlwaysInline]

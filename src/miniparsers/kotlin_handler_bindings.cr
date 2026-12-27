@@ -8,13 +8,13 @@ module Noir
         return property_name(node, source)
       end
       return unless target = Noir::TreeSitter.first_named_child(node)
-      return unless Noir::TreeSitter.node_type(target) == "directly_assignable_expression"
+      return unless Noir::TreeSitter.kotlin_node_type(target) == "directly_assignable_expression"
       # Only a direct assignment to a name can replace its binding.
       return unless LibTreeSitter.ts_node_named_child_count(target) == 1
       return unless ident = Noir::TreeSitter.first_named_child(target)
-      return unless Noir::TreeSitter.node_type(ident) == "simple_identifier"
+      return unless Noir::TreeSitter.kotlin_node_type(ident) == "simple_identifier"
       LibTreeSitter.ts_node_child_count(node).times do |i|
-        if Noir::TreeSitter.node_type(LibTreeSitter.ts_node_child(node, i.to_u32)) == "="
+        if Noir::TreeSitter.kotlin_node_type(LibTreeSitter.ts_node_child(node, i.to_u32)) == "="
           return Noir::TreeSitter.node_text(ident, source)
         end
       end
@@ -23,9 +23,9 @@ module Noir
 
     private def property_name(node : LibTreeSitter::TSNode, source : String) : String?
       Noir::TreeSitter.each_named_child(node) do |child|
-        next unless Noir::TreeSitter.node_type(child) == "variable_declaration"
+        next unless Noir::TreeSitter.kotlin_node_type(child) == "variable_declaration"
         Noir::TreeSitter.each_named_child(child) do |sub|
-          return Noir::TreeSitter.node_text(sub, source) if Noir::TreeSitter.node_type(sub) == "simple_identifier"
+          return Noir::TreeSitter.node_text(sub, source) if Noir::TreeSitter.kotlin_node_type(sub) == "simple_identifier"
         end
       end
       nil
@@ -33,7 +33,7 @@ module Noir
 
     private def each_parameter_name(params : LibTreeSitter::TSNode, source : String, &block : String ->)
       Noir::TreeSitter.each_named_child(params) do |param|
-        case Noir::TreeSitter.node_type(param)
+        case Noir::TreeSitter.kotlin_node_type(param)
         when "multi_variable_declaration"
           each_parameter_name(param, source, &block)
         when "variable_declaration"
@@ -47,9 +47,9 @@ module Noir
     # Loop variables bind only in the body; the iterable still sees the
     # enclosing scope. A catch parameter binds only in its catch block.
     private def each_scope_binding(node : LibTreeSitter::TSNode, source : String, &block : String ->)
-      catch_scope = Noir::TreeSitter.node_type(node) == "catch_block"
+      catch_scope = Noir::TreeSitter.kotlin_node_type(node) == "catch_block"
       Noir::TreeSitter.each_named_arg(node) do |child|
-        case Noir::TreeSitter.node_type(child)
+        case Noir::TreeSitter.kotlin_node_type(child)
         when "simple_identifier"
           block.call(Noir::TreeSitter.node_text(child, source)) if catch_scope
         when "variable_declaration"
@@ -71,7 +71,7 @@ module Noir
       recovered = LibTreeSitter.ts_node_has_error(root)
       name = nil
       Noir::TreeSitter.each_named_arg(decl) do |child|
-        case Noir::TreeSitter.node_type(child)
+        case Noir::TreeSitter.kotlin_node_type(child)
         when "simple_identifier", "type_identifier"
           name ||= Noir::TreeSitter.node_text(child, source).strip('`')
         when "modifiers"
@@ -85,7 +85,7 @@ module Noir
       scope = decl
       in_type = false
       while parent = Noir::TreeSitter.parent(scope)
-        type = Noir::TreeSitter.node_type(parent)
+        type = Noir::TreeSitter.kotlin_node_type(parent)
         break if type == "function_declaration"
         in_type ||= type.in?("class_body", "class_declaration", "object_declaration", "object_literal")
         scope = parent
@@ -117,7 +117,7 @@ module Noir
         return true if remaining < 0
         node = LibTreeSitter.ts_node_named_descendant_for_byte_range(scope, found.to_u32, (scope_start + offset).to_u32)
         next if LibTreeSitter.ts_node_is_null(node)
-        type = Noir::TreeSitter.node_type(node)
+        type = Noir::TreeSitter.kotlin_node_type(node)
         if type == "simple_identifier" || type == "type_identifier"
           return true if Noir::TreeSitter.node_text(node, source).strip('`') == name
         end

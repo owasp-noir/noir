@@ -102,3 +102,23 @@ describe "Kotlin Routing receiver source gates" do
     Analyzer::Kotlin::KotlinEngine.ktor_source_roles("fun Routing . api() { get(\"/live\") {} }")[1].should be_true
   end
 end
+
+describe "http4k source selection" do
+  it "skips model files and examples without executable registrations" do
+    source = %(import org.http4k.core.Request\nclass Model(val r: Request)\n// routes("/x" bind GET to h))
+    Analyzer::Kotlin::KotlinEngine.http4k_source_roles(source).should eq({false, false})
+    Analyzer::Kotlin::KotlinEngine.http4k_source_roles("import org.http4k.core.Request\nclass Model").should eq({false, false})
+  end
+
+  it "keeps bare route arguments and contracts with no bind" do
+    {"routes(GET to handler)", "contract { routes += api() }"}.each do |expr|
+      source = "import org.http4k.core.*\nval app = #{expr}"
+      Analyzer::Kotlin::KotlinEngine.http4k_source_roles(source).should eq({true, false})
+    end
+  end
+
+  it "indexes contract helpers without an http4k marker" do
+    source = %(fun item() = "/item" bindContract GET to handler)
+    Analyzer::Kotlin::KotlinEngine.http4k_source_roles(source).should eq({false, true})
+  end
+end

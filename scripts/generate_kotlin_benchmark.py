@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Generate a Ktor project for paired CLI performance measurements.
+"""Generate a Ktor or http4k project for paired CLI performance measurements.
 
-No Kotlin dependencies are installed or executed. Both binaries should report
+No Kotlin dependencies are installed or executed. For Ktor, expect
 GET /health and POST /body, with --fields JSON parameters on the latter.
 Each optional GET handler adds one query, one header and one cookie.
 Each resource adds a typed GET with a page query, four routes per file.
+With --http4k, expect GET /health plus GET /items/{index} with a query
+and a header. The models import Request but contain no routes.
 """
 
 import argparse
@@ -12,9 +14,36 @@ from pathlib import Path
 from textwrap import indent
 
 
+def generate_http4k(destination, models, fields, handlers):
+    imports = "package bench\nimport org.http4k.core.*\nimport org.http4k.routing.*\n"
+    (destination / "Routes.kt").write_text(
+        imports + 'val health = routes("/health" bind Method.GET to { Response(Status.OK) })\n',
+        encoding="utf-8",
+    )
+    for start in range(0, handlers, 20):
+        routes = ",\n".join(
+            f'    "/items/{i}" bind Method.GET to {{ req: Request ->\n'
+            '        val page = req.query("page")\n'
+            '        val auth = req.header("Authorization")\n'
+            '        Response(Status.OK)\n    }'
+            for i in range(start, min(start + 20, handlers))
+        )
+        (destination / f"Items{start}.kt").write_text(
+            imports + f"val items{start} = routes(\n{routes}\n)\n", encoding="utf-8",
+        )
+    properties = ",\n".join(f"    val field{i}: String" for i in range(fields))
+    for index in range(models):
+        (destination / f"Payload{index}.kt").write_text(
+            "package bench\nimport org.http4k.core.Request\n"
+            f"data class Payload{index}(val request: Request,\n{properties}\n)\n",
+            encoding="utf-8",
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
+    parser.add_argument("--http4k", action="store_true")
     parser.add_argument("--models", type=int, default=4000)
     parser.add_argument("--fields", type=int, default=50)
     parser.add_argument("--handlers", type=int, default=0)
@@ -28,10 +57,15 @@ def main():
         parser.error("handler count cannot be negative")
     if args.models < 1 or args.fields < 1:
         parser.error("model and field counts must be positive")
+    if args.http4k and (args.local_functions or args.resources):
+        parser.error("resources and local functions require Ktor")
     destination = args.destination
     if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
         parser.error("destination must be empty")
     destination.mkdir(parents=True, exist_ok=True)
+    if args.http4k:
+        generate_http4k(destination, args.models, args.fields, args.handlers)
+        return
     (destination / "build.gradle.kts").write_text(
         'dependencies { implementation("io.ktor:ktor-server-core:3.1.2") }\n',
         encoding="utf-8",

@@ -47,3 +47,22 @@ describe "Tree-sitter named children" do
     end
   end
 end
+
+describe "Kotlin node type cache" do
+  it "matches native spellings including punctuation and recovery nodes" do
+    Noir::TreeSitter.parse_kotlin("val sample = routes(\"/x\" bind GET to handler)\nval = )") do |root|
+      pending = [root]
+      seen = Set(String).new
+      while node = pending.pop?
+        name = Noir::TreeSitter.kotlin_node_type(node)
+        name.should eq(Noir::TreeSitter.node_type(node))
+        seen << name
+        LibTreeSitter.ts_node_child_count(node).times do |i|
+          pending << LibTreeSitter.ts_node_child(node, i.to_u32)
+        end
+      end
+      seen.should contain("ERROR")
+      seen.should contain("(")
+    end
+  end
+end
