@@ -177,7 +177,16 @@ module Noir
           for_loop(node)
         end
       when "statement_block"
-        scoped { TS.each_named_child(node) { |child| visit(child) } }
+        scoped do
+          # Function declarations are visible throughout their block,
+          # including reads that precede the declaration in source order.
+          TS.each_named_child(node) do |child|
+            if TS.node_type(child).in?("function_declaration", "generator_function_declaration")
+              TS.field(child, "name").try { |name| bind(name, nil) }
+            end
+          end
+          TS.each_named_child(node) { |child| visit(child) }
+        end
       else
         TS.each_named_child(node) { |child| visit(child) }
       end

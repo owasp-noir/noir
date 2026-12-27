@@ -13,6 +13,16 @@ private def ast_request_fields(body : String)
 end
 
 describe Noir::JSHandlerRequestFields do
+  it "honors hoisted function declarations without leaking block shadows" do
+    fields = ast_request_fields(<<-JS)
+      { req.query.before; function req() {} req.query.after; }
+      { req.query.beforeGenerator; function* req() {} req.query.afterGenerator; }
+      req.query.real;
+      JS
+    fields.query_params.should eq(["real"])
+    ast_request_fields("req.query.before; function req() {} req.query.after;").query_params.should be_empty
+  end
+
   it "shadows a captured request with a function expression name but not a method key" do
     fields = ast_request_fields(<<-JS)
       const read = function req() { return req.query.fake; };
