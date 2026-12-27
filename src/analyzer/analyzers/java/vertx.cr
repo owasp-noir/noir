@@ -2,6 +2,7 @@ require "../../../models/analyzer"
 require "../../engines/java_engine"
 require "../../../miniparsers/java_callee_extractor"
 require "../../../miniparsers/java_route_extractor_ts"
+require "../../../miniparsers/java_vertx_scoped_routes_ts"
 require "wait_group"
 require "../../../utils/url_path"
 require "../../../utils/top_level_split"
@@ -30,7 +31,10 @@ module Analyzer::Java
     # Unambiguous query accessors on RoutingContext (not getParam/pathParam).
     REGEX_QUERY_PARAM      = /\.\s*queryParam\s*\(\s*["']([^"']+)["']\s*\)/
     REGEX_QUERY_PARAMS_GET = /\.\s*queryParams\s*\(\s*\)\s*\.\s*get\s*\(\s*["']([^"']+)["']\s*\)/
+    METHOD_REFERENCE       = /\Athis::([\w$]+)\s*\z/
     HTTP_METHODS           = %w[GET POST PUT DELETE PATCH HEAD OPTIONS CONNECT TRACE QUERY]
+    # `"/a/" + ID + "/b"` starts and ends with a quote but is no literal.
+    CONCATENATED = /\A(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*\+/
     # Response-terminating RoutingContext/response calls used to distinguish
     # real route handlers from pass-through middleware lambdas (`.next()`).
     TERMINAL_HANDLER_MARKERS = [".end(", ".json(", ".redirect(", ".sendFile(", ".fail("]
@@ -80,7 +84,10 @@ module Analyzer::Java
       # channel outside an `ensure` and caught only `IO::Error`, so a
       # non-IO failure in a worker (a tree-sitter parse timeout, for one)
       # killed the worker and hung the whole scan on a full channel.
-      scan_files(get_files_by_extensions([".java", ".kt"])) do |path|
+      files = get_files_by_extensions([".java", ".kt"])
+      # A router built in one file may be mounted, under a prefix, in another.
+      mounting = files.select { |path| !JavaEngine.test_path?(base_relative_path(path)) && (read_file_content(path) rescue "").matches?(/\b(?:mountS|s)ubRouter\s*\(/) }
+      scan_files(files) do |path|
         next if JavaEngine.test_path?(base_relative_path(path))
 
         content = read_file_content(path)
@@ -98,9 +105,16 @@ module Analyzer::Java
         content = path.ends_with?(".kt") ? Noir::KotlinSourceMask.code_only(content) : JavaEngine.strip_comments(content)
 
         constants = path.ends_with?(".java") ? Noir::TreeSitterJavaRouteExtractor.extract_string_constants(content) : Hash(String, String).new
-        callees_by_route = include_callee ? extract_method_reference_callees(content, path, constants) : {} of String => Array(Callee)
+        if path.ends_with?(".java")
+          scoped = Noir::JavaVertxScopedRoutes.extract(content, constants, mounting.any? { |file| file != path }) do |handler|
+            handler.matches?(METHOD_REFERENCE) || !!lambda_body_of(handler).try { |body| terminal_handler_body?(body) }
+          end
+          content = scoped.source
+        end
+        callees_by_route = include_callee ? extract_method_reference_callees(content, path, constants, scoped) : {} of String => Array(Callee)
         client_names = client_receivers(content)
         route_candidates = extract_route_candidates(content, constants, client_names)
+        method_bodies = {} of String => String
         # Only resolve handler bodies when unambiguous query accessors appear.
         query_params_by_route = if content.includes?("queryParam")
                                   method_bodies = extract_method_bodies(content)
@@ -109,11 +123,23 @@ module Analyzer::Java
                                   {} of String => Array(String)
                                 end
         mounts = extract_mounts(content, constants)
-        mounted_routers = Set(String).new
-        mounts.each { |mount| mounted_routers << mount.child_router }
+        if scoped
+          scoped.templates.each do |parent, pattern, child, line|
+            next if mounts.any? { |mount| mount.child_router == child && mount.line == line }
+            mounts << MountCandidate.new(parent, pattern.rchop("*").rchop("/"), child, line: line)
+          end
+        end
+        mounts_by_child = mounts.group_by(&.child_router)
+
+        if scoped
+          route_candidates.reject! { |route| scoped.superseded.includes?({route.router_name, route.line, route.endpoint}) }
+          scoped.routes.each { |route| @result << scoped_endpoint(route, path, method_bodies, callees_by_route) }
+        end
 
         route_candidates.each do |route|
-          next if mounted_routers.includes?(route.router_name)
+          # A router of the same name in another method is not the mounted one.
+          next if mounts_by_child[route.router_name]?.try &.any? { |mount| !scoped || !scoped.strangers.includes?({mount.line, route.line}) }
+          next if scoped && {route.line, 0}.any? { |line| scoped.hidden.includes?({route.router_name, line}) }
 
           found = build_endpoint(route.endpoint, route.method, Details.new(PathInfo.new(path, route.line)))
           attach_query_params(found, query_params_by_route, route.method, route.endpoint)
@@ -123,11 +149,13 @@ module Analyzer::Java
 
         routes_by_router = route_candidates.group_by(&.router_name)
         mounts.each do |mount|
+          next if scoped && scoped.displaced.includes?({mount.child_router, mount.line})
           child_routes = routes_by_router[mount.child_router]?
-          unless child_routes
+          child_routes = child_routes.reject { |child| scoped.strangers.includes?({mount.line, child.line}) } if child_routes && scoped
+          if child_routes.nil? || child_routes.empty?
             # A sub-router built elsewhere (an event-bus bridge, another
             # file) still exposes its mount pattern.
-            if catch_all = mount.catch_all
+            if (catch_all = mount.catch_all) && !scoped.try(&.superseded.includes?({mount.child_router, mount.line, ""}))
               @result << build_endpoint(catch_all, "ANY", Details.new(PathInfo.new(path, mount.line)))
             end
             next
@@ -147,6 +175,16 @@ module Analyzer::Java
       Fiber.yield
 
       @result
+    end
+
+    private def scoped_endpoint(route : Noir::JavaVertxScopedRoutes::Route, path : String, method_bodies : Hash(String, String),
+                                callees_by_route : Hash(String, Array(Callee))) : Endpoint
+      found = build_endpoint(route.path, route.method, Details.new(PathInfo.new(path, route.line)))
+      if handler = route.handler
+        resolve_handler_arg(handler, method_bodies).try { |body| scan_query_params(body).each { |name| found.push_param(Param.new(name, "", "query")) } }
+        attach_callees(found, callees_by_route, "", handler)
+      end
+      found
     end
 
     private def extract_route_candidates(content : String, constants : Hash(String, String), client_names : Set(String)) : Array(RouteCandidate)
@@ -575,7 +613,7 @@ module Analyzer::Java
         next if endpoint.nil? || endpoint.empty? || child_router.nil? || child_router.empty?
         next unless vertx_route_path?(endpoint)
 
-        mounts << MountCandidate.new(parent_router, endpoint, child_router)
+        mounts << MountCandidate.new(parent_router, endpoint, child_router, line: route_line(content, match))
       end
 
       # Vert.x 4's `router.route("/prefix/*").subRouter(child)` is the same
@@ -625,7 +663,7 @@ module Analyzer::Java
         return resolve_route_path_arg(arg[1...-1], constants, depth + 1)
       end
 
-      if quoted_string?(arg)
+      if quoted_string?(arg) && !arg.matches?(CONCATENATED)
         return arg[1...-1]
       end
 
@@ -774,8 +812,9 @@ module Analyzer::Java
       endpoint
     end
 
-    private def extract_method_reference_callees(content : String, path : String, constants : Hash(String, String)) : Hash(String, Array(Callee))
+    private def extract_method_reference_callees(content : String, path : String, constants : Hash(String, String), scoped = nil) : Hash(String, Array(Callee))
       handlers_by_route = {} of String => String
+      scoped.try &.routes.each { |route| route.handler.try(&.[METHOD_REFERENCE, 1]?).try { |name| handlers_by_route[route_key("", "#{route.handler}")] = name } }
 
       content.scan(REGEX_ROUTER_ROUTE_HANDLER) do |match|
         next if match.size < 4
