@@ -47,4 +47,11 @@ describe Noir::JSRouteImports do
       let api = require('./index');
       JS
   end
+
+  it "recognizes static CommonJS property brackets" do
+    router_bindings(<<-JS).should eq(["named:./catalog:items", "router:./admin:"])
+      const named = require('./catalog')['items'];
+      const router = require('./admin')["default"];
+      JS
+  end
 end
