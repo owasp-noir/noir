@@ -38,7 +38,7 @@ module Noir
     ARROW            = /\G(?:\s*:\s*[^{=;]+)?\s*=>/
     COOKIE           = /\G\s*(?:\?\.\s*)?\(\s*[\w$]+\s*([,)])/
     SIGNED_COOKIE    = /\G\s*(?:\?\.\s*)?\(\s*[\w$]+\s*,\s*(?:[\w$]+(?:\s*\.\s*[\w$]+)*|'[^'\\]*'|"[^"\\]*")\s*([,)])/
-    ASSIGN           = /\G\s*(?::[^=;]+)?=\s*(?:await\s+)?/
+    TYPED_ASSIGN     = /\G:[^=;]+=/
     SOURCE           = /\G(request|req|(?:this\s*\??\.\s*)?ctx)(?![\w$])/
     CONTINUATION     = /\G\s*(?:[.\[(]|\?\.)/
     IDENTIFIER       = /[\p{L}\p{Nl}_$][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}$\x{200c}\x{200d}]*/
@@ -234,20 +234,26 @@ module Noir
       object = target == "{"
       last = object ? (JSLiteralScanner.find_matching_brace_at_byte(@code, pos - 1) || return) : pos - 1
       offset = skip_space(last + 1)
-      if @code.byte_at?(offset) == '='.ord
+      case @code.byte_at?(offset)
+      when '='.ord
         rhs = skip_space(offset + 1)
-        if @code.byte_at?(rhs) == 'a'.ord && @code.byte_at?(rhs + 5).try(&.unsafe_chr.ascii_whitespace?) &&
-           @code.to_slice[rhs, 5] == "await".to_slice
-          rhs = skip_space(rhs + 5)
-        end
+      when ':'.ord
+        assignment = TYPED_ASSIGN.match_at_byte_index(@code, offset, @options) || return
+        rhs = skip_space(assignment.byte_end(0))
       else
-        assignment = ASSIGN.match_at_byte_index(@code, offset, @options) || return
-        rhs = assignment.byte_end(0)
+        return
       end
       wrappers = 0
-      while @code.byte_at?(rhs) == '('.ord
-        wrappers += 1
-        rhs = skip_space(rhs + 1)
+      loop do
+        if @code.byte_at?(rhs) == '('.ord
+          wrappers += 1
+          rhs = skip_space(rhs + 1)
+        elsif @code.byte_at?(rhs) == 'a'.ord && @code.byte_at?(rhs + 5).try { |b| b == '('.ord || b.unsafe_chr.ascii_whitespace? } &&
+              @code.to_slice[rhs, 5] == "await".to_slice
+          rhs = skip_space(rhs + 5)
+        else
+          break
+        end
       end
       if source = request_source(rhs, wrappers)
         type, response_body, koa = source

@@ -228,4 +228,14 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "limit"}, {"query", "page"}, {"json", "title"}])
   end
+
+  it "unwraps awaited readers inside typed and nested parentheses" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      const data: Data = (await c.req.json()); data.name;
+      const form = await(c.req.formData()); form.get('file');
+      const { title } = ((await ctx.request.body.json()));
+      const scalar = (await c.req.json()).value; scalar.fake;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"json", "name"}, {"form", "file"}, {"json", "title"}])
+  end
 end
