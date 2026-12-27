@@ -216,7 +216,7 @@ module Noir
       end
       if method == "valid"
         type, stop = validated_reader(pos) || return
-        return type unless CONTINUATION.match_at_byte_index(@code, stop, @options)
+        return type if container_end?(stop)
         return
       end
       type = HONO_READERS[method]? || return
@@ -228,7 +228,7 @@ module Noir
       else
         close = JSLiteralScanner.find_matching_paren_at_byte(@code, args - 1) || return
       end
-      return if CONTINUATION.match_at_byte_index(@code, close + 1, @options)
+      return unless container_end?(close + 1)
 
       type
     end

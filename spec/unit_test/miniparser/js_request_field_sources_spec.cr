@@ -37,4 +37,12 @@ describe "JavaScript request field sources" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "page"}, {"header", "token"}])
   end
+  it "rejects non-container results of reader expressions" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      const has = c.req.query() != null; has.fake;
+      const text = c.req.valid('json') + suffix; text.fake;
+      const q = c.req.query() ?? {}; q.page;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "page"}])
+  end
 end
