@@ -1,0 +1,29 @@
+fixture: fixtures/javascript/fastify_schema_sites/
+counts: {techs: 1, endpoints: 7}
+endpoints:
+  - method: GET
+    url: "/list"
+    params:
+      - {name: "page", type: "query"}
+  - method: POST
+    url: "/create"
+    params:
+      - {name: "title", type: "json"}
+  - method: GET
+    url: "/left"
+    params:
+      - {name: "sort", type: "query"}
+  - method: POST
+    url: "/right"
+    params:
+      - {name: "text", type: "json"}
+  - method: GET
+    url: "/clean"
+  - method: GET
+    url: "/second"
+    params:
+      - {name: "x-token", type: "header"}
+  - method: GET
+    url: "/unicode"
+    params:
+      - {name: "term", type: "query"}

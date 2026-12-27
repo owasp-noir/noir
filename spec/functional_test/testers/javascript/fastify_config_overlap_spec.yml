@@ -1,0 +1,9 @@
+fixture: fixtures/javascript/fastify_config_overlap/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - method: GET
+    url: "/normal"
+  - method: POST
+    url: "/configured"
+    params:
+      - {name: "key", type: "json"}

@@ -23,8 +23,10 @@ private def fastify_methods(source : String)
   Noir::TreeSitter.parse_js_family(source, "routes.ts") do |root|
     syntax = Noir::FastifyContractExtractor::Syntax.new(source)
     Noir::TreeSitter.walk(root) do |node|
-      next unless Noir::TreeSitter.node_type(node) == "array"
-      syntax.each_method(node, true) { |name| result << name }
+      next unless Noir::TreeSitter.node_type(node) == "call_expression"
+      args = Noir::TreeSitter.field(node, "arguments") || next
+      value = Noir::TreeSitter.first_named_arg(args) || next
+      syntax.each_method(value, true) { |name| result << name }
     end
   end
   result
@@ -112,7 +114,7 @@ describe "Fastify route values" do
 
   it "reads individual constants from mixed method arrays" do
     fastify_methods(<<-TS).should eq(["get", "patch", "put"])
-      const patch = 'PATCH'; const methods = ['GET', patch, other, 'PUT' as const];
+      const patch = 'PATCH'; route(['GET', patch, other, 'PUT' as const]);
       TS
   end
 
@@ -127,5 +129,30 @@ describe "Fastify route values" do
     fastify_value(<<-TS).should be_nil
       const url = '/outer'; class Routes { mount(url: string) { route(url); } }
       TS
+  end
+
+  it "reads constant method arrays through aliases" do
+    fastify_methods(<<-TS).should eq(["get", "post"])
+      const verbs = ['GET', 'POST'] as const; const alias = verbs; route(alias);
+      TS
+  end
+
+  it "does not follow a mutable method array or a shadowed reference" do
+    fastify_methods("let verbs = ['GET']; route(verbs)").should be_empty
+    fastify_methods("const verbs = ['GET']; function f(verbs) { route(verbs); }").should be_empty
+  end
+
+  it "bounds cyclic method aliases" do
+    fastify_methods("const a = b; const b = a; route(a)").should be_empty
+  end
+
+  it "keeps auxiliary syntax only for registrations and options that need it" do
+    extractor = Noir::FastifyContractExtractor
+    extractor.needs_facts?("app.get('/items', handler)").should be_false
+    extractor.needs_facts?("db.query(sql)", false).should be_false
+    extractor.needs_facts?("app.route(opts)", false).should be_true
+    {"app.get('/', opts, handler)", "app.get(`/`, opts, handler)", "app.get('/items', {schema}, handler)", "app.route(opts)", "register(fn)", "app.query('/items', handler)"}.each do |source|
+      extractor.needs_facts?(source).should be_true
+    end
   end
 end

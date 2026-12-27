@@ -16,6 +16,15 @@ module Noir::FastifyContractExtractor
     source.matches?(/\b(?:register|route|query)\s*(?:\?\.\s*)?(?:[(<)!]|as\b|satisfies\b)/)
   end
 
+  # The shared parser owns plain shorthand routes. The auxiliary reader
+  # contributes plugin registrations, route configs, QUERY, schemas and
+  # slash handling for a literal root with options.
+  def self.needs_facts?(source : String, query_enabled : Bool = true) : Bool
+    # A database query alone cannot register the opt-in HTTP verb.
+    return true if query_enabled ? auxiliary_call?(source) : source.matches?(/\b(?:register|route)\b/)
+    source.matches?(%r{\bschema\b|['"`]/['"`]})
+  end
+
   # Only AST values are inspected. The caller supplies imported bindings
   # and keeps the extracted facts after the tree is closed.
   class Syntax
@@ -42,14 +51,7 @@ module Noir::FastifyContractExtractor
       @remaining -= 1
       node = unwrap(node)
       if node_type(node).in?("identifier", "shorthand_property_identifier")
-        value = binding(node) || return
-        # A parameter, destructuring pattern or mutable variable must not
-        # borrow a same-named constant from an enclosing scope.
-        declarator = expression_parent(value) || return
-        return unless node_type(declarator) == "variable_declarator"
-        declaration = TreeSitter.parent(declarator) || return
-        kind = TreeSitter.field(declaration, "kind") || return
-        return unless text(kind) == "const"
+        value = constant_binding(node) || return
         return static_string(value, depth + 1)
       end
       if node_type(node) == "template_string"
@@ -77,8 +79,30 @@ module Noir::FastifyContractExtractor
       lhs + rhs
     end
 
-    def each_method(node : Node, allow_single : Bool, &)
+    # A parameter, destructuring pattern or mutable variable must not
+    # borrow a same-named constant from an enclosing scope.
+    private def constant_binding(node : Node) : Node?
+      value = binding(node) || return
+      declarator = expression_parent(value) || return
+      return unless node_type(declarator) == "variable_declarator"
+      declaration = TreeSitter.parent(declarator) || return
+      kind = TreeSitter.field(declaration, "kind") || return
+      value if text(kind) == "const"
+    end
+
+    # Keep the target in the source tree. Following identifiers here also
+    # handles parenthesized and type-asserted local aliases.
+    def constant_value(node : Node) : Node?
       node = unwrap(node)
+      16.times do
+        return node unless node_type(node).in?("identifier", "shorthand_property_identifier")
+        node = constant_binding(node) || return
+      end
+      nil
+    end
+
+    def each_method(node : Node, allow_single : Bool, &)
+      node = constant_value(node) || return
       if node_type(node) == "array"
         TreeSitter.each_named_arg(node) do |child|
           route_string(child).try { |name| yield name.downcase }
@@ -257,7 +281,7 @@ module Noir::FastifyContractExtractor
       parent
     end
 
-    private def binding(identifier : Node) : Node?
+    def binding(identifier : Node) : Node?
       name = text(identifier)
       scope = TreeSitter.parent(identifier)
       while scope

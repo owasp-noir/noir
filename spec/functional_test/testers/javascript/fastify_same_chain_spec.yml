@@ -1,0 +1,11 @@
+fixture: fixtures/javascript/fastify_same_chain/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - method: GET
+    url: "/first"
+    params:
+      - {name: "a", type: "query"}
+  - method: POST
+    url: "/next"
+    params:
+      - {name: "b", type: "json"}

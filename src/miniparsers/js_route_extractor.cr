@@ -86,9 +86,9 @@ module Noir
                             middleware : ExpressMiddleware? = nil,
                             on_routes : Bool = false,
                             koa_bindings : Bool = false,
-                            # Endpoint index => call byte offset for a literal root.
-                            # Mounts hide the distinction between '/' and '/items/'.
-                            root_sites : Hash(Int32, Int32)? = nil) : Array(Endpoint)
+                            # Fastify joins schemas by call offset. Keep the raw root
+                            # flag because mounting can change the final path.
+                            route_sites : Array(Tuple(Int32, Bool))? = nil) : Array(Endpoint)
       return [] of Endpoint unless File.exists?(file_path)
 
       begin
@@ -510,7 +510,7 @@ module Noir
                 apply_handler_facts(endpoint, handler_facts)
                 push_callees(endpoint, chain_callees)
 
-                root_sites[endpoints.size] = start_byte if root_sites && pattern.raw_path == "/"
+                route_sites << {start_byte, pattern.raw_path == "/"} if route_sites
                 endpoints << JSMountPrefix.finish(endpoint)
               end
             else
@@ -529,7 +529,7 @@ module Noir
               apply_handler_facts(endpoint, handler_facts)
               push_callees(endpoint, chain_callees)
 
-              root_sites[endpoints.size] = start_byte if root_sites && pattern.raw_path == "/"
+              route_sites << {start_byte, pattern.raw_path == "/"} if route_sites
               endpoints << JSMountPrefix.finish(endpoint)
             end
           end

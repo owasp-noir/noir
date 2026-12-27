@@ -1,0 +1,10 @@
+import Fastify from 'fastify';
+const app = Fastify();
+const list = { schema: { querystring: { type: 'object', properties: { page: { type: 'integer' } } } } };
+const create = { schema: { body: { type: 'object', properties: { title: { type: 'string' } } } } };
+const handler = async () => ({});
+app.get('/list', list, handler);
+app.post('/create', create, handler);
+app.get('/left', { schema: { querystring: { properties: { sort: {} } } } }, handler); app.post('/right', { schema: { body: { properties: { text: {} } } } }, handler);
+app.get('/clean', handler); app.get('/second', { schema: { headers: { properties: { 'x-token': {} } } } }, handler);
+const label = '한글'; app.get('/unicode', { schema: { query: { properties: { term: {} } } } }, handler);
