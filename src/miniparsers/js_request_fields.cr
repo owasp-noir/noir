@@ -305,9 +305,10 @@ module Noir
       if context && prop == "request"
         prop, pos = property_at(pos) || return
         if prop == "url"
-          if search = /\G\s*\.searchParams\.(?:getAll|get|has)/.match_at_byte_index(@code, pos, @options)
-            accessor("query", search.byte_end(0))
-          end
+          search, pos = property_at(pos) || return
+          return unless search == "searchParams"
+          method, pos = property_at(pos) || return
+          accessor("query", pos) if method.in?("getAll", "get", "has")
           return
         end
       elsif context

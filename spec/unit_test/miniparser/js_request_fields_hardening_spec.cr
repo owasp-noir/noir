@@ -6,6 +6,15 @@ private def hardened_js_reads(source : String)
 end
 
 describe "JavaScript request field syntax" do
+  it "reads optional Oak URL query accessors and skips other URL operations" do
+    hardened_js_reads(<<-JS).should eq([{"query", "term"}, {"query", "tags"}, {"query", "preview"}])
+      ctx?.request?.url?.searchParams?.get?.('term');
+      ctx.request['url']['searchParams'].getAll('tags');
+      ctx . request . url . searchParams . has('preview');
+      cache.request.url.searchParams.get('fake'); ctx.request.url.searchParams.delete('removed');
+      JS
+  end
+
   it "follows Oak JSON readers with optional and bracket properties" do
     hardened_js_reads(<<-JS).should eq([{"json", "title"}, {"json", "name"}])
       const data = await ctx?.request?.body?.json?.(); data.title;
