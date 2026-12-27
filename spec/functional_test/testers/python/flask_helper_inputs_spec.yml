@@ -1,0 +1,136 @@
+fixture: fixtures/python/flask_helper_inputs/
+counts: {techs: 1, endpoints: 35}
+endpoints:
+  - url: /inputs/positional
+    method: GET
+    params:
+      - {name: term, type: query}
+  - url: /inputs/form
+    method: POST
+    params:
+      - {name: term, type: form}
+  - url: /inputs/alias
+    method: GET
+    params:
+      - {name: term, type: query}
+  - url: /inputs/repeated
+    method: GET
+    params:
+      - {name: term, type: query}
+      - {name: term, type: header}
+  - url: /inputs/keyword
+    method: GET
+    params:
+      - {name: X-Id, type: header}
+  - url: /inputs/key
+    method: GET
+    params:
+      - {name: lang, type: query}
+  - url: /inputs/json
+    method: POST
+    params:
+      - {name: amount, type: json}
+  - url: /inputs/wrapped
+    method: GET
+    params:
+      - {name: sort, type: query}
+  - url: /inputs/import
+    method: GET
+    params:
+      - {name: session, type: cookie}
+  - url: /inputs/import-key
+    method: GET
+    params:
+      - {name: X-Client, type: header}
+  - url: /inputs/constant
+    method: GET
+    params:
+      - {name: page, type: query}
+  - url: /inputs/import-forward
+    method: GET
+    params:
+      - {name: X-Client, type: header}
+  - url: /inputs/shadow-key
+    method: GET
+    params:
+      - {name: local, type: query}
+  - url: /inputs/unknown
+    method: GET
+    params: []
+  - url: /inputs/replace
+    method: GET
+    params: []
+  - url: /inputs/inactive
+    method: GET
+    params: []
+  - url: /inputs/after-return
+    method: GET
+    params: []
+  - url: /inputs/shadow-helper
+    method: GET
+    params: []
+  - url: /inputs/nested
+    method: GET
+    params: []
+  - url: /inputs/direct
+    method: GET
+    params:
+      - {name: hidden, type: query}
+  - url: /inputs/copy
+    method: GET
+    params: []
+  - url: /inputs/copy-read
+    method: GET
+    params:
+      - {name: term, type: query}
+  - url: /inputs/snapshot
+    method: GET
+    params:
+      - {name: term, type: query}
+  - url: /inputs/rebound
+    method: GET
+    params: []
+  - url: /inputs/choice
+    method: GET
+    params:
+      - {name: mode, type: query}
+      - {name: term, type: query}
+      - {name: term, type: header}
+  - url: /inputs/update
+    method: GET
+    params:
+      - {name: live, type: query}
+  - url: /inputs/update-kw
+    method: GET
+    params: []
+  - url: /inputs/update-alias
+    method: GET
+    params: []
+  - url: /inputs/guarded
+    method: GET
+    params:
+      - {name: mode, type: query}
+      - {name: internal, type: query}
+  - url: /inputs/delete
+    method: GET
+    params: []
+  - url: /inputs/clear
+    method: GET
+    params: []
+  - url: /inputs/merge
+    method: GET
+    params:
+      - {name: id, type: query}
+      - {name: id, type: header}
+  - url: /inputs/method
+    method: GET
+    params:
+      - {name: other, type: query}
+  - url: /inputs/multi-key
+    method: GET
+    params:
+      - {name: limit, type: query}
+      - {name: offset, type: query}
+  - url: /inputs/unused
+    method: GET
+    params: []

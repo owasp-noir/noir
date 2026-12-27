@@ -16,13 +16,40 @@ module Noir::PythonRequestFields
     getter types : Types
     getter keys : Array(String)?
     getter excluded : Array(String)?
+    getter? plain_dict : Bool
 
-    def initialize(@types : Types = nil, @keys : Array(String)? = nil, @excluded : Array(String)? = nil)
+    def initialize(@types : Types = nil, @keys : Array(String)? = nil, @excluded : Array(String)? = nil, @plain_dict : Bool = false)
     end
   end
 
   private alias Binding = (String | Array(String) | Facts)?
-  private alias State = Hash(String, Binding)
+  alias Inputs = Hash(String, Binding)
+  private alias State = Inputs
+
+  # Only direct calls reached in event order are recorded. A later write
+  # must not change the values passed to an earlier invocation.
+  alias HelperCalls = Hash(Int32, Array(Binding))
+
+  def helper_inputs(params : Array(PythonSourceIndex::Parameter), call : PythonSourceIndex::Call,
+                    values : Array(Binding)) : Inputs
+    inputs = Inputs.new
+    # A parameter named request shadows Flask's proxy even when its value
+    # is unknown or the caller omits it.
+    inputs["request"] = nil if params.any?(&.name.==("request"))
+    positional = true
+    call.args.each_with_index do |arg, i|
+      positional = false if arg.kind.in?("list_splat", "dictionary_splat") || params[i]?.try(&.name.starts_with?('*'))
+      if keyword = arg.keyword
+        next unless params.any?(&.name.==(keyword))
+        name = keyword
+      else
+        next unless positional
+        name = params[i]?.try(&.name) || next
+      end
+      inputs[name] = values[i]
+    end
+    inputs
+  end
 
   # Most handlers have one scope. Allocate a scope table only on a second
   # scope, keeping both the fast slot and the fallback local to this scan.
@@ -77,15 +104,38 @@ module Noir::PythonRequestFields
   def extract(index : PythonSourceIndex, accessor : String, attrs : Hash(String, String),
               getters = EMPTY_GETTERS, *, attribute_methods : Set(String)? = nil,
               json_helpers : Array(PythonSourceIndex::Call)? = nil,
-              bindings : Hash(String, String)? = nil, forwarded : Forwarded? = nil,
+              bindings : (Hash(String, String) | Inputs)? = nil, forwarded : Forwarded? = nil,
+              helper_calls : HelperCalls? = nil, constants : Hash(String, String)? = nil,
               alternate_accessor : String? = nil, body_methods : Hash(String, String)? = nil) : Array(Tuple(String, String))
     result = [] of Tuple(String, String)
     check_body = attrs["json_body"]? == "json"
-    return result if index.reads.empty? && !index.key_reads && getters.empty? && !check_body && !attribute_methods && !json_helpers && !forwarded && !body_methods
+    return result if index.reads.empty? && !index.key_reads && getters.empty? && !check_body && !attribute_methods && !json_helpers && !forwarded && !helper_calls && !body_methods
     states = States.new
     saved = nil.as(Hash(Int32, State)?)
     arms = nil.as(Array(State)?)
     root_scope = index.functions.first?.try(&.row)
+    if constants && !constants.empty?
+      # Install only referenced names in the outer scope. Normal lexical
+      # shadowing then applies to parameters, later locals and imports.
+      outer = State.new
+      index.key_reads.try &.each do |read|
+        if value = constants[read.key]?
+          outer[read.key] = Facts.new(keys: [value])
+        end
+      end
+      if helper_calls
+        index.calls.each do |call|
+          next unless call.receiver.empty?
+          call.args.each do |arg|
+            next unless arg.kind == "identifier"
+            if value = constants[arg.value]?
+              outer[arg.value] = Facts.new(keys: [value])
+            end
+          end
+        end
+      end
+      states[nil] = outer unless outer.empty?
+    end
     if bindings && (function = index.functions.first?)
       state = state_for(index, function.row, states, accessor)
       bindings.each { |name, type| state[name] = type }
@@ -93,8 +143,26 @@ module Noir::PythonRequestFields
     readers = Readers.new(accessor, alternate_accessor)
     body_read = false
     saved_binding = nil.as(Binding)
+    saved_group = nil.as(Array(Binding)?)
     index.events.each do |event|
       case event.kind
+      when .save_group?, .join_group?
+        # Compact groups cannot nest. Reuse one buffer across sibling
+        # guards and capture every value before the first assignment.
+        group = index.write_groups.try(&.[event.index]) || next
+        scope = index.assignments[group.first].scope
+        next if bindings && index.non_comprehension_scope(scope) != root_scope
+        state = state_for(index, scope, states, accessor)
+        buffer = saved_group ||= Array(Binding).new(group.size)
+        if event.kind.save_group?
+          group.each { |i| buffer << binding_type(index.assignments[i].name, state, readers, attrs) }
+        else
+          group.each_with_index do |i, position|
+            name = index.assignments[i].name
+            state[name] = merge_bindings(state[name]?, buffer[position])
+          end
+          buffer.clear
+        end
       when .save_binding?, .join_binding?
         # The index emits this pair only for a non-nested single write.
         write = index.assignments[event.index]
@@ -124,6 +192,11 @@ module Noir::PythonRequestFields
         when .join?
           states[scope] = join_states(stack.pop, state, readers, attrs)
         end
+      when .mutation?
+        change = index.mutations.try(&.[event.index]) || next
+        next if bindings && index.non_comprehension_scope(change.scope) != root_scope
+        state = state_for(index, change.scope, states, accessor)
+        apply_mutation(state, change, readers, attrs)
       when .assignment?
         assignment = index.assignments[event.index]
         next if bindings && index.non_comprehension_scope(assignment.scope) != root_scope
@@ -137,7 +210,7 @@ module Noir::PythonRequestFields
           # Evaluate all RHS bindings before changing any target (swaps).
           values = elements.map do |item|
             if literal = item.literal
-              Facts.new(keys: [literal]) if index.key_reads
+              Facts.new(keys: [literal]) if index.key_reads || helper_calls
             else
               binding_type(item.receiver, state, readers, attrs)
             end
@@ -151,7 +224,7 @@ module Noir::PythonRequestFields
           assignment.targets.each { |name| state[name] = nil } unless assignment.conditional_in_arm
           next
         end
-        type = if index.key_reads && (literal = assignment.literal)
+        type = if (index.key_reads || helper_calls) && (literal = assignment.literal)
                  Facts.new(keys: [literal])
                else
                  mapping_type(index, ~event.index, assignment.receiver, state, readers, attrs)
@@ -174,13 +247,25 @@ module Noir::PythonRequestFields
           add_field(result, read.key, type)
         end
       when .call?
-        next if getters.empty? && !json_helpers && !forwarded && !body_methods
+        next if getters.empty? && !json_helpers && !forwarded && !helper_calls && !body_methods
         call = index.calls[event.index]
         next if bindings && index.non_comprehension_scope(call.scope) != root_scope
+        if helper_calls && call.receiver.empty? && call.scope == root_scope
+          state = state_for(index, call.scope, states, accessor)
+          unless state.has_key?(call.name)
+            helper_calls[event.index] = call.args.map do |arg|
+              if key = arg.literal
+                Facts.new(keys: [key])
+              else
+                binding_type(argument_receiver(arg), state, readers, attrs)
+              end
+            end
+          end
+        end
         if forwarded && call.receiver.empty? && !call.args.empty?
           state = state_for(index, call.scope, states, accessor)
           call.args.each_with_index do |arg, i|
-            kind = types_of(binding_type(arg.value, state, readers, attrs))
+            kind = types_of(binding_type(argument_receiver(arg), state, readers, attrs))
             next unless kind.is_a?(String)
             next if kind.in?(REQUEST, REL_URL)
             (forwarded[event.index] ||= {} of Int32 => String)[i] = kind
@@ -190,12 +275,7 @@ module Noir::PythonRequestFields
         # reassignment can change which mapping the helper received.
         if json_helpers && call.args[1]?.try(&.strings)
           state = state_for(index, call.scope, states, accessor)
-          first = call.args.first
-          value = first.value
-          if first.kind == "call" && (callee = first.reference) && callee.ends_with?(".get_json")
-            value = "#{callee}()"
-          end
-          type = types_of(binding_type(value, state, readers, attrs))
+          type = types_of(binding_type(argument_receiver(call.args.first), state, readers, attrs))
           json_helpers << call if type.is_a?(Array) ? type.includes?("json") : type == "json"
         end
         if body_type = body_methods.try(&.[call.name]?)
@@ -313,6 +393,14 @@ module Noir::PythonRequestFields
     type.is_a?(Array) ? type.includes?(REQUEST) : type == REQUEST
   end
 
+  # Match the outer call only. A decoded child read is not itself a body.
+  private def argument_receiver(arg : PythonSourceIndex::Argument) : String
+    if arg.kind == "call" && (callee = arg.reference) && callee.ends_with?(".get_json")
+      return "#{callee}()"
+    end
+    arg.value
+  end
+
   private def assign(state, name, value, conditional, readers, attrs) : Nil
     value = merge_bindings(binding_type(name, state, readers, attrs), value) if conditional
     state[name] = value
@@ -333,8 +421,36 @@ module Noir::PythonRequestFields
     source = state[write.owner]?
     return unless source.is_a?(Facts) && (excluded = source.excluded)
     return if excluded.includes?(write.key)
-    replacement = Facts.new(source.types, source.keys, excluded + [write.key])
+    replacement = Facts.new(source.types, source.keys, excluded + [write.key], source.plain_dict?)
+    replace_aliases(state, source, replacement)
+  end
+
+  private def replace_aliases(state, source, replacement) : Nil
     state.each { |name, value| state[name] = replacement if value == source }
+  end
+
+  private def apply_mutation(state, change, readers, attrs) : Nil
+    source = state[change.owner]?
+    return unless source.is_a?(Facts) && (excluded = source.excluded)
+    types = source.types
+    case change.operation
+    when "clear"
+      types = nil
+      excluded = [] of String
+    when "update"
+      # Werkzeug MultiDict.update appends values instead of replacing them.
+      return unless source.plain_dict?
+      if other = change.source
+        incoming = binding_type(other, state, readers, attrs)
+        if incoming_types = types_of(incoming)
+          return if incoming_types.in?(REQUEST, REL_URL)
+          types = merge_types(types, incoming_types)
+          excluded = excluded & (incoming.is_a?(Facts) ? incoming.excluded || [] of String : [] of String)
+        end
+      end
+    end
+    replacement = Facts.new(types, source.keys, excluded | change.keys, source.plain_dict?)
+    replace_aliases(state, source, replacement)
   end
 
   private def mapping_type(index : PythonSourceIndex, site : Int32, receiver : String, state : State, readers : Readers,
@@ -350,7 +466,7 @@ module Noir::PythonRequestFields
     construction ? copy_mapping(result, construction.overrides) : result
   end
 
-  private def copy_mapping(source : Binding, overrides : Array(String)? = nil) : Binding
+  private def copy_mapping(source : Binding, overrides : Array(String)? = nil, plain_dict : Bool = false) : Binding
     types = types_of(source)
     if types.is_a?(Array)
       types = types.reject(&.in?(REQUEST, REL_URL))
@@ -360,7 +476,7 @@ module Noir::PythonRequestFields
     end
     prior = source.excluded if source.is_a?(Facts)
     excluded = prior && overrides ? prior | overrides : prior || overrides || [] of String
-    Facts.new(types, excluded: excluded)
+    Facts.new(types, excluded: excluded, plain_dict: plain_dict || !overrides.nil? || (source.is_a?(Facts) && source.plain_dict?))
   end
 
   private def binding_type(receiver : String, state : State, readers : Readers,
@@ -368,16 +484,18 @@ module Noir::PythonRequestFields
     # A shallow copy retains the keys of a mapping, but does not
     # preserve a request object or URL as an alias.
     if receiver.ends_with?(".copy()") || receiver.ends_with?(".to_dict()")
+      plain_dict = false
       32.times do
         if receiver.ends_with?(".copy()")
           receiver = receiver.rchop(".copy()")
         elsif receiver.ends_with?(".to_dict()")
+          plain_dict = true
           receiver = receiver.rchop(".to_dict()")
         else
           break
         end
       end
-      return copy_mapping(resolve(receiver, state, readers, attrs))
+      return copy_mapping(resolve(receiver, state, readers, attrs), plain_dict: plain_dict)
     end
     resolve(receiver, state, readers, attrs)
   end
@@ -452,7 +570,7 @@ module Noir::PythonRequestFields
       if (a = left.try(&.excluded)) && (b = right.try(&.excluded))
         excluded = a & b
       end
-      return Facts.new(merge_types(types_of(previous), types_of(current)), keys, excluded)
+      return Facts.new(merge_types(types_of(previous), types_of(current)), keys, excluded, !!(left.try(&.plain_dict?) && right.try(&.plain_dict?)))
     end
     merge_types(previous, current)
   end

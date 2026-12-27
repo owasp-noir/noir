@@ -77,6 +77,7 @@ module Noir
       Read
       KeyRead
       Assignment
+      Mutation
       Call
       Attribute
       Invalidate
@@ -84,6 +85,8 @@ module Noir
       Definition
       SaveBinding
       JoinBinding
+      SaveGroup
+      JoinGroup
       Split
       Alternate
       Accumulate
@@ -95,16 +98,19 @@ module Noir
     MODULE_SCOPE = Int32::MIN
     record Event, kind : EventKind, index : Int32
     getter events = [] of Event
+    getter write_groups : Array(Array(Int32))?
 
-    getter decorators = {} of Int32 => Array(String)
-    getter fields = [] of Field
-    getter pairs = [] of Pair
+    # Handler-only indexes rarely contain declarations, pairs or integer
+    # indices. Materialize optional tables on their first use.
+    getter decorators : Hash(Int32, Array(String)) { Hash(Int32, Array(String)).new }
+    getter fields : Array(Field) { Array(Field).new }
+    getter pairs : Array(Pair) { Array(Pair).new }
     getter? main_guard = false
-    getter indices = [] of Read
+    getter indices : Array(Read) { Array(Read).new }
     getter reads = [] of Read
     getter attributes = [] of Attribute
     getter class_rows = {} of Int32 => Declaration
-    getter methods_by_scope = {} of Int32 => Array(Declaration)
+    getter methods_by_scope : Hash(Int32, Array(Declaration)) { Hash(Int32, Array(Declaration)).new }
     getter function_rows = {} of Int32 => Declaration
     # Expressions have lexical scopes too, but are not named route handlers.
     # Negative IDs avoid collisions with source rows, including same-line lambdas.
@@ -112,7 +118,7 @@ module Noir
     getter calls = [] of Call
     # A single, unconditional return can identify the nested function
     # produced by a factory even when many factories use the same name.
-    getter returned_values = {} of Int32 => String
+    getter returned_values : Hash(Int32, String) { Hash(Int32, String).new }
     @returned_calls = {} of Int32 => Int32?
 
     # A forwarding function must have one unconditional return whose
@@ -143,6 +149,8 @@ module Noir
     getter unpackings : Hash(Int32, Array(Element))?
     record KeyWrite, owner : String, key : String
     getter key_writes : Hash(Int32, KeyWrite)?
+    record Mutation, owner : String, scope : Int32?, operation : String, keys : Array(String), source : String?
+    getter mutations : Array(Mutation)?
     record Construction, builtin : Bool, overrides : Array(String)
     getter constructions : Hash(Int32, Construction)?
 
@@ -435,13 +443,14 @@ module Noir
         return false if branch.inactive? || !outer_kind.in?("block", "module")
         leaf = TS.python_node_type(node)
         if scope && leaf == "return_statement"
-          @returned_values.delete(scope)
+          @returned_values.try(&.delete(scope))
           @returned_calls[scope] = nil
         end
         return leaf.in?("return_statement", "raise_statement", "break_statement", "continue_statement")
       end
       kind = TS.python_node_type(node)
       assignment_index = nil.as(Int32?)
+      mutation = nil.as(Mutation?)
       invalidated_names = nil.as(Array(String)?)
       special_children = false
       enclosing_scope = scope
@@ -462,7 +471,7 @@ module Noir
           @class_rows[decl.row] = decl
         else
           @functions << decl
-          (@methods_by_scope[scope] ||= [] of Declaration) << decl if scope
+          (methods_by_scope[scope] ||= [] of Declaration) << decl if scope
           @function_rows[decl.row] = decl
         end
         scope = decl.row
@@ -476,7 +485,7 @@ module Noir
         decorator = true
         if (parent_def = TS.parent(node)) && (definition = TS.field(parent_def, "definition")) && (expr = TS.first_named_arg(node))
           ref = TS.field(expr, FIELD_FUNCTION) || expr
-          (@decorators[TS.node_start_row(definition)] ||= [] of String) << TS.node_text(ref, source)
+          (decorators[TS.node_start_row(definition)] ||= [] of String) << TS.node_text(ref, source)
         end
       when "import_from_statement", "import_statement"
         first_import = @imports.size
@@ -487,6 +496,10 @@ module Noir
         invalidated_names = TS.field(node, FIELD_LEFT).try { |left| binding_names(left, source) }
       when "delete_statement"
         invalidated_names = binding_names(node, source)
+        if !conditional && !branch.inactive? && TS.named_arg_count(node) == 1 && (deleted = TS.first_named_arg(node)) &&
+           TS.python_node_type(deleted) == "subscript" && (write = key_write(deleted, source))
+          mutation = Mutation.new(write.owner, scope, "delete", [write.key], nil)
+        end
       when "with_item"
         if value = TS.field(node, FIELD_VALUE)
           if alias_node = TS.field(value, "alias")
@@ -500,7 +513,7 @@ module Noir
       when "if_statement"
         special_children = true
         if condition = TS.field(node, "condition")
-          condition = TS.unwrap_expression(condition)
+          condition = unwrap(condition)
           if TS.python_node_type(condition) == "comparison_operator" && AST.field_text(condition, "operators", source) == "=="
             parts = [] of Node
             TS.each_named_arg(condition) { |part| parts << part }
@@ -546,23 +559,23 @@ module Noir
             receiver = mapping_receiver(object, source, read_site(index_key.literal))
             add_read(receiver, index_key.value, scope, node, branch, index_key.literal)
           elsif TS.python_node_type(key) == "integer" && read_context?(node, outer, outer_kind)
-            @indices << Read.new(receiver_text(object, source), TS.node_text(key, source), scope, TS.node_start_row(node))
+            indices << Read.new(receiver_text(object, source), TS.node_text(key, source), scope, TS.node_start_row(node))
           end
         end
       when "pair"
         if key_node = TS.field(node, "key")
           if literal = TreeSitterPythonRouteExtractor.string_literal(key_node, source)
-            @pairs << Pair.new(literal, AST.field_text(node, "value", source), scope, TS.node_start_row(node))
+            pairs << Pair.new(literal, AST.field_text(node, "value", source), scope, TS.node_start_row(node))
           end
         end
       when "return_statement"
         if scope && !branch.inactive?
-          value = TS.first_named_arg(node).try { |expr| TS.unwrap_expression(expr) }
+          value = TS.first_named_arg(node).try { |expr| unwrap(expr) }
           certain = !conditional && @guarded_scope != scope && !@returned_calls.has_key?(scope)
           if certain && value && TS.python_node_type(value).in?("identifier", "set", "attribute", "list", "tuple", "subscript")
-            @returned_values[scope] = TS.node_text(value, source)
+            returned_values[scope] = TS.node_text(value, source)
           else
-            @returned_values.delete(scope)
+            @returned_values.try(&.delete(scope))
           end
           # Calls are indexed in preorder, so the direct call is next.
           @returned_calls[scope] = if certain && value && TS.python_node_type(value) == "call"
@@ -575,15 +588,15 @@ module Noir
         target_scope = named ? non_comprehension_scope(scope) : scope
         lhs = AST.field_text(node, named ? "name" : "left", source)
         if type = TS.field(node, "type")
-          @fields << Field.new(lhs, TS.node_text(type, source), AST.field_text(node, "right", source), scope, TS.node_start_row(node))
+          fields << Field.new(lhs, TS.node_text(type, source), AST.field_text(node, "right", source), scope, TS.node_start_row(node))
         end
         if right = TS.field(node, named ? "value" : "right")
-          value = TS.unwrap_expression(right)
+          value = unwrap(right)
           # `first = second = request.args` binds both names to the same
           # value. The inner assignment is visited before the outer binding.
           32.times do
             break unless TS.python_node_type(value) == "assignment"
-            value = TS.unwrap_expression(TS.field(value, FIELD_RIGHT) || break)
+            value = unwrap(TS.field(value, FIELD_RIGHT) || break)
           end
           value_kind = TS.python_node_type(value)
           container = lhs if value_kind.in?("list", "tuple", "set")
@@ -592,7 +605,9 @@ module Noir
             targets = binding_names(left, source)
             record_unpacking(left, value, value_kind, targets, source)
           elsif left && TS.python_node_type(left) == "subscript"
-            record_key_write(left, source)
+            if write = key_write(left, source)
+              (@key_writes ||= {} of Int32 => KeyWrite)[@assignments.size] = write
+            end
           end
           strings = nil.as(Array(String)?)
           if value_kind.in?("list", "tuple", "set")
@@ -606,7 +621,7 @@ module Noir
           literal = TreeSitterPythonRouteExtractor.string_literal(value, source) if value_kind.in?("string", "concatenated_string")
           if value_kind == "conditional_expression"
             parts = [] of Node
-            TS.each_named_arg(value) { |part| parts << TS.unwrap_expression(part) }
+            TS.each_named_arg(value) { |part| parts << unwrap(part) }
             if parts.size == 3 && literal_condition(parts[1], source).nil?
               choices = {receiver_text(parts[0], source), receiver_text(parts[2], source)}
             end
@@ -643,6 +658,10 @@ module Noir
             LibTreeSitter.ts_node_start_byte(node).to_i, LibTreeSitter.ts_node_end_byte(node).to_i,
             parent, binding(node, source, outer, outer_kind), scope, definition_row(node, decorator), LibTreeSitter.ts_node_start_point(node).column.to_i, container, branch)
           add_read(receiver, key_value, scope, node, branch, !!arg.try(&.literal)) if key_value
+          if !conditional && !branch.inactive? && name.in?("update", "clear") &&
+             TS.field(function, FIELD_OBJECT).try { |owner| TS.python_node_type(owner) == "identifier" }
+            mutation = mapping_mutation(call, arguments, source)
+          end
           parent = @calls.size
           @calls << call
           @events << Event.new(EventKind::Call, parent) unless branch.inactive?
@@ -730,7 +749,7 @@ module Noir
         visit(left, source, scope, parent, decorator, container, conditional, node, kind, branch) if left
         invalidation = left.try { |target| invalidate(binding_names(target, source), scope, node, false, branch, temporary: true) }
         if invalidation && left && right && TS.python_node_type(left) == "identifier"
-          record_loop_keys(invalidation, TS.unwrap_expression(right), source)
+          record_loop_keys(invalidation, unwrap(right), source)
         end
         loop_restored = false
         TS.each_named_child(node) do |child|
@@ -788,8 +807,8 @@ module Noir
         end
         if writes == binding_count
           discard_read_only_markers(first_event)
-        elsif pending && !exited && writes + 1 == binding_count
-          compact_single_write(first_event, scope)
+        elsif pending && !exited && binding_count - writes <= 16
+          compact_writes(first_event, scope)
         end
         @guarded_scope = previous_guard
         return exited && !pending
@@ -813,6 +832,12 @@ module Noir
           visit(parts[2], source, scope, parent, decorator, container, conditional || test.nil?, node, kind, branch.under(test.try { |v| !v }))
         end
       end
+      # Argument reads happen before update or clear changes the mapping.
+      if mutation
+        changes = @mutations ||= [] of Mutation
+        @events << Event.new(EventKind::Mutation, changes.size)
+        changes << mutation
+      end
       @events << Event.new(EventKind::Assignment, assignment_index) if assignment_index && !branch.inactive?
       if invalidated_names
         if kind == "with_item"
@@ -825,15 +850,16 @@ module Noir
     end
 
     private def binding_count : Int32
-      @assignments.size + @functions.size + @classes.size + (@invalidations.try(&.size) || 0)
+      @assignments.size + @functions.size + @classes.size + (@invalidations.try(&.size) || 0) + (@mutations.try(&.size) || 0)
     end
 
-    # A single local assignment with an empty alternate needs only its
-    # previous binding. Preserve reads before and after it inside the arm.
-    private def compact_single_write(start : Int32, scope : Int32?) : Nil
+    # An arm with an empty alternate needs only the original values of
+    # the targets it writes. Keep the single-name path allocation-free.
+    private def compact_writes(start : Int32, scope : Int32?) : Nil
       return unless @events[-2].kind.alternate?
       split = nil.as(Int32?)
-      assignment = nil.as(Int32?)
+      first = nil.as(Int32?)
+      group = nil.as(Array(Int32)?)
       (start...(@events.size - 2)).each do |i|
         event = @events[i]
         case event.kind
@@ -842,19 +868,30 @@ module Noir
           split = i
         when .assignment?
           return unless split
-          assignment = event.index
+          write = @assignments[event.index]
+          return if write.scope != scope || !write.targets.empty? || write.name.includes?('[')
+          if first
+            (group ||= [first]) << event.index
+          else
+            first = event.index
+          end
         when .read?, .key_read?, .attribute?, .call?
           next
         else
           return
         end
       end
-      return unless split && assignment
-      write = @assignments[assignment]
-      return if write.scope != scope || !write.targets.empty? || write.name.includes?('[')
-      @events[split] = Event.new(EventKind::SaveBinding, assignment)
+      return unless split && first
       @events.pop
-      @events[-1] = Event.new(EventKind::JoinBinding, assignment)
+      if group
+        groups = @write_groups ||= [] of Array(Int32)
+        @events[split] = Event.new(EventKind::SaveGroup, groups.size)
+        @events[-1] = Event.new(EventKind::JoinGroup, groups.size)
+        groups << group
+      else
+        @events[split] = Event.new(EventKind::SaveBinding, first)
+        @events[-1] = Event.new(EventKind::JoinBinding, first)
+      end
     end
 
     # A guard without writes cannot change the bindings seen by a sibling
@@ -925,9 +962,14 @@ module Noir
       names
     end
 
+    # Avoid allocating generic node type names for ordinary Python leaves.
+    private def unwrap(node : Node) : Node
+      TS.python_node_type(node) == "parenthesized_expression" ? TS.unwrap_expression(node) : node
+    end
+
     private def literal_condition(node : Node, source : String, depth : Int32 = 0) : Bool?
       return if depth >= 32
-      node = TS.unwrap_expression(node)
+      node = unwrap(node)
       case TS.python_node_type(node)
       when "true"          then true
       when "false", "none" then false
@@ -957,7 +999,7 @@ module Noir
           key = AST.field_text(arg, "name", source)
           expr = TS.field(arg, FIELD_VALUE) || arg
         end
-        expr = TS.unwrap_expression(expr)
+        expr = unwrap(expr)
         expr_kind = TS.python_node_type(expr)
       end
       elements = nil.as(Array(String)?)
@@ -1011,19 +1053,47 @@ module Noir
       TS.each_named_arg(left) { |target| return unless TS.python_node_type(target) == "identifier" }
       elements = [] of Element
       TS.each_named_arg(right) do |item|
-        expr = TS.unwrap_expression(item)
+        expr = unwrap(item)
         return if TS.python_node_type(expr).in?("list_splat", "dictionary_splat", "named_expression")
         elements << Element.new(receiver_text(expr, source), TreeSitterPythonRouteExtractor.string_literal(expr, source))
       end
       (@unpackings ||= {} of Int32 => Array(Element))[@assignments.size] = elements if elements.size == targets.size
     end
 
-    private def record_key_write(left : Node, source : String) : Nil
+    # A dict update can take one positional mapping and explicit keywords.
+    # Unknown splats cannot establish a definite replacement.
+    private def mapping_mutation(call : Call, arguments : Node?, source : String) : Mutation?
+      keys = [] of String
+      mapping = nil.as(String?)
+      if call.name == "clear"
+        return if !call.args.empty?
+      else
+        call.args.each_with_index do |arg, i|
+          if keyword = arg.keyword
+            keys << keyword
+          elsif i == 0 && arg.kind == "dictionary" && arguments
+            display = TS.first_named_arg(arguments) || return
+            TS.each_named_arg(unwrap(display)) do |pair|
+              return unless TS.python_node_type(pair) == "pair"
+              key = TS.field(pair, "key") || return
+              keys << (TreeSitterPythonRouteExtractor.string_literal(key, source) || return)
+            end
+          elsif i == 0 && arg.kind.in?("identifier", "attribute")
+            mapping = arg.value
+          else
+            return
+          end
+        end
+      end
+      Mutation.new(call.receiver, call.scope, call.name, keys, mapping)
+    end
+
+    private def key_write(left : Node, source : String) : KeyWrite?
       owner = TS.field(left, FIELD_VALUE) || return
       return unless TS.python_node_type(owner) == "identifier" && single_subscript?(left)
       key = TS.field(left, FIELD_SUBSCRIPT) || return
       literal = TreeSitterPythonRouteExtractor.string_literal(key, source) || return
-      (@key_writes ||= {} of Int32 => KeyWrite)[@assignments.size] = KeyWrite.new(TS.node_text(owner, source), literal)
+      KeyWrite.new(TS.node_text(owner, source), literal)
     end
 
     private record ReadKey, value : String, literal : Bool
@@ -1032,7 +1102,7 @@ module Noir
       if key = TreeSitterPythonRouteExtractor.string_literal(node, source)
         ReadKey.new(key, true)
       else
-        expr = TS.unwrap_expression(node)
+        expr = unwrap(node)
         ReadKey.new(TS.node_text(expr, source), false) if TS.python_node_type(expr) == "identifier"
       end
     end
@@ -1047,7 +1117,7 @@ module Noir
     end
 
     private def membership_receiver(node : Node, source : String, site : Int32) : String
-      expr = TS.unwrap_expression(node)
+      expr = unwrap(node)
       if TS.python_node_type(expr) == "call" && (function = TS.field(expr, FIELD_FUNCTION)) &&
          AST.field_text(function, "attribute", source) == "keys" &&
          TS.field(expr, FIELD_ARGUMENTS).try { |args| TS.named_arg_count(args) == 0 } &&
@@ -1062,7 +1132,7 @@ module Noir
       if kind == "dictionary" || (kind == "call" && receiver.starts_with?("dict"))
         record_construction(node, source, site)
       elsif kind == "parenthesized_expression"
-        record_construction(TS.unwrap_expression(node), source, site)
+        record_construction(unwrap(node), source, site)
       end
       if kind.in?("conditional_expression", "boolean_operator", "parenthesized_expression", "named_expression", "await") ||
          (kind == "call" && (receiver.ends_with?(".copy()") || receiver.ends_with?(".to_dict()")))
@@ -1204,7 +1274,7 @@ module Noir
           expr = test ? parts[0] : parts[2]
         when "boolean_operator"
           break unless AST.field_text(expr, "operator", source) == "or" &&
-                       (right = TS.field(expr, FIELD_RIGHT)) && TS.node_text(TS.unwrap_expression(right), source) == "{}"
+                       (right = TS.field(expr, FIELD_RIGHT)) && TS.node_text(unwrap(right), source) == "{}"
           expr = TS.field(expr, FIELD_LEFT) || break
         else
           break
@@ -1246,9 +1316,9 @@ module Noir
           next unless AST.field_text(arg, "name", source) == "s"
           arg = TS.field(arg, FIELD_VALUE) || return
         end
-        expr = TS.unwrap_expression(arg)
+        expr = unwrap(arg)
         if TS.python_node_type(expr) == "await"
-          expr = TS.unwrap_expression(TS.first_named_arg(expr) || return)
+          expr = unwrap(TS.first_named_arg(expr) || return)
         end
         if TS.python_node_type(expr) == "call"
           function = TS.field(expr, FIELD_FUNCTION) || return
