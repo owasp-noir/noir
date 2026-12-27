@@ -40,6 +40,21 @@ module Noir
       end
     end
 
+    # Handler visits retain several TSNode values per level. In unoptimized
+    # builds that can exhaust a fiber stack before the shared walker limit.
+    # Count from handler entry so a long enclosing route chain costs no more.
+    MAX_HANDLER_DEPTH = 256
+    @depth_limit : Int32 = Fiber.current.noir_ts_walk_depth + MAX_HANDLER_DEPTH
+
+    private def descend(&)
+      fiber = Fiber.current
+      if fiber.noir_ts_walk_depth >= @depth_limit
+        fiber.noir_ts_walk_cutoffs &+= 1
+        return
+      end
+      TS.descend { yield }
+    end
+
     @bindings = {} of String => Symbol
     @scopes = [] of BindingScope
 
@@ -54,12 +69,21 @@ module Noir
     private def function(node, first = nil) : Nil
       # A named function expression sees its own name, even when an outer
       # request binding has that name. Object method keys are not bindings.
-      TS.field(node, "name").try { |name| bind(name, nil) }
+      # The root handler has no enclosing aliases to shadow.
+      TS.field(node, "name").try { |name| bind(name, nil) } unless first
       if single = TS.field(node, "parameter")
         bind(single, first)
       elsif params = TS.field(node, "parameters")
         TS.each_named_arg(params) do |param|
-          bind(param, first)
+          # TypeScript wraps even plain parameters. Resolve the wrapper once
+          # and skip erased this parameters before consuming the request slot.
+          if pattern = TS.field(param, "pattern")
+            next if first && TS.node_type(pattern) == "this"
+            TS.field(param, "value").try { |default| branch(default) }
+            bind(pattern, first)
+          else
+            bind(param, first)
+          end
           first = nil
         end
       end
@@ -67,7 +91,7 @@ module Noir
         if TS.node_type(body) == "statement_block"
           # A function's scope already isolates its entire body. The root
           # handler also has no caller bindings to restore after extraction.
-          TS.descend { block_body(body) }
+          descend { block_body(body) }
         else
           visit(body)
         end
@@ -111,19 +135,23 @@ module Noir
     # A nil value shadows any outer binding of the same name, including
     # parameters of callbacks nested inside the handler.
     private def bind(pattern, value, declaration = true) : Nil
-      TS.descend do
+      descend do
         case TS.node_type(pattern)
-        when "required_parameter", "optional_parameter", "assignment_pattern", "object_assignment_pattern"
-          inner = TS.field(pattern, "pattern") || TS.field(pattern, "left")
-          default = TS.field(pattern, "right") || TS.field(pattern, "value")
-          visit(default) if default
+        when "assignment_pattern", "object_assignment_pattern"
+          inner = TS.field(pattern, "left")
+          default = TS.field(pattern, "right")
+          branch(default) if default
           bind(inner, value, declaration) if inner
         when "identifier", "type_identifier", "shorthand_property_identifier_pattern"
           name = text(pattern)
-          current = @scopes.last?
-          @scopes.each do |scope|
-            if scope.isolate_writes? || (declaration && scope.same?(current))
-              scope.remember(name, @bindings[name]?)
+          if current = @scopes.last?
+            previous = @bindings[name]?
+            # A declaration must remember even an identical binding, because
+            # later assignments to that local must be undone on scope exit.
+            @scopes.each do |scope|
+              if (declaration && scope.same?(current)) || (scope.isolate_writes? && previous != value)
+                scope.remember(name, previous)
+              end
             end
           end
           if value
@@ -148,6 +176,9 @@ module Noir
             target = TS.field(entry, "value") || entry
             bind(target, member(value, literal_key(key)), declaration)
           end
+        when "member_expression", "subscript_expression"
+          # Destructuring writes the leaf, but evaluates its base and index.
+          visit(pattern, skip_key: true)
         when "array_pattern", "rest_pattern"
           TS.each_named_arg(pattern) { |item| bind(item, nil, declaration) }
         end
@@ -165,60 +196,168 @@ module Noir
       end
     end
 
-    private def visit(node : Node, skip_key = false) : Symbol?
-      TS.descend { read(TS.unwrap_expression(node), skip_key) }
+    private def visit(node : Node, skip_key = false, kind = TS.node_type(node)) : Symbol?
+      descend do
+        case kind
+        when "parenthesized_expression", "as_expression", "satisfies_expression", "non_null_expression", "type_assertion"
+          node = TS.unwrap_expression(node)
+          kind = TS.node_type(node)
+        end
+        read(node, kind, skip_key)
+      end
+    end
+
+    # A skipped branch must leave its incoming aliases available to siblings.
+    # A braced branch already restores them in the statement_block visitor.
+    private def branch(node) : Symbol?
+      kind = TS.node_type(node)
+      return visit(node, kind: kind) if kind == "statement_block"
+      scoped { visit(node, kind: kind) }
     end
 
     private def for_loop(node) : Nil
       TS.field(node, "initializer").try { |init| visit(init) }
       TS.field(node, "condition").try { |condition| visit(condition) }
-      TS.field(node, "body").try { |body| visit(body) }
-      TS.field(node, "increment").try { |increment| visit(increment) }
+      scoped do
+        TS.field(node, "body").try { |body| statement(body) }
+        TS.field(node, "increment").try { |increment| visit(increment) }
+      end
     end
 
     private def block_body(node) : Nil
       # Function and class names shadow outer bindings throughout the
       # block, including before a class leaves its temporal dead zone.
-      TS.each_named_child(node) do |child|
-        if TS.node_type(child).in?("function_declaration", "generator_function_declaration", "class_declaration")
-          TS.field(child, "name").try { |name| bind(name, nil) }
+      # With no siblings there are no earlier or later reads to shadow.
+      if LibTreeSitter.ts_node_named_child_count(node) > 1
+        TS.each_named_child(node) do |child|
+          if TS.node_type(child).in?("function_declaration", "generator_function_declaration", "class_declaration")
+            TS.field(child, "name").try { |name| bind(name, nil) }
+          end
         end
       end
-      TS.each_named_child(node) { |child| visit(child) }
+      TS.each_named_child(node) { |child| statement(child) }
     end
 
-    private def read(node, skip_key) : Symbol?
-      case TS.node_type(node)
+    # Preserve assignments from blocks reached in sequence with their siblings.
+    private def statement(node) : Nil
+      kind = TS.node_type(node)
+      if kind == "statement_block"
+        descend { scoped(preserve_writes: true) { block_body(node) } }
+      else
+        visit(node, kind: kind)
+      end
+    end
+
+    private def declare(node, kind) : Nil
+      lexical = kind == "lexical_declaration"
+      TS.each_named_child(node) do |child|
+        next unless TS.node_type(child) == "variable_declarator"
+        target = TS.field(child, "name") || next
+        value = TS.field(child, "value").try { |rhs| visit(rhs) }
+        bind(target, value, lexical)
+      end
+    end
+
+    private def assign(node) : Symbol?
+      target = TS.field(node, "left") || return
+      target = TS.unwrap_expression(target)
+      # Resolve a property reference before the RHS can reassign its base.
+      property = TS.node_type(target).in?("member_expression", "subscript_expression")
+      visit(target, skip_key: true) if property
+      value = TS.field(node, "right").try { |rhs| visit(rhs) }
+      bind(target, value, declaration: false) unless property
+      value
+    end
+
+    private def binary(node) : Symbol?
+      lhs = TS.field(node, "left") || return
+      left = visit(lhs)
+      operator = TS.field(node, "operator").try { |op| text(op) }
+      right = TS.field(node, "right") || return
+      if operator == "in"
+        receiver = visit(right)
+        member(receiver, literal_key(lhs)) if receiver
+      elsif operator.in?("??", "||", "&&")
+        # A known request or field map is a truthy object.
+        return operator == "&&" ? visit(right) : left if left
+        branch(right)
+      else
+        visit(right)
+      end
+      nil
+    end
+
+    private def compound(node) : Symbol?
+      target = TS.field(node, "left") || return
+      target = TS.unwrap_expression(target)
+      value = visit(target)
+      operator = TS.field(node, "operator").try { |op| text(op) }
+      right = TS.field(node, "right") || return
+      if operator.in?("||=", "??=", "&&=")
+        unless value
+          branch(right)
+          return
+        end
+        return value unless operator == "&&="
+        value = visit(right)
+      else
+        visit(right)
+        value = nil
+      end
+      bind(target, value, declaration: false) if TS.node_type(target) == "identifier"
+      value
+    end
+
+    private def object_copy(node) : Symbol?
+      # Only a single spread preserves the entire set of input keys.
+      # With additional entries a local value might override a key.
+      copied = nil.as(Symbol?)
+      count = 0
+      TS.each_named_arg(node) do |entry|
+        count += 1
+        if TS.node_type(entry) == "spread_element"
+          copied = TS.first_named_arg(entry).try { |item| visit(item) }
+        else
+          visit(entry)
+        end
+      end
+      copied if count == 1 && copied.in?(:query, :header, :cookie)
+    end
+
+    private def read(node, kind, skip_key) : Symbol?
+      case kind
       when "type_alias_declaration", "interface_declaration", "type_annotation", "type_arguments", "type_parameters", "type_query"
         # TypeScript type queries describe types; they do not evaluate
         # request objects or read wire fields at runtime.
         return
       when "identifier"
         return @bindings[text(node)]?
-      when "member_expression", "subscript_expression"
+      when "member_expression"
         receiver = TS.field(node, "object").try { |obj| visit(obj) }
-        property = TS.field(node, "property") || TS.field(node, "index") || return
-        key = literal_key(property)
-        visit(property) unless key
-        return member(receiver, key) unless skip_key
-      when "variable_declarator", "assignment_expression"
-        target = TS.field(node, "name") || TS.field(node, "left") || return
-        value = (TS.field(node, "value") || TS.field(node, "right")).try { |rhs| visit(rhs) }
-        if TS.node_type(target).in?("member_expression", "subscript_expression")
-          visit(target, skip_key: true)
-        else
-          declaration = TS.node_type(node) == "variable_declarator" &&
-                        TS.parent(node).try { |parent| TS.node_type(parent) } != "variable_declaration"
-          bind(target, value, declaration)
+        return if skip_key || !receiver
+        property = TS.field(node, "property") || return
+        return member(receiver, text(property)) if TS.node_type(property) == "property_identifier"
+      when "subscript_expression"
+        receiver = TS.field(node, "object").try { |obj| visit(obj) }
+        index = TS.field(node, "index") || return
+        if receiver && !skip_key && (key = literal_key(index))
+          return member(receiver, key)
         end
+        visit(index)
+      when "lexical_declaration", "variable_declaration"
+        declare(node, kind)
+      when "assignment_expression"
+        return assign(node)
       when "binary_expression"
-        left = TS.field(node, "left").try { |lhs| visit(lhs) }
-        TS.field(node, "right").try { |rhs| visit(rhs) }
-        return left if TS.field(node, "operator").try { |op| text(op) }.in?("??", "||")
+        return binary(node)
+      when "if_statement"
+        TS.field(node, "condition").try { |condition| visit(condition) }
+        TS.field(node, "consequence").try { |arm| branch(arm) }
+        TS.field(node, "alternative").try { |arm| branch(arm) }
       when "ternary_expression"
         TS.field(node, "condition").try { |condition| visit(condition) }
-        consequence = TS.field(node, "consequence").try { |branch| visit(branch) }
-        alternative = TS.field(node, "alternative").try { |branch| visit(branch) }
+        consequence = TS.field(node, "consequence").try { |arm| branch(arm) }
+        alternative = TS.field(node, "alternative").try { |arm| branch(arm) }
         return consequence if consequence == alternative
       when "await_expression"
         return TS.first_named_arg(node).try { |argument| visit(argument) }
@@ -227,17 +366,14 @@ module Noir
         TS.each_named_arg(node) { |argument| value = visit(argument) }
         return value
       when "augmented_assignment_expression"
-        target = TS.field(node, "left") || return
-        value = visit(target)
-        TS.field(node, "right").try { |rhs| visit(rhs) }
-        operator = TS.field(node, "operator").try { |op| text(op) }
-        if TS.node_type(target) == "identifier" && !(value && operator.in?("||=", "??="))
-          bind(target, nil, declaration: false)
-        end
+        return compound(node)
       when "update_expression"
         argument = TS.field(node, "argument") || return
+        argument = TS.unwrap_expression(argument)
         visit(argument)
         bind(argument, nil, declaration: false) if TS.node_type(argument) == "identifier"
+      when "object"
+        return object_copy(node)
       when "call_expression"
         TS.field(node, "function").try { |callee| visit(callee, skip_key: true) }
         TS.field(node, "arguments").try { |args| visit(args) }
@@ -257,17 +393,27 @@ module Noir
           TS.field(node, "name").try { |name| bind(name, nil) }
           TS.each_named_child(node) { |child| visit(child) }
         end
+      when "finally_clause"
+        TS.field(node, "body").try { |body| statement(body) }
       when "catch_clause"
         scoped { function(node) }
       when "for_in_statement"
         TS.field(node, "right").try { |rhs| visit(rhs) }
-        kind = TS.field(node, "kind").try { |declaration| text(declaration) }
+        declaration = TS.field(node, "kind").try { |declaration| text(declaration) }
         # The iterable may be empty. Do not overwrite the pre-loop binding
         # outside this speculative traversal of an iteration.
         scoped do
-          TS.field(node, "left").try { |lhs| bind(lhs, nil, declaration: kind.in?("let", "const")) }
+          TS.field(node, "left").try { |lhs| bind(lhs, nil, declaration: declaration.in?("let", "const")) }
           TS.field(node, "body").try { |body| visit(body) }
         end
+      when "switch_case", "switch_default"
+        scoped { TS.each_named_child(node) { |child| visit(child) } }
+      when "do_statement"
+        TS.field(node, "body").try { |body| statement(body) }
+        TS.field(node, "condition").try { |condition| visit(condition) }
+      when "while_statement"
+        TS.field(node, "condition").try { |condition| visit(condition) }
+        TS.field(node, "body").try { |body| branch(body) }
       when "for_statement"
         initializer = TS.field(node, "initializer")
         if initializer && TS.node_type(initializer) == "lexical_declaration"
@@ -278,8 +424,7 @@ module Noir
       when "statement_block"
         # A branch, loop or exception block may never execute. Keep its
         # writes isolated until branch joins can represent every outcome.
-        parent = TS.parent(node).try { |owner| TS.node_type(owner) }
-        scoped(preserve_writes: parent.in?("statement_block", "program")) { block_body(node) }
+        scoped { block_body(node) }
       else
         TS.each_named_child(node) { |child| visit(child) }
       end

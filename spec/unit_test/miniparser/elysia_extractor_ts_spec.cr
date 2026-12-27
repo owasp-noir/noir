@@ -254,3 +254,23 @@ describe "Elysia handler request bindings" do
     route.header_params.should eq(["x-limit", "x-field"])
   end
 end
+
+describe "Elysia request field flow" do
+  it "preserves typed handler bindings and ignores overwritten values" do
+    source = <<-TS
+      const app = new Elysia().get('/items', (ctx: Context) => {
+        let q = ctx.query, h;
+        try { run(); } finally { h = ctx.headers; }
+        const cookie = { ...ctx.cookie };
+        if ('preview' in cookie) return [q.term, h['x-id']];
+        (q) = other;
+        return q.fake;
+      });
+      TS
+    route = Noir::TreeSitterElysiaExtractor.extract_routes(source, path: "app.ts").first
+    route.query_params.should eq(["term"])
+    route.header_params.should eq(["x-id"])
+    route.cookie_params.should eq(["preview"])
+    route.has_body?.should be_false
+  end
+end
