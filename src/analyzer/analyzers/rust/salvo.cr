@@ -140,6 +140,8 @@ module Analyzer::Rust
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
       source = read_file_content(path)
+      # Router chains and endpoint attributes are the only emission sites.
+      return endpoints unless source.includes?("Router") || source.includes?("path") || source.includes?("endpoint")
       include_callee = callees_needed?
       # `crates/core/src/routing.rs`-style `#[cfg(test)] mod tests
       # { Router::with_path(...).get(...) }` blocks would otherwise
@@ -215,7 +217,7 @@ module Analyzer::Rust
       walk(chain_root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "call_expression"
         next if test_regions && RustEngine.inside_test_region?(node, test_regions)
-        chain = decode_router_chain(node, chain_source, router_prefixes, path)
+        chain = decode_router_chain(node, chain_source, router_prefixes)
         next unless chain
         route_path, method, handler_name = chain
 
@@ -248,33 +250,45 @@ module Analyzer::Rust
             end
           end
 
-          endpoints << endpoint
+          # A goal has no method predicate. Enrich it once before expanding it.
+          if method == "ANY"
+            ANY_ROUTE_HTTP_METHODS.each do |verb|
+              copy = endpoint
+              copy.params = endpoint.params.map(&.detached_copy)
+              copy.method = verb
+              endpoints << copy
+            end
+          else
+            endpoints << endpoint
+          end
         end
       end
     end
 
-    # `<chain>.<verb>(handler)` → `{path, METHOD, handler_name?}` or
-    # `nil`. The verb method is an HTTP verb and the receiver chain must
-    # carry a `.with_path(...)` / `.path(...)`. The handler may be a
+    private record RouterPath, path : String, filtered : Bool
+
+    # All links of a chain start at its receiver's byte offset. Resolve
+    # that receiver once in register_router_chain. The handler may be a
     # scoped path (`html::pages::login`) or absent (`get(StaticDir::…)`);
     # either way the route is still emitted — the handler is only used to
     # enrich params/callees.
     private def decode_router_chain(call : LibTreeSitter::TSNode,
                                     source : String,
-                                    router_prefixes : Hash(Int32, String),
-                                    file_path : String) : Tuple(String, String, String?)?
+                                    router_prefixes : Hash(Int32, RouterPath)) : Tuple(String, String, String?)?
       fn_node = Noir::TreeSitter.field(call, "function")
       return unless fn_node && Noir::TreeSitter.node_type(fn_node) == "field_expression"
       verb_field = Noir::TreeSitter.field(fn_node, "field")
       return unless verb_field
       verb = Noir::TreeSitter.node_text(verb_field, source).downcase
-      return unless HTTP_VERBS.includes?(verb)
+      return unless verb == "goal" || HTTP_VERBS.includes?(verb)
 
-      route_path = find_chain_path(fn_node, source, router_prefixes, crate_scope_for(file_path))
-      return unless route_path
+      router = router_prefixes[node_byte(call)]? || return
+      # A custom filter can restrict the verb. Do not advertise every
+      # method when the goal has an unknown predicate.
+      return if verb == "goal" && router.filtered
 
       handler_name = first_identifier_argument(call, source)
-      {route_path, verb.upcase, handler_name}
+      {router.path, verb == "goal" ? "ANY" : verb.upcase, handler_name}
     end
 
     # Thread each Router chain's path prefix top-down through `.push(...)`
@@ -285,8 +299,8 @@ module Analyzer::Rust
     private def build_router_prefixes(chain_root : LibTreeSitter::TSNode,
                                       source : String,
                                       test_regions : Array(Tuple(Int32, Int32))?,
-                                      file_path : String) : Hash(Int32, String)
-      map = {} of Int32 => String
+                                      file_path : String) : Hash(Int32, RouterPath)
+      map = {} of Int32 => RouterPath
       visited = Set(Int32).new
       base = crate_scope_for(file_path)
       walk(chain_root) do |node|
@@ -301,8 +315,8 @@ module Analyzer::Rust
 
     # A call worth treating as a router-chain top: a `.push/.path/
     # .with_path/.<verb>/.hoop(...)` method call or a `Router::*` base.
-    ROUTER_METHODS = Set{"push", "unshift", "path", "with_path", "hoop", "then",
-                         "get", "post", "put", "delete", "patch", "head", "options"}
+    ROUTER_METHODS = Set{"push", "unshift", "path", "with_path", "hoop", "then", "filter", "filter_fn",
+                         "get", "post", "put", "delete", "patch", "head", "options", "goal"}
 
     private def router_chain_call?(node : LibTreeSitter::TSNode, source : String) : Bool
       fn = Noir::TreeSitter.field(node, "function")
@@ -320,11 +334,12 @@ module Analyzer::Rust
 
     private def register_router_chain(top : LibTreeSitter::TSNode,
                                       inherited : String,
-                                      map : Hash(Int32, String),
+                                      map : Hash(Int32, RouterPath),
                                       visited : Set(Int32),
                                       source : String,
-                                      base : String)
-      base_node = nil.as(LibTreeSitter::TSNode?)
+                                      base : String,
+                                      filtered : Bool = false)
+      router = false
       own_seg = nil.as(String?)
       push_args = [] of LibTreeSitter::TSNode
 
@@ -337,6 +352,7 @@ module Analyzer::Rust
         case Noir::TreeSitter.node_type(fn)
         when "field_expression"
           name = (f = Noir::TreeSitter.field(fn, "field")) ? Noir::TreeSitter.node_text(f, source) : ""
+          filtered = true if name.in?("filter", "filter_fn")
           if (name == "path" || name == "with_path") && own_seg.nil?
             own_seg = chain_path_arg(Noir::TreeSitter.field(cursor, "arguments"), source, base)
           elsif name == "push" || name == "unshift"
@@ -350,8 +366,10 @@ module Analyzer::Rust
           break unless receiver
           cursor = receiver
         when "scoped_identifier"
-          base_node = cursor
-          name = Noir::TreeSitter.node_text(fn, source).split("::").last
+          ctor = Noir::TreeSitter.node_text(fn, source)
+          router = ctor.starts_with?("Router::") || ctor.includes?("::Router::")
+          name = ctor.split("::").last
+          filtered = true if name.in?("with_filter", "with_filter_fn")
           if name == "with_path" && own_seg.nil?
             own_seg = chain_path_arg(Noir::TreeSitter.field(cursor, "arguments"), source, base)
           end
@@ -362,10 +380,11 @@ module Analyzer::Rust
       end
 
       full = own_seg ? join_router_path(inherited, own_seg) : inherited
-      if base_node
-        map[node_byte(base_node)] = full
-      end
-      push_args.each { |arg| register_router_chain(arg, full, map, visited, source, base) }
+      # An explicit path can also be added to a router variable. A bare
+      # non-router builder such as IndexModel::builder().options(opts)
+      # must never manufacture a root endpoint.
+      map[node_byte(top)] = RouterPath.new(full, filtered) if router || own_seg
+      push_args.each { |arg| register_router_chain(arg, full, map, visited, source, base, filtered) }
     end
 
     private def join_router_path(prefix : String, seg : String) : String
@@ -375,53 +394,6 @@ module Analyzer::Rust
 
     private def node_byte(node : LibTreeSitter::TSNode) : Int32
       LibTreeSitter.ts_node_start_byte(node).to_i
-    end
-
-    # Walk up the receiver chain from a `.<verb>(...)` field expression to
-    # the chain's `Router::*` base, returning the route's fully composed
-    # prefix. `router_prefixes` carries the prefix threaded through any
-    # enclosing `.push(...)` (so a nested router inherits its parents'
-    # path); we fall back to the chain's own local `.with_path`/`.path`
-    # segment when the base wasn't reached via a tracked root. A bare
-    # `Router::new().get(h)` (no path) resolves to "" — a real root route
-    # at `/`. Returns `nil` only when the chain isn't a Router chain
-    # (`map.get(k)`, `req.headers().get("X")` are filtered out this way).
-    private def find_chain_path(verb_fn : LibTreeSitter::TSNode,
-                                source : String,
-                                router_prefixes : Hash(Int32, String),
-                                base : String) : String?
-      receiver = Noir::TreeSitter.field(verb_fn, "value")
-      local_seg = nil.as(String?)
-      256.times do
-        return local_seg unless receiver && Noir::TreeSitter.node_type(receiver) == "call_expression"
-        rfn = Noir::TreeSitter.field(receiver, "function")
-        return local_seg unless rfn
-        case Noir::TreeSitter.node_type(rfn)
-        when "field_expression"
-          name = (f = Noir::TreeSitter.field(rfn, "field")) ? Noir::TreeSitter.node_text(f, source) : ""
-          if (name == "with_path" || name == "path") && local_seg.nil?
-            local_seg = chain_path_arg(Noir::TreeSitter.field(receiver, "arguments"), source, base)
-          end
-          receiver = Noir::TreeSitter.field(rfn, "value")
-        when "scoped_identifier"
-          # Chain base such as `Router::with_path("…")` or `Router::new()`.
-          name = Noir::TreeSitter.node_text(rfn, source).split("::").last
-          if (name == "with_path") && local_seg.nil?
-            local_seg = chain_path_arg(Noir::TreeSitter.field(receiver, "arguments"), source, base)
-          end
-          if full = router_prefixes[node_byte(receiver)]?
-            return full
-          end
-          return local_seg if local_seg
-          # `Router::new()` / `Router::with_path()` base with no tracked
-          # prefix: a path-less root router still registers at `/`.
-          return "" if name == "new" || name == "with_path"
-          return
-        else
-          return local_seg
-        end
-      end
-      nil
     end
 
     # `#[endpoint(method = Post, path = "/x")]`. tree-sitter-rust

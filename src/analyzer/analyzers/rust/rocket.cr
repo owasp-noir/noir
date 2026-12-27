@@ -55,6 +55,8 @@ module Analyzer::Rust
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
       source = read_file_content(path)
+      # Only attributed functions can declare a Rocket route.
+      return endpoints unless source.includes?('#')
       include_callee = callees_needed?
       test_regions = RustEngine.collect_cfg_test_regions(source)
 
