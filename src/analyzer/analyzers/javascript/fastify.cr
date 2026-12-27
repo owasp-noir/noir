@@ -49,6 +49,13 @@ module Analyzer::Javascript
         # different call shapes. Neither needs a tree for unrelated files.
         next unless Noir::JSRouteExtractor.route_call_candidate?(content) || Contract.auxiliary_call?(content)
         next if Noir::JSRouteExtractor.other_shared_extractor_framework?(content, :fastify)
+        # Both route readers exclude these inputs. Check before building
+        # the auxiliary syntax tree, keeping static mounts independent.
+        next if Noir::JSRouteExtractor.minified_content?(content)
+        if Noir::JSRouteExtractor.test_stub_only?(path, content)
+          collect_static_paths(path, content, static_dirs, :fastify)
+          next
+        end
         facts = fastify_file_facts(path, content, include_callee)
         autoload_prefixes = autoload_prefixes_for(path, autoload_roots, content)
         route_sites = [] of Tuple(Int32, Bool)
@@ -100,20 +107,11 @@ module Analyzer::Javascript
           end
         end
 
-        # Auxiliary pass for `fastify.route({ method, url })` shapes
-        # the parser doesn't yet handle (multi-line config objects
-        # and the `methods: ['GET','POST']` array form). Skip test
-        # stubs (their `.route(` calls aren't registrations) and
-        # minified bundles (a multi-MB single line is pure scan cost,
-        # never a real config — issue #1903).
-        unless Noir::JSRouteExtractor.test_stub_only?(path, content) ||
-               Noir::JSRouteExtractor.minified_content?(content)
-          contracts[path] = facts unless facts.contract_configs.empty?
-          autoload_prefixes.each do |autoload_prefix|
-            extract_route_configs(path, content, result, recorded, include_callee, autoload_prefix, facts)
-            if has_query_method
-              extract_query_shorthand_routes(path, content, result, recorded, include_callee, autoload_prefix, facts)
-            end
+        contracts[path] = facts unless facts.contract_configs.empty?
+        autoload_prefixes.each do |autoload_prefix|
+          extract_route_configs(path, content, result, recorded, include_callee, autoload_prefix, facts)
+          if has_query_method
+            extract_query_shorthand_routes(path, content, result, recorded, include_callee, autoload_prefix, facts)
           end
         end
 
