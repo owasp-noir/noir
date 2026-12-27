@@ -425,6 +425,19 @@ Fresh:
     inapplicable:
       - 'main.py'
 
+GoogleFunctionsFramework:
+  key: js_google_functions_framework
+  files: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .mts, .cts, .tsx]}
+  match:
+    javascript_import: '@google-cloud/functions-framework'
+  examples:
+    match:
+      - {path: 'index.js', content: "const functions = require('@google-cloud/functions-framework')"}
+      - {path: 'main.ts', content: "import { http } from '@google-cloud/functions-framework'"}
+    no_match:
+      - {path: 'index.ts', content: "import { onRequest } from 'firebase-functions/v2/https'"}
+      - {path: 'index.js', content: "// require('@google-cloud/functions-framework')"}
+
 GraphqlYoga:
   key: js_graphql_yoga
   files: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .mts, .cts, .tsx]}

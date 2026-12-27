@@ -1,0 +1,14 @@
+fixture: fixtures/javascript/google_functions_framework/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: /helloWorld
+    method: ANY
+    params:
+      - {name: name, type: query}
+      - {name: x-lang, type: header}
+  - url: /createUser
+    method: ANY
+    params:
+      - {name: email, type: json}
+      - {name: session, type: cookie}
+  - {url: /health, method: ANY}
