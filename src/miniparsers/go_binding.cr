@@ -15,9 +15,53 @@ module Noir::GoBinding
     end
   end
 
-  private def assignment(type, node, key) : Local
-    expr = TS.field(node, key).try { |list| TS.first_named_arg(list) }
+  private def assignment(type, node, key, slot = 0) : Local
+    expr = nil.as(LibTreeSitter::TSNode?)
+    TS.field(node, key).try do |list|
+      index = 0
+      TS.each_named_arg(list) do |child|
+        expr = child if index == slot
+        index += 1
+      end
+    end
     Local.new(type, expr, node)
+  end
+
+  private def declaration_local(spec, name, source) : Local?
+    slot = 0
+    TS.each_named_arg(spec) do |id|
+      next unless TS.node_type(id) == "identifier"
+      return assignment(node_field(spec, "type", source), spec, "value", slot) if TS.node_text(id, source) == name
+      slot += 1
+    end
+    nil
+  end
+
+  private def initializer_local(name, parent, child, source) : Local?
+    init = TS.field(parent, "initializer") || return
+    return if init.id == child.id
+    return unless {"short_var_declaration", "assignment_statement"}.includes?(TS.node_type(init))
+    names = node_field(init, "left", source).split(',').map(&.strip)
+    slot = names.index(name) || return
+    assignment("", init, "right", slot)
+  end
+
+  private def each_binding_spec(node, &block : LibTreeSitter::TSNode ->) : Nil
+    case TS.node_type(node)
+    when "var_spec", "const_spec"
+      yield node
+    when "var_declaration", "const_declaration", "var_spec_list"
+      TS.each_named_arg(node) { |child| each_binding_spec(child, &block) }
+    end
+  end
+
+  private def declares_local?(node, name, source) : Bool
+    if TS.node_type(node) == "short_var_declaration"
+      return node_field(node, "left", source).split(',').any? { |part| part.strip == name }
+    end
+    found = false
+    each_binding_spec(node) { |spec| found = true if declaration_local(spec, name, source) }
+    found
   end
 
   # Look backwards through enclosing Go blocks. A later declaration or a
@@ -26,20 +70,21 @@ module Noir::GoBinding
     child = at
     while parent = TS.parent(child)
       case TS.node_type(parent)
-      when "statement_list", "block"
+      when "statement_list", "block", "expression_case", "default_case", "type_case"
         latest = nil
         TS.each_named_child(parent) do |statement|
           break if LibTreeSitter.ts_node_start_byte(statement) >= LibTreeSitter.ts_node_start_byte(child)
-          if TS.node_type(statement) == "var_declaration"
-            TS.walk(statement) do |spec|
-              next unless TS.node_type(spec) == "var_spec" && node_field(spec, "name", source) == name
-              latest = assignment(node_field(spec, "type", source), spec, "value")
+          if {"var_declaration", "const_declaration"}.includes?(TS.node_type(statement))
+            each_binding_spec(statement) do |spec|
+              if found = declaration_local(spec, name, source)
+                latest = found
+              end
             end
           elsif {"short_var_declaration", "assignment_statement"}.includes?(TS.node_type(statement))
             names = node_field(statement, "left", source).split(',').map(&.strip)
-            if names.first? == name
+            if slot = names.index(name)
               declared = latest.try(&.type) || ""
-              latest = assignment(declared, statement, "right")
+              latest = assignment(declared, statement, "right", slot)
             end
           end
         end
@@ -53,6 +98,25 @@ module Noir::GoBinding
               return Local.new(node_field(param, "type", source), nil, param, parameter: true) if TS.node_type(id) == "identifier" && TS.node_text(id, source) == name
             end
           end
+        end
+      when "for_statement"
+        if found = initializer_local(name, parent, child, source)
+          return found
+        end
+        if (body = TS.field(parent, "body")) && LibTreeSitter.ts_node_start_byte(child) >= LibTreeSitter.ts_node_start_byte(body)
+          TS.each_named_arg(parent) do |range|
+            next unless TS.node_type(range) == "range_clause"
+            left = TS.field(range, "left") || next
+            TS.each_named_arg(left) do |id|
+              if TS.node_type(id) == "identifier" && TS.node_text(id, source) == name
+                return Local.new("", nil, range)
+              end
+            end
+          end
+        end
+      when "if_statement", "expression_switch_statement", "type_switch_statement"
+        if found = initializer_local(name, parent, child, source)
+          return found
         end
       end
       child = parent
@@ -131,32 +195,51 @@ module Noir::GoBinding
   # A straight-line assignment kills earlier candidates. A nested short
   # declaration shadows the outer variable, including in a switch case.
   def assigned_methods(name, call, source) : Array(LibTreeSitter::TSNode)
+    assigned_values(name, call, source, "selector_expression")
+  end
+
+  def assigned_closures(name, call, source) : Array(LibTreeSitter::TSNode)
+    assigned_values(name, call, source, "func_literal")
+  end
+
+  private def assigned_values(name, call, source, kind) : Array(LibTreeSitter::TSNode)
     result = [] of LibTreeSitter::TSNode
     local = local(name, call, source) || return result
     block = TS.parent(local.declaration) || return result
-    return result unless {"statement_list", "block"}.includes?(TS.node_type(block))
+    while {"var_declaration", "var_spec_list"}.includes?(TS.node_type(block))
+      block = TS.parent(block) || return result
+    end
+    return result unless {"statement_list", "block", "expression_case", "default_case", "type_case"}.includes?(TS.node_type(block))
     TS.each_named_arg(block) do |statement|
       break if LibTreeSitter.ts_node_start_byte(statement) >= LibTreeSitter.ts_node_start_byte(call)
-      collect_assignments(statement, name, source, result, false, LibTreeSitter.ts_node_start_byte(call))
+      collect_assignments(statement, name, source, result, false, LibTreeSitter.ts_node_start_byte(call), kind)
     end
     result
   end
 
-  private def collect_assignments(node, name, source, result, conditional, before) : Nil
+  private def collect_assignments(node, name, source, result, conditional, before, kind) : Nil
     return if LibTreeSitter.ts_node_start_byte(node) >= before
     case TS.node_type(node)
     when "assignment_statement", "short_var_declaration"
-      if node_field(node, "left", source) == name
+      if slot = node_field(node, "left", source).split(',').map(&.strip).index(name)
         result.clear unless conditional
-        value = TS.field(node, "right").try { |list| TS.first_named_arg(list) }
-        result << value if value && TS.node_type(value) == "selector_expression"
+        value = assignment("", node, "right", slot).value.try { |expr| TS.unwrap_expression(expr) }
+        result << value if value && TS.node_type(value) == kind
       end
+    when "var_spec"
+      if local = declaration_local(node, name, source)
+        result.clear unless conditional
+        value = local.value.try { |expr| TS.unwrap_expression(expr) }
+        result << value if value && TS.node_type(value) == kind
+      end
+    when "var_declaration", "var_spec_list"
+      TS.each_named_arg(node) { |child| collect_assignments(child, name, source, result, conditional, before, kind) }
     when "func_literal", "function_declaration"
       return
     else
       TS.each_named_arg(node) do |child|
-        break if TS.node_type(child) == "short_var_declaration" && node_field(child, "left", source) == name
-        collect_assignments(child, name, source, result, true, before)
+        break if declares_local?(child, name, source)
+        collect_assignments(child, name, source, result, true, before, kind)
       end
     end
   end

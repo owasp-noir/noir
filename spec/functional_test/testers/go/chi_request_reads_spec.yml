@@ -1,0 +1,23 @@
+fixture: fixtures/go/chi_request_reads/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: /local
+    method: GET
+    params:
+      - {name: local, type: cookie}
+  - url: /items/{id}
+    method: GET
+    params:
+      - {name: id, type: path}
+      - {name: X-Key, type: header}
+      - {name: Accept, type: header}
+      - {name: Range, type: header}
+      - {name: filter, type: query}
+  - url: /items/{id}
+    method: POST
+    params:
+      - {name: id, type: path}
+      - {name: X-Key, type: header}
+      - {name: Accept, type: header}
+      - {name: Range, type: header}
+      - {name: payload, type: form}

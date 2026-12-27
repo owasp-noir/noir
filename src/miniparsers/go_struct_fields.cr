@@ -114,6 +114,19 @@ module Noir::GoStructFields
       end
     end
 
+    # Preserve the declaring file when a type alias leads to an external
+    # type whose fields are not part of the scan (for example http.Request).
+    def alias_target(type_text : String, path : String) : Tuple(String, String)?
+      qualifier, _, name = type_text.strip.lchop('*').rpartition('.')
+      dir = File.dirname(path)
+      unless qualifier.empty?
+        import_path = imports_of(path)[qualifier]? || return
+        dir = @import_dirs[import_path]? || return
+      end
+      structs_for(dir)
+      @mutex.synchronize { @aliases[dir][name]? }
+    end
+
     # `{package dir, type name}` of each named struct field `name` the
     # package at `dir` declares (`User *handler.UserHandler`), the type's
     # package read off the declaring file's imports.

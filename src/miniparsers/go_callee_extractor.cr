@@ -133,7 +133,14 @@ module Noir::GoCalleeExtractor
         return unless only.includes?(dir)
       end
       @files_by_dir[dir]?.try &.each do |path, content|
-        next if gate && !content.includes?(gate)
+        if gate
+          matches = case gate
+                    when "func "  then content.matches?(/\bfunc\s/)
+                    when "func (" then content.matches?(/\bfunc\s*\(/)
+                    else               content.includes?(gate)
+                    end
+          next unless matches
+        end
         yield path, content
       end
     end

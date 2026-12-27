@@ -314,13 +314,6 @@ module Analyzer::Go
       @mutex.synchronize { @file_lines[path] ||= GoEngine.strip_comments(content).lines }
     end
 
-    # Chi path slots and explicit stdlib request reads.
-    private def extract_handler_params(line : String, last_endpoint : Endpoint)
-      return if last_endpoint.url.empty?
-      line.scan(/chi\.URLParam\([^,]+,\s*["']([^"']+)["']\s*\)/) { |m| add_param_to_endpoint(Param.new(m[1], "", "path"), last_endpoint) }
-      add_request_line_params(line, last_endpoint)
-    end
-
     # The params the definition a route's handler resolves to reads.
     private def add_handler_body_params(named : Noir::GoNamedHandler, route : Noir::TreeSitterGoRouteExtractor::Route, endpoint : Endpoint, expanded : Bool, body_params)
       resolver = @resolver || return
@@ -900,8 +893,6 @@ module Analyzer::Go
           endpoints << endpoint
         end
       end
-      source_lines(route_file, content).each_with_index { |line, index| named.claim?(index, line) }
-      named.each_attribution { |line, ep| extract_handler_params(line, ep) }
       endpoints
     end
 

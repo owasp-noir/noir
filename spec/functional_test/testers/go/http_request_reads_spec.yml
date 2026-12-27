@@ -1,0 +1,46 @@
+fixture: fixtures/go/http_request_reads/
+counts: {techs: 1, endpoints: 7}
+endpoints:
+  - url: /local
+    method: GET
+    params:
+      - {name: X-Local, type: header}
+  - url: /local
+    method: HEAD
+    params:
+      - {name: X-Local, type: header}
+  - url: /reads/{id}
+    method: GET
+    params:
+      - {name: filter, type: query}
+      - {name: X-ID, type: header}
+      - {name: id, type: path}
+      - {name: mixed, type: query}
+      - {name: search, type: query}
+      - {name: session, type: cookie}
+  - url: /reads/{id}
+    method: HEAD
+    params:
+      - {name: filter, type: query}
+      - {name: X-ID, type: header}
+      - {name: id, type: path}
+      - {name: mixed, type: query}
+      - {name: search, type: query}
+      - {name: session, type: cookie}
+  - url: /reads/{id}
+    method: POST
+    params:
+      - {name: filter, type: query}
+      - {name: X-ID, type: header}
+      - {name: id, type: path}
+      - {name: mixed, type: form}
+      - {name: post, type: form}
+      - {name: session, type: cookie}
+  - url: /inline
+    method: GET
+    params:
+      - {name: X-Inline, type: header}
+  - url: /inline
+    method: HEAD
+    params:
+      - {name: X-Inline, type: header}
