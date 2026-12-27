@@ -243,7 +243,7 @@ module Noir
 
     # Property reads dominate typical handlers. Read an identifier in place
     # instead of allocating regex match data for each dot in the chain.
-    private def property_at(pos)
+    private def property_at(pos, expected : String? = nil)
       bytes = @code.to_slice
       pos = skip_space(pos)
       if bytes[pos]? == '?'.ord && bytes[pos + 1]? == '.'.ord
@@ -256,18 +256,35 @@ module Noir
       if bytes[pos]? == '['.ord
         match = KEY.match_at_byte_index(@source, pos + 1, @options) || return
         return if match[5] != "]" || match[4]? || match[3]?.try &.includes?("${")
-        return {match[1]? || match[2]? || match[3], match.byte_end(0)}
+        name = match[1]? || match[2]? || match[3]
+        return if expected && name != expected
+        return {name, match.byte_end(0)}
       end
       start = pos
       pos = identifier_end(start)
       return if start == pos
+      if expected
+        return unless bytes[start...pos] == expected.to_slice
+        return {expected, pos}
+      end
       {@code.byte_slice(start, pos - start), pos}
+    end
+
+    private def alias_name(word, aliases)
+      # Most handlers have only one or two aliases. Compare those bytes in
+      # place, including misses, instead of allocating a String per receiver.
+      if aliases.size <= 4
+        aliases.each_key { |name| return name if word == name.to_slice }
+        nil
+      else
+        name = String.new(word)
+        name if aliases.has_key?(name)
+      end
     end
 
     private def receiver(word, pos, deleting)
       if aliases = @aliases
-        name = String.new(word)
-        if type = aliases[name]?
+        if (name = alias_name(word, aliases)) && (type = aliases[name]?)
           if WRITE.match_at_byte_index(@code, pos, @options)
             aliases.delete(name) if pos > @pattern_end
           else
@@ -285,7 +302,8 @@ module Noir
         return unless member_name == "ctx"
         context = true
       end
-      prop, pos = property_at(pos) || return
+      known = context || word == "req".to_slice || word == "request".to_slice
+      prop, pos = property_at(pos, known ? nil : "req") || return
       # Hono contexts can have any name. Use the same static-property reader
       # for dotted, bracket and optional access, rather than a second grammar.
       if prop == "req"
@@ -301,7 +319,7 @@ module Noir
         end
         return
       end
-      return unless context || word == "req".to_slice || word == "request".to_slice
+      return unless known
       if context && prop == "request"
         prop, pos = property_at(pos) || return
         if prop == "url"

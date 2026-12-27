@@ -6,6 +6,14 @@ private def hardened_js_reads(source : String)
 end
 
 describe "JavaScript request field syntax" do
+  it "keeps small and larger alias tables exact around unrelated receivers" do
+    declarations = (1..8).map { |index| "const q#{index} = req.query;" }.join
+    hardened_js_reads("#{declarations} q8.last; q1.first; q12.fake; cache.value;")
+      .should eq([{"query", "last"}, {"query", "first"}])
+    hardened_js_reads("const q = req.query; cache.value; q.page; query.fake; q = other; q.fake;")
+      .should eq([{"query", "page"}])
+  end
+
   it "reads fields directly from synchronous whole Hono readers" do
     hardened_js_reads(<<-JS).should eq([{"query", "page"}, {"query", "tags"}, {"header", "x-id"}, {"path", "id"}, {"query", "names"}, {"query", "scalar"}])
       c.req.query().page; c.req.queries().tags; c.req.header()['x-id']; c.req.param().id;
