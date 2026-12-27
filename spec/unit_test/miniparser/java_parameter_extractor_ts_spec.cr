@@ -65,6 +65,173 @@ describe Noir::TreeSitterJavaParameterExtractor do
   end
 
   describe ".extract_class_fields" do
+    it "keeps each declarator's initializer and dimensions, ignoring brackets in annotations" do
+      source = <<-JAVA
+        class Coordinates {
+          public int x = 1, y, z = 9;
+          @JsonIgnore private int xs @Label("[") [], size, grid[][];
+          static int a, b;
+        }
+        JAVA
+
+      fields = Noir::TreeSitterJavaParameterExtractor.extract_class_fields(source)["Coordinates"]
+      fields.map(&.name).should eq(%w[x y z xs size grid])
+      fields.map(&.init_value).should eq(["1", "", "9", "", "", ""])
+      fields.map(&.type_name).should eq(["int", "int", "int", "int[]", "int", "int[][]"])
+      fields.select(&.json_ignored?).map(&.name).should eq(%w[xs size grid])
+    end
+
+    it "links public Spring setters by bean name and parameter count" do
+      source = <<-JAVA
+        class Options {
+          private String URL, label, text, größe, hidden, code;
+          public void setURL(String v) {}
+          public void setLabel(/* label */ String v) {}
+          @JsonProperty("wrong") public void setText(String a, String b) {}
+          public void setText() {}
+          public void setGröße(String v) {}
+          private void setHidden(String v) {}
+          public static void setCode(String v) {}
+        }
+        JAVA
+
+      fields = Noir::TreeSitterJavaParameterExtractor.extract_class_fields(source)["Options"]
+      fields.select(&.has_setter?).map(&.name).should eq(%w[URL label größe code])
+      fields.map(&.json_name).should eq(%w[URL label text größe hidden code])
+    end
+
+    it "applies ignore markers only on valid getter signatures" do
+      source = <<-JAVA
+        class Flags {
+          int a, b, c, d;
+          @JsonIgnore public static int getA() { return 0; }
+          @JsonIgnore public void getB() {}
+          @JsonIgnore public String isC() { return ""; }
+          @JsonIgnore public int getD(/* no parameters */) { return d; }
+        }
+        JAVA
+
+      fields = Noir::TreeSitterJavaParameterExtractor.extract_class_fields(source)["Flags"]
+      fields.select(&.json_ignored?).map(&.name).should eq(["d"])
+    end
+
+    it "reads Jackson options from their argument nodes and keeps explicit transient inputs" do
+      source = <<-JAVA
+        @JsonIgnoreProperties(value = "internal" /* allowSetters = true */)
+        class Item {
+          @JsonProperty(defaultValue = "access = READ_ONLY") String text;
+          @JsonProperty(access = Access. /* mode */ READ_ONLY) int stamp;
+          @JsonSetter("label") transient String displayName;
+          @JsonSetter transient int sequence;
+          transient int cached;
+          int internal;
+        }
+        record Flag(@JsonIgnore(value = /* keep */ false) boolean active) {}
+        JAVA
+
+      fields = Noir::TreeSitterJavaParameterExtractor.extract_class_fields(source)
+      fields["Item"].reject(&.json_ignored?).map(&.json_name).should eq(%w[text label sequence])
+      fields["Flag"].first.json_ignored?.should be_false
+    end
+
+    it "respects Lombok setter levels, field overrides and final initializers" do
+      source = <<-JAVA
+        @Data class Item {
+          @Setter(AccessLevel.NONE) private int id;
+          @Setter(value = AccessLevel.PRIVATE) private String memo;
+          private String title;
+          private final int version = 1;
+        }
+        @Setter(AccessLevel.PROTECTED) class Choice {
+          private int limit;
+          @lombok.Setter private boolean isActive;
+        }
+        @Value class Label {
+          String text;
+          String kind = "constant";
+        }
+        JAVA
+
+      fields = Noir::TreeSitterJavaParameterExtractor.extract_class_fields(source)
+      fields["Item"].select(&.has_setter?).map(&.name).should eq(["title"])
+      fields["Choice"].select(&.has_setter?).map(&.name).should eq(["active"])
+      fields["Label"].select(&.has_setter?).map(&.name).should eq(["text"])
+    end
+
+    it "indexes visible member types without leaking local fields or supertypes" do
+      source = <<-JAVA
+        class Item extends Parent { int real; }
+        class Container {
+          void work() {
+            class Item extends Other { int wrong; }
+            record Local(int x) {}
+          }
+          Object callback = new Object() { class Internal { int x; } };
+        }
+        @interface Mark { class Nested { int n; } }
+        enum Choice { A; record Entry(int id) {} }
+        JAVA
+
+      Noir::TreeSitter.parse_java(source) do |root|
+        fields = Noir::TreeSitterJavaParameterExtractor.extract_class_fields_from(root, source)
+        fields["Item"].map(&.name).should eq(["real"])
+        fields.has_key?("Local").should be_false
+        fields.has_key?("Internal").should be_false
+        fields["Mark.Nested"].first.name.should eq("n")
+        fields["Choice.Entry"].first.name.should eq("id")
+        Noir::TreeSitterJavaParameterExtractor.extract_class_supertypes_from(root, source).should eq({"Item" => "Parent"})
+      end
+    end
+
+    it "keeps Jackson metadata on record components including varargs" do
+      source = <<-JAVA
+        @JsonRootName(namespace = ")", value = "group(s)")
+        @JsonNaming(/* style */ PropertyNamingStrategies.SnakeCaseStrategy.class)
+        record Group(String groupName, @JsonProperty("tags") String... tagNames) {}
+        JAVA
+
+      fields = Noir::TreeSitterJavaParameterExtractor.extract_class_fields(source)["Group"]
+      fields.map(&.json_name).should eq(%w[group_name tags])
+      fields.last.type_name.should eq("String[]")
+      fields.last.json_root.should eq("group(s)")
+    end
+
+    it "keeps explicit setter names separate from ignored members and partial string expressions" do
+      source = <<-JAVA
+        @JsonIgnoreProperties({"prefix" + SUFFIX, "hidden"})
+        class Item {
+          String prefix;
+          String hidden;
+          @JsonIgnore @JsonProperty("out") int count;
+          int code;
+          @JsonSetter("input") @JsonProperty("output") public void setCode(int value) {}
+        }
+        JAVA
+
+      fields = Noir::TreeSitterJavaParameterExtractor.extract_class_fields(source)["Item"]
+      fields.reject(&.json_ignored?).map(&.json_name).should eq(%w[prefix input])
+    end
+
+    it "separates JSON and bean binding when expanding a multi-field declaration" do
+      dto = <<-JAVA
+        class Input {
+          @Setter private String first, second;
+          @JsonSetter("wire") private int number;
+          private transient int state;
+          @JsonProperty("other") public static void setState(int value) {}
+        }
+        JAVA
+      source = <<-JAVA
+        class Example {
+          void save(@RequestBody Input body) {}
+          void find(Input form) {}
+        }
+        JAVA
+      fields = Noir::TreeSitterJavaParameterExtractor.extract_class_fields(dto)
+      method_params(source, "Example", "save", "POST", "json", fields).map(&.name).should eq(%w[first second wire])
+      method_params(source, "Example", "find", "GET", nil, fields).map(&.name).should eq(%w[first second state])
+    end
+
     it "captures public fields with their access modifier and setter status" do
       source = <<-JAVA
         class UserDto {
@@ -890,6 +1057,22 @@ describe Noir::TreeSitterJavaParameterExtractor do
   end
 
   describe "TreeSitterJavaDtoIndex cross-file inheritance" do
+    it "propagates an ignored unwrapped parent only to JSON binding" do
+      source = <<-JAVA
+        class Details { public String label; }
+        class Input {
+          @JsonUnwrapped @JsonIgnore public Details hidden;
+          @JsonUnwrapped(prefix = "shown_") public Details shown;
+        }
+        JAVA
+      index = Noir::TreeSitterJavaDtoIndex.new.build_for("Input.java", source)
+      fields = index["Input"]
+      fields.map(&.name).should eq(%w[hidden.label shown.label])
+      fields.reject(&.json_ignored?).map(&.json_name).should eq(["shown_label"])
+    ensure
+      Noir::TreeSitterJavaDtoIndex.clear_cache!
+    end
+
     it "merges inherited fields from a superclass defined in another package" do
       Noir::TreeSitterJavaDtoIndex.clear_cache!
       tmp = File.tempname("noir-dto-inherit")

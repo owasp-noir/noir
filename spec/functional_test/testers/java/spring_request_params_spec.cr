@@ -16,7 +16,7 @@ require "../../func_spec.cr"
 #   root_name_off has no setting.
 # - transient_body: Jackson skips a `transient` field unless a setter,
 #   Lombok `@Setter` or `@JsonProperty` names the property; form binding
-#   (`@ModelAttribute`) is unchanged.
+#   (`@ModelAttribute`) sees the public setter Lombok generates for tag.
 # - type_resolver: `ShopSession` is supplied by a resolver that tests the
 #   parameter type, so it is not request input; `@ModelAttribute` still binds
 #   it, and a resolver that also needs an annotation (`@Tenant`) leaves the
@@ -39,7 +39,7 @@ it "reports the wire names and locations Spring binds", tags: "functional" do
   end
   summary.sort!.should eq([
     {"GET /flags", ["label:query", "pinned:query"]},
-    {"GET /gadgets", ["computedLabel:query", "label:query", "nickname:query", "pinned:query"]},
+    {"GET /gadgets", ["computedLabel:query", "label:query", "nickname:query", "pinned:query", "tag:query"]},
     {"GET /gizmos/search", ["keyword:query", "page:query", "range.min:query", "size:query", "sort:query"]},
     {"GET /posts/{postId}", ["postId:path"]},
     {"GET /stores/bound", ["shopId:query", "shopName:query"]},
