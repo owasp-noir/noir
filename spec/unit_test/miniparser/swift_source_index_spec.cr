@@ -2,6 +2,14 @@ require "spec"
 require "../../../src/miniparsers/swift_source_index"
 
 describe Noir::SwiftSourceIndex do
+  it "keeps nested generic arguments available to independent consumers" do
+    syntax = Noir::SwiftSourceIndex.new(%q(router.get("a,b", use: build(Foo<Bar, Baz>.self, "value"))))
+    route = syntax.calls.first
+    route.argument("use").should eq(%q(build(Foo<Bar, Baz>.self, "value")))
+    syntax.calls.last.args.last.literal.should eq("value")
+    route.args.first.literal.should eq("a,b")
+  end
+
   it "decodes raw escapes only when the hash count matches" do
     Noir::SwiftSourceIndex.string_literal(%q(#"a\n\#n\#"b"#)).should eq("a\\n\n\"b")
     Noir::SwiftSourceIndex.string_literal(%q(##"\##u{1F680}"##)).should eq("🚀")

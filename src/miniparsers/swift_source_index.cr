@@ -71,9 +71,23 @@ module Noir
       count == 0 || chars[start + count]? != '#'
     end
 
-    record Call, name : String, receiver : String, start : Int32, row : Int32, scope : Int32?,
-      previous : Int32?, assignment : String?, arguments : String, args : Array(Argument),
-      body : Int32?, finish : Int32, declaration : Bool do
+    class Call
+      getter name : String, receiver : String, start : Int32, row : Int32, scope : Int32?,
+        previous : Int32?, assignment : String?, arguments : String,
+        body : Int32?, finish : Int32, declaration : Bool
+      @args : Array(Argument)?
+
+      def initialize(@name : String, @receiver : String, @start : Int32, @row : Int32, @scope : Int32?,
+                     @previous : Int32?, @assignment : String?, @arguments : String,
+                     @body : Int32?, @finish : Int32, @declaration : Bool)
+      end
+
+      # Most Swift calls are unrelated to routing. Split only the argument
+      # lists a consumer actually requests, once per call.
+      def args : Array(Argument)
+        @args ||= SwiftSourceIndex.arguments(arguments)
+      end
+
       def argument(label : String) : String?
         args.find { |arg| arg.label == label }.try(&.text)
       end
@@ -230,11 +244,10 @@ module Noir
         end
         block = after if @masked[after]? == '{'
       end
-      args = SwiftSourceIndex.arguments(arguments)
       finish = block.try { |b| @close[b]? } || close
       @by_end[finish] = calls.size
       calls << Call.new(name, receiver, start, row(start), scope_at(start), previous, binding,
-        arguments, args, block, finish, declaration)
+        arguments, block, finish, declaration)
     end
 
     ARGUMENTS = TopLevelSplit::Rules.new(
