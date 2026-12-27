@@ -245,4 +245,17 @@ describe Noir::JSHandlerRequestFields do
     fields.cookie_params.should be_empty
     fields.has_body?.should be_false
   end
+
+  it "evaluates member references before assignment values" do
+    fields = ast_request_fields(<<-JS)
+      let q = req.query;
+      q.user.name = (q = other);
+      cache[req.query.index] = req.query.value;
+      q.fake;
+      JS
+    fields.query_params.should eq(["user", "index", "value"])
+    fields.header_params.should be_empty
+    fields.cookie_params.should be_empty
+    fields.has_body?.should be_false
+  end
 end

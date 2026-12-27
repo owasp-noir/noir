@@ -233,12 +233,11 @@ module Noir
       when "assignment_expression"
         target = TS.field(node, "left") || return
         target = TS.unwrap_expression(target)
+        # Resolve a property reference before the RHS can reassign its base.
+        property = TS.node_type(target).in?("member_expression", "subscript_expression")
+        visit(target, skip_key: true) if property
         value = TS.field(node, "right").try { |rhs| visit(rhs) }
-        if TS.node_type(target).in?("member_expression", "subscript_expression")
-          visit(target, skip_key: true)
-        else
-          bind(target, value, declaration: false)
-        end
+        bind(target, value, declaration: false) unless property
         return value
       when "binary_expression"
         left = TS.field(node, "left").try { |lhs| visit(lhs) }
