@@ -88,7 +88,7 @@ module Noir
       start = arg.start_byte
       finish = start + arg.value.bytesize
       return unless start > call.start_byte && finish < call.end_byte
-      @calls[{start, finish}]?.try { |nested| nested if nested.callee == arg.reference }
+      call_at(start, finish).try { |nested| nested if nested.callee == arg.reference }
     end
 
     # Resolve only visible declarations and explicit imports. In particular
