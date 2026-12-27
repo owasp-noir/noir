@@ -433,8 +433,9 @@ module Analyzer::Javascript
         methods = [] of String
         if m_val = extract_prop_value(config_node, "method", source)
           m_unwrapped = Noir::TreeSitter.unwrap_expression(m_val)
-          if s = decode_string(m_unwrapped, source)
-            methods << s.downcase if HTTP_METHODS.includes?(s.downcase)
+          if s = syntax.route_string(m_unwrapped)
+            method = s.downcase
+            methods << method if HTTP_METHODS.includes?(method)
           elsif Noir::TreeSitter.node_type(m_unwrapped) == "array"
             Noir::TreeSitter.each_named_arg(m_unwrapped) do |elem|
               if s = decode_string(Noir::TreeSitter.unwrap_expression(elem), source)

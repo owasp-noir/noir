@@ -91,4 +91,10 @@ describe "Fastify route values" do
       const path = '/outer'; export function mount() { const path = '/inner'; route(path); }
       TS
   end
+
+  it "reads method shorthand and assertions" do
+    fastify_value(<<-TS).should eq("POST")
+      const method = ('POST' as const); route({method});
+      TS
+  end
 end
