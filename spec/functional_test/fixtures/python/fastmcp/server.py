@@ -32,7 +32,10 @@ async def user(request: Request) -> JSONResponse:
 )
 async def webhook(request: Request) -> JSONResponse:
     payload = await request.json()
-    return JSONResponse({"event": payload["event"]})
+    event = payload["event"]
+    payload = {}
+    headers = request.headers
+    return JSONResponse({"event": event, "id": headers.get("X-Event"), "local": payload.get("local")})
 
 
 if __name__ == "__main__":
