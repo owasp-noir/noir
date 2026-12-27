@@ -46,7 +46,7 @@ module Noir
     IDENTIFIER    = /[\p{L}\p{Nl}_$][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}$\x{200c}\x{200d}]*/
     BINDING       = /\A\s*(#{IDENTIFIER}|\d+)\s*(?=[:=]|\z)/
     RENAMED       = /\G:\s*(\{|#{IDENTIFIER})/
-    REST          = /\A\s*\.\.\.\s*([A-Za-z_$][\w$]*)\s*\z/
+    REST          = /\A\s*\.\.\.\s*(#{IDENTIFIER})\s*\z/
     OVERWRITE     = /\G(?:\+\+|--|(?:\*\*|>>>?|<<|&&|[-+*\/%&|^])=)/
     @pattern_end = 0
     @aliases : Hash(String, String)?

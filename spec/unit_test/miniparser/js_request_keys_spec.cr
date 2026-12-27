@@ -176,4 +176,12 @@ describe "JavaScript request keys" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"query", "page"}, {"json", "제목"}, {"header", "accept"}])
   end
+
+  it "keeps Unicode object rest aliases local to the source map" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      const { page, ...나머지 } = req.query;
+      나머지.sort; const { name, ...残り } = req.body; 残り.title;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "page"}, {"query", "sort"}, {"json", "name"}, {"json", "title"}])
+  end
 end
