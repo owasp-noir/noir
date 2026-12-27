@@ -188,6 +188,11 @@ module Noir
       end
       if property
         name, pos = property
+        if name == "url" && koa && !context
+          _, pos = property_at(pos, "searchParams") || return
+          return {"searchParams", false, false} if container_end?(pos, wrappers)
+          return
+        end
         if name == "raw" && !koa
           name, pos = property_at(pos, "headers") || return
         end
@@ -225,6 +230,7 @@ module Noir
       end
 
       if object
+        return if type == "searchParams"
         @pattern_end = last
         destructure(@source.byte_slice(pos, last - pos), type, skip_body: !!response_body, koa: !!koa)
       elsif type
@@ -392,8 +398,7 @@ module Noir
         if prop == "url"
           search, pos = property_at(pos) || return
           return unless search == "searchParams"
-          method, pos = property_at(pos) || return
-          accessor("query", pos) if method.in?("getAll", "get", "has")
+          collection("query", pos)
           return
         end
       elsif !context && prop == "raw"
@@ -444,7 +449,13 @@ module Noir
       !CONTINUATION.match_at_byte_index(@code, pos, @options)
     end
 
+    private def collection(type, pos)
+      method, pos = property_at(pos) || return
+      accessor(type, pos) if method.in?("getAll", "get", "has")
+    end
+
     private def member(type, pos, deletion = 0)
+      return collection("query", pos) if type == "searchParams"
       if property = property_at(pos)
         name, stop = property
         stop = skip_assertion(stop)

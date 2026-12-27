@@ -144,4 +144,14 @@ describe "JavaScript request field sources" do
       JS
     fields.map { |field| {field.type, field.name} }.should eq([{"header", "accept"}, {"header", "x-id"}])
   end
+
+  it "tracks Oak search collections through aliases without treating methods as fields" do
+    fields = Noir::JSRequestFields.new(<<-JS)
+      const params = ctx.request.url.searchParams;
+      const copy = params; copy.get('term'); params?.getAll('tag'); params.has('visible');
+      params.delete('fake'); params.size; const { get } = params;
+      const scalar = ctx.request.url.searchParams.get('id'); scalar.fake;
+      JS
+    fields.map { |field| {field.type, field.name} }.should eq([{"query", "term"}, {"query", "tag"}, {"query", "visible"}, {"query", "id"}])
+  end
 end
