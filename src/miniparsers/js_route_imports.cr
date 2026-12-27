@@ -8,7 +8,10 @@ module Noir::JSRouteImports
 
   def self.each(source : String, &)
     return unless source.includes?("import")
+    code = nil.as(String?)
     source.scan(IMPORT) do |m|
+      mask = code ||= JSLiteralScanner.blank_literals(source)
+      next unless mask.byte_at(m.byte_begin(0)) == 'i'.ord
       specifier = m[4]
       yield m[1], specifier, nil if m[1]?
       yield m[3], specifier, nil if m[3]?

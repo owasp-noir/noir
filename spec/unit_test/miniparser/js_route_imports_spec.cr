@@ -30,4 +30,12 @@ describe Noir::JSRouteImports do
       import*as pages from './pages';
       JS
   end
+
+  it "ignores examples inside strings and templates" do
+    router_bindings(<<-JS).should eq(["ok:./real:ok"])
+      const pattern = "import nope from './fake'";
+      const text = `import { bad } from './fake'`;
+      import { ok } from './real';
+      JS
+  end
 end
