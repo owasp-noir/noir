@@ -149,6 +149,8 @@ describe "Fastify route values" do
   it "keeps auxiliary syntax only for registrations and options that need it" do
     extractor = Noir::FastifyContractExtractor
     extractor.needs_facts?("app.get('/items', handler)").should be_false
+    extractor.needs_facts?("db.query(sql)", false).should be_false
+    extractor.needs_facts?("app.route(opts)", false).should be_true
     {"app.get('/', opts, handler)", "app.get(`/`, opts, handler)", "app.get('/items', {schema}, handler)", "app.route(opts)", "register(fn)", "app.query('/items', handler)"}.each do |source|
       extractor.needs_facts?(source).should be_true
     end

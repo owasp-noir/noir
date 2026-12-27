@@ -56,7 +56,7 @@ module Analyzer::Javascript
           collect_static_paths(path, content, static_dirs, :fastify)
           next
         end
-        facts = fastify_file_facts(path, content, include_callee) if Contract.needs_facts?(content)
+        facts = fastify_file_facts(path, content, include_callee) if Contract.needs_facts?(content, has_query_method)
         autoload_prefixes = autoload_prefixes_for(path, autoload_roots, content)
         route_sites = [] of Tuple(Int32, Bool)
         parser_endpoints = Noir::JSRouteExtractor.extract_routes(path, content, @is_debug,

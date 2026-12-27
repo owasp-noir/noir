@@ -19,8 +19,10 @@ module Noir::FastifyContractExtractor
   # The shared parser owns plain shorthand routes. The auxiliary reader
   # contributes plugin registrations, route configs, QUERY, schemas and
   # slash handling for a literal root with options.
-  def self.needs_facts?(source : String) : Bool
-    auxiliary_call?(source) || source.matches?(%r{\bschema\b|['"`]/['"`]})
+  def self.needs_facts?(source : String, query_enabled : Bool = true) : Bool
+    # A database query alone cannot register the opt-in HTTP verb.
+    return true if query_enabled ? auxiliary_call?(source) : source.matches?(/\b(?:register|route)\b/)
+    source.matches?(%r{\bschema\b|['"`]/['"`]})
   end
 
   # Only AST values are inspected. The caller supplies imported bindings
