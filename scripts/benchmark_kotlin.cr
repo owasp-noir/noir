@@ -137,3 +137,15 @@ measure_kotlin("ktor_resources", Math.max(1, iterations // 5)) do
   routes = Noir::TreeSitterKotlinKtorRouteExtractor.extract_routes(typed, resource_paths: resources)
   routes.sum { |route| route.path.bytesize + route.query_params.size }
 end
+
+require "../src/miniparsers/http4k_extractor_ts"
+
+http4k = "import org.http4k.core.*\nimport org.http4k.routing.*\nval app = routes(\n" +
+         (0...20).map do |i|
+           %("/items/#{i}" bind Method.GET to { req: Request ->\n) +
+             %(val page = req.query("page")\nval key = req.header("X-Key")\nResponse(OK).body(fetch(page, key))\n})
+         end.join(",\n") + "\n)"
+measure_kotlin("http4k_handlers", Math.max(1, iterations // 20)) do
+  routes = Noir::TreeSitterHttp4kExtractor.extract_routes(http4k)
+  routes.sum { |r| 1 + r.query_params.size + r.header_params.size }
+end
