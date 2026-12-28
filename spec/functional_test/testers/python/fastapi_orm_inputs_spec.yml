@@ -1,0 +1,53 @@
+fixture: fixtures/python/fastapi_orm_inputs/
+counts: {techs: 1, endpoints: 12}
+endpoints:
+  - url: "/tickets"
+    method: GET
+    params:
+      - {name: "priority", type: query}
+      - {name: "title", type: query}
+  - url: "/queue"
+    method: GET
+    params:
+      - {name: "queue_name", type: query}
+  - url: "/assigned"
+    method: GET
+    params:
+      - {name: "assignee", type: query}
+  - url: "/group"
+    method: GET
+    params:
+      - {name: "group", type: query}
+      - {name: "state", type: query}
+  - url: "/override"
+    method: GET
+    params:
+      - {name: "q", type: query}
+  - url: "/empty"
+    method: GET
+    params:
+      - {name: "title", type: query}
+  - url: "/none"
+    method: GET
+    params:
+      - {name: "priority", type: query}
+  - url: "/header"
+    method: GET
+    params:
+      - {name: "title", type: header}
+  - url: "/assigned-name"
+    method: GET
+    params:
+      - {name: "assignee", type: query}
+  - url: "/local"
+    method: GET
+    params:
+      - {name: "local_id", type: query}
+  - url: "/identifier"
+    method: GET
+    params:
+      - {name: "external", type: query}
+  - url: "/registered"
+    method: GET
+    params:
+      - {name: "assignee", type: query}

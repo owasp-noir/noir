@@ -90,11 +90,12 @@ module Noir
 
     protected def prepare(root : Node) : Nil
       TS.walk(root) do |fn|
-        if TS.node_type(fn).in?("dictionary", "dictionary_comprehension")
+        kind = TS.python_node_type(fn)
+        if kind.in?("dictionary", "dictionary_comprehension")
           @dictionaries[LibTreeSitter.ts_node_start_byte(fn).to_i] = fn
           next
         end
-        next unless TS.node_type(fn) == "function_definition"
+        next unless kind == "function_definition"
         decl = @index.function_rows[TS.node_start_row(fn)]? || next
         @functions[decl.row] = fn
         @helpers[decl.name] = fn unless decl.scope
@@ -180,7 +181,7 @@ module Noir
       inputs.each { |call| call.argument(0, key).try(&.literal).try { |v| values << v } }
       if values.size < inputs.size
         TS.walk(body) do |node|
-          next unless TS.node_type(node) == "comparison_operator"
+          next unless TS.python_node_type(node) == "comparison_operator"
           pair = parts(node)
           next unless pair.size == 2 && text(pair.first) == key
           op = TS.field(node, "operators") || next
@@ -197,24 +198,24 @@ module Noir
       return if depth > 12
       TS.each_named_arg(block) do |statement|
         tick
-        case TS.node_type(statement)
+        case TS.python_node_type(statement)
         when "expression_statement"
           expr = TS.first_named_arg(statement) || next
-          case TS.node_type(expr)
+          case TS.python_node_type(expr)
           when "assignment"
             assign(expr, env, bind, depth, guarded)
           when "call"
             register(expr, env, depth, bind, guarded)
           when "await"
             inner = TS.first_named_arg(expr) || next
-            register(inner, env, depth, bind, guarded) if TS.node_type(inner) == "call"
+            register(inner, env, depth, bind, guarded) if TS.python_node_type(inner) == "call"
           end
         when "decorated_definition"
           TS.each_named_arg(statement) do |child|
-            next unless TS.node_type(child) == "decorator"
+            next unless TS.python_node_type(child) == "decorator"
             call = TS.first_named_arg(child) || next
             next if apply_decorator(statement, call, env, depth, guarded)
-            register(call, env, depth, bind, guarded) if TS.node_type(call) == "call"
+            register(call, env, depth, bind, guarded) if TS.python_node_type(call) == "call"
           end
         when "class_definition"
           if name = TS.field(statement, "name")
@@ -253,10 +254,10 @@ module Noir
       left = TS.field(node, "left") || return
       key = text(left)
       right = TS.field(node, "right") || return
-      return assign_option(left, right, env) if TS.node_type(left) == "subscript"
+      return assign_option(left, right, env) if TS.python_node_type(left) == "subscript"
       if key.starts_with?("self.") && (instance = env["self"]?.as?(Instance))
         right = TS.unwrap_expression(right)
-        if TS.node_type(right) == "conditional_expression"
+        if TS.python_node_type(right) == "conditional_expression"
           choices = parts(right)
           if choices.size == 3
             enabled = test(choices[1], env)
@@ -289,7 +290,7 @@ module Noir
         env[app] = Target.new(app, "", false)
         return
       end
-      return unless TS.node_type(left) == "identifier"
+      return unless TS.python_node_type(left) == "identifier"
       if call && call.name.in?("FastAPI", "APIRouter")
         prefix = call.keyword("prefix")
         path = prefix ? string_value(prefix, env) : ""
@@ -310,7 +311,7 @@ module Noir
 
     private def expand_loop(loop_node, env, depth, guarded) : Nil
       target = TS.field(loop_node, "left") || return
-      return unless TS.node_type(target) == "identifier"
+      return unless TS.python_node_type(target) == "identifier"
       iterable = TS.field(loop_node, "right") || return
       body = TS.field(loop_node, "body") || return
       # A callable decorator can iterate over the literal selections
@@ -323,7 +324,7 @@ module Noir
         # ordinary registration pass. A separate non-empty expansion of
         # the same site is still retained.
         TS.walk(body) do |node|
-          if TS.node_type(node) == "call" && (call = call_at(node))
+          if TS.python_node_type(node) == "call" && (call = call_at(node))
             @inactive << call.start_byte
           end
         end
@@ -331,7 +332,7 @@ module Noir
       end
       # A jump can skip arbitrary iterations. Do not report the full set.
       jumps = false
-      TS.walk(body) { |n| jumps ||= TS.node_type(n).in?("break_statement", "continue_statement") }
+      TS.walk(body) { |n| jumps ||= TS.python_node_type(n).in?("break_statement", "continue_statement") }
       return if jumps
       values.each do |value|
         local = env.dup
@@ -341,7 +342,7 @@ module Noir
     end
 
     private def iterations(node, env) : Array(Int32)?
-      if TS.node_type(node).in?("tuple", "list")
+      if TS.python_node_type(node).in?("tuple", "list")
         items = parts(node)
         return if items.size > MAX_RANGE
         return items.map { |item| evaluate(item, env).as?(Int32) || return }
@@ -373,7 +374,7 @@ module Noir
       return forget_conditional_writes(node, env) if enabled.nil?
       return TS.field(node, "consequence") if enabled
       TS.each_named_arg(node) do |child|
-        case TS.node_type(child)
+        case TS.python_node_type(child)
         when "elif_clause"
           guard = TS.field(child, "condition") || return
           enabled = test(guard, env)
@@ -393,9 +394,9 @@ module Noir
         if (call = call_at(child)) && env[call.receiver]?.is_a?(Keywords) && call.name.in?("pop", "update", "clear", "setdefault", "popitem")
           env.delete(call.receiver)
         end
-        if TS.node_type(child) == "assignment" && (lhs = TS.field(child, "left"))
+        if TS.python_node_type(child) == "assignment" && (lhs = TS.field(child, "left"))
           key = text(lhs)
-          if TS.node_type(lhs) == "subscript" && (object = TS.field(lhs, "value")) && env[text(object)]?.is_a?(Keywords)
+          if TS.python_node_type(lhs) == "subscript" && (object = TS.field(lhs, "value")) && env[text(object)]?.is_a?(Keywords)
             env.delete(text(object))
           end
           env.delete(key)
@@ -411,7 +412,7 @@ module Noir
 
     private def test(node : Node, env : Env, depth : Int32 = 0) : Bool?
       return if depth > 12
-      case TS.node_type(node)
+      case TS.python_node_type(node)
       when "identifier"
         case value = env[text(node)]?
         when ClassName then true
@@ -428,7 +429,7 @@ module Noir
         case text(op)
         when "==" then value == (evaluate(pair.last, env, depth + 1) || return)
         when "in"
-          return unless TS.node_type(pair.last).in?("tuple", "list", "set")
+          return unless TS.python_node_type(pair.last).in?("tuple", "list", "set")
           found = false
           TS.each_named_arg(pair.last) do |item|
             candidate = evaluate(item, env, depth + 1) || return
@@ -446,7 +447,7 @@ module Noir
 
     private def evaluate(node : Node, env : Env, depth : Int32 = 0) : Value?
       return if depth > 12
-      case TS.node_type(node)
+      case TS.python_node_type(node)
       when "identifier", "attribute" then lookup(text(node), env)
       when "true"                    then Flag::Enabled
       when "false", "none"           then Flag::Disabled
@@ -540,7 +541,7 @@ module Noir
       end
 
       # Also accept the explicit decorator application app.get(path)(fn).
-      if (inner = TS.field(node, "function")) && TS.node_type(inner) == "call"
+      if (inner = TS.field(node, "function")) && TS.python_node_type(inner) == "call"
         handler = call.args.first? || return
         call = call_at(inner) || return
         return unless call.name.in?("get", "post", "put", "patch", "delete", "head", "options")

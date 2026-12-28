@@ -14,6 +14,9 @@ module Noir::PythonDependencyFactory
   record Invocation, marker : String, target : String, call : PythonSourceIndex::Call, method : String? = nil
   record Signature, row : Int32, params : Array(PythonSourceIndex::Parameter), aliases : Hash(String, String)
 
+  private record Arguments, column : Proc(String, String?)?,
+    values = {} of String => String?, attributes = {} of String => String
+
   # Only a call which is itself the dependency argument qualifies. A nested
   # call inside a list, conditional, or another argument cannot stand in for it.
   def invocation(expression : String) : Invocation?
@@ -39,7 +42,7 @@ module Noir::PythonDependencyFactory
   end
 
   def bind(index : Index, factory : Index::Declaration, invocation : Invocation,
-           caller : Index, row : Int32) : Signature?
+           caller : Index, row : Int32, column : Proc(String, String?)? = nil) : Signature?
     offset = invocation.method ? 1 : 0
     if decorators = index.decorators[factory.row]?
       return unless factory.scope && index.class_rows.has_key?(factory.scope)
@@ -56,33 +59,36 @@ module Noir::PythonDependencyFactory
     args = invocation.call.args
     return if args.any?(&.kind.in?("list_splat", "dictionary_splat"))
     params = factory.params
-    values = {} of String => String
+    # A known None may select a fallback. An unknown argument may not.
+    inputs = Arguments.new(column)
     params.each_with_index do |param, i|
       next if i < offset
       arg = invocation.call.argument(i - offset, param.name)
       if arg
         value = arg.literal
-        if arg.kind == "identifier"
+        if arg.kind == "attribute"
+          inputs.attributes[param.name] = arg.value
+        elsif arg.kind == "identifier"
           binding = caller.visible_binding(arg.value, nil, row)
           value = binding.literal if binding.is_a?(Index::Assignment) && !binding.conditional
         end
       else
         value = PythonLiteralTable.string_value(param.default)
       end
-      values[param.name] = value if value
+      inputs.values[param.name] = value if value || (arg ? arg.value : param.default) == "None"
     end
 
     signature = Signature.new(inner.row, [] of Index::Parameter, {} of String => String)
     inner.params.each do |param|
       next if param.name.starts_with?('*')
-      if bound = bind_parameter(param, index, factory.row, inner.row, values, signature.aliases)
+      if bound = bind_parameter(param, index, factory.row, inner.row, inputs, signature.aliases)
         signature.params << bound
       end
     end
     signature
   end
 
-  private def bind_parameter(param, index, scope, row, values, aliases) : Index::Parameter?
+  private def bind_parameter(param, index, scope, row, inputs, aliases) : Index::Parameter?
     expression = param.default
     # A local marker is captured at the point of its assignment. Branches
     # with the same location and alias can differ in default value.
@@ -112,7 +118,7 @@ module Noir::PythonDependencyFactory
     return param unless expression.includes?("alias")
     call ||= marker(expression) || return param
     arg = alias_expression(call) || return param
-    key = arg.literal || wire_name(arg.value, index, scope, row, values)
+    key = arg.literal || wire_name(arg.value, index, scope, row, inputs)
     return if key.nil? || key.empty?
     aliases[param.name] = key
     param
@@ -127,7 +133,10 @@ module Noir::PythonDependencyFactory
     call.args.find(&.keyword.==("validation_alias")) || call.args.find(&.keyword.==("alias"))
   end
 
-  private def wire_name(expression : String, index, scope, row, values) : String?
+  private def wire_name(expression : String, index, scope, row, inputs) : String?
+    if expression.ends_with?(".name")
+      return column_alias(expression, index, scope, row, inputs)
+    end
     # Accept simple substitutions only. Conversions, format expressions
     # and arbitrary attribute lookups do not prove a wire name.
     if match = expression.match(/\A[fF](["'])([\w.-]*)\{([A-Za-z_]\w*)\}([\w.-]*)\1\z/)
@@ -136,21 +145,40 @@ module Noir::PythonDependencyFactory
       return unless expression.matches?(NAME)
       name = expression
     end
-    value = values[name]?
+    value = inputs.values[name]?
     binding = index.visible_binding(name, scope, row)
     if binding.is_a?(Index::Assignment)
       return if binding.conditional
-      # A supplied, nonempty string wins in "key = key or fallback".
-      unless value.try(&.presence) && binding.scope == scope && binding.value.matches?(/\A#{Regex.escape(name)}\s+or\s+/)
+      if binding.scope == scope && (fallback = binding.value.match(/\A#{Regex.escape(name)}\s+or\s+(.+)\z/))
+        return unless inputs.values.has_key?(name)
+        return if reassigned?(index, scope, binding.row, name)
+        value = value.try(&.presence) || column_alias(fallback[1], index, scope, binding.row, inputs)
+      elsif binding.scope == scope && binding.value.ends_with?(".name")
+        value = column_alias(binding.value, index, scope, binding.row, inputs)
+      else
         value = binding.literal
       end
     elsif binding
       # An unassigned formal is reported as unknown by lexical lookup.
       # Do not reuse its initial value after an ambiguous local write.
-      return unless binding == :unknown && values.has_key?(name)
-      return if index.assignments.any? { |a| a.scope == scope && a.name == name && a.row < row }
+      return unless binding == :unknown && inputs.values.has_key?(name)
+      return if reassigned?(index, scope, row, name)
     end
     return unless value
     match ? "#{match[2]}#{value}#{match[4]}" : value
+  end
+
+  private def reassigned?(index, scope, row, name)
+    index.assignments.any? { |a| a.scope == scope && a.name == name && a.row < row }
+  end
+
+  private def column_alias(expression, index, scope, row, inputs) : String?
+    column = inputs.column || return
+    return unless expression.ends_with?(".name")
+    name = expression.rchop(".name")
+    reference = inputs.attributes[name]? || return
+    return if reassigned?(index, scope, row, name)
+    return unless index.visible_binding(name, scope, row) == :unknown
+    column.call(reference)
   end
 end

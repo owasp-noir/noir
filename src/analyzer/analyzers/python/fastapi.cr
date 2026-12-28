@@ -180,7 +180,18 @@ module Analyzer::Python
           source = read_file_content(path)
           linked = [] of Noir::PythonRouteExpansion::Linked
           syntax = Noir::PythonSourceIndex.parse(source)
-          registrations = Noir::PythonRouteExpansion.registrations(source, syntax, path, resolver, linked).group_by(&.receiver)
+          # Group only potential registrations. Grouping every nested call
+          # copies unrelated records into per-receiver arrays.
+          registrations = Hash(::String, Array(Registration)).new
+          Noir::PythonRouteExpansion.registrations(source, syntax, path, resolver, linked).each do |call|
+            next if call.branch.inactive?
+            if call.definition_row
+              next unless ROUTE_DECORATORS.includes?(call.name)
+            else
+              next unless ROUTE_CALLS.includes?(call.name) || call.name == "mount"
+            end
+            (registrations[call.receiver] ||= [] of Registration) << call
+          end
           if source.includes?("@pytest.fixture")
             fixture_router_groups(syntax, registrations).each do |group|
               (batches[path] ||= [] of RegistrationGroup) << group
@@ -189,7 +200,7 @@ module Analyzer::Python
           instance_mounts << {"", Router.new("")} if linked.any?(&.call.receiver.empty?)
           instance_mounts.each do |name, router|
             if !name.empty? && (calls = registrations[name]?)
-              local = calls.select { |call| router.covers?(call.row) }
+              local = router.unrestricted? ? calls : calls.select { |call| router.covers?(call.row) }
               (batches[path] ||= [] of RegistrationGroup) << {router, local, nil} unless local.empty?
             end
             linked.select { |item| item.call.receiver == name && router.covers?(item.site) }.group_by { |item| {item.path, item.handler} }.each do |(origin, handler_site), items|
@@ -233,7 +244,7 @@ module Analyzer::Python
                 full_path = Noir::URLPath.strip_type_converters(router_class.join(http_route_path))
                 params = extract_fastapi_handler_params(codelines, def_line, full_path, source, import_modules, path, import_base_path)
                 (class_view_params(codelines, registration, full_path, source, path, import_base_path) +
-                  decorator_dependency_params(registration.arguments, full_path, source, path, import_base_path, index)).each do |param|
+                  decorator_dependency_params(registration, full_path, source, path, import_base_path, index)).each do |param|
                   params << param unless params.any? { |known| known.name == param.name && known.param_type == param.param_type }
                 end
 
@@ -294,7 +305,7 @@ module Analyzer::Python
                   result << mark_router_resolution(endpoint, router_class, registration)
                   next
                 end
-                prog_tail = call.arguments
+                endpoint_expr = call.argument(1, "endpoint").try(&.value)
                 prog_websocket_route = call.name.includes?("websocket")
                 prog_methods = call.methods
                 prog_methods << "GET" if prog_methods.empty?
@@ -303,14 +314,14 @@ module Analyzer::Python
                 prog_params = [] of Param
                 prog_callees = [] of Callee
                 prog_handler = nil.as(Handler?)
-                if callees_needed?
-                  if handler_callee = extract_programmatic_handler_callee(prog_tail)
+                if callees_needed? && endpoint_expr
+                  if handler_callee = clean_programmatic_handler_callee(endpoint_expr)
                     prog_callees << Callee.new(handler_callee, path, index + 1)
                   end
                 end
                 # Factory closures often all have the same name. Use the
                 # exact returned declaration before any name-based lookup.
-                handler = handler_site ? {handler_site.path, ""} : resolve_programmatic_handler(prog_tail, path, codelines, import_modules)
+                handler = handler_site ? {handler_site.path, ""} : resolve_programmatic_handler(endpoint_expr, path, codelines, import_modules)
                 if handler
                   handler_path, handler_name = handler
                   handler_source = handler_path == path ? source : read_file_content(handler_path)
@@ -1631,12 +1642,12 @@ module Analyzer::Python
       Noir::TreeSitterPythonRouteExtractor.module_table_literal(read_file_content(module_path), name)
     end
 
-    private def resolve_programmatic_handler(args : ::String,
+    private def resolve_programmatic_handler(expression : ::String?,
                                              current_path : ::String,
                                              lines : Array(::String),
                                              import_modules : Hash(::String, Tuple(::String, Int32))) : Tuple(::String, ::String)?
-      handler_reference = extract_programmatic_handler_reference(args)
-      return unless handler_reference
+      return unless expression
+      handler_reference = clean_programmatic_handler_reference(expression) || return
 
       if handler_reference.includes?(".")
         receiver, function_name = handler_reference.split(".", 2)
@@ -1661,22 +1672,6 @@ module Analyzer::Python
       nil
     end
 
-    private def extract_programmatic_handler_callee(args : ::String) : ::String?
-      if endpoint_expr = extract_python_keyword_expression(args, "endpoint")
-        return clean_programmatic_handler_callee(endpoint_expr)
-      end
-
-      positional_args = [] of ::String
-      split_python_arguments(args).each do |arg|
-        stripped = arg.strip
-        break if top_level_keyword_argument?(stripped)
-        positional_args << stripped
-      end
-
-      return if positional_args.size < 2
-      clean_programmatic_handler_callee(positional_args[1])
-    end
-
     private def clean_programmatic_handler_callee(expression : ::String) : ::String?
       reference = expression.strip.split("#", 2)[0].strip
       if match = reference.match(HANDLER_CALL_RE)
@@ -1687,22 +1682,6 @@ module Analyzer::Python
       nil
     end
 
-    private def extract_programmatic_handler_reference(args : ::String) : ::String?
-      if endpoint_expr = extract_python_keyword_expression(args, "endpoint")
-        return clean_programmatic_handler_reference(endpoint_expr)
-      end
-
-      positional_args = [] of ::String
-      split_python_arguments(args).each do |arg|
-        stripped = arg.strip
-        break if top_level_keyword_argument?(stripped)
-        positional_args << stripped
-      end
-
-      return if positional_args.size < 2
-      clean_programmatic_handler_reference(positional_args[1])
-    end
-
     private def clean_programmatic_handler_reference(expression : ::String) : ::String?
       reference = expression.strip.split("#", 2)[0].strip
       return reference if reference.matches?(HANDLER_REF_RE)
@@ -1711,16 +1690,7 @@ module Analyzer::Python
     end
 
     private def find_function_def_line(lines : Array(::String), function_name : ::String) : Int32?
-      # Compile the name-specific matcher once per call instead of on
-      # every line, and gate it behind a substring check any real
-      # `def <name>` satisfies.
-      def_re = /^\s*(?:async\s+)?def\s+#{Regex.escape(function_name)}\s*\(/
-      lines.each_with_index do |line, index|
-        next unless line.includes?("def") && line.includes?(function_name)
-        return index if line.matches?(def_re)
-      end
-
-      nil
+      python_syntax(lines).first_function_row(function_name)
     end
 
     private def extract_fastapi_handler_params(codelines : Array(::String),
@@ -2519,10 +2489,10 @@ module Analyzer::Python
     # `dependencies=[...]`: FastAPI resolves them for the route like a
     # parameter's `Depends(...)`. An item may be a name bound to one in the
     # same file (`internal = Depends(require_internal)`).
-    private def decorator_dependency_params(decorator : ::String, route_path : ::String, source : ::String,
+    private def decorator_dependency_params(decorator : Registration, route_path : ::String, source : ::String,
                                             path : ::String, base_path : ::String, row : Int32) : Array(Param)
       params = [] of Param
-      list = extract_python_keyword_expression(decorator, "dependencies") || return params
+      list = decorator.keyword("dependencies") || return params
       list = list.strip
       return params unless list.starts_with?('[') && list.ends_with?(']')
       split_python_arguments(list[1...-1]).each do |item|
@@ -3014,6 +2984,10 @@ module Analyzer::Python
           Router.new(key[0], @guessed_prefixes.includes?(key), @conditional_mounts.includes?(key), excluded: claimed, module_scope: module_lines)
         end
       end
+    end
+
+    def unrestricted? : Bool
+      @scope.nil? && @module_scope.nil? && @excluded.empty?
     end
 
     # Whether a route declared on line `index` belongs to this mount.

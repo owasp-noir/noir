@@ -40,13 +40,13 @@ module Noir
       return unless binding.is_a?(Index::Declaration) && binding.row == TS.node_start_row(factory)
       body = TS.field(factory, "body") || return
       last = parts(body).last? || return
-      return unless TS.node_type(last) == "return_statement"
+      return unless TS.python_node_type(last) == "return_statement"
       value = TS.first_named_arg(last) || return
-      values = TS.node_type(value).in?("expression_list", "tuple") ? parts(value) : [value]
-      targets = TS.node_type(left).in?("pattern_list", "tuple_pattern") ? parts(left) : [left]
+      values = TS.python_node_type(value).in?("expression_list", "tuple") ? parts(value) : [value]
+      targets = TS.python_node_type(left).in?("pattern_list", "tuple_pattern") ? parts(left) : [left]
       return unless values.size == targets.size
       values.each_with_index do |item, i|
-        next unless TS.node_type(item) == "identifier" && text(item) == text(targets[i])
+        next unless TS.python_node_type(item) == "identifier" && text(item) == text(targets[i])
         definitions = @index.assignments.select { |a| a.scope == binding.row && a.name == text(item) }
         next if definitions.size != 1 || definitions.first.conditional
         return text(item) if @index.calls.any? { |c| c.scope == binding.row && c.binding == text(item) && c.name == "FastAPI" }
@@ -230,15 +230,15 @@ module Noir
       nodes = parts(dict)
       return unless nodes.size == 2
       pair, clause = nodes
-      return unless TS.node_type(clause) == "for_in_clause"
+      return unless TS.python_node_type(clause) == "for_in_clause"
       target = TS.field(clause, "left") || return
-      return unless TS.node_type(target) == "identifier"
+      return unless TS.python_node_type(target) == "identifier"
       key = TS.field(pair, "key") || return
       value = TS.field(pair, "value") || return
       iterable = TS.field(clause, "right") || return
       expr = text(iterable)
       row = TS.node_start_row(dict)
-      if TS.node_type(iterable) == "identifier"
+      if TS.python_node_type(iterable) == "identifier"
         binding = @index.collection_binding(expr, call.scope, row) || return
         expr = binding.value
         row = binding.row
@@ -275,10 +275,10 @@ module Noir
         binding = @index.collection_binding(name, call.scope, call.row) || return
         dict = @dictionaries[binding.start_byte]? || return
       end
-      return option_comprehension(dict, call) if TS.node_type(dict) == "dictionary_comprehension"
+      return option_comprehension(dict, call) if TS.python_node_type(dict) == "dictionary_comprehension"
       args = [] of Index::Argument
       TS.each_named_arg(dict) do |pair|
-        return unless TS.node_type(pair) == "pair" && args.size < 64
+        return unless TS.python_node_type(pair) == "pair" && args.size < 64
         key = TreeSitterPythonRouteExtractor.string_literal(TS.field(pair, "key") || return, @source) || return
         value = TS.field(pair, "value") || return
         args << (literal_option(key, value) || return)
@@ -287,7 +287,7 @@ module Noir
     end
 
     private def literal_option(key, value) : Index::Argument?
-      kind = TS.node_type(value)
+      kind = TS.python_node_type(value)
       return unless kind.in?("true", "false", "none", "integer", "string")
       literal = TreeSitterPythonRouteExtractor.string_literal(value, @source) if kind == "string"
       return if kind == "string" && !literal
@@ -434,7 +434,7 @@ module Noir
     end
 
     private def column_key(node, env) : String?
-      case TS.node_type(node)
+      case TS.python_node_type(node)
       when "subscript"
         if match = text(node).match(/\A(\w+)\.__table__\.primary_key\.columns\.keys\(\)\[0\]\z/)
           env[match[1]]?.as?(ClassName).try(&.primary_key)
@@ -603,12 +603,12 @@ module Noir
       node = @functions[fn.decl.row]? || return
       body = TS.field(node, "body") || return
       statements = parts(body)
-      if statements.first?.try { |s| TS.node_type(s) == "try_statement" }
+      if statements.first?.try { |s| TS.python_node_type(s) == "try_statement" }
         statements = parts(TS.field(statements.first, "body") || return)
       end
-      return unless statements.size == 1 && TS.node_type(statements.first) == "return_statement"
+      return unless statements.size == 1 && TS.python_node_type(statements.first) == "return_statement"
       expr = TS.first_named_arg(statements.first) || return
-      return unless TS.node_type(expr) == "string"
+      return unless TS.python_node_type(expr) == "string"
       locals = arguments(fn, inner, env, instance, owner)
       return if text(expr).bytesize > MAX_PATH
       template = text(expr).gsub(/\{(\w+)\[(\w+)\]\}/) do

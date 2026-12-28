@@ -4,9 +4,9 @@ module Noir
     # Follow the class definitions, never infer URL parts from property names.
     private def apply_decorator(statement, expr, env, depth, guarded) : Bool
       return false if depth > 6
-      invoked = TS.node_type(expr) == "call"
+      invoked = TS.python_node_type(expr) == "call"
       reference = invoked ? TS.field(expr, "function") : expr
-      return false unless reference && TS.node_type(reference) == "attribute"
+      return false unless reference && TS.python_node_type(reference) == "attribute"
       names = text(reference).split('.')
       return false unless (3..12).includes?(names.size)
       current = env[names.shift]?.as?(Instance) || return false
@@ -145,15 +145,15 @@ module Noir
       inputs = arguments(method, selector, locals, instance, base)
       inputs.delete(result)
       parts(body).each do |statement|
-        case TS.node_type(statement)
+        case TS.python_node_type(statement)
         when "if_statement"
           branch = selected_body(statement, inputs) || next
           statements = parts(branch)
           return unless statements.size == 1
           assignment = TS.first_named_arg(statements.first) || return
-          return unless TS.node_type(assignment) == "assignment" && text(TS.field(assignment, "left") || return) == result
+          return unless TS.python_node_type(assignment) == "assignment" && text(TS.field(assignment, "left") || return) == result
           rhs = TS.field(assignment, "right") || return
-          if TS.node_type(rhs) == "subscript"
+          if TS.python_node_type(rhs) == "subscript"
             previous = inputs[result]?.as?(ResponseType) || return
             inputs[result] = wrapped_type(rhs, previous, result, method) || return
           else

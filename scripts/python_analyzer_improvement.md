@@ -943,3 +943,196 @@ filter passed 494 examples. The full suite passed 14,505 unit and
 44,559 functional examples with no pending cases. The seven Python
 scorer tests, format and lint checks, and the Crystal fixture smoke scan
 (136 endpoints) also passed.
+
+## SQLAlchemy column names in FastAPI dependencies
+
+Rounds 323–372 compare the development build of `b50d2f83c` with the
+branch. Each round checks one behavior or measurement. The controls
+include the previous factory fixture and the Google Functions Framework
+fixture now on main.
+
+| Round | Check | Expected behavior |
+| --- | --- | --- |
+| 323 | Repeat the 156-file Airflow scan. | Reproduce 30 missing parameters. |
+| 324 | Add the model sources to the baseline. | Confirm that the base still misses all 30. |
+| 325 | Use an unnamed Column with a SQL type. | Take its class attribute name. |
+| 326 | Give the column a positional name. | Use the physical name. |
+| 327 | Set both name and key. | Use name for a .name read. |
+| 328 | Use an annotated mapped_column. | Resolve its implicit name. |
+| 329 | Rename the Column import. | Follow the alias. |
+| 330 | Qualify the type and constructor by module. | Resolve both imports. |
+| 331 | Import another library's Column. | Reject the lookalike. |
+| 332 | Supply a dynamic positional name. | Leave it unresolved. |
+| 333 | Supply a dynamic keyword name. | Leave it unresolved. |
+| 334 | Pass a runtime expression as the first argument. | Avoid guessing whether it returns a name. |
+| 335 | Unpack keyword arguments. | Allow for an unknown name override. |
+| 336 | Wrap Column in a different call. | Require the exact assignment expression. |
+| 337 | Rebind the model. | Ignore the old class. |
+| 338 | Replace an attribute on the model. | Ignore the stale mapping. |
+| 339 | Replace a column in the class body. | Use the last visible binding. |
+| 340 | Declare a column conditionally. | Skip the uncertain mapping. |
+| 341 | Declare a synonym. | Read the underlying column name. |
+| 342 | Return a synonym via declared_attr. | Verify both ORM imports. |
+| 343 | Return a synonym via a property. | Ignore the property. |
+| 344 | Create a synonym cycle. | Stop after one hop. |
+| 345 | Provide a module-level decoy. | Require a member of the actual class. |
+| 346 | Omit the alias or pass an unknown expression. | Use the fallback only on omission. |
+| 347 | Supply a nonempty alias. | Honor the explicit alias. |
+| 348 | Supply an empty string. | Evaluate the factory's or expression. |
+| 349 | Omit the model source. | Avoid inferring a name from the call site. |
+| 350 | Reassign the column parameter. | Discard the original attribute. |
+| 351 | Reassign the alias before the fallback. | Ignore the old argument. |
+| 352 | Put a fake handler in a string. | Index the first real declaration. |
+| 353 | Look up a method by scope and row. | Share the same declaration object. |
+| 354 | Generate an ORM fixture contract. | Compare with FastAPI and SQLAlchemy at runtime. |
+| 355 | Use two fields from a renamed model. | Keep the fields independent. |
+| 356 | Supply a qualified model and a named argument. | Resolve each reference in the caller. |
+| 357 | Import dependency annotations. | Resolve columns in the alias module. |
+| 358 | Read the name in a header marker and a local variable. | Preserve the input location. |
+| 359 | Use a local model in a decorator dependency. | Resolve the class at that row. |
+| 360 | Import a helper that returns a SQL type. | Resolve its direct return. |
+| 361 | Cross five mappings, three markers and four overrides. | Compare 60 operations with generated OpenAPI. |
+| 362 | Replay fully labeled controls. | Check every route and typed field. |
+| 363 | Compare both Airflow scan roots again. | Separate source coverage from analyzer changes. |
+| 364 | Check the UI fields outside the public contract. | Compare them with the UI specification. |
+| 365 | Check httpbin. | Preserve the route and input sets. |
+| 366 | Build an index for 500 classes with eight methods each. | Check allocations and row ownership. |
+| 367 | Register 320 handlers programmatically. | Check indexed handler lookup and callee output. |
+| 368 | Decorate 160 routes in one module. | Measure the single-file case. |
+| 369 | Distribute them across eight modules. | Measure index reuse across files. |
+| 370 | Add 16 unrelated calls per handler on 640 routes. | Measure grouping cost with 10,240 extra calls. |
+| 371 | Repeat the 1,000-route Flask workload. | Check shared parser effects. |
+| 372 | Repeat the external CLI workloads. | Compare time, CPU, peak RSS and garbage collections. |
+
+### Accuracy and source coverage
+
+Use the source-only setup for rounds 273–322. For a second root copy
+the same 156 files, then add these eight files from the **same** Apache
+Airflow Core 3.0.6 wheel. Keep the OpenAPI files outside both scan roots.
+
+```sh
+mkdir -p "$WITH_MODELS/airflow/models"
+for mod in __init__ base asset dag_version dagrun dagwarning log taskinstance
+do
+  cp "$WHEEL/airflow/models/$mod.py" "$WITH_MODELS/airflow/models/"
+done
+bin/noir scan "$WITH_MODELS" --strict --no-log -f json > tmp/models.json
+python3 scripts/evaluate_python_inputs.py --compare tmp/models.json "$OPENAPI" --prefix /api/v2/
+```
+
+The original root lacks model declarations. An attribute such as
+`Ticket.label` may represent a column named `title`. The analyzer
+resolves the model at the caller and follows SQLAlchemy imports,
+including one synonym hop. Runtime names, arbitrary wrappers, missing
+declarations and uncertain assignments can still prevent resolution.
+The resolver uses the existing project import graph, including package
+re-exports. It does not execute Python or connect to a database.
+
+Generate the fixture reference from its `app.openapi()` with FastAPI
+0.115.12 and SQLAlchemy 2.0.41. The 12 operations include a programmatic
+registration whose real handler follows a quoted function definition.
+A separate test crossed five mappings (implicit, explicitly named,
+annotated, keyword name and synonym), three markers (Query, Header and
+Cookie) and four overrides (omitted, literal, None and empty string).
+Each operation had one input according to FastAPI.
+
+| Typed fields | Reference | Base TP / extra / missing | Branch TP / extra / missing |
+| --- | ---: | ---: | ---: |
+| 43 existing fixtures | 314 | 314 / 0 / 0 | 314 / 0 / 0 |
+| ORM dependency fixture | 14 | 1 / 0 / 13 | 14 / 0 / 0 |
+| Generated combinations | 60 | 15 / 0 / 45 | 60 / 0 / 0 |
+| Airflow API only | 335 | 305 / 73 / 30 | 305 / 73 / 30 |
+| Airflow API with models | 335 | 305 / 73 / 30 | 335 / 73 / 0 |
+
+The 99 public operations matched on both revisions. With the model
+sources, recall rose from 91.04% to 100% and strict precision rose from
+80.69% to 82.11%. The 73 reads outside the contract were identical to
+those in rounds 273–322. No previously reported fields disappeared.
+Two additions outside the public prefix, `run_type` and `state` on
+`GET /ui/grid/{dag_id}`, match the wheel's separate `_private_ui.yaml`.
+The httpbin scan preserved all 81 route identities and 21 selected
+positive inputs. These checks cover the stated source sets and parameter
+locations. They do not measure whole-application accuracy.
+
+### Resource measurements for rounds 323–372
+
+Declarations are shared across the row, scope and declaration tables.
+The programmatic handler lookup indexes the first real definition by name.
+FastAPI groups only potential registrations, shares unfiltered groups
+between unrestricted mounts and reads the dependency and endpoint
+arguments directly from the syntax index. The expansion pass reuses
+Python node type names from the grammar.
+
+Compile the same benchmark script on each revision. Use eight alternating
+pairs of fresh processes pinned to CPU 2. For the parser benchmark,
+measure Crystal's `GC.stats.total_bytes` delta during index construction.
+Exclude source generation and validation. This counts managed allocations
+over the run. The CLI table uses peak process RSS, which also includes
+file mappings and native allocations.
+
+```sh
+scripts/compile_gate.sh crystal build scripts/benchmark_python_declarations.cr \
+  -o tmp/declarations --no-debug --link-flags=-Wl,--no-export-dynamic
+taskset -c 2 tmp/declarations 500 8 1
+taskset -c 2 python3 scripts/benchmark_python_cli.py "$BASE" bin/noir --framework fastapi --routes 640 --calls 16
+```
+
+Repeat the other CLI workloads as in rounds 273–322, adding the
+164-file Airflow root. Validate each generated scan against the exact
+set of GET routes and typed fields, and compare each external run with
+the corresponding initial scan from that binary.
+
+Building the 500-class, 4,000-method index took 123.98 ms on the base
+and 97.66 ms on the branch (median). Managed allocations fell from
+5,264,368 to 3,168,912 bytes, a 39.8% reduction.
+
+| Workload | Base wall ms | Branch wall ms | Base CPU ms | Branch CPU ms | Base KiB | Branch KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 320 programmatic routes | 871.83 | 748.17 | 860.98 | 728.43 | 56598 | 55830 |
+| 160 decorators, one module | 514.90 | 500.87 | 511.75 | 498.81 | 51256 | 51644 |
+| 160 decorators, eight modules | 545.10 | 541.93 | 526.17 | 539.13 | 50118 | 50796 |
+| 640 decorators, 16 extra calls each | 1757.33 | 1720.83 | 1740.42 | 1689.55 | 80422 | 79512 |
+| 1,000 Flask decorators | 772.50 | 784.66 | 742.94 | 770.66 | 71926 | 72276 |
+| httpbin | 556.38 | 610.58 | 554.39 | 584.33 | 55094 | 55390 |
+| Airflow API | 1600.06 | 1619.12 | 1583.90 | 1585.97 | 69650 | 70156 |
+| Airflow API with models | 1645.74 | 1645.98 | 1607.47 | 1629.94 | 71602 | 70992 |
+
+Programmatic registration took 14.2% less wall time and 15.4% less CPU
+time, with a 1.4% smaller RSS peak. With the model sources present,
+Airflow's median wall time changed by less than 1 ms and peak RSS fell
+by 610 KiB. RSS changes ranged from −1.4% to +1.4% across these tests.
+
+For a separate diagnostic, count Boehm collections and record the
+largest reported heap size with `GC_PRINT_STATS=1` over four alternating
+pairs. The table shows medians. On the API-only root, the collector ran
+one fewer time but grew a larger heap. A separate four-pair sample of
+`/proc/<pid>/status` at 4 ms intervals showed that median anonymous RSS
+at the highest sample fell by 1,560 KiB for programmatic registration
+and 600 KiB for Airflow with models. The process peaks above also
+include file-backed pages.
+
+| Workload | Base collections | Branch collections | Base heap KiB | Branch heap KiB |
+| --- | ---: | ---: | ---: | ---: |
+| 320 programmatic routes | 13 | 12 | 10896 | 10880 |
+| 160 decorators, one module | 11 | 11 | 6076 | 5992 |
+| 640 decorators, 16 extra calls each | 14 | 13 | 22428 | 19964 |
+| Airflow API | 19 | 18 | 18960 | 22192 |
+| Airflow API with models | 19 | 18 | 25432 | 25476 |
+| httpbin | 11 | 11 | 7992 | 8000 |
+
+The first eight pairs showed slower medians for httpbin (+9.7%) and
+Flask (+1.6%). A follow-up ran 24 alternating pairs for each on CPU 2,
+with the original compiler's active worker pinned to CPU 3. For httpbin
+the wall medians were 592.46 and 591.83 ms, CPU 574.24 and 578.90 ms,
+and RSS 52,600 and 52,514 KiB. For Flask the wall medians were 758.04
+and 724.84 ms, CPU 742.93 and 716.36 ms, and RSS 69,352 and 69,248 KiB.
+The slowdown did not repeat. Small differences varied between runs.
+
+### Local validation for rounds 323–372
+
+The standard single-module suite build stalled in Crystal's allocator.
+The repository's serial `just test-compact` ran the full suite in three
+groups (45,312 + 2,232 + 12,141 examples) with no failures, errors or
+pending examples. The Python functional filter passed 498 examples.
+The focused parser run passed 65 examples. Seven scorer tests, CLI build,
+format, lint and a Crystal fixture scan of 136 endpoints also passed.
