@@ -1,0 +1,27 @@
+fixture: fixtures/typescript/effect_v4/
+counts: {techs: 1, endpoints: 5}
+endpoints:
+  - url: "/v4/products/:sku"
+    method: "GET"
+    params:
+      - {name: "sku", type: "path"}
+      - {name: "page", type: "query"}
+      - {name: "x-tenant", type: "header"}
+  - url: "/v4/products"
+    method: "POST"
+    params:
+      - {name: "title", type: "json"}
+      - {name: "x-tenant", type: "header"}
+  - url: "/v4/submit"
+    method: "POST"
+    params:
+      - {name: "email", type: "form"}
+  - url: "/v4/products/:sku"
+    method: "PATCH"
+    params:
+      - {name: "sku", type: "path"}
+      - {name: "title", type: "form"}
+  - url: "/v4/products/:sku"
+    method: "DELETE"
+    params:
+      - {name: "sku", type: "path"}

@@ -4,15 +4,17 @@ Effect:
   match:
     all:
       - contains: HttpApiEndpoint
-      - regex: '(?:from\s*|require\(\s*)[''"](?:@effect/platform(?:/HttpApi\w*)?|effect/unstable/httpapi(?:/\w+)?)[''"]'
+      - regex: '(?:from\s*|require\(\s*)[''"](?:@effect/platform(?:/HttpApi\w*)?|effect/(?:unstable/httpapi|http-api)(?:/\w+)?)[''"]'
   examples:
     match:
       - {path: src/api.ts, content: "import { HttpApiEndpoint, HttpApiGroup } from \"@effect/platform\""}
       - {path: src/api.ts, content: "import { HttpApiEndpoint } from \"effect/unstable/httpapi\""}
+      - {path: src/api.ts, content: "import { HttpApiEndpoint as E } from \"effect/http-api\""}
       - {path: src/api.ts, content: "import * as HttpApiEndpoint from \"@effect/platform/HttpApiEndpoint\""}
     no_match:
       - {path: src/client.ts, content: "import { HttpClient, FileSystem } from \"@effect/platform\""}
       - {path: src/notes.ts, content: "// HttpApiEndpoint is from Effect"}
+      - {path: src/client.ts, content: "import { HttpApiEndpoint } from \"effect/http-api-client\""}
 
 Encore:
   key: ts_encore

@@ -3,7 +3,7 @@ module Noir::TSContractExtractor
   # negative binding for a conflicting import so it cannot fall through to
   # the conventional global names used by snippets and local barrels.
   private class EffectBindings
-    ROOTS   = {"@effect/platform", "effect/unstable/httpapi"}
+    ROOTS   = {"@effect/platform", "effect/unstable/httpapi", "effect/http-api"}
     MODULES = {"HttpApiEndpoint", "HttpApiSchema"}
     @names = {"HttpApiEndpoint" => "HttpApiEndpoint", "HttpApiSchema" => "HttpApiSchema"}
 
