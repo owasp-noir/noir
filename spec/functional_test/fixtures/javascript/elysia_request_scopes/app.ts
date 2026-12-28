@@ -26,5 +26,14 @@ const app = new Elysia()
     if (context.headers.mode) fields = { label: 'compact' };
     else fields = { label: 'full' };
     return fields.label;
+  })
+  .get('/js-request-hardening/elysia/sources', context => {
+    const fields = context.query.preview ? context.headers : context.cookie;
+    return fields.language;
+  })
+  .get('/js-request-hardening/elysia/defaults', context => {
+    let fields = {};
+    if (context.headers.enabled) fields = context.query;
+    return fields['page'];
   });
 export default app;

@@ -28,4 +28,14 @@ server.route([
     else fields = req.state;
     return fields.sid;
   } },
+  { method: 'GET', path: '/js-request-hardening/hapi/sources', handler(req) {
+    let fields = req.query;
+    if (req.query.useHeaders) fields = req.headers;
+    return fields.locale;
+  } },
+  { method: 'GET', path: '/js-request-hardening/hapi/literal', handler(req) {
+    if (false) return req.query.disabled;
+    const fields = true ? req.state : req.headers;
+    return fields.theme;
+  } },
 ]);

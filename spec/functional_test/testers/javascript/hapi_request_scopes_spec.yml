@@ -1,5 +1,5 @@
 fixture: fixtures/javascript/hapi_request_scopes/
-counts: {techs: 1, endpoints: 5}
+counts: {techs: 1, endpoints: 7}
 endpoints:
   - url: "/js-request-hardening/hapi/search"
     method: "GET"
@@ -27,3 +27,13 @@ endpoints:
     params:
       - {name: "skip", type: "query"}
       - {name: "sid", type: "cookie"}
+  - url: "/js-request-hardening/hapi/sources"
+    method: "GET"
+    params:
+      - {name: "useHeaders", type: "query"}
+      - {name: "locale", type: "query"}
+      - {name: "locale", type: "header"}
+  - url: "/js-request-hardening/hapi/literal"
+    method: "GET"
+    params:
+      - {name: "theme", type: "cookie"}
