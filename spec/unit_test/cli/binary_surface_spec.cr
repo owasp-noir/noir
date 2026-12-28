@@ -500,6 +500,28 @@ describe "noir CLI surface (built binary)" do
       end
     end
 
+    it "matches each command's standalone help with leading global flags" do
+      Noir::CLI::Catalog::NAMES.each do |name|
+        page = run_noir(["--no-color", "help", name])
+        page.exit_code.should eq(0)
+        run_noir(["--no-color", "--no-spinner", name, "-h"]).should eq(page)
+      end
+    end
+
+    it "leaves a help-shaped path after the option terminator to scan" do
+      result = run_noir(%w[scan -- --help])
+      result.exit_code.should eq(1)
+      result.stdout.should be_empty
+      result.stderr.should contain("Base path does not exist: --help")
+    end
+
+    it "leaves a help-shaped format value to the list parser" do
+      result = run_noir(%w[list techs --format --help])
+      result.exit_code.should eq(1)
+      result.stdout.should be_empty
+      result.stderr.should contain(%(unknown format "--help"))
+    end
+
     it "dies on an unknown command" do
       result = run_noir(["help", "bogus"])
       result.stderr.should contain("Unknown command: bogus")

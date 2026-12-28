@@ -1,16 +1,11 @@
-require "./startup"
+require "./catalog_commands"
 require "./commands/scan"
 require "./commands/trace"
 require "./commands/reach"
 require "./commands/query"
 require "./commands/check"
 require "./commands/compare"
-require "./commands/diff"
 require "./commands/tui"
-require "./commands/list"
-require "./commands/cache"
-require "./commands/doctor"
-require "./commands/config"
 require "./commands/rules"
 
 # Top-level subcommand router.
@@ -37,7 +32,7 @@ require "./commands/rules"
 module Noir::CLI::Router
   def self.dispatch(argv : Array(String) = ARGV)
     if pending = prepare(argv)
-      run(*pending)
+      run(*pending) unless run_catalog_command(*pending)
     end
   end
 
@@ -49,14 +44,8 @@ module Noir::CLI::Router
     when "query"   then QueryCommand.run(args)
     when "check"   then CheckCommand.run(args)
     when "compare" then CompareCommand.run(strip_global_flags(args))
-    when "diff"    then DiffCommand.run(strip_global_flags(args))
     when "tui"     then TuiCommand.run(strip_global_flags(args))
-    when "list"    then ListCommand.run(strip_global_flags(args))
-    when "cache"   then CacheCommand.run(strip_global_flags(args))
-    when "doctor"  then DoctorCommand.run(strip_global_flags(args))
-    when "config"  then ConfigCommand.run(strip_global_flags(args))
     when "rules"   then RulesCommand.run(strip_global_flags(args))
-    when "help"    then HelpCommand.run(args)
     else
       # Catalog::NAMES guards this branch — should never be reached.
       Noir::CLI.die("Unknown command: #{command}")
