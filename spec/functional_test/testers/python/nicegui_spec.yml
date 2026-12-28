@@ -1,0 +1,12 @@
+fixture: fixtures/python/nicegui/
+counts: {techs: 1, endpoints: 3}
+options: {include_callee: true}
+endpoints:
+  - url: "/users/{uid}"
+    method: GET
+    callees: [{name: display_name, line: 6}]
+    params: [{name: uid, type: path}, {name: lang, type: query}]
+  - url: /admin/reports/summary
+    method: GET
+    params: [{name: year, type: query}]
+  - {url: /refresh, method: POST}

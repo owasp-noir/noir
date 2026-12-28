@@ -285,6 +285,18 @@ python_masonite:
     websocket: false
   context: {callee: true, guards: true}
 
+python_nicegui:
+  framework: "NiceGUI"
+  language: "Python"
+  similar: ["nicegui", "python-nicegui", "python_nicegui"]
+  supported:
+    endpoint: true
+    method: true
+    params: {query: true, path: true, body: false, header: false, cookie: false}
+    static_path: false
+    websocket: false
+  context: {callee: true}
+
 python_odoo:
   framework: "Odoo"
   language: "Python"

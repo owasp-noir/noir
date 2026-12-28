@@ -509,6 +509,22 @@ Masonite:
       - {path: app.py, content: "from flask import Flask"}
       - {path: routes/web.txt, content: "from masonite.routes import Route"}
 
+NiceGUI:
+  key: python_nicegui
+  files: {extensions: [.py]}
+  match:
+    all:
+      - contains: nicegui
+      - regex: '(?m)^[ \t]*(?:from[ \t]+nicegui(?:\.\w+)*[ \t]+import\b|import[ \t]+(?:[\w.]+\s*,\s*)*nicegui\b)'
+  examples:
+    match:
+      - {path: app.py, content: "import nicegui as lib"}
+      - {path: main.py, content: "from nicegui import ui"}
+    no_match:
+      - {path: helper.py, content: "# import nicegui"}
+      - {path: unrelated.py, content: "import nicegui_extras"}
+      - {path: app.txt, content: "import nicegui"}
+
 Odoo:
   key: python_odoo
   files: {extensions: [.py]}
