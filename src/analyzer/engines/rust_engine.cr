@@ -1023,11 +1023,21 @@ module Analyzer::Rust
       nil
     end
 
-    # `src/lib.rs`, `src/main.rs` or a manifest's `[lib] path`.
+    # A multi-file Cargo example is its own crate. Its `mod web;` lives
+    # next to examples/<name>/main.rs, outside the package's src/ tree.
+    private def rust_example_root(dir : String) : String?
+      examples = File.dirname(dir)
+      return unless File.basename(examples) == "examples" && cargo_package_dirs.includes?(File.dirname(examples))
+      rust_rs_files[File.join(dir, "main.rs")]?
+    end
+
     private def rust_crate_root?(expanded : String) : Bool
       base = File.basename(expanded)
-      ((base == "lib.rs" || base == "main.rs") && File.basename(File.dirname(expanded)) == "src") ||
-        rust_crate_roots[1].includes?(expanded)
+      if base == "lib.rs" || base == "main.rs"
+        dir = File.dirname(expanded)
+        return true if File.basename(dir) == "src" || (base == "main.rs" && rust_example_root(dir))
+      end
+      rust_crate_roots[1].includes?(expanded)
     end
 
     # The crate root `crate::` means in `file`: `main.rs` for `main.rs`
@@ -1048,6 +1058,9 @@ module Analyzer::Rust
             return main_root if rust_imports(main_root).mods.includes?(top) && !rust_imports(lib_root).mods.includes?(top)
           end
           return lib_root || main_root
+        end
+        if example = rust_example_root(dir)
+          return example
         end
         parent = File.dirname(dir)
         return if parent == dir

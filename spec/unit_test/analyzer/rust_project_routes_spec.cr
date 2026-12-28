@@ -455,6 +455,170 @@ describe "Rust project route composition", tags: "functional" do
     routes.map { |ep| {ep.method, ep.url} }.should eq([{"POST", "/api/items"}])
   end
 
+  it "expands method arrays only for the Rocket vector passed to mount" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      use rocket::{http::Method as M, route::Route};
+      fn app() {
+          let mut other = Vec::new();
+          other.push(Route::new(M::Delete, "/unmounted", h));
+          let mut live = Vec::new();
+          for verb in [M::Get, M::Patch] {
+              live.push(Route::ranked(2, verb, "/posts/<id>?<lang>", h));
+          }
+          #[cfg(test)] live.push(Route::new(M::Get, "/test", h));
+          rocket::build().mount("/v1", live);
+      }
+      RUST
+    routes.map { |e| {e.method, e.url} }.sort!.should eq([{"GET", "/v1/posts/{id}"}, {"PATCH", "/v1/posts/{id}"}])
+    routes.first.params.map(&.name).sort!.should eq(["id", "lang"])
+  end
+
+  it "resolves Rocket factory options through a workspace re-export and respects explicit overrides" do
+    root = File.expand_path("virtual-rocket-factory")
+    CodeLocator.instance.clear_all
+    files = {
+      "Cargo.toml"               => "[workspace]\nmembers = [\"web\", \"settings\"]",
+      "settings/Cargo.toml"      => "[package]\nname = \"settings\"",
+      "settings/src/lib.rs"      => "mod defaults; pub use defaults::*; pub const ROOT: &str = \"/default\";",
+      "settings/src/defaults.rs" => <<-RUST,
+        use crate::ROOT;
+        pub struct Options { pub path: String, pub status: Option<String> }
+        impl Default for Options {
+            fn default() -> Self {
+                Self { path: ROOT.to_string(), status: Some("/ready".into()) }
+            }
+        }
+        RUST
+      "web/Cargo.toml"      => "[package]\nname = \"web\"\n[dependencies]\nrocket = \"0.5\"\nsettings = { path = \"../settings\" }",
+      "web/src/lib.rs"      => "mod handlers; pub use handlers::build; pub use settings::Options;",
+      "web/src/handlers.rs" => <<-RUST,
+        use rocket::http::Method as M;
+        use rocket::route::Route;
+        const METHODS: [M; 2] = [M::Get, M::Post];
+        fn make(path: &str, method: M) -> Route { Route::new(method, path, h) }
+        pub fn build(opts: &settings::Options, debug: bool) -> Vec<Route> {
+            let mut out = Vec::new();
+            for verb in METHODS { out.push(make(&opts.path, verb)); }
+            if let Some(p) = opts.status.as_deref() { out.push(make(p, M::Head)); }
+            if debug { out.push(make("/debug", M::Get)); }
+            out
+        }
+        RUST
+      "web/examples/demo/pages.rs" => <<-RUST,
+        #[get("/page")] fn page() {}
+        pub fn routes() -> Vec<rocket::Route> { routes![page] }
+        RUST
+      "web/examples/demo/main.rs" => <<-RUST,
+        use web::{build, Options};
+        mod pages;
+        fn main() {
+            let a = Options { status: None, ..Default::default() };
+            let b = Options { path: "/custom".into(), ..Default::default() };
+            let mut first = build(&a, false);
+            first.extend(pages::routes());
+            rocket::build().mount("/a", first).mount("/b", build(&b, true));
+        }
+        RUST
+    }
+    files.each { |name, source| CodeLocator.instance.register_file(File.join(root, name), source) }
+    options = create_test_options
+    options["base"] = YAML::Any.new([YAML::Any.new(root)])
+    routes = Analyzer::Rust::Rocket.new(options).analyze
+    routes.map { |e| "#{e.method} #{e.url}" }.sort!.should eq([
+      "GET /a/default", "GET /a/page", "GET /b/custom", "GET /b/debug",
+      "HEAD /b/ready", "POST /a/default", "POST /b/custom",
+    ])
+  ensure
+    CodeLocator.instance.clear_all
+  end
+
+  it "rejects cleared Rocket vectors and unresolved method and option values" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      use rocket::{Route, http::Method as M};
+      struct Options { path: String }
+      impl Default for Options { fn default() -> Self { Self { path: "/old".into() } } }
+      fn build(opts: &Options) -> Vec<Route> {
+          let mut out = vec![];
+          out.push(Route::new(M::Get, &opts.path, h));
+          for method in dynamic() { out.push(Route::new(method, "/unknown", h)); }
+          for method in [M::Delete; 0] { out.push(Route::new(method, "/empty", h)); }
+          out.push(Route::new(M::Post, "/ok", h));
+          out
+      }
+      fn cleared() -> Vec<Route> {
+          let mut out = Vec::new();
+          out.push(Route::new(M::Get, "/old", h));
+          out.clear();
+          out
+      }
+      fn app() {
+          let opts = Options { path: read_config(), ..Default::default() };
+          let mut routes = build(&opts);
+          routes.clear();
+          rocket::build().mount("/api", build(&opts)).mount("/bad", cleared()).mount("/empty", routes);
+      }
+      RUST
+    routes.map(&.url).should eq(["/api/ok"])
+  end
+
+  it "does not reuse a Rocket factory argument after mutation or shadowing" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      use rocket::{Route, http::Method as M};
+      struct Options { path: String }
+      fn change(mut opts: Options) -> Vec<Route> {
+          let mut out = Vec::new();
+          opts.path = configured_path();
+          out.push(Route::new(M::Get, &opts.path, h));
+          out
+      }
+      fn shadow(path: &str) -> Vec<Route> {
+          let mut out = Vec::new();
+          let path = configured_path();
+          out.push(Route::new(M::Get, path, h));
+          out
+      }
+      fn app() {
+          let opts = Options { path: "/old".into() };
+          rocket::build().mount("/a", change(opts)).mount("/b", shadow("/old"));
+      }
+      RUST
+    routes.should be_empty
+  end
+
+  it "does not register discarded macro lists inside a generated Rocket collector" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      use rocket::{Route, http::Method};
+      #[get("/other")] fn other() {}
+      fn build() -> Vec<Route> {
+          let unused = routes![other];
+          let mut out = Vec::new();
+          out.push(Route::new(Method::Get, "/ok", h));
+          out
+      }
+      fn app() { rocket::build().mount("/api", build()).mount("/actual", routes![other]); }
+      RUST
+    routes.map(&.url).sort!.should eq(["/actual/other", "/api/ok"])
+  end
+
+  it "does not mistake a foreign constructor or a discarded helper result for a Rocket route" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      use foreign::Route;
+      use rocket::http::Method as M;
+      fn make(m: M, path: &str) -> rocket::Route {
+          let unused = rocket::Route::new(m, path, h);
+          other()
+      }
+      fn build() -> Vec<rocket::Route> {
+          let mut out = Vec::new();
+          out.push(Route::new(M::Post, "/foreign", h));
+          out.push(make(M::Get, "/unused"));
+          out
+      }
+      fn app() { rocket::build().mount("/api", build()); }
+      RUST
+    routes.should be_empty
+  end
+
   it "keeps interleaved mutable Rocket lists separate across feature-gated additions" do
     routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
       #[get("/me")] fn profile() {}

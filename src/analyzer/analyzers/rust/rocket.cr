@@ -1,4 +1,5 @@
 require "../../engines/rust_engine"
+require "./rocket/generated_routes"
 require "../../../ext/tree_sitter/tree_sitter"
 require "../../../miniparsers/rust_callee_extractor_ts"
 require "../../../miniparsers/rust_rocket_base"
@@ -12,6 +13,8 @@ module Analyzer::Rust
   # the `data = "<...>"` form, query / path angle-bracket params, and
   # `CookieJar` / `headers().get(...)` body uses.
   class Rocket < RustEngine
+    include GeneratedRoutes
+
     analyzer_for "rust_rocket"
 
     # Only files inside a crate that depends on `rocket`. See
@@ -162,14 +165,24 @@ module Analyzer::Rust
             routes = route_list(arg, path, src, imports)
             if mapped = maps.try(&.mapped_list(arg))
               collect_routes_macro_leaves(mapped[0], src, routes, mapped[1])
-            elsif Noir::TreeSitter.node_type(arg) == "macro_invocation"
-              collect_routes_macro_leaves(arg, src, routes)
-            elsif ref = collector_ref(arg, src)
-              routes.calls << ref
-              has_calls = true
-            elsif lists = mutable_route_lists(arg, src, regions, bindings)
-              lists.each { |list| collect_routes_macro_leaves(list, src, routes) }
+            elsif lists = mount_inputs(arg, src, regions, bindings)
+              lists.each do |list|
+                if target = collector_ref(list, src)
+                  # Once the returned vector is known, walking the whole
+                  # function would also register unrelated temporary lists.
+                  next if collect_generated_routes(target, list, prefix, path, src, bindings)
+                  routes.calls << target
+                else
+                  collect_routes_macro_leaves(list, src, routes)
+                end
+              end
+            elsif src.includes?("push") && Noir::TreeSitter.node_type(arg) == "identifier"
+              if block = route_binding_block(arg)
+                factory = Factory.new(path, src, root, prefix, rust_imports(path, src), regions)
+                generated_vector(factory, block, arg, Values.new)
+              end
             end
+            has_calls = true unless routes.calls.empty?
             @direct_mount_files << path unless routes.leaves.empty?
             mounts << {prefix, routes} unless routes.leaves.empty? && routes.calls.empty?
           end
@@ -225,18 +238,23 @@ module Analyzer::Rust
       logger.debug "rocket mount-index scan error #{path}: #{e}"
     end
 
-    # Mutable vectors are safe to follow only while every use between the
-    # initializer and mount adds known routes. Reject the entire prefix on
-    # reassignment, borrowing, or a mutation inside another expression.
-    private def mutable_route_lists(arg, source, regions, bindings) : Array(LibTreeSitter::TSNode)?
-      binding = bindings.lookup(arg) || return
-      return if binding.value
+    private def route_binding_block(arg)
       block = Noir::TreeSitter.parent(arg)
       while block && Noir::TreeSitter.node_type(block) != "block"
         return if Noir::TreeSitter.node_type(block).in?("closure_expression", "function_item")
         block = Noir::TreeSitter.parent(block)
       end
-      return unless block
+      block
+    end
+
+    # Mutable vectors are safe to follow only while every use between the
+    # initializer and mount adds known routes. Reject the entire prefix on
+    # reassignment, borrowing, or a mutation inside another expression.
+    private def mount_inputs(arg, source, regions, bindings) : Array(LibTreeSitter::TSNode)?
+      return [arg] if Noir::TreeSitter.node_type(arg).in?("macro_invocation", "call_expression")
+      binding = bindings.lookup(arg) || return
+      return if binding.value
+      block = route_binding_block(arg) || return
 
       name = Noir::TreeSitter.node_text(arg, source).lchop("r#")
       # The routes! macro and a variable named routes can coexist.
@@ -258,7 +276,7 @@ module Analyzer::Rust
           return if finish == stop || lists.empty?
           list = appended_list(stmt, name, source) || return
         end
-        return unless route_macro?(list, source)
+        return unless route_macro?(list, source) || collector_ref(list, source)
         lists << list
       end
       lists
@@ -556,24 +574,10 @@ module Analyzer::Rust
     end
 
     private def manual_endpoint(route, prefix, path, source, imports, functions, bindings) : Endpoint?
-      constructor = call_function_text(route, source) || return
-      owner, _, name = rocket_reference(constructor, imports).rpartition("::")
-      return unless owner == "rocket::Route"
-      return unless name.in?("new", "ranked")
-      arguments = Noir::TreeSitter.field(route, "arguments") || return
-      args = [] of LibTreeSitter::TSNode
-      Noir::TreeSitter.each_named_arg(arguments) { |child| args << child }
-      return unless args.size == (name == "new" ? 3 : 4)
-      method_ref = rocket_reference(Noir::TreeSitter.node_text(args[-3], source), imports)
-      return unless method_ref.starts_with?("rocket::http::Method::")
-      method = method_ref.lchop("rocket::http::Method::").downcase
-      return unless rocket_method?(method)
+      args = route_constructor_args(route, source, imports) || return
+      method = route_method(args[-3], source, imports) || return
       uri = resolve_rust_str(bindings.resolve(args[-2]), source, path) || return
-      return unless uri.starts_with?('/')
-      url = Noir::URLPath.join(prefix, canonicalize_rocket_path(uri), :rooted_mount)
-      params = extract_params(uri, nil, nil, source, path)
-      details = Details.new(PathInfo.new(path, Noir::TreeSitter.node_start_row(route) + 1))
-      endpoint = Endpoint.new(url, method.upcase, params, details)
+      endpoint = constructed_endpoint(route, prefix, method, uri, path, source) || return
       if handler = functions[Noir::TreeSitter.node_text(args.last, source)]?
         endpoint.handler = rust_handler(handler, source, path)
         attach_handler_callees(handler, source, path, endpoint) if callees_needed?
