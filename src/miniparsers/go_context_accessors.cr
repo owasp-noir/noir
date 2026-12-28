@@ -1,40 +1,146 @@
-# Gin and Echo hand us the selected registration arguments or the body of
-# a named handler. Resolve the receiver at the use site before interpreting
-# methods like Query, Get and Cookie as reads from the incoming request.
+# Resolve the receiver at the use site before interpreting methods like
+# Query, Get and Cookie as reads from the incoming request.
 module Noir::GoRequestParamExtractor
   alias TS = Noir::TreeSitter
 
+  FIBER_GATE = /Quer|Get|Param|Form|Cookie|Parser/
+
+  private def context_framework(name)
+    case name
+    when "gin"   then :gin
+    when "echo"  then :echo
+    when "fiber" then :fiber
+    end
+  end
+
   def apply_context_reads(lines, endpoints, file, resolver, middleware = false)
-    return if endpoints.empty? || lines.none?(&.matches?(GoContextReads::GATE))
-    framework = resolver.framework == "gin" ? :gin : :echo
+    framework = context_framework(resolver.framework) || return
+    gate = framework == :fiber ? FIBER_GATE : GoContextReads::GATE
+    return if endpoints.empty? || lines.none?(&.matches?(gate))
     # Synthetic library reads and individual builder lines have no signature.
     unless lines.any?(&.includes?("func"))
+      return if framework == :fiber
       return GoContextReads.apply(lines, endpoints, framework, middleware)
     end
 
     return if direct_context_reads?(lines, endpoints, file, resolver, framework, middleware)
 
     text = lines.size == 1 ? lines.first : lines.join("\n")
-    seen = Set({String, String}).new
     resolver.with_binding_tree(text, file) do |root, source|
-      # Multiple handler arguments can contain separate function literals.
-      # Walk the complete fragment, keeping each lookup in its lexical block.
       scope = read_scope(root, source, nil, index_parameters: true)
       ctx = Context.new(resolver, file, lines, resolver.constants(File.dirname(file)), scope: scope)
-      TS.walk(root) do |node|
-        type = TS.go_node_type(node)
-        next unless type == "call_expression" || type == "index_expression"
-        next unless read = context_read(node, source, ctx, framework)
-        next unless seen.add?(read)
-        GoContextReads.add(endpoints, framework, middleware, read[0], read[1])
+      guard = framework_guard(root, source, ctx, framework, include_literals: true)
+      groups = guard && endpoints.size > 1 ? endpoints.group_by(&.method).values : [endpoints]
+      groups.each do |targets|
+        seen = Set({String, String}).new
+        each_context_node(root, source, targets.first.method, guard) do |node|
+          type = TS.go_node_type(node)
+          next unless type == "call_expression" || type == "index_expression"
+          case read = context_read(node, source, ctx, framework)
+          when Tuple
+            next unless seen.add?(read)
+            add_context_read(targets, framework, middleware, read[0], read[1])
+          when Array
+            read.each { |param| add_context_read(targets, framework, middleware, param.name, param.param_type, param) }
+          end
+        end
       end
+    end
+  end
+
+  private def add_context_read(targets, framework, middleware, name, kind, param = nil)
+    return GoContextReads.add(targets, framework, middleware, name, kind) unless framework == :fiber
+    targets.each do |ep|
+      next if ep.url.empty? || ep.method.empty?
+      next if middleware && kind == "path" && !Noir::GoNamedHandler.path_slot?(ep.url, name)
+      ep.push_param(param || Param.new(name, "", kind))
+    end
+  end
+
+  private def each_context_node(root, source, verb, guard, &block : LibTreeSitter::TSNode ->)
+    if guard
+      reachable_nodes(root, source, verb, guard, &block)
+    else
+      TS.walk(root, &block)
+    end
+  end
+
+  # Method tests in both accessor and binding passes use the same typed
+  # receiver. An explicit method override makes the registered verb unsafe
+  # to assume anywhere in this fragment.
+  private record FrameworkGuard, ctx : Context, framework : Symbol, include_literals : Bool
+
+  private def framework_guard(root, source, ctx, framework, include_literals = false)
+    return unless ctx.lines.any?(&.includes?("Method"))
+    changed = false
+    TS.walk(root) do |node|
+      next if changed
+      case TS.go_node_type(node)
+      when "assignment_statement"
+        left = TS.field(node, "left") || next
+        TS.each_named_arg(left) do |target|
+          target = TS.unwrap_expression(target)
+          next unless TS.node_type?(target, "selector_expression")
+          changed = true if GoBinding.node_field(target, "field", source).in?("Method", "Request")
+        end
+      when "call_expression"
+        next if framework == :gin
+        args = TS.field(node, "arguments") || next
+        next if TS.named_arg_count(args) == 0
+        function = TS.field(node, "function") || next
+        selector = context_selector(function, source, ctx) || next
+        changed = true if GoBinding.node_field(selector, "field", source).in?("SetRequest", "Method")
+      end
+    end
+    FrameworkGuard.new(ctx, framework, include_literals) unless changed
+  end
+
+  private def framework_condition_string(node, source, verb, guard, depth) : String?
+    return if depth > 16
+    ctx = guard.ctx
+    framework = guard.framework
+    node = TS.unwrap_expression(node)
+    case TS.go_node_type(node)
+    when "identifier"
+      name = TS.node_text(node, source)
+      if local = request_local(name, node, source, ctx)
+        value = local.value || return
+        return framework_condition_string(value, source, verb, guard, depth + 1)
+      end
+      ctx.bindings[name]?
+    when "selector_expression"
+      receiver = TS.field(node, "operand") || return
+      field = GoBinding.node_field(node, "field", source)
+      if field == "Method"
+        return verb if verb != "ANY" && context_origin(receiver, source, ctx, framework) == :request
+      elsif field.starts_with?("Method") && TS.node_type?(receiver, "identifier")
+        qualifier = TS.node_text(receiver, source)
+        file = ctx.file || return
+        path = ctx.resolver.try(&.aliases(file)[qualifier]?)
+        return unless path == "net/http" || (framework == :fiber && path && fiber_package?(path))
+        return if request_local(qualifier, receiver, source, ctx)
+        method = field.lchop("Method").upcase
+        return method if ALLOWED_HTTP_METHODS.includes?(method)
+      end
+      nil
+    when "call_expression"
+      return unless framework == :fiber && verb != "ANY"
+      args = TS.field(node, "arguments") || return
+      return unless TS.named_arg_count(args) == 0
+      function = TS.field(node, "function") || return
+      selector = context_selector(function, source, ctx) || return
+      return unless GoBinding.node_field(selector, "field", source) == "Method"
+      receiver = TS.field(selector, "operand") || return
+      verb if context_origin(receiver, source, ctx, framework) == :context
+    else
+      request_key(node, source, ctx)
     end
   end
 
   # Avoid reparsing a handler made entirely of literal calls. No line can
   # introduce a binding or a nested expression. Commit the reads only after
   # validating the whole fragment, including its receiver and import.
-  DIRECT_SIGNATURE = /\A\s*func\s*(?:\w+\s*)?\(\s*(\w+)\s+(\*?\w+\.Context)\s*\)\s*(?:error\s*)?\{\s*\z/
+  DIRECT_SIGNATURE = /\A\s*func\s*(?:\w+\s*)?\(\s*(\w+)\s+(\*?\w+\.(?:Context|Ctx))\s*\)\s*(?:error\s*)?\{\s*\z/
   DIRECT_CALL      = /\A\s*(?:_\s*=\s*|return\s+)?(\w+)\.(\w+)\(\s*"([^"\\\n]*)"\s*(?:,\s*("[^"\\\n]*"|\d+)\s*)?\)\s*;?\s*\z/
 
   private def direct_context_reads?(lines, endpoints, file, resolver, framework, middleware) : Bool
@@ -46,8 +152,10 @@ module Noir::GoRequestParamExtractor
     1.upto(lines.size - 2) do |i|
       line = lines[i]
       next if line.blank?
+      # Echo and Fiber handlers returning error commonly end this way.
+      next if i == lines.size - 2 && line.strip == "return nil"
       # Validate unrelated calls without allocating captures for each one.
-      unless line.matches?(GoContextReads::GATE)
+      unless line.matches?(framework == :fiber ? FIBER_GATE : GoContextReads::GATE)
         return false unless line.matches?(DIRECT_CALL)
         next
       end
@@ -55,15 +163,25 @@ module Noir::GoRequestParamExtractor
       return false unless call[1] == receiver
       method = call[2]
       kind = accessor_kind(:context, method, framework) || next
-      next unless method.in?("DefaultQuery", "DefaultPostForm") == !call[4]?.nil?
+      next unless accessor_arity?(framework, method, call[4]? ? 2 : 1)
       key = call[3]
       reads << {key, kind} unless key.empty?
     end
-    reads.each { |name, kind| GoContextReads.add(endpoints, framework, middleware, name, kind) }
+    reads.each { |name, kind| add_context_read(endpoints, framework, middleware, name, kind) }
     true
   end
 
-  private def context_read(node, source, ctx, framework) : Tuple(String, String)?
+  private def accessor_arity?(framework, method, count)
+    if framework == :fiber
+      count == 1 || (count == 2 && method != "FormFile")
+    else
+      count == (method.in?("DefaultQuery", "DefaultPostForm") ? 2 : 1)
+    end
+  end
+
+  FIBER_PARSERS = %w[BodyParser QueryParser ReqHeaderParser ParamsParser CookieParser]
+
+  private def context_read(node, source, ctx, framework) : (Tuple(String, String) | Array(Param))?
     if TS.node_type?(node, "index_expression")
       return if request_index_write?(node)
       operand = TS.field(node, "operand") || return
@@ -75,10 +193,17 @@ module Noir::GoRequestParamExtractor
       key = TS.first_named_arg(args) || return
       selector = context_selector(function, source, ctx) || return
       method = GoBinding.node_field(selector, "field", source)
-      count = method.in?("DefaultQuery", "DefaultPostForm") ? 2 : 1
-      return unless TS.named_arg_count(args) == count
       receiver = TS.field(selector, "operand") || return
-      kind = accessor_kind(context_origin(receiver, source, ctx, framework), method, framework)
+      origin = context_origin(receiver, source, ctx, framework)
+      count = TS.named_arg_count(args)
+      if framework == :fiber && origin == :context && FIBER_PARSERS.includes?(method)
+        return unless count == 1
+        file = ctx.file || return
+        dest = GoBinding.destination(TS.node_text(key, source), node, source, file, ctx.destinations)
+        return GoBinding.params(method, "", dest, ctx.resolver.try(&.structs))
+      end
+      return unless accessor_arity?(origin == :context ? framework : :http, method, count)
+      kind = accessor_kind(origin, method, framework)
     end
     return unless kind && key
     name = request_key(key, source, ctx) || return
@@ -143,6 +268,11 @@ module Noir::GoRequestParamExtractor
       case origin
       when :context
         return :context if framework == :gin && method == "Copy"
+        if framework == :fiber
+          return :query if method == "Queries"
+          return :header if method == "GetReqHeaders"
+          return :path if method == "AllParams"
+        end
         return unless framework == :echo
         return :request if method == "Request"
         :query if method == "QueryParams"
@@ -154,6 +284,10 @@ module Noir::GoRequestParamExtractor
     end
   end
 
+  private def fiber_package?(path) : Bool
+    path.matches?(%r{\Agithub.com/gofiber/fiber(?:/v[23])?\z})
+  end
+
   private def echo_package?(path) : Bool
     path == "github.com/labstack/echo" || path.matches?(%r{\Agithub.com/labstack/echo/v\d+\z})
   end
@@ -161,10 +295,11 @@ module Noir::GoRequestParamExtractor
   private def framework_context_type?(type, file, resolver, framework, depth = 0) : Bool
     return false if depth > 4
     qualifier, _, name = type.lchop('*').strip.rpartition('.')
-    if name == "Context" && !qualifier.empty?
+    if name == (framework == :fiber ? "Ctx" : "Context") && !qualifier.empty?
       path = resolver.aliases(file)[qualifier]?
       return qualifier == framework.to_s unless path
       return path == "github.com/gin-gonic/gin" if framework == :gin
+      return fiber_package?(path) if framework == :fiber
       return echo_package?(path)
     end
     if target = resolver.structs.alias_target(type, file)
@@ -176,6 +311,7 @@ module Noir::GoRequestParamExtractor
 
   private def collection_kind(origin) : String?
     case origin
+    when :path       then "path"
     when :header     then "header"
     when :query      then "query"
     when :form       then "form"
@@ -197,6 +333,15 @@ module Noir::GoRequestParamExtractor
       when "PostFormValue", "FormFile" then "form"
       end
     when :context
+      if framework == :fiber
+        return case method
+        when "Get"                                          then "header"
+        when "Cookies"                                      then "cookie"
+        when "Params", "ParamsInt"                          then "path"
+        when "FormValue", "FormFile"                        then "form"
+        when "Query", "QueryInt", "QueryFloat", "QueryBool" then "query"
+        end
+      end
       return "cookie" if method == "Cookie"
       return "path" if method == "Param"
       return "form" if method == "FormFile"

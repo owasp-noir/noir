@@ -1,0 +1,83 @@
+fixture: fixtures/go/fiber_request_reads/
+counts: {techs: 1, endpoints: 18}
+endpoints:
+  - url: "/early"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+  - url: "/early"
+    method: "POST"
+    params:
+      - {name: "title", type: "form"}
+  - url: "/choose"
+    method: "GET"
+    params:
+      - {name: "sort", type: "query"}
+  - url: "/choose"
+    method: "POST"
+    params:
+      - {name: "bodyField", type: "form"}
+  - url: "/inline"
+    method: "GET"
+    params:
+      - {name: "visible", type: "query"}
+  - url: "/headers"
+    method: "GET"
+    params:
+      - {name: "X-A", type: "header"}
+      - {name: "X-B", type: "header"}
+  - url: "/key"
+    method: "GET"
+    params:
+      - {name: "X-Trace", type: "header"}
+  - url: "/typed"
+    method: "GET"
+    params:
+      - {name: "limit", type: "query"}
+      - {name: "active", type: "query"}
+      - {name: "ratio", type: "query"}
+  - url: "/method"
+    method: "GET"
+    params:
+      - {name: "session", type: "cookie"}
+  - url: "/collections"
+    method: "GET"
+    params:
+      - {name: "read", type: "query"}
+      - {name: "X-Map", type: "header"}
+  - url: "/shadow"
+    method: "GET"
+    params:
+      - {name: "keep", type: "query"}
+  - url: "/text"
+    method: "GET"
+    params:
+      - {name: "actual", type: "cookie"}
+  - url: "/dynamic"
+    method: "GET"
+    params:
+      - {name: "X-Key", type: "header"}
+  - url: "/form"
+    method: "POST"
+    params:
+      - {name: "field", type: "form"}
+      - {name: "file", type: "form"}
+  - url: "/parsers"
+    method: "GET"
+    params:
+      - {name: "name", type: "query"}
+      - {name: "X-Name", type: "header"}
+      - {name: "id", type: "cookie"}
+  - url: "/body"
+    method: "POST"
+    params:
+      - {name: "title", type: "json"}
+  - url: "/opaque"
+    method: "POST"
+    params:
+      - {name: "body", type: "json"}
+  - url: "/setter"
+    method: "POST"
+    params:
+      - {name: "verb", type: "query"}
+      - {name: "override", type: "query"}

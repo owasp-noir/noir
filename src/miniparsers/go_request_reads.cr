@@ -384,6 +384,9 @@ module Noir::GoRequestParamExtractor
   end
 
   private def request_condition_string(node, source, verb, requests, route_path = nil, depth = 0) : String?
+    if requests.is_a?(FrameworkGuard)
+      return framework_condition_string(node, source, verb, requests, depth)
+    end
     return if depth > 16
     case Noir::TreeSitter.node_type(node)
     when "interpreted_string_literal", "raw_string_literal"

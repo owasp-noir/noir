@@ -343,3 +343,32 @@ Run [the Linux comparison script](go_scan_memory.py) twice with `--pairs 12` and
 | Grouped routes | 708 | 627 | 73760 | 74006 |
 
 The first implementation parsed every typed body again when no live tree was available. On sibling handlers the initial median wall time increased by 21.6% over eight pairs. Validating simple literal calls without a second parse reduced that gap to 2.9% in the final comparison. Peak RSS still rose 4.1% on this input. The other peak changes were below 1%. Wall time varied across runs. These inputs exercise unchanged outputs and do not measure the cost of every alias pattern.
+
+## Fiber inputs and method-specific framework reads
+
+Compare a CLI built from `1db8eff3d022094e6816efa794d105af1feef854` with the updated CLI on the same directories. Both used `just build-compact` with Crystal 1.22.0. Each row in a linked YAML tester defines one comparison. Match the method and URL first, then count extra and missing (name, type) pairs on that endpoint. A key used by two methods counts separately for each.
+
+| Cases in tester order | Endpoints | Expected pairs | Baseline extra | Baseline missing | Updated extra | Updated missing |
+|---|---:|---:|---:|---:|---:|---:|
+| 1–13 [Gin](../spec/functional_test/testers/go/gin_method_inputs_spec.yml) | 13 | 18 | 13 | 0 | 0 | 0 |
+| 14–26 [Echo](../spec/functional_test/testers/go/echo_method_inputs_spec.yml) | 13 | 18 | 12 | 0 | 0 | 0 |
+| 27–44 [Fiber](../spec/functional_test/testers/go/fiber_request_reads_spec.yml) | 18 | 26 | 15 | 14 | 0 | 0 |
+| Total | 44 | 62 | 40 | 14 | 0 | 0 |
+
+The cases cover early returns, switches, short-circuit expressions, aliases, method overrides and conditional binding. The Fiber cases also exercise stored methods, collection reads, multiline parsers and misleading selectors in strings or on other receivers. These targeted cases cannot estimate project-wide error rates. Unknown methods and explicit overrides keep both branches possible. Dynamic keys and runtime dispatch can still be unresolved.
+
+The 86 existing Go fixture directories importing these frameworks produced the same 629 method, path and parameter records in both scans.
+
+### Cost on unchanged outputs
+
+Use [the Linux comparison script](go_scan_memory.py) with eight alternating pairs and an extra Fiber input. The Fiber input registers 200 GET routes in one file with one named handler per sibling file. Each handler calls `c.Query("page")`, `c.Get("X-Trace")` and `c.Cookies("session")` and returns nil. Every pair produced identical endpoint and parameter lists.
+
+| Input | Pairs | Baseline wall (ms) | Updated wall (ms) | Baseline peak RSS (KiB) | Updated peak RSS (KiB) |
+|---|---:|---:|---:|---:|---:|
+| Fiber siblings | 28 | 856 | 851.5 | 66388 | 67198 |
+| Gin siblings | 8 | 1380 | 1462.5 | 69764 | 70526 |
+| Gin local | 8 | 1857 | 1687 | 90912 | 90996 |
+| Gin packages | 8 | 831 | 686 | 64968 | 65594 |
+| Gin grouped | 8 | 776 | 809.5 | 74900 | 75208 |
+
+The table reports medians. The first eight Fiber pairs took 689 and 796 ms. A repeat with 20 more pairs took 872.5 and 868 ms. The table pools both runs. Timing varied substantially and peak RSS rose by 1.2% on Fiber. The comparison does not establish a general speedup.

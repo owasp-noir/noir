@@ -1,0 +1,60 @@
+fixture: fixtures/go/gin_method_inputs/
+counts: {techs: 1, endpoints: 13}
+endpoints:
+  - url: "/early"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+  - url: "/early"
+    method: "POST"
+    params:
+      - {name: "title", type: "form"}
+  - url: "/choose"
+    method: "GET"
+    params:
+      - {name: "sort", type: "query"}
+  - url: "/choose"
+    method: "POST"
+    params:
+      - {name: "bodyField", type: "form"}
+  - url: "/inline"
+    method: "GET"
+    params:
+      - {name: "visible", type: "query"}
+  - url: "/compound"
+    method: "GET"
+    params:
+      - {name: "fallback", type: "query"}
+  - url: "/compound"
+    method: "POST"
+    params:
+      - {name: "test", type: "query"}
+      - {name: "name", type: "form"}
+      - {name: "fallback", type: "query"}
+  - url: "/unknown"
+    method: "GET"
+    params:
+      - {name: "mode", type: "query"}
+      - {name: "first", type: "query"}
+      - {name: "second", type: "query"}
+  - url: "/alias"
+    method: "GET"
+    params:
+      - {name: "search", type: "query"}
+  - url: "/alias"
+    method: "POST"
+    params:
+      - {name: "save", type: "form"}
+  - url: "/binding"
+    method: "GET"
+    params:
+      - {name: "list", type: "query"}
+  - url: "/binding"
+    method: "POST"
+    params:
+      - {name: "label", type: "json"}
+  - url: "/changed"
+    method: "POST"
+    params:
+      - {name: "override", type: "query"}
+      - {name: "after", type: "query"}

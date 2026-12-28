@@ -547,6 +547,8 @@ module Noir::GoBinding
 
   # Each entry is the wire tag, output location and whether an exported
   # untagged field binds by Go name.
+  # Fiber v2 parsers use explicit tags, including reqHeader and params
+  # where the v3 binder uses header and uri.
   def params(kind : String, method : String, dest : Destination?, index : Noir::GoStructFields::Index?) : Array(Param)
     rules = case kind
             when "echo"
@@ -554,12 +556,17 @@ module Noir::GoBinding
               tags << {"query", "query", false} if {"GET", "HEAD", "DELETE"}.includes?(method)
               tags.concat([{"json", "json", true}, {"form", "form", false}]) unless {"GET", "HEAD"}.includes?(method)
               tags
-            when "fiber_body"   then [{"json", "json", true}, {"form", "form", false}]
-            when "fiber_form"   then [{"form", "form", true}]
-            when "fiber_query"  then [{"query", "query", true}]
-            when "fiber_header" then [{"header", "header", true}]
-            when "fiber_cookie" then [{"cookie", "cookie", true}]
-            when "fiber_uri"    then [{"uri", "path", true}]
+            when "BodyParser"      then [{"json", "json", false}, {"form", "form", false}]
+            when "QueryParser"     then [{"query", "query", false}]
+            when "ReqHeaderParser" then [{"reqHeader", "header", false}]
+            when "ParamsParser"    then [{"params", "path", false}]
+            when "CookieParser"    then [{"cookie", "cookie", false}]
+            when "fiber_body"      then [{"json", "json", true}, {"form", "form", false}]
+            when "fiber_form"      then [{"form", "form", true}]
+            when "fiber_query"     then [{"query", "query", true}]
+            when "fiber_header"    then [{"header", "header", true}]
+            when "fiber_cookie"    then [{"cookie", "cookie", true}]
+            when "fiber_uri"       then [{"uri", "path", true}]
             when "gin"
               method == "GET" ? [{"form", "query", true}] : [{"json", "json", true}, {"form", "form", true}]
             when "query"            then [{"form", "query", true}]
@@ -583,6 +590,10 @@ module Noir::GoBinding
           result.concat(fields)
         end
       end
+    end
+    if kind.ends_with?("Parser")
+      result << opaque("json") if kind == "BodyParser" && result.empty?
+      return result
     end
     resolved ? result : [opaque({"echo", "gin"}.includes?(kind) ? "json" : rules.first[1])]
   end
