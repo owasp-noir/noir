@@ -26,7 +26,7 @@ module Noir::GoRequestParamExtractor
     getter bodies : Noir::GoCalleeExtractor::LazyPackageBodies
     getter structs : Noir::GoStructFields::Index
 
-    @files_by_dir = Hash(String, Array(String)).new
+    @files_by_dir : Hash(String, Array(String))
     @aliases = Hash(String, Hash(String, String)).new
     @constants = Hash(String, Hash(String, String)).new
     @mutex = Mutex.new
@@ -78,9 +78,12 @@ module Noir::GoRequestParamExtractor
 
     def initialize(@bodies, @file_contents : Hash(String, String), @import_dirs : Hash(String, String), @framework : String? = nil, structs : Noir::GoStructFields::Index? = nil)
       @structs = structs || Noir::GoStructFields::Index.new(@file_contents, @import_dirs)
-      @file_contents.each_key do |path|
-        (@files_by_dir[File.dirname(path)] ||= [] of String) << path unless path.ends_with?("_test.go")
-      end
+      @files_by_dir = @structs.package_paths(@file_contents)
+    end
+
+    def sibling_sources(dir : String, path : String) : Array(String)
+      paths = @files_by_dir[dir]? || return [] of String
+      paths.compact_map { |other| @file_contents[other] unless other == path }
     end
 
     @callbacks = Hash(Tuple(Noir::GoCalleeExtractor::FunctionBody, String), Set(String)).new
@@ -321,6 +324,15 @@ module Noir::GoRequestParamExtractor
 
   private def build_binding_helpers(files) : Set(String)?
     reachable = Set(String).new
+    # Without a binding operation there is no seed for the reverse walk.
+    # Avoid populating the body cache for an entire query-only project.
+    has_read = files.any? do |path, source|
+      next false if path.ends_with?("_test.go")
+      source.matches?(BINDING_READ)
+    rescue
+      return
+    end
+    return reachable unless has_read
     candidates = [] of Tuple(String, String)
     files.each do |path, source|
       next if path.ends_with?("_test.go")
@@ -334,6 +346,7 @@ module Noir::GoRequestParamExtractor
       return
     end
 
+    return reachable if reachable.empty?
     names = reachable.dup
     candidates.each { |(name, _)| names << name }
     callers = Hash(String, Set(String)).new

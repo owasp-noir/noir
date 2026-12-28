@@ -317,7 +317,7 @@ module Analyzer::Go
     private def go_binary_name(modules : Array(Tuple(String, String)), path : String, content : String) : String
       expanded = Noir::PathScope.expand(File.dirname(path))
       modules.each do |module_path, module_dir|
-        if expanded == module_dir || expanded.starts_with?("#{module_dir}/")
+        if Noir::PathScope.under_normalized_root?(expanded, module_dir)
           if expanded != module_dir && content.matches?(PACKAGE_MAIN_RE)
             if name = cli_directory_binary_name(path)
               return name
@@ -651,7 +651,7 @@ module Analyzer::Go
     private def go_import_dir(import_path : String, modules : Array(Tuple(String, String))) : String?
       modules.each do |module_path, module_dir|
         return module_dir if import_path == module_path
-        return "#{module_dir}#{import_path[module_path.size..]}" if import_path.starts_with?("#{module_path}/")
+        return "#{module_dir}#{import_path[module_path.size..]}" if Noir::PathScope.under_normalized_root?(import_path, module_path)
       end
       nil
     end

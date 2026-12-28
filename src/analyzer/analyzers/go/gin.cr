@@ -46,7 +46,6 @@ module Analyzer::Go
         accessor_root: "Engine", string_seed: string_seed)
       field_prefixes = BuilderFieldIndex.new
       builder_prefixes_by_dir = resolve_router_builder_prefixes(file_contents, package_groups, BUILDER_TYPES, uncalled, router_fields, field_prefixes)
-      package_paths = file_contents.keys.group_by { |file| File.dirname(file) }
       each_framework_route_file(file_contents, framework_dirs, ["Handle", "Match"] + STATIC_METHODS) do |path, content, dir|
         receivers, cross_file_groups = file_router_receivers(router_fields, path, content, ts_groups_for_directory(package_groups, dir))
 
@@ -72,7 +71,7 @@ module Analyzer::Go
         # at its declaration, local or in any file of the package.
         ts_routes = Noir::TreeSitterGoRouteExtractor.extract_routes(content, cross_file_groups, handle_method: "Handle",
           handle_many_methods: ["Match"], string_seed: string_seed, router_fields: receivers,
-          package_sources: package_paths[dir].compact_map { |other| file_contents[other] unless other == path },
+          package_sources: resolver.sibling_sources(dir, path),
           method_values: true, static_methods: STATIC_METHODS)
         if fields = field_prefixes[dir]?
           ts_routes = Noir::TreeSitterGoRouteExtractor.place_field_routes(content, ts_routes, fields)

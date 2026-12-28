@@ -131,7 +131,7 @@ module Noir::GoStructFields
   class Index
     MAX_EMBED_DEPTH = 4
 
-    @files_by_dir = Hash(String, Array(String)).new
+    @files_by_dir : Hash(String, Array(String))
     # dir -> type name -> {declaring file, fields}
     @structs = Hash(String, Hash(String, Tuple(String, Array(Field)))).new
     @aliases = Hash(String, Hash(String, Tuple(String, String))).new
@@ -139,10 +139,22 @@ module Noir::GoStructFields
     @mutex = Mutex.new
 
     def initialize(@file_contents : Hash(String, String), @import_dirs : Hash(String, String))
-      @file_contents.each_key do |path|
+      @files_by_dir = self.class.package_paths(@file_contents)
+    end
+
+    # Package membership is immutable during a scan. Reuse it for constant
+    # and sibling lookups only when the resolver has the same inventory.
+    def package_paths(files)
+      @file_contents.same?(files) ? @files_by_dir : self.class.package_paths(files)
+    end
+
+    def self.package_paths(files)
+      paths = Hash(String, Array(String)).new
+      files.each_key do |path|
         next if path.ends_with?("_test.go")
-        (@files_by_dir[File.dirname(path)] ||= [] of String) << path
+        (paths[File.dirname(path)] ||= [] of String) << path
       end
+      paths
     end
 
     # `type_text` (`T`, `*T`, `pkg.T`) as written in the file `path`,

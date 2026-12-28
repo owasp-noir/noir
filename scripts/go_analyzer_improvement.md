@@ -264,3 +264,33 @@ Call `Noir::TreeSitterGoRouteExtractor.extract_routes(source)` on a single funct
 | Same group and route | 1000 | 7345760 | 4126992 |
 
 The parser skips passes when no corresponding binding or registration is possible, reuses grammar symbol names and reads fully resolved paths once. The allocation measurements cover the Crystal heap during parsing. Native allocations, retained memory and other scan stages can affect peak RSS independently.
+
+## Peak memory during Go scans
+
+Compared with main `b50d2f83c90f6088ad1ae6b46e6c779915983edc`, named handlers now keep one span per declaration. An unreferenced body still prevents inline attribution but no longer retains a list of lines. External bodies are split into lines when visited. The resolver shares the struct index's package membership and skips building a helper graph when the sources contain no binding operations. Module checks reuse the existing path boundary test.
+
+### Reproducing the measurements
+
+Build both executables with `just build-compact` using the same Crystal version (here 1.22.0 on Linux). Save the baseline executable before rebuilding. Use the four source trees described under [Framework examples](#framework-examples) or omit `--examples` to run just the generated inputs.
+
+```sh
+for pairs in 6 6 12
+do
+  python3 scripts/go_scan_memory.py bin/baseline bin/noir --pairs "$pairs" \
+    --examples "$CHI_EXAMPLES" "$GIN_EXAMPLES" "$ECHOX" "$FIBER_RECIPES"
+done
+```
+
+Each invocation copies both binaries, discards one warmup per build and input, then alternates the order of fresh CLI processes. The table pools the raw samples from all three invocations (24 pairs per input, 120 pairs total). Each cell gives the baseline and updated medians. Linux `wait4` reports the peak resident set. Anonymous RSS is the highest `RssAnon` observed at roughly 10 ms intervals and can miss short peaks. Wall time includes process startup and exit polling. CPU time sums user and system time and was recorded only for the final 12 pairs per input.
+
+| Input | Endpoints | Peak RSS (KiB) | Sampled anonymous RSS (KiB) | Wall (ms) | CPU (ms) |
+|---|---:|---:|---:|---:|---:|
+| Four example roots | 463 | 107484 → 106464 | 52250 → 51278 | 3959.5 → 3974 | 5034.5 → 4666.5 |
+| 200 sibling handler files | 200 | 69512 → 66662 | 28956 → 26544 | 1637.5 → 1519 | 1731.5 → 1647.5 |
+| 8 of 160 local handlers registered | 8 | 93262 → 89958 | 52346 → 49520 | 1789 → 1686 | 1815.5 → 1878.5 |
+| 32 additional packages without binding | 1 | 64704 → 64354 | 24194 → 24274 | 1291 → 1014.5 | 1371 → 1082.5 |
+| 100 grouped routes | 100 | 74434 → 74194 | 32158 → 32156 | 988 → 941 | 1044 → 948.5 |
+
+Peak RSS fell in 22 of 24 sibling pairs and all 24 local pairs, with median reductions of 4.1% and 3.5%. The other three median reductions were below 1%. The public examples took 0.4% longer overall and their wall time changed direction between batches. Local handlers used 3.5% more median CPU time in the final batch. The additional packages increased sampled anonymous RSS by 80 KiB. Small differences can vary across hosts and runs.
+
+Every scan matched on method, URL and sorted parameter names and types. Generated inputs also matched independently constructed expectations. Agreement with the baseline on public examples measures stability only.
