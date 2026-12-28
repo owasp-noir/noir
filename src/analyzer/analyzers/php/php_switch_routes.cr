@@ -41,7 +41,7 @@ module Analyzer::Php
       # Reads outside the route switches run for every route.
       shared = switch_shared_code(extractor.offsets.chars, switches.map(&.span))
       common = Inputs.new
-      scan_superglobal_reads(shared, common, extractor.lexer)
+      scan_superglobal_reads(shared, common, extractor.lexer, parser: extractor.parser)
       stream.try &.keys(shared).each { |name| common.body << {name, "json"} }
 
       endpoints = [] of Endpoint
@@ -49,7 +49,7 @@ module Analyzer::Php
         dispatch.routes.each do |route|
           body = slice(chars, route.body)
           inputs = Inputs.new
-          scan_superglobal_reads(body, inputs, extractor.lexer, route.body.begin)
+          scan_superglobal_reads(body, inputs, extractor.lexer, route.body.begin, extractor.parser)
           json_keys = stream.try(&.keys(body, route.body.begin)) || [] of String
           json_keys.each { |name| inputs.body << {name, "json"} }
 

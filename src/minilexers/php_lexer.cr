@@ -30,7 +30,9 @@ module Noir
     # identifier predicates.
     include MaskedLexer
 
-    @chars : Array(Char)
+    # ASCII strings support constant-time character indexing without a
+    # second array. Keep original characters only for multibyte sources.
+    @original : String | Array(Char)
 
     # `source` is a whole `.php` file by default, so lexing starts in HTML
     # mode: nothing is code until the first `<?php` / `<?=`. Pass
@@ -38,50 +40,41 @@ module Noir
     # region (a closure body handed back for a recursive pass, say), which by
     # construction has no opening tag of its own.
     def initialize(source : String, *, php_mode : Bool = false)
-      @chars = source.chars
-      @size = @chars.size
-      @masked = Array(Char).new(@size)
+      @masked = source.chars
+      @size = @masked.size
+      @original = source.bytesize == @size ? source : @masked.dup
       @spans = [] of Tuple(Symbol, Int32, Int32)
       @skip_ranges = nil
       scan(php_mode)
     end
 
-    # Single masking pass. Walks the character array once, copying code
-    # characters into `@masked` verbatim and blanking the interior of strings,
-    # comments, heredoc/nowdoc bodies and inline-HTML regions (newlines kept).
+    # Scan forward in place. Lookahead always sees unmodified characters.
+    # Only non-code regions need writes, and their newlines stay intact.
     # Each masked region is recorded in `@spans`.
     private def scan(php_mode : Bool)
       i = php_mode ? 0 : mask_inline_html(0)
       while i < @size
-        c = @chars[i]
-        nxt = i + 1 < @size ? @chars[i + 1] : '\0'
+        c = @masked[i]
 
         # `?>` leaves PHP mode. This test sits alongside the string/comment/
         # heredoc branches rather than ahead of them on purpose: those branches
         # consume their whole region, so a `?>` written inside a literal or a
         # block comment never reaches the top of this loop and cannot close
         # the block.
-        if c == '?' && nxt == '>'
+        if c == '?' && @masked[i + 1]? == '>'
           i = mask_inline_html(i)
-        elsif c == '/' && nxt == '/'
+        elsif c == '/' && @masked[i + 1]? == '/'
           i = mask_line_comment(i)
-        elsif c == '#' && nxt != '['
+        elsif c == '#' && @masked[i + 1]? != '['
           # `#` is a line comment, but `#[` opens a PHP 8 attribute (code).
           i = mask_line_comment(i)
-        elsif c == '/' && nxt == '*'
+        elsif c == '/' && @masked[i + 1]? == '*'
           i = mask_block_comment(i)
-        elsif c == '<' && nxt == '<' && i + 2 < @size && @chars[i + 2] == '<'
-          consumed = mask_heredoc(i)
-          if consumed
-            i = consumed
-          else
-            @masked << c
-            i += 1
-          end
+        elsif c == '<' && @masked[i + 1]? == '<' && i + 2 < @size && @masked[i + 2] == '<'
+          i = mask_heredoc(i) || i + 1
         elsif c == '"' || c == '\''
           i = mask_string(i, c)
         else
-          @masked << c
           i += 1
         end
       end
@@ -104,13 +97,13 @@ module Noir
       i = start
       while i < @size
         if len = open_tag_len(i)
-          len.times { @masked << ' ' }
+          @masked.fill(' ', i, len)
           i += len
           @spans << {:html, start, i}
           return i
         end
-        c = @chars[i]
-        @masked << (c == '\n' || c == '\r' ? c : ' ')
+        c = @masked[i]
+        @masked[i] = ' ' unless c.in?('\n', '\r')
         i += 1
       end
       @spans << {:html, start, @size} if start < @size
@@ -125,17 +118,17 @@ module Noir
     # except before `xml`, which would make an XML processing instruction open
     # a PHP block in a template.
     private def open_tag_len(i : Int32) : Int32?
-      return unless @chars[i] == '<' && i + 1 < @size && @chars[i + 1] == '?'
-      return 3 if @chars[i + 2]? == '='
-      if @chars[i + 2]?.try(&.downcase) == 'p' &&
-         @chars[i + 3]?.try(&.downcase) == 'h' &&
-         @chars[i + 4]?.try(&.downcase) == 'p'
-        after = @chars[i + 5]?
+      return unless @masked[i] == '<' && i + 1 < @size && @masked[i + 1] == '?'
+      return 3 if @masked[i + 2]? == '='
+      if @masked[i + 2]?.try(&.downcase) == 'p' &&
+         @masked[i + 3]?.try(&.downcase) == 'h' &&
+         @masked[i + 4]?.try(&.downcase) == 'p'
+        after = @masked[i + 5]?
         return 5 if after.nil? || after.ascii_whitespace?
       end
-      return if @chars[i + 2]?.try(&.downcase) == 'x' &&
-                @chars[i + 3]?.try(&.downcase) == 'm' &&
-                @chars[i + 4]?.try(&.downcase) == 'l'
+      return if @masked[i + 2]?.try(&.downcase) == 'x' &&
+                @masked[i + 3]?.try(&.downcase) == 'm' &&
+                @masked[i + 4]?.try(&.downcase) == 'l'
       2
     end
 
@@ -143,13 +136,13 @@ module Noir
     # left intact. Returns the index just past the comment body.
     private def mask_line_comment(start : Int32) : Int32
       i = start
-      while i < @size && @chars[i] != '\n'
+      while i < @size && @masked[i] != '\n'
         # A `//` or `#` comment also ends at `?>`: PHP leaves the tag outside
         # the comment so that it still closes the block. Without this a
         # one-line `<?php // note ?>` would keep the lexer in PHP mode over all
         # the markup that follows.
-        break if @chars[i] == '?' && @chars[i + 1]? == '>'
-        @masked << ' '
+        break if @masked[i] == '?' && @masked[i + 1]? == '>'
+        @masked[i] = ' '
         i += 1
       end
       @spans << {:comment, start, i}
@@ -160,17 +153,15 @@ module Noir
       # Blank the `/*` opener first and scan for `*/` from after it, so a
       # `/*/` is NOT mis-read as a self-closing comment (the opener's own `*`
       # must not double as the closer's `*`).
-      @masked << ' '
-      @masked << ' '
+      @masked[start] = @masked[start + 1] = ' '
       i = start + 2
       while i < @size
-        if @chars[i] == '*' && i + 1 < @size && @chars[i + 1] == '/'
-          @masked << ' '
-          @masked << ' '
+        if @masked[i] == '*' && i + 1 < @size && @masked[i + 1] == '/'
+          @masked[i] = @masked[i + 1] = ' '
           i += 2
           break
         end
-        @masked << (@chars[i] == '\n' ? '\n' : ' ')
+        @masked[i] = ' ' unless @masked[i] == '\n'
         i += 1
       end
       @spans << {:comment, start, i}
@@ -182,12 +173,12 @@ module Noir
     # escapes the next character in both quote styles, matching the behaviour
     # of the scanners this replaces.
     private def mask_string(start : Int32, quote : Char) : Int32
-      @masked << ' '
+      @masked[start] = ' '
       i = start + 1
       escaped = false
       while i < @size
-        c = @chars[i]
-        @masked << (c == '\n' ? '\n' : ' ')
+        c = @masked[i]
+        @masked[i] = ' ' unless c == '\n'
         if escaped
           escaped = false
         elsif c == '\\'
@@ -214,25 +205,25 @@ module Noir
     private def mask_heredoc(start : Int32) : Int32?
       i = start + 3
       # optional spaces/tabs between <<< and the label
-      while i < @size && (@chars[i] == ' ' || @chars[i] == '\t')
+      while i < @size && (@masked[i] == ' ' || @masked[i] == '\t')
         i += 1
       end
 
       quote = '\0'
-      if i < @size && (@chars[i] == '"' || @chars[i] == '\'')
-        quote = @chars[i]
+      if i < @size && (@masked[i] == '"' || @masked[i] == '\'')
+        quote = @masked[i]
         i += 1
       end
 
       label_start = i
       # PHP labels start with a letter, `_` or a >=0x80 byte — never a digit;
       # a digit-leading run means this `<<<` isn't a heredoc opener.
-      return unless i < @size && ident_start?(@chars[i])
-      while i < @size && ident_char?(@chars[i])
+      return unless i < @size && ident_start?(@masked[i])
+      while i < @size && ident_char?(@masked[i])
         i += 1
       end
-      label = @chars[label_start...i].join
-      return if quote != '\0' && (i >= @size || @chars[i] != quote)
+      label = @masked[label_start...i].join
+      return if quote != '\0' && (i >= @size || @masked[i] != quote)
       i += 1 if quote != '\0'
 
       # The remainder of the opener line must be only blanks before the line
@@ -240,44 +231,41 @@ module Noir
       # anything else means this isn't a heredoc opener. A line break is
       # `\n`, `\r\n`, or a bare `\r` (classic-Mac endings).
       j = i
-      while j < @size && @chars[j] != '\n' && @chars[j] != '\r'
-        ch = @chars[j]
+      while j < @size && @masked[j] != '\n' && @masked[j] != '\r'
+        ch = @masked[j]
         return unless ch == ' ' || ch == '\t'
         j += 1
       end
       return if j >= @size # opener with no body/line break → not heredoc
 
       # Blank the opener from `start` up to (not including) the line break.
-      (start...j).each { @masked << ' ' }
+      @masked.fill(' ', start, j - start)
       i = j # at the line break
 
       # Walk body lines until a line that closes the label.
       while i < @size
-        # i sits at a line break; copy it verbatim, treating `\r\n` as a unit.
-        if @chars[i] == '\r' && i + 1 < @size && @chars[i + 1] == '\n'
-          @masked << '\r'
-          @masked << '\n'
+        # i sits at a line break; leave it intact, treating `\r\n` as a unit.
+        if @masked[i] == '\r' && i + 1 < @size && @masked[i + 1] == '\n'
           i += 2
         else
-          @masked << @chars[i] # `\n` or a bare `\r`
           i += 1
         end
         line_start = i
         k = i
-        while k < @size && (@chars[k] == ' ' || @chars[k] == '\t')
+        while k < @size && (@masked[k] == ' ' || @masked[k] == '\t')
           k += 1
         end
         if matches_label?(k, label)
           # Blank the indentation + label, then continue normal scanning from
           # the char after the label (could be `;`, `,`, `)`, a line break...).
-          (line_start...(k + label.size)).each { @masked << ' ' }
+          @masked.fill(' ', line_start, k + label.size - line_start)
           @spans << {:heredoc, start, k + label.size}
           return k + label.size
         end
 
         # Not a closer: blank the whole line up to the next line break.
-        while i < @size && @chars[i] != '\n' && @chars[i] != '\r'
-          @masked << ' '
+        while i < @size && @masked[i] != '\n' && @masked[i] != '\r'
+          @masked[i] = ' '
           i += 1
         end
       end
@@ -290,11 +278,11 @@ module Noir
     private def matches_label?(pos : Int32, label : String) : Bool
       return false if pos + label.size > @size
       label.each_char_with_index do |lc, idx|
-        return false if @chars[pos + idx] != lc
+        return false if @masked[pos + idx] != lc
       end
       after = pos + label.size
       return true if after >= @size
-      !ident_char?(@chars[after])
+      !ident_char?(@masked[after])
     end
 
     # ---- structural helpers (character indices) ----------------------------
@@ -331,28 +319,43 @@ module Noir
     # Doctrine-style `@Route` annotations live in them, and PHP only reads
     # annotations from that form.
     def without_comments(keep_docblocks : Bool = true) : String
-      comments = @spans.select { |(kind, s, _)| kind == :comment && !(keep_docblocks && docblock?(s)) }
-      return @chars.join if comments.empty?
-
-      chars = @chars.dup
-      comments.each do |(_, s, e)|
-        (s...e).each { |i| chars[i] = ' ' unless chars[i] == '\n' || chars[i] == '\r' }
+      original = @original
+      # Write directly from the original buffer. An extra character array
+      # and a filtered copy of every comment span can dwarf the output.
+      String.build(@size) do |io|
+        pos = 0
+        @spans.each do |kind, start, stop|
+          next unless kind == :comment
+          next if keep_docblocks && docblock?(start)
+          write_original(io, original, pos, start)
+          (start...stop).each { |i| io << (original[i].in?('\n', '\r') ? original[i] : ' ') }
+          pos = stop
+        end
+        write_original(io, original, pos, @size)
       end
-      chars.join
     end
 
-    # Source text over a character range, copied from the char array: O(range)
-    # where `String#[]` on multi-byte input is O(offset), which turns a loop of
-    # slices into a quadratic walk.
+    private def write_original(io : IO, original : String | Array(Char), start : Int32, stop : Int32) : Nil
+      if original.is_a?(String)
+        io.write(original.to_slice[start...stop])
+      else
+        (start...stop).each { |i| io << original[i] }
+      end
+    end
+
+    # Access the original text in O(range), even after masking. Repeated
+    # String slices at character offsets would be quadratic on UTF-8 input.
     def source(range : Range(Int32, Int32)) : String
-      String.build { |io| range.each { |i| io << @chars[i] } }
+      original = @original
+      return original[range] if original.is_a?(String)
+      String.build { |io| range.each { |i| io << original[i] } }
     end
 
     # `/**` followed by whitespace — PHP's T_DOC_COMMENT. `/**/` is a plain
     # empty comment.
     private def docblock?(start : Int32) : Bool
-      @chars[start + 1]? == '*' && @chars[start + 2]? == '*' &&
-        !!@chars[start + 3]?.try(&.whitespace?)
+      @original[start + 1]? == '*' && @original[start + 2]? == '*' &&
+        !!@original[start + 3]?.try(&.whitespace?)
     end
 
     # Index of the first top-level expression terminator (`,` `;` or a closing
