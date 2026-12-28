@@ -547,4 +547,25 @@ describe Noir::JSHandlerRequestFields do
     Fiber.current.noir_ts_walk_depth.should eq(depth)
     Fiber.current.noir_ts_walk_cutoffs.should be > cutoffs
   end
+
+  it "skips unreachable reads after both arms exit but keeps hoisted functions" do
+    expect_handler_fields(<<-JS, query: ["choice", "page"], headers: ["mode"], cookies: ["sid"])
+      let fields = req.query;
+      if (fields.choice) { return read(); }
+      else if (req.headers.mode) throw new Error(req.state.sid);
+      else return null;
+      fields.unreachable;
+      function read() { return fields.page; }
+      JS
+  end
+
+  it "limits early exits to their block and keeps the continuing path" do
+    expect_handler_fields(<<-JS, query: ["real"], headers: ["token"])
+      const read = () => { return req.query.real; req.query.dead; };
+      let fields;
+      if (flag) { if (other) return read(); else throw new Error(); }
+      else fields = req.headers;
+      fields.token;
+      JS
+  end
 end

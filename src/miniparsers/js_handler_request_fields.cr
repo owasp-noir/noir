@@ -237,7 +237,7 @@ module Noir
         kind = TS.node_type(node)
         exits = false
         value = nil.as(Symbol?)
-        if kind.in?("statement_block", "return_statement", "throw_statement")
+        if kind.in?("statement_block", "if_statement", "return_statement", "throw_statement")
           exits = statement(node, kind)
         else
           value = visit(node, kind: kind)
@@ -246,26 +246,25 @@ module Noir
       end
     end
 
-    private def conditional(node) : Symbol?
+    private def conditional(node) : NamedTuple(value: Symbol?, exits: Bool)
       TS.field(node, "condition").try { |condition| visit(condition) }
-      consequence = TS.field(node, "consequence") || return
+      consequence = TS.field(node, "consequence") || return {value: nil, exits: false}
       alternative = TS.field(node, "alternative")
       if alternative && TS.node_type(alternative) == "else_clause"
         alternative = TS.first_named_arg(alternative)
       end
       unless alternative
         branch(consequence)
-        return
+        return {value: nil, exits: false}
       end
 
       left, left_exits, then_writes = arm(consequence)
       right, right_exits, else_writes = arm(alternative)
+      return {value: nil, exits: true} if left_exits && right_exits
       if left_exits || right_exits
         # A direct return or throw cannot reach the next statement.
-        unless left_exits && right_exits
-          writes = left_exits ? else_writes : then_writes
-          writes.try &.each { |name, value| bind_name(name, value, false) }
-        end
+        writes = left_exits ? else_writes : then_writes
+        writes.try &.each { |name, value| bind_name(name, value, false) }
       elsif then_writes && else_writes
         # Keep possible incoming aliases for one-sided writes. When both
         # paths replace an alias, its old kind is no longer possible.
@@ -274,7 +273,7 @@ module Noir
           bind_name(name, value == else_writes[name] ? value : nil, false)
         end
       end
-      left if left == right
+      {value: left == right ? left : nil, exits: false}
     end
 
     private def for_loop(node) : Nil
@@ -298,14 +297,22 @@ module Noir
         end
       end
       exits = false
-      TS.each_named_child(node) { |child| exits = true if statement(child) }
+      TS.each_named_child(node) do |child|
+        kind = TS.node_type(child)
+        # Function declarations remain callable from before the exit.
+        next if exits && !kind.in?("function_declaration", "generator_function_declaration")
+        exits = true if statement(child, kind)
+      end
       exits
     end
 
     # Preserve assignments from blocks reached in sequence with their siblings.
     private def statement(node, kind = TS.node_type(node)) : Bool
-      if kind == "statement_block"
+      case kind
+      when "statement_block"
         !!descend { scoped(preserve_writes: true) { block_body(node) } }
+      when "if_statement"
+        !!descend { conditional(node)[:exits] }
       else
         visit(node, kind: kind)
         kind.in?("return_statement", "throw_statement")
@@ -415,7 +422,7 @@ module Noir
       when "binary_expression"
         return binary(node)
       when "if_statement", "ternary_expression"
-        return conditional(node)
+        return conditional(node)[:value]
       when "await_expression"
         return TS.first_named_arg(node).try { |argument| visit(argument) }
       when "sequence_expression"
