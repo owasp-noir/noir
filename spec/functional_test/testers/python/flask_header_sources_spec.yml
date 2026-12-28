@@ -1,0 +1,80 @@
+fixture: fixtures/python/flask_header_sources/
+counts: {techs: 1, endpoints: 20}
+endpoints:
+  - url: "/account"
+    method: GET
+    params:
+      - {name: "Authorization", type: header}
+  - url: "/client"
+    method: GET
+    params:
+      - {name: "User-Agent", type: header}
+  - url: "/download"
+    method: GET
+    params:
+      - {name: "X-Passed", type: header}
+  - url: "/media"
+    method: GET
+    params:
+      - {name: "Accept", type: header}
+  - url: "/query"
+    method: GET
+    params:
+      - {name: "page", type: query}
+  - url: "/overrides"
+    method: GET
+    params:
+      - {name: "X-Remote", type: header}
+  - url: "/snapshots"
+    method: GET
+    params:
+      - {name: "limit", type: query}
+  - url: "/alias"
+    method: GET
+    params:
+      - {name: "Accept-Language", type: header}
+      - {name: "If-None-Match", type: header}
+  - url: "/metadata"
+    method: GET
+    params:
+      - {name: "Content-Type", type: header}
+  - url: "/filtered"
+    method: GET
+    params: []
+  - url: "/shadow"
+    method: GET
+    params: []
+  - url: "/reassigned"
+    method: GET
+    params: []
+  - url: "/other"
+    method: GET
+    params: []
+  - url: "/ignored"
+    method: GET
+    params: []
+  - url: "/conditional"
+    method: GET
+    params:
+      - {name: "Range", type: header}
+  - url: "/conditional"
+    method: POST
+    params:
+      - {name: "Origin", type: header}
+  - url: "/explicit"
+    method: GET
+    params:
+      - {name: "user-agent", type: header}
+  - url: "/implicit"
+    method: GET
+    params:
+      - {name: "User-Agent", type: header}
+  - url: "/separate"
+    method: GET
+    params:
+      - {name: "Origin", type: header}
+      - {name: "Origin", type: query}
+      - {name: "origin", type: query}
+  - url: "/unused"
+    method: GET
+    params: []

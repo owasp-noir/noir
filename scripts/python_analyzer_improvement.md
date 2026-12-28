@@ -1699,3 +1699,207 @@ The serial `just test-compact` run passed 46,635 runner, 2,259 component
 and 12,888 core examples (61,782 total). The Python functional filter
 passed 528 examples. Both runs had zero failures, errors and pending
 examples. These local counts and measurements precede the rebase.
+
+## Flask header sources and index memory (rounds 573–622)
+
+Compare with `9c14ceb60`. Each round below identifies a source read,
+control or measurement. Related cases share test runs.
+
+### Source checks
+
+Use the frozen httpbin 0.10.2 sources described in rounds 323–372.
+Check the five new header observations against the handlers and their
+helpers. The two authentication handlers call `check_basic_auth`.
+The other three use `get_headers`, which copies the items from
+`request.headers` and returns a `CaseInsensitiveDict` of the remaining
+items. The range handler passes this copy to `get_request_range`.
+
+| Round | GET path or control | Expected observation |
+| ---: | --- | --- |
+| 573 | Baseline | All 81 operations and 21 selected query reads, none of the five headers below |
+| 574 | `/basic-auth/<user>/<passwd>` | `Authorization` |
+| 575 | `/hidden-basic-auth/<user>/<passwd>` | `Authorization` |
+| 576 | `/user-agent` | `user-agent` |
+| 577 | `/image` | `accept` |
+| 578 | `/range/<int:numbytes>` | `range` |
+
+Run `python3 scripts/check_python_flask_headers.py bin/noir` with Flask
+2.2.5 and Werkzeug 2.3.8. For each property, compare a direct read, a
+request alias and a helper accepting the request. The checker runs its
+own fixed handlers in test request contexts. A recording header object
+captures the key each property reads, including the spelling of
+`Referer`. No external project code runs in this check.
+
+| Round | Request property | Observed header |
+| ---: | --- | --- |
+| 579 | `authorization` | `Authorization` |
+| 580 | `user_agent` | `User-Agent` |
+| 581 | `accept_mimetypes` | `Accept` |
+| 582 | `accept_languages` | `Accept-Language` |
+| 583 | `accept_encodings` | `Accept-Encoding` |
+| 584 | `accept_charsets` | `Accept-Charset` |
+| 585 | `cache_control` | `Cache-Control` |
+| 586 | `pragma` | `Pragma` |
+| 587 | `if_match` | `If-Match` |
+| 588 | `if_none_match` | `If-None-Match` |
+| 589 | `if_modified_since` | `If-Modified-Since` |
+| 590 | `if_unmodified_since` | `If-Unmodified-Since` |
+| 591 | `if_range` | `If-Range` |
+| 592 | `range` | `Range` |
+| 593 | `referrer` | `Referer` |
+| 594 | `content_type` | `Content-Type` |
+| 595 | `mimetype` | `Content-Type` |
+| 596 | `mimetype_params` | `Content-Type` |
+| 597 | `content_encoding` | `Content-Encoding` |
+| 598 | `content_md5` | `Content-MD5` |
+| 599 | `date` | `Date` |
+| 600 | `max_forwards` | `Max-Forwards` |
+| 601 | `origin` | `Origin` |
+| 602 | `access_control_request_headers` | `Access-Control-Request-Headers` |
+| 603 | `access_control_request_method` | `Access-Control-Request-Method` |
+
+| Round | Check | Expected result |
+| ---: | --- | --- |
+| 604 | Imported factory alias | Resolve the original header mapping |
+| 605 | Dictionary subclass | Follow an inherited constructor and reject a custom initializer |
+| 606 | Forward a returned copy | Read `X-Passed` in the consumer |
+| 607 | Copy query pairs | Preserve the query source for `page` |
+| 608 | Local override | Keep `X-Remote` and exclude `X-Local` |
+| 609 | Independent calls | A write to one copy leaves the other copy readable |
+| 610 | Handler parameter named `request` | Ignore the default object's internal header |
+| 611 | Local rebinding | Stop tracking a replaced proxy, factory or result |
+| 612 | Reachability | Ignore dead code and property reads in an unused nested function |
+| 613 | Method guard | Associate `Range` with GET and `Origin` with POST |
+| 614 | Empty call with whitespace | Resolve a factory called as `collect( )` |
+| 615 | Case and source | Keep the first header spelling in either order and both query spellings |
+| 616 | Shared events | Expose a read-only window into the module index |
+| 617 | Local names | Deduplicate a single name and promote on a second distinct binding |
+| 618 | Short names | Preserve repeated Unicode receivers with a bounded per-parse pool |
+| 619 | Regression controls | Compare earlier fixtures, generated cases and Airflow source sets |
+| 620 | Index measurements | Compare allocation volume and elapsed time |
+| 621 | CLI measurements | Compare elapsed time, CPU and peak RSS in fresh processes |
+| 622 | Review and validation | Check the diff, focused tests and full suite |
+
+### Accuracy
+
+| Typed fields | Base TP / FP / FN | Branch TP / FP / FN |
+| --- | --- | --- |
+| Flask property checks | 0 / 0 / 75 | 75 / 0 / 0 |
+| New 20-operation fixture, case-insensitive header names | 4 / 1 / 13 | 17 / 0 / 0 |
+| Same fixture, exact spelling | 3 / 2 / 14 | 17 / 0 / 0 |
+| Earlier two challenge fixtures | 35 / 0 / 0 | 35 / 0 / 0 |
+| Earlier 49 fixtures | 413 / 0 / 0 | 413 / 0 / 0 |
+
+The default fixture scorer compares exact spelling. Lowercase only the
+header names in each set of (method, path, name, type) tuples to obtain
+the case-insensitive row. The extra mismatch on `/implicit` is entirely
+due to capitalization. The actual false positive on `/shadow` comes
+from a local object passed as a default argument. The 75 generated
+checks reuse the same 25 properties in three shapes. These selected
+tests overlap in behavior and cannot estimate project-wide recall.
+
+Factory resolution covers direct calls without supplied arguments to
+a uniquely bound module function with one unconditional return. It
+uses the final local bindings to carry exclusions such as a key set
+to a constant. Each call gets its own copy. The analysis skips decorated
+factories, generators and constructors with custom initialization.
+It does not model arbitrary dictionary overrides or resolve dynamic
+filter lists. The Flask property table covers single-header sources only.
+
+Both builds found the original 325 operations and all 55 operations
+in the three challenge fixtures. The computed key checks (96 standard
+and five dynamic), the method checks (120 direct, 144 alias and 32 mixed
+fields) and their earlier fixtures still pass. On httpbin the field set
+grew by exactly the five confirmed reads. No existing field disappeared.
+This is a partial set of labels for httpbin.
+
+On Airflow Core 3.0.6 both builds found 99 public operations and 305
+of 335 documented inputs with the API files alone. Adding the same
+eight model files as before brings both to 335. The 73 additional reads
+are unchanged. A source check traces 36 each for `content-type` and
+`logical_date` to `action_logging` and one for `section` to
+`requires_access_configuration`.
+
+### Index costs
+
+Copy `scripts/benchmark_python_index.cr` to both revisions. Build with
+`scripts/compile_gate.sh crystal build --no-debug scripts/benchmark_python_index.cr --link-flags=-Wl,--no-export-dynamic -o bin/measure`.
+Pass the same four input directories to each binary. Run base then branch
+twice on CPU 2. Take medians over 16 measured iterations per directory
+and revision, skipping the first iteration in each process. Load files
+and collect garbage before timing. Measure the change in
+`GC.stats.total_bytes` across indexing and generic request field extraction
+over function windows. This measures cumulative allocation volume.
+The driver omits Flask traversal, imported helpers and module constants,
+so it resolves zero computed keys. Check accuracy separately with the CLI.
+
+The index shares its event array through read-only slices. Most single
+local names fit in one tuple. In modules of at least 4 KiB, a temporary
+pool holds up to 2,048 distinct strings of at most 64 bytes each.
+
+| Input | Base bytes | Branch bytes | Change | Base ms | Branch ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| httpbin | 885336 | 866632 | -2.1% | 17.71 | 18.04 |
+| 96 computed keys | 390432 | 350960 | -10.1% | 6.52 | 6.48 |
+| 960 computed keys | 4417008 | 3964136 | -10.3% | 60.74 | 62.16 |
+| 1,000 Flask decorators | 6214072 | 5512872 | -11.3% | 69.13 | 72.97 |
+
+### CLI costs
+
+Use the same four workloads and debug build procedure as in rounds
+523–572. Pin fresh processes to CPU 2, leaving three earlier compiler
+processes on CPU 4 and starting no builds during measurement. Alternate
+the order of binaries within each pair. Check the CLI output against
+each build's reference scan and the generated expectations. All 960
+operations matched their corresponding 96-case field sets.
+
+Timing varied considerably on the large matrix, so repeat all four
+comparisons with 24 additional pairs each. Each row reports medians.
+Pooled rows use every sample from both runs. Wall and CPU times are
+in ms. Peak RSS and its change are in KiB.
+
+| Input | Pairs | Base wall | Branch wall | Base CPU | Branch CPU | Base RSS | Branch RSS | Wall change | RSS change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| httpbin | 24 | 560.80 | 528.60 | 558.35 | 526.67 | 56134 | 56896 | -5.7% | +762 |
+| httpbin, repeat | 24 | 580.49 | 537.52 | 518.64 | 535.25 | 56118 | 57068 | -7.4% | +950 |
+| httpbin, pooled | 48 | 569.40 | 532.10 | 542.36 | 530.40 | 56124 | 56976 | -6.6% | +852 |
+| 96 keys | 24 | 466.20 | 483.37 | 463.31 | 472.55 | 51650 | 52428 | +3.7% | +778 |
+| 96 keys, repeat | 24 | 448.58 | 433.05 | 445.22 | 430.37 | 51614 | 52698 | -3.5% | +1084 |
+| 96 keys, pooled | 48 | 455.41 | 461.99 | 450.97 | 456.31 | 51640 | 52554 | +1.4% | +914 |
+| 960 keys | 12 | 766.84 | 850.08 | 765.61 | 820.19 | 70262 | 70766 | +10.9% | +504 |
+| 960 keys, repeat | 24 | 755.73 | 726.90 | 717.05 | 717.84 | 70448 | 70838 | -3.8% | +390 |
+| 960 keys, pooled | 36 | 755.73 | 738.31 | 720.72 | 724.66 | 70350 | 70826 | -2.3% | +476 |
+| 1,000 decorators | 12 | 703.79 | 708.87 | 682.60 | 706.24 | 73272 | 73260 | +0.7% | -12 |
+| 1,000 decorators, repeat | 24 | 746.89 | 717.01 | 719.39 | 704.56 | 73398 | 73308 | -4.0% | -90 |
+| 1,000 decorators, pooled | 36 | 739.19 | 717.01 | 712.33 | 704.56 | 73370 | 73304 | -3.0% | -66 |
+
+The httpbin wall time decreased in both runs. Both matrices and the
+plain decorator workload changed direction between runs. Avoid inferring
+a general speedup. The isolated index allocated less on all four inputs
+but took longer on three of them. CLI peak RSS still increased on three
+inputs. The earlier memory regression remains open.
+
+For another 12 pairs per input, sample Linux process status every 4 ms
+and select the highest sampled RSS in each process. The table gives
+the median anonymous and file-backed components in KiB. Sampling can
+miss peaks and these separate medians need not sum to the peaks above.
+
+| Input | Base anonymous | Branch anonymous | Base file-backed | Branch file-backed |
+| --- | ---: | ---: | ---: | ---: |
+| httpbin | 27582 | 27890 | 28404 | 29630 |
+| 96 keys | 24194 | 24212 | 27488 | 28374 |
+| 960 keys | 42922 | 42724 | 27490 | 28588 |
+| 1,000 decorators | 46794 | 45988 | 26776 | 27754 |
+
+### Validation for rounds 573–622
+
+Review exposed duplicate header spellings, an unused nested function's
+property read and a missed call with whitespace inside empty parentheses.
+Regression tests now cover all three. The 211 focused examples, seven
+scorer tests, CLI build, format, lint and strict 136-endpoint Crystal
+smoke scan passed.
+The serial `just test-compact` run passed 46,983 runner, 2,265 component
+and 13,031 core examples (62,279 total). The separate Python functional
+filter passed 530 examples. All counts were free of failures, errors
+and pending examples. Local test counts and measurements precede the
+rebase onto the updated main branch.
