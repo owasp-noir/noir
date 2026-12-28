@@ -1,0 +1,10 @@
+spring:
+  profiles:
+    active: [store, west]
+server.servlet.context-path: /old
+---
+spring.config.activate.on-profile: store & west
+server.servlet.context-path: /shop
+---
+spring.config.activate.on-profile: east
+server.servlet.context-path: /wrong
