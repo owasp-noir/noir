@@ -9,9 +9,15 @@ module Noir::PhpInput
   # Ignore a plain assignment target. Comparisons, array keys (=>), compound
   # assignments and ??= still read the value.
   READ                = /(?!\s*=(?![=>]))/.source
-  SUPERGLOBAL_READ_RE = /(?<!\$)\$_(GET|POST|REQUEST|SERVER|COOKIE|FILES)\s*\[\s*(#{KEY})\s*\]#{READ}/
+  INPUT_SOURCES       = /GET|POST|REQUEST|SERVER|COOKIE|FILES/.source
+  INPUT_NAME_RE       = /\$_(?:#{INPUT_SOURCES})\b|\$GLOBALS\b|(?i:\bfilter_(?:input(?:_array)?|has_var)\b)/
+  INPUT_ARRAY         = /\$(?:_(#{INPUT_SOURCES})|GLOBALS\s*\[\s*['"]_(#{INPUT_SOURCES})['"]\s*\])/.source
+  SUPERGLOBAL_READ_RE = /(?<!\$)#{INPUT_ARRAY}\s*\[\s*(#{KEY})\s*\]#{READ}/
+  INPUT_ARRAY_RE      = /\A#{INPUT_ARRAY}\z/
+  INPUT_CALL_RE       = /\b(?:array_key_exists|key_exists|filter_input_array|(unset))\s*\(/i
   FILTER_NAME_RE      = /\bfilter_(?:input|has_var)\b/i
   FILTER_TYPE         = /\\?INPUT_(GET|POST|SERVER|COOKIE)/.source
+  ARRAY_TYPE_RE       = /\A#{FILTER_TYPE}\z/
   # The key must occupy the entire argument. PHP 8 allows the two
   # named arguments in either order.
   FILTER_READ_RE = /
@@ -32,32 +38,130 @@ module Noir::PhpInput
       (masked[pos - 2] == '-' && masked[pos - 1] == '>'))
   end
 
-  protected def each_superglobal_read(code : String, lexer : Noir::PhpLexer, offset : Int32 = 0, & : String, String ->) : Nil
-    # MatchData#begin repeatedly counts the entire UTF-8 prefix. ASCII
-    # handlers need no index at all.
-    offsets = Noir::CharOffsets.new(code) unless code.ascii_only?
-    code.scan(SUPERGLOBAL_READ_RE) do |m|
-      pos = offset + (offsets ? offsets.begin(m) : m.byte_begin(0))
-      next unless lexer.masked[pos]? == '$'
-      next if member_access?(lexer.masked, pos)
-      if name = literal_input_name(m[2])
-        yield m[1], name
+  # Matches are ordered. Walk the UTF-8 prefix at most once per scan,
+  # without a file-sized byte-to-character table for a handful of keys.
+  private def input_matches(code : String, pattern : Regex, offset : Int32, & : Regex::MatchData, Int32, Int32 ->) : Nil
+    ascii = code.ascii_only?
+    bytes = code.to_slice
+    cursor = 0
+    pos = offset
+    code.scan(pattern) do |match|
+      first, last = match.byte_begin(0), match.byte_end(0)
+      if ascii
+        yield match, offset + first, offset + last
+      else
+        # Count UTF-8 leading bytes. Matches always start and end at
+        # character boundaries, and no code point needs decoding.
+        while cursor < first
+          pos += 1 unless (bytes[cursor] & 0xc0) == 0x80
+          cursor += 1
+        end
+        start = pos
+        while cursor < last
+          pos += 1 unless (bytes[cursor] & 0xc0) == 0x80
+          cursor += 1
+        end
+        yield match, start, pos
       end
     end
-    return unless code.matches?(FILTER_NAME_RE)
-    code.scan(FILTER_READ_RE) do |m|
-      pos = offset + (offsets ? offsets.begin(m) : m.byte_begin(0))
+  end
+
+  protected def each_superglobal_read(code : String, lexer : Noir::PhpLexer, offset : Int32 = 0,
+                                      parser : Noir::PhpBlockParser? = nil, & : String, String ->) : Nil
+    # Only matches in this slice participate, even when the shared parser
+    # also sees the other handlers of a switch.
+    deleted = nil
+    has_calls = code.includes?('(')
+    if has_calls
+      input_matches(code, INPUT_CALL_RE, offset) do |match, start, stop|
+        next unless lexer.in_code?(start)
+        next if member_access?(lexer.masked, start)
+        next if start > 0 && lexer.masked[start - 1] == '$'
+        tree = parser ||= Noir::PhpBlockParser.new(lexer)
+        if match[1]? # unset
+          targets = deleted ||= {} of Int32 => Int32
+          tree.array_entries(stop - 1).try &.each do |entry|
+            targets[entry.value.begin] = entry.value.end
+          end
+        else
+          call = tree.calls.bsearch { |candidate| candidate.start >= start }
+          next unless call && call.start == start && tree.function_start(call)
+          input_call_keys(tree, call) { |source, name| yield source, name }
+        end
+      end
+    end
+    masked = lexer.masked
+    input_matches(code, SUPERGLOBAL_READ_RE, offset) do |match, start, stop|
+      next unless masked[start]? == '$'
+      next if member_access?(masked, start)
+      # In $a['outer'][$_GET['index']] = ... the outer key is written
+      # but any input inside the subscript is still read independently.
+      pos = skip_input_space(masked, stop)
+      if masked[pos]? == '['
+        tree = parser ||= Noir::PhpBlockParser.new(lexer)
+        while masked[pos]? == '[' && (close = tree.close_of(pos))
+          stop = close + 1
+          pos = skip_input_space(masked, stop)
+        end
+        next if masked[pos]? == '=' && !masked[pos + 1]?.in?('=', '>')
+      end
+      next if deleted.try(&.[start]?) == stop
+      # Slice the key once, without allocating the enclosing quoted token.
+      first = match.byte_begin(3)
+      key = code.byte_slice(first + 1, match.byte_end(3) - first - 2)
+      if name = decode_input_name(key, code.byte_at(first) == '\''.ord ? "'" : "\"")
+        yield match[1]? || match[2], name
+      end
+    end
+    return unless has_calls && code.matches?(FILTER_NAME_RE)
+    input_matches(code, FILTER_READ_RE, offset) do |m, pos, _|
       next unless lexer.in_code?(pos)
-      next if member_access?(lexer.masked, pos)
+      next if member_access?(masked, pos)
       if name = literal_input_name(m[2]? || m[3])
         yield m[1]? || m[4], name
       end
     end
   end
 
+  private def skip_input_space(masked : Array(Char), pos : Int32) : Int32
+    while masked[pos]?.try(&.ascii_whitespace?)
+      pos += 1
+    end
+    pos
+  end
+
+  private def input_call_keys(parser : Noir::PhpBlockParser, call : Noir::PhpBlockParser::Call, & : String, String ->) : Nil
+    if call.name.downcase == "filter_input_array"
+      type = call.argument(0, "type") || return
+      source = ARRAY_TYPE_RE.match(parser.text(type)) || return
+      # Only the outer definition keys are request fields. Inner arrays
+      # contain filter configuration such as flags and default values.
+      parser.entries(call.argument(1, "options")).each do |entry|
+        if name = input_literal(parser, entry.key)
+          yield source[1], name
+        end
+      end
+    else
+      array = call.argument(1, "array") || return
+      source = INPUT_ARRAY_RE.match(parser.text(array)) || return
+      if name = input_literal(parser, call.argument(0, "key"))
+        yield source[1]? || source[2], name
+      end
+    end
+  end
+
+  private def input_literal(parser : Noir::PhpBlockParser, span : Noir::PhpBlockParser::Span?) : String?
+    return unless span && parser.literal(span)
+    literal_input_name(parser.text(span))
+  end
+
   private def literal_input_name(token : String) : String?
     quote = token.starts_with?("'") ? "'" : "\""
-    name = token.byte_slice(1, token.bytesize - 2)
+    decode_input_name(token.byte_slice(1, token.bytesize - 2), quote)
+  end
+
+  private def decode_input_name(name : String, quote : String) : String?
+    return if name.empty?
     return unless static_php_input_name?(name, quote)
     return name unless name.includes?('\\')
     escapes = quote == "'" ? /\\['\\]/ : /\\["\\$]/

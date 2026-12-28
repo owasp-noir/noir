@@ -1,0 +1,33 @@
+fixture: fixtures/php/php_input_arrays/
+counts: {techs: 1, endpoints: 6}
+endpoints:
+  - url: "/filters.php"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+      - {name: "X-CLIENT", type: "header"}
+  - url: "/filters.php"
+    method: "POST"
+    params:
+      - {name: "email", type: "form"}
+      - {name: "name", type: "form"}
+      - {name: "photo", type: "file"}
+      - {name: "X-CLIENT", type: "header"}
+  - url: "/cleanup.php"
+    method: "GET"
+    params:
+      - {name: "index", type: "query"}
+  - url: "/save"
+    method: "GET"
+    params:
+      - {name: "theme", type: "cookie"}
+  - url: "/save"
+    method: "POST"
+    params:
+      - {name: "title", type: "form"}
+      - {name: "theme", type: "cookie"}
+  - url: "/view"
+    method: "GET"
+    params:
+      - {name: "id", type: "query"}
+      - {name: "theme", type: "cookie"}
