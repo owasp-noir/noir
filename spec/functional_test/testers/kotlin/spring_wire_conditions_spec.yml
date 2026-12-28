@@ -1,0 +1,17 @@
+fixture: fixtures/kotlin/spring_wire_conditions/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/inbox"
+    method: "GET"
+    params:
+      - {name: "kind", type: "header"}
+      - {name: "page", type: "cookie"}
+      - {name: "kind", type: "query"}
+      - {name: "page", type: "query"}
+      - {name: "X-Trace", type: "header"}
+  - url: "/send"
+    method: "POST"
+    params:
+      - {name: "subject", type: "json"}
+      - {name: "subject", type: "query"}
+      - {name: "version", type: "query"}

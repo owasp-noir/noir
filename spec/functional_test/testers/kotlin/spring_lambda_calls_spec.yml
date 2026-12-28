@@ -1,0 +1,13 @@
+fixture: fixtures/kotlin/spring_lambda_calls/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/sizes"
+    method: "GET"
+    params:
+      - {name: "size", type: "query"}
+      - {name: "X-Size", type: "header"}
+  - url: "/sort"
+    method: "GET"
+    params:
+      - {name: "sort", type: "query"}
+      - {name: "X-Order", type: "header"}

@@ -1,0 +1,11 @@
+fixture: fixtures/kotlin/spring_shadowed_keys/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/preview"
+    method: "GET"
+    params:
+      - {name: "X-View", type: "header"}
+  - url: "/browse"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
