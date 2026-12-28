@@ -12,8 +12,9 @@ METHODS = {"GET", "POST", "DELETE", "PATCH"}
 IMPORTS = "import { HttpApiGroup, HttpApiEndpoint } from '@effect/platform'\n"
 
 private def workload(name, size)
+  projected = name.in?("projected", "bindings")
   String.build do |io|
-    io << (name == "projected" ? IMPORTS.sub("@effect/platform", "effect/http-api") : IMPORTS)
+    io << (projected ? IMPORTS.sub("@effect/platform", "effect/http-api") : IMPORTS)
     if name == "shared"
       io << "import { Schema } from 'effect'\n"
       io << "const Input = Schema.Struct({ name: Schema.String, count: Schema.Number })\n"
@@ -23,15 +24,20 @@ private def workload(name, size)
       io << "import { Schema, Struct } from 'effect'\n"
       io << "const Base = Schema.Struct({ title: Schema.String, id: Schema.String, internal: Schema.Boolean })\n"
       io << "const Public = Base.mapFields(Struct.omit(['internal'])).pipe(Schema.encodeKeys({ id: 'item_id' }))\n"
+    elsif name == "bindings"
+      io << "import { Struct as record, encodeKeys, String as text } from 'effect/Schema'\n"
+      io << "import { omit } from 'effect/Struct'\n"
+      io << "const hide = omit(['internal']), rename = encodeKeys({ id: 'item_id' })\n"
+      io << "const Public = record({ title: text, id: text, internal: text }).mapFields(hide).pipe(rename)\n"
     end
     io << "const base = '/v1'\n" if name == "templates"
     io << "export const routes = HttpApiGroup.make('items')\n"
     size.times do |i|
       verb = VERBS[i % VERBS.size]
-      verb = "delete" if name == "projected" && verb == "del"
+      verb = "delete" if projected && verb == "del"
       path = name == "templates" ? "`${base}/items/#{i}`" : "'/items/#{i}'"
       io << "  .add(HttpApiEndpoint." << verb << "('r" << i << "', " << path
-      io << ", { query: Public }" if name == "projected"
+      io << ", { query: Public }" if projected
       io << ")"
       case name
       when "schemas"
@@ -55,7 +61,7 @@ private def workload(name, size)
 end
 
 private def measure(name, source, size, iterations)
-  first_line = {"templates" => 4, "shared" => 6, "projected" => 6}[name]? || 3
+  first_line = {"templates" => 4, "shared" => 6, "projected" => 6, "bindings" => 7}[name]? || 3
   times = [] of Float64
   allocations = [] of UInt64
   cpu = [] of Float64
@@ -86,7 +92,7 @@ private def measure(name, source, size, iterations)
       when "nested"
         location = route.method == "GET" ? "query" : "json"
         raise "wrong nested fields" unless route.params == [{"user", location}]
-      when "projected"
+      when "projected", "bindings"
         raise "wrong encoded query" unless route.params == [{"title", "query"}, {"item_id", "query"}]
       when "schemas", "general"
         raise "wrong headers" unless route.params == [{"token", "header"}]
@@ -99,7 +105,7 @@ private def measure(name, source, size, iterations)
   puts({scenario: name, size: size, median_ms: times.sort[mid], median_cpu_ms: cpu.sort[mid], median_bytes: allocations.sort[mid]}.to_json)
 end
 
-scenarios = {"parse", "literal", "templates", "schemas", "wrapped", "shared", "nested", "general", "projected"}
+scenarios = {"parse", "literal", "templates", "schemas", "wrapped", "shared", "nested", "general", "projected", "bindings"}
 abort "unknown scenario" if ARGV[2]? && !scenarios.includes?(ARGV[2])
 scenarios.each do |name|
   next if ARGV[2]? && ARGV[2] != name

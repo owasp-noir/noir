@@ -8,9 +8,13 @@ module Noir::TSContractExtractor
   # and a .fields reference per layer, plus the outer request.
   private MAX_EFFECT_SHAPE_DEPTH = 4 * (MAX_ALIAS_DEPTH + 1)
 
-  private def schema_call?(call, ctx)
-    mod = receiver(call, ctx) || return false
-    effect_module?(mod, "Schema", ctx)
+  # Constructors require a Schema binding. Instance operations such
+  # as .pick and .pipe are validated by following the receiver instead.
+  private def effect_schema_property(call, ctx) : String?
+    prop = call_property(call, ctx) || return effect_operation(call, "Schema", ctx)
+    return prop unless prop.in?("Struct", "Union", "TaggedStruct", "extend", "fromKey")
+    mod = receiver(call, ctx) || return
+    prop if effect_module?(mod, "Schema", ctx)
   end
 
   private def effect_shape(node : LibTreeSitter::TSNode, ctx : Context, depth : Int32) : EffectShape?
@@ -60,7 +64,7 @@ module Noir::TSContractExtractor
       source = TreeSitter.field(node, ctx.grammar.object_id) || return
       return effect_struct_shape(source, ctx, depth)
     when "call_expression"
-      return effect_call_shape(node, ctx, depth)
+      return effect_call_shape(node, ctx, depth, effect_schema_property(node, ctx))
     end
     nil
   end
@@ -71,18 +75,16 @@ module Noir::TSContractExtractor
     effect_shape(source, ctx, depth + 1)
   end
 
-  private def effect_call_shape(call, ctx, depth) : EffectShape?
-    prop = call_property(call, ctx)
+  private def effect_call_shape(call, ctx, depth, prop) : EffectShape?
     arg = first_arg(call, ctx)
     case prop
     when "Struct"
-      return unless arg && schema_call?(call, ctx)
+      return unless arg
       effect_shape(arg, ctx, depth + 1)
     when "TaggedStruct"
-      return unless schema_call?(call, ctx)
       effect_tagged_shape(call, prop, ctx, depth)
     when "extend"
-      return unless arg && schema_call?(call, ctx)
+      return unless arg
       other = second_arg(call, ctx) || return
       fields = effect_shape(arg, ctx, depth + 1) || EffectShape.new
       effect_shape(other, ctx, depth + 1).try { |extra| fields.merge!(extra) }
@@ -93,10 +95,9 @@ module Noir::TSContractExtractor
       if prop == "pipe"
         each_arg(call, ctx) { |step| effect_transform!(fields, step, ctx, depth) }
       elsif prop == "mapFields" && arg
-        op = call_property(arg, ctx)
-        mod = receiver(arg, ctx)
-        if op.in?("pick", "omit") && mod && effect_module?(mod, "Struct", ctx)
-          effect_select!(fields, arg, op, ctx, tuple: true)
+        if selector = static_value(arg, ctx)
+          op = effect_operation(selector, "Struct", ctx)
+          effect_select!(fields, selector, op, ctx, tuple: true) if op.in?("pick", "omit")
         end
       elsif prop.in?("pick", "omit")
         effect_select!(fields, call, prop, ctx)
@@ -104,22 +105,22 @@ module Noir::TSContractExtractor
       fields
     else
       factory = TreeSitter.field(call, ctx.grammar.function_id) || return
-      kind = call_property(factory, ctx) || return
-      if kind == "extend" && arg
+      if call_property(factory, ctx) == "extend" && arg
         parent = receiver(factory, ctx) || return
         fields = effect_struct_shape(parent, ctx, depth) || return
         effect_shape(arg, ctx, depth + 1).try { |extra| fields.merge!(extra) }
         return fields
       end
-      return unless SCHEMA_CLASS_CALLS.includes?(kind) && schema_call?(factory, ctx)
+      kind = effect_operation(factory, "Schema", ctx) || return
+      return unless SCHEMA_CLASS_CALLS.includes?(kind)
       return arg.try { |value| effect_shape(value, ctx, depth + 1) } if kind == "Class"
       effect_tagged_shape(call, kind, ctx, depth)
     end
   end
 
   private def effect_transform!(fields, step, ctx, depth)
-    return unless schema_call?(step, ctx)
-    case operation = call_property(step, ctx)
+    step = static_value(step, ctx) || return
+    case operation = effect_operation(step, "Schema", ctx)
     when "pick", "omit"
       effect_select!(fields, step, operation, ctx)
     when "extend", "fieldsAssign"
@@ -162,16 +163,17 @@ module Noir::TSContractExtractor
   private def effect_wire_name(key, value, ctx, depth = 0) : String?
     return key if depth >= MAX_ALIAS_DEPTH
     field = static_value(value, ctx) || return key
-    case call_property(field, ctx)
+    case effect_schema_property(field, ctx)
     when "fromKey"
-      return second_arg(field, ctx).try { |arg| string_value(arg, ctx) } if schema_call?(field, ctx)
+      return second_arg(field, ctx).try { |arg| string_value(arg, ctx) }
     when "pipe"
       if source = receiver(field, ctx)
         key = effect_wire_name(key, source, ctx, depth + 1)
       end
       each_arg(field, ctx) do |step|
-        next unless call_property(step, ctx) == "fromKey" && schema_call?(step, ctx)
-        key = first_arg(step, ctx).try { |arg| string_value(arg, ctx) }
+        transform = static_value(step, ctx) || next
+        next unless effect_operation(transform, "Schema", ctx) == "fromKey"
+        key = first_arg(transform, ctx).try { |arg| string_value(arg, ctx) }
       end
     end
     key

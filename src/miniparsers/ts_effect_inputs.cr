@@ -66,15 +66,22 @@ module Noir::TSContractExtractor
       prop = TreeSitter.field(schema, ctx.grammar.property_id)
       return "form" if prop && text(prop, ctx) == "fields"
     end
-    return "payload" unless call_property(schema, ctx) == "pipe"
-    kind = "payload"
-    each_arg(schema, ctx) do |step|
-      prop = call_property(step, ctx)
-      next unless prop.in?("asFormUrlEncoded", "asMultipart", "asMultipartStream", "asJson")
-      mod = receiver(step, ctx) || next
-      next unless effect_module?(mod, "HttpApiSchema", ctx)
-      kind = prop == "asJson" ? "payload" : "form"
+    # The last encoding wins. A later pipe may add metadata only,
+    # in which case the previous encoding remains in force.
+    MAX_ALIAS_DEPTH.times do
+      break unless call_property(schema, ctx) == "pipe"
+      kind = nil
+      each_arg(schema, ctx) do |step|
+        transform = static_value(step, ctx) || next
+        case effect_operation(transform, "HttpApiSchema", ctx)
+        when "asFormUrlEncoded", "asMultipart", "asMultipartStream" then kind = "form"
+        when "asJson"                                               then kind = "payload"
+        end
+      end
+      return kind if kind
+      source = receiver(schema, ctx) || break
+      schema = static_value(source, ctx) || break
     end
-    kind
+    "payload"
   end
 end

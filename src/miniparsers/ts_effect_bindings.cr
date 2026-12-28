@@ -3,10 +3,16 @@ module Noir::TSContractExtractor
   # negative binding for a conflicting import so it cannot fall through to
   # the conventional global names used by snippets and local barrels.
   private class EffectBindings
-    ROOTS   = {"@effect/platform", "effect/unstable/httpapi", "effect/http-api"}
-    MODULES = {"HttpApiEndpoint", "HttpApiSchema", "HttpApiGroup", "HttpApi", "Schema", "Struct"}
+    ROOTS        = {"@effect/platform", "effect/unstable/httpapi", "effect/http-api"}
+    MODULES      = {"HttpApiEndpoint", "HttpApiSchema", "HttpApiGroup", "HttpApi", "Schema", "Struct"}
+    PATH_SCHEMAS = Set{"String", "NonEmptyString", "NumberFromString", "UUID", "ULID", "BooleanFromString", "BigInt", "Date"}
+    OPERATIONS   = PATH_SCHEMAS | Set{"param", "optional", "Struct", "TaggedStruct", "Union", "Class", "TaggedClass", "TaggedError", "TaggedRequest",
+                                      "pick", "omit", "extend", "fieldsAssign", "encodeKeys", "fromKey",
+                                      "asFormUrlEncoded", "asMultipart", "asMultipartStream", "asJson"}
+
     @names : Hash(String, String) = MODULES.to_h { |name| {name, name} }
     getter verbs = {} of String => String
+    getter operations = {} of String => Tuple(String, String)
     getter members = {} of String => Tuple(String, LibTreeSitter::TSNode)
 
     getter shapes = {} of Pointer(Void) => EffectShape
@@ -47,18 +53,28 @@ module Noir::TSContractExtractor
         name = TreeSitter.node_text(local, @source)
         exported = TreeSitter.node_text(key, @source)
         bind(name, exported, ROOTS.includes?(from) || (from.in?("effect", "@effect/schema") && exported.in?("Schema", "Struct")))
-        if value && EFFECT_VERBS.has_key?(exported)
+        if value && (EFFECT_VERBS.has_key?(exported) || OPERATIONS.includes?(exported))
           @members[name] = {exported, value}
         end
       end
     end
 
     def includes?(name : String)
-      name == "require" || @names.has_key?(name) || @verbs.has_key?(name) || @members.has_key?(name)
+      name == "require" || @names.has_key?(name) || @verbs.has_key?(name) || @members.has_key?(name) || @operations.has_key?(name)
     end
 
     def [](name : String)
       @names[name]?
+    end
+
+    private def operation_module(from)
+      case from
+      when "effect/Schema", "@effect/schema/Schema" then "Schema"
+      when "effect/Struct"                          then "Struct"
+      else
+        root, _, mod = from.rpartition('/')
+        mod if mod == "HttpApiSchema" && ROOTS.includes?(root)
+      end
     end
 
     private def read_import(part, from, type_only)
@@ -73,6 +89,10 @@ module Noir::TSContractExtractor
           bind(local, exported, value && allowed)
           if value && EFFECT_VERBS.has_key?(exported) && ROOTS.any? { |root| from == "#{root}/HttpApiEndpoint" }
             @verbs[local] = EFFECT_VERBS[exported]
+          elsif OPERATIONS.includes?(exported) && (owner = operation_module(from))
+            # Keep negative imports too so a type-only schema cannot
+            # become a synthetic parameter in a tagged path.
+            @operations[local] = {value ? owner : "", exported}
           end
         end
       when "namespace_import", "identifier"
@@ -112,5 +132,44 @@ module Noir::TSContractExtractor
       end
       false
     end
+  end
+
+  # A named import, a destructured member and a const alias must still
+  # belong to the requested module. In particular, Struct.pick and
+  # Schema.pick take different arguments.
+  private def effect_operation(call, owner, ctx) : String?
+    return unless ctx.grammar.type(call) == "call_expression"
+    fn = TreeSitter.field(call, ctx.grammar.function_id) || return
+    effect_member(fn, owner, ctx)
+  end
+
+  private def effect_member(fn, owner, ctx) : String?
+    bindings = ctx.effect_bindings || return
+    (MAX_ALIAS_DEPTH + 1).times do
+      fn = ctx.grammar.unwrap(fn)
+      case ctx.grammar.type(fn)
+      when "identifier"
+        name = text(fn, ctx)
+        if ctx.decls.has_key?(name)
+          fn = ctx.static_decl(fn) || return
+          next
+        end
+        return if ctx.nested_effect? && ctx.shadowed?(fn, name)
+        if imported = bindings.operations[name]?
+          return imported[1] if imported[0] == owner
+        elsif member = bindings.members[name]?
+          return member[0] if effect_module?(member[1], owner, ctx)
+        end
+        return
+      when "member_expression"
+        object = TreeSitter.field(fn, ctx.grammar.object_id) || return
+        return unless effect_module?(ctx.grammar.unwrap(object), owner, ctx)
+        prop = TreeSitter.field(fn, ctx.grammar.property_id) || return
+        return text(prop, ctx)
+      else
+        return
+      end
+    end
+    nil
   end
 end
