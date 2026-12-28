@@ -1,0 +1,29 @@
+fixture: fixtures/javascript/meteor/
+counts: {techs: 1, endpoints: 8}
+options: {include_callee: true}
+endpoints:
+  - url: "ws://meteor/method/orders.find"
+    method: SEND
+    protocol: ws
+    params: [{name: orderId, type: json}]
+    callees: [{name: lookup}]
+  - url: "ws://meteor/method/add"
+    method: SEND
+    protocol: ws
+    params: [{name: title, type: json}, {name: count, type: json}]
+  - url: "ws://meteor/method/lookup"
+    method: SEND
+    protocol: ws
+    params: [{name: id, type: json}]
+  - {url: "ws://meteor/method/ping", method: SEND, protocol: ws}
+  - url: "ws://meteor/publication/orders"
+    method: SEND
+    protocol: ws
+    params: [{name: owner, type: json}]
+  - url: "/api/orders/:id"
+    method: GET
+    params: [{name: id, type: path}, {name: view, type: query}]
+  - {url: /ready, method: ANY}
+  - url: /api/tasks
+    method: POST
+    params: [{name: name, type: json}]

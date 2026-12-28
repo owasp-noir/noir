@@ -305,6 +305,18 @@ js_medusa:
     websocket: false
   context: {guards: true}
 
+js_meteor:
+  framework: "Meteor"
+  language: "JavaScript"
+  similar: ["meteor", "meteorjs", "meteor.js", "js-meteor", "js_meteor"]
+  supported:
+    endpoint: true
+    method: true
+    params: {query: true, path: true, body: true, header: true, cookie: true}
+    static_path: false
+    websocket: true
+  context: {callee: true}
+
 js_middy_http_router:
   framework: "Middy HTTP Router"
   language: "JavaScript"

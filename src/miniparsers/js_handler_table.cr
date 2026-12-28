@@ -102,10 +102,16 @@ module Noir
     # Registration-based routers need both the call site and its local
     # bindings. Keep the nodes inside the lifetime of the same syntax tree.
     def each_module_call(source : String, path : String, callees : Bool, &block : LibTreeSitter::TSNode, Reader ->)
+      with_module_bindings(source, path, callees) do |root, reader|
+        each_call(root) { |call| block.call(call, reader) }
+      end
+    end
+
+    def with_module_bindings(source : String, path : String, callees : Bool, &block : LibTreeSitter::TSNode, Reader ->)
       TreeSitter.parse_js_family(source, path) do |root|
         reader = Reader.new(source, path, callees, Table.new)
         reader.collect_bindings(root)
-        each_call(root) { |call| block.call(call, reader) }
+        block.call(root, reader)
       end
     end
 
@@ -127,6 +133,10 @@ module Noir
 
       def collect_bindings(root : Node) : Nil
         TreeSitter.each_named_child(root) { |statement| collect(statement) }
+      end
+
+      def local_binding?(name : String) : Bool
+        @decl_values.has_key?(name) || @decl_fns.has_key?(name)
       end
 
       def resolve_value(node : Node) : Node
