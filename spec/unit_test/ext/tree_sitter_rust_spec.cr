@@ -2,6 +2,50 @@ require "spec"
 require "../../../src/ext/tree_sitter/tree_sitter"
 
 describe "Noir::TreeSitter.parse_rust" do
+  it "borrows a live Rust tree without parsing the file a second time" do
+    source = "fn handler() {}\n" * 4_000
+    Noir::TreeSitter.parse_rust(source) do |root|
+      previous = Noir::TreeSitter.parse_timeout_micros
+      begin
+        # A fresh parse could not finish under this deadline.
+        Noir::TreeSitter.parse_timeout_micros = 1_u64
+        Noir::TreeSitter.parse_rust(source) do |nested|
+          nested.tree.should eq(root.tree)
+        end
+      ensure
+        Noir::TreeSitter.parse_timeout_micros = previous
+      end
+    end
+    Fiber.current.noir_rust_tree.should be_nil
+  end
+
+  it "restores the outer tree on an exception and releases it on early exit" do
+    source = "fn outer() {}"
+    Noir::TreeSitter.parse_rust(source) do |outer|
+      expect_raises(Exception, "inner failure") do
+        Noir::TreeSitter.parse_rust("fn inner() {}") do |inner|
+          inner.tree.should_not eq(outer.tree)
+          Noir::TreeSitter.parse_rust(source, &.tree.should(eq(outer.tree)))
+          raise "inner failure"
+        end
+      end
+      Noir::TreeSitter.parse_rust(source, &.tree.should(eq(outer.tree)))
+      break
+    end
+    Fiber.current.noir_rust_tree.should be_nil
+  end
+
+  it "does not share native trees with a different fiber" do
+    source = "fn shared() {}"
+    Noir::TreeSitter.parse_rust(source) do |outer|
+      seen = Channel(UInt64).new
+      spawn do
+        Noir::TreeSitter.parse_rust(source) { |inner| seen.send(inner.tree.address) }
+      end
+      seen.receive.should_not eq(outer.tree.address)
+    end
+  end
+
   it "parses an axum-style route registration into the expected node shape" do
     source = <<-RS
       use axum::{Router, routing::get};

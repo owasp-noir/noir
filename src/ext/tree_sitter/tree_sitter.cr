@@ -25,6 +25,7 @@ class Fiber
   # A walk cut short by the depth budget cannot seed a cache for shallower callers.
   property noir_ts_walk_cutoffs = 0_u64
   property noir_go_tree : Noir::TreeSitter::ParsedSource?
+  property noir_rust_tree : Noir::TreeSitter::RustTree?
 end
 
 @[Link(ldflags: "`sh #{__DIR__}/build.sh`")]
@@ -433,11 +434,40 @@ module Noir::TreeSitter
     i
   end
 
+  # A handler lookup can enter another file before resolving a struct
+  # back in the original one. Track only the live callbacks on this fiber.
+  class RustTree
+    getter source : String, root : LibTreeSitter::TSNode, previous : RustTree?
+
+    def initialize(@source, @root, @previous)
+    end
+  end
+
   # Parses `source` with the Rust grammar and yields the root node.
   # Covers `.rs` files. Used by the Rust framework analyzers
   # (axum, actix-web, rocket, …) and the Rust callee extractor.
   def self.parse_rust(source : String, &)
-    parse(source, LibTreeSitter.tree_sitter_rust) { |root| yield root }
+    # Import and struct resolution can re-enter the parser while the route
+    # walk still owns the same file's tree. Borrow it on this fiber only,
+    # so a second parse cannot time out or hold two copies of the tree.
+    fiber = Fiber.current
+    previous = fiber.noir_rust_tree
+    tree = previous
+    while tree && !tree.source.same?(source)
+      tree = tree.previous
+    end
+    if tree
+      yield tree.root
+    else
+      parse(source, LibTreeSitter.tree_sitter_rust) do |root|
+        fiber.noir_rust_tree = RustTree.new(source, root, previous)
+        begin
+          yield root
+        ensure
+          fiber.noir_rust_tree = previous
+        end
+      end
+    end
   end
 
   # Parses `source` with the Ruby grammar and yields the root node.
