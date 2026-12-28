@@ -1,0 +1,27 @@
+fixture: fixtures/java/dubbo/
+counts: {techs: 1, endpoints: 6}
+endpoints:
+  - url: "dubbo://example.api.Inventory/find"
+    method: RPC
+    protocol: dubbo
+    params:
+      - {name: id, type: json}
+      - {name: locale, type: json}
+      - {name: trace, type: json}
+  - url: "dubbo://example.api.Inventory/save"
+    method: RPC
+    protocol: dubbo
+    params: [{name: title, type: json}]
+  - {url: "dubbo://example.api.Inventory/count", method: RPC, protocol: dubbo}
+  - url: "/v1/items/{id}"
+    method: GET
+    params:
+      - {name: id, type: path}
+      - {name: lang, type: query}
+      - {name: X-Trace, type: header}
+  - url: /v1/items
+    method: POST
+    params: [{name: title, type: json}]
+  - url: /v1/items
+    method: PUT
+    params: [{name: title, type: json}]

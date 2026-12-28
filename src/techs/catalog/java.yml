@@ -44,6 +44,17 @@ java_dropwizard:
     websocket: false
   context: {callee: true}
 
+java_dubbo:
+  framework: "Apache Dubbo"
+  language: "Java"
+  similar: ["dubbo", "apache-dubbo", "apache_dubbo", "java-dubbo", "java_dubbo"]
+  supported:
+    endpoint: true
+    method: true
+    params: {query: true, path: true, body: true, header: true, cookie: true}
+    static_path: false
+    websocket: false
+
 # Helidon ships two unrelated routing models under one project, so it
 # gets two techs rather than one — same precedent as
 # `csharp_aspnet_mvc` / `csharp_aspnet_core_mvc`:

@@ -59,6 +59,23 @@ Dropwizard:
       - {path: App.java, content: "import io.dropwizard.metrics5.Timer;"}
       - {path: App.java, content: "import jakarta.ws.rs.Path;"}
 
+Dubbo:
+  key: java_dubbo
+  files: {extensions: [.java]}
+  match:
+    all:
+      - contains: org.apache.dubbo.config.annotation
+      - regex: '(?m)(?:^[ \t]*import\s+org\.apache\.dubbo\.config\.annotation\.(?:DubboService|Service|\*)\s*;|@org\.apache\.dubbo\.config\.annotation\.(?:DubboService|Service)\b)'
+      - regex: '@(?:org\.apache\.dubbo\.config\.annotation\.)?(?:DubboService|Service)\b'
+  examples:
+    match:
+      - {path: 'Orders.java', content: "import org.apache.dubbo.config.annotation.DubboService;\n@DubboService class Orders {}"}
+      - {path: 'App.java', content: "@org.apache.dubbo.config.annotation.DubboService class Provider {}"}
+    no_match:
+      - {path: 'Client.java', content: "import org.apache.dubbo.config.annotation.DubboReference;\n@DubboReference Client c;"}
+      - {path: 'Service.java', content: "import example.DubboService;\n@DubboService class Other {}"}
+      - {path: 'App.kt', content: "@org.apache.dubbo.config.annotation.DubboService class Provider"}
+
 SpringMessaging:
   key: java_spring_messaging
   files: {extensions: [.java]}
