@@ -5,7 +5,7 @@ require "../../miniparsers/kotlin_route_extractor_ts"
 require "../../miniparsers/import_graph"
 require "../../utils/c_comments"
 require "../../utils/jackson_naming"
-require "yaml"
+require "../../utils/spring_config"
 require "../../utils/path_scope"
 require "../../utils/url_path"
 require "../../utils/spring_property_path"
@@ -435,19 +435,9 @@ module Analyzer::Java
     # Flattened `application.properties` / `.yml` / `.yaml` keys of one
     # Spring module (`spring.data.rest.base-path`, `vaadin.endpoint.prefix`, ...).
     private def spring_config_values_for(project_root : String) : Hash(String, String)
-      values = Hash(String, String).new
-
-      resource_dirs_for(project_root).each do |dir|
-        properties_path = File.join(dir, "application.properties")
-        values.merge!(read_properties(properties_path)) if CodeLocator.instance.source_file?(properties_path)
-
-        yml_path = File.join(dir, "application.yml")
-        yaml_path = File.join(dir, "application.yaml")
-        merge_yaml_properties(values, yml_path) if CodeLocator.instance.source_file?(yml_path)
-        merge_yaml_properties(values, yaml_path) if CodeLocator.instance.source_file?(yaml_path)
-      end
-
-      values
+      Noir::SpringConfig.new do |path|
+        read_file_content(path) if CodeLocator.instance.source_file?(path)
+      end.load(project_root)
     end
 
     private def spring_endpoint(properties : Hash(String, String), path : String, *args) : Endpoint
@@ -464,42 +454,6 @@ module Analyzer::Java
         # Boot reads `/app`, `/app/` and `/app/*` alike.
         normalize_optional_path(values["spring.mvc.servlet.path"]?.try(&.rstrip("/*")))
       )
-    end
-
-    private def merge_yaml_properties(values : Hash(String, String), path : String)
-      document = YAML.parse(read_file_content(path))
-      flatten_yaml_properties("", document, values)
-    rescue
-      # Ignore unreadable or malformed YAML.
-    end
-
-    private def flatten_yaml_properties(prefix : String, node : YAML::Any, target : Hash(String, String))
-      if hash = yaml_hash(node)
-        hash.each do |key, value|
-          key_string = key.to_s
-          child_prefix = prefix.empty? ? key_string : "#{prefix}.#{key_string}"
-          flatten_yaml_properties(child_prefix, value, target)
-        end
-      elsif scalar = yaml_scalar(node)
-        target[prefix] = scalar unless prefix.empty?
-      elsif items = node.as_a?
-        # A YAML list binds like Spring's comma-separated form
-        # (`static-locations`, `exposure.include`).
-        scalars = items.compact_map { |item| yaml_scalar(item) }
-        target[prefix] = scalars.join(',') unless prefix.empty? || scalars.empty?
-      end
-    end
-
-    private def yaml_hash(node : YAML::Any) : Hash(YAML::Any, YAML::Any)?
-      node.as_h
-    rescue
-      nil
-    end
-
-    private def yaml_scalar(node : YAML::Any) : String?
-      case raw = node.raw
-      when String, Int64, Float64, Bool then raw.to_s
-      end
     end
 
     # Spring Boot's four classpath defaults for `spring.web.resources.static-locations`.

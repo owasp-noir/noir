@@ -1,0 +1,7 @@
+fixture: fixtures/java/spring_profiles/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "/shop/v2/offers"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
