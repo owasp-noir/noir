@@ -7,6 +7,9 @@ module Noir
   # to the original source so callers can attribute routes and handler calls.
   class PhpSwitchRouteExtractor
     alias Bindings = Hash(String, Symbol)
+    private alias Span = PhpBlockParser::Span
+    private record MethodTest, span : Span, verb : String
+    private record Guard, body : Span, verbs : Array(String), alternative : Span?
 
     record Route, labels : Array(Tuple(String, Int32)), body : Range(Int32, Int32)
     record RouteSwitch, span : Range(Int32, Int32), routes : Array(Route), bindings : Bindings
@@ -33,15 +36,15 @@ module Noir
     getter offsets : CharOffsets
     getter parser : PhpBlockParser
 
-    @chars : Array(Char)
+    @chars : String | Array(Char)
     @has_method : Bool
 
     def initialize(content : String)
       @parser = PhpBlockParser.new(content)
       @lexer = @parser.lexer
-      @code = @lexer.without_comments(keep_docblocks: false)
+      @code = @lexer.spans.any? { |kind, _, _| kind == :comment } ? @lexer.without_comments(keep_docblocks: false) : content
       @offsets = CharOffsets.new(@code)
-      @chars = @offsets.chars
+      @chars = @offsets.ascii? ? @code : @offsets.chars
       @has_method = @code.includes?("REQUEST_METHOD")
     end
 
@@ -181,7 +184,7 @@ module Noir
 
     # Per-case changes must not escape into the next independent handler.
     # Fall-through bodies already contain the preceding assignments.
-    def case_methods(body : String, offset : Int32, shared : Bindings) : Array(String)
+    private def case_methods(body : String, offset : Int32, shared : Bindings, tests : Array(MethodTest)) : Array(String)
       methods = [] of String
       return methods unless @has_method && (body.includes?("==") || body.matches?(/in_array/i))
       # The colon belongs to the handler scope even if a function starts immediately after it.
@@ -195,29 +198,38 @@ module Noir
           span = (offset + match.begin(operand))...(offset + match.end(operand))
           next unless @lexer.in_code?(span.begin) && positive?(pos, offset + match.end(0))
           next unless source_kind(span, locals) == :method
-          add_method(methods, match["left_verb"]? || match["right_verb"])
+          verb = (match["left_verb"]? || match["right_verb"]).upcase
+          next unless ALLOWED_HTTP_METHODS.includes?(verb)
+          methods << verb unless methods.includes?(verb)
+          tests << MethodTest.new(pos...(offset + match.end(0)), verb)
         elsif @lexer.in_code?(pos)
           if match["assign"]? || match["unset"]?
             locals = shared.dup if locals.same?(shared)
             bind(locals, match, offset + match.end(0))
           else
-            array_methods(methods, pos, locals)
+            array_methods(methods, pos, locals, tests)
           end
         end
       end
       methods
     end
 
-    private def array_methods(methods : Array(String), pos : Int32, locals : Bindings) : Nil
+    private def array_methods(methods : Array(String), pos : Int32, locals : Bindings, tests : Array(MethodTest)) : Nil
       call = @parser.calls.bsearch { |candidate| candidate.start >= pos }
       return unless call && call.start == pos && (start = @parser.function_start(call)) && positive?(start, call.stop)
       needle = call.argument(0, "needle")
       return unless needle && source_kind(needle, locals) == :method
-      @parser.entries(call.argument(1, "haystack")).each do |entry|
-        if literal = @parser.literal(entry.value)
-          add_method(methods, literal)
-        end
+      # A dynamic member may admit other verbs. Keep the known methods
+      # for discovery, but only narrow branches for complete literal lists.
+      entries = @parser.entries(call.argument(1, "haystack"))
+      first = tests.size
+      entries.each do |entry|
+        verb = @parser.literal(entry.value).try(&.upcase) || next
+        next unless ALLOWED_HTTP_METHODS.includes?(verb)
+        methods << verb unless methods.includes?(verb)
+        tests << MethodTest.new(start...call.stop, verb)
       end
+      tests.truncate(0, first) if tests.size - first != entries.size
     end
 
     private def positive?(start : Int32, stop : Int32) : Bool
@@ -239,9 +251,83 @@ module Noir
       !@chars[stop]?.in?('.', '[')
     end
 
-    private def add_method(methods : Array(String), name : String) : Nil
-      verb = name.upcase
-      methods << verb if ALLOWED_HTTP_METHODS.includes?(verb) && !methods.includes?(verb)
+    # Keep one handler for methods that execute the same code. Blanking
+    # only excluded bodies preserves offsets for calls, input reads and JSON
+    # binding history. In particular, a write on PUT cannot hide a PATCH key.
+    def each_handler(route : Route, bindings : Bindings, & : String, Array(String) ->) : Nil
+      body = handler_code(route.body)
+      tests = [] of MethodTest
+      methods = case_methods(body, route.body.begin, bindings, tests)
+      if methods.size < 2 || tests.empty? || shared_list?(body, methods, tests)
+        yield body, methods
+        return
+      end
+
+      guards = method_guards(tests)
+      if guards.empty?
+        yield body, methods
+        return
+      end
+      groups = {} of Array(Span) => Array(String)
+      methods.each do |method|
+        excluded = guards.compact_map { |guard| guard.verbs.includes?(method) ? guard.alternative : guard.body }
+        # Nested conditions can cover a range that was already excluded.
+        excluded.sort_by!(&.begin)
+        (groups[excluded] ||= [] of String) << method
+      end
+      groups.each do |excluded, verbs|
+        yield blank(body, route.body.begin, excluded), verbs
+      end
+    end
+
+    # Methods from a single literal in_array list take the same branch.
+    # Keep alternatives in the normal path so their inputs can be excluded.
+    private def shared_list?(body : String, methods : Array(String), tests : Array(MethodTest)) : Bool
+      return false unless tests.first.span == tests.last.span
+      return false if body.matches?(/\belse(?:if)?\b/i)
+      methods.all? { |verb| tests.any? { |test| test.verb == verb } }
+    end
+
+    private def method_guards(tests : Array(MethodTest)) : Array(Guard)
+      conditions = {} of PhpBlockParser::Node => Array(MethodTest)
+      tests.each do |test|
+        node = @parser.path(test.span.begin).last? || next
+        next unless (node.kind.if? || node.kind.elseif?) && node.head.try(&.includes?(test.span.begin))
+        (conditions[node] ||= [] of MethodTest) << test
+      end
+      # Walk each chain backwards once. A matching branch skips the
+      # remaining elseif conditions as well as their bodies.
+      tails = {} of PhpBlockParser::Node => Span
+      conditions.keys.compact_map(&.parent).uniq!.each do |parent|
+        parent.children.reverse_each do |branch|
+          next unless branch.kind.elseif? || branch.kind.else?
+          if previous = branch.prev
+            tails[previous] = branch.start...(tails[branch]?.try(&.end) || branch.stop)
+          end
+        end
+      end
+      guards = [] of Guard
+      conditions.each do |node, terms|
+        head = node.head || next
+        next unless complete_test?(head, terms)
+        guards << Guard.new(node.body, terms.map(&.verb), tails[node]?)
+      end
+      guards
+    end
+
+    # Accept a whole method test or a disjunction of such tests. Other
+    # expressions (e.g. $method == 'GET' || $admin) may admit any verb.
+    private def complete_test?(head : Span, terms : Array(MethodTest)) : Bool
+      expr = trimmed(head)
+      while @chars[expr.begin]? == '(' && @parser.close_of(expr.begin) == expr.end - 1
+        expr = trimmed((expr.begin + 1)...(expr.end - 1))
+      end
+      return false unless terms.first.span.begin == expr.begin && terms.last.span.end == expr.end
+      terms.each_cons_pair do |left, right|
+        next if left.span == right.span # Multiple values of one in_array call.
+        return false unless source(left.span.end...right.span.begin).strip.downcase.in?("||", "or")
+      end
+      true
     end
 
     private def paths_in(node : PhpBlockParser::Node) : Array(Route)
@@ -268,18 +354,68 @@ module Noir
       groups.to_a.reverse.map { |body, labels| Route.new(labels.reverse!, body) }
     end
 
-    # Blank the headers between a case and its fall-through destination.
-    # Their expressions are evaluated while choosing a case, so they must
-    # not appear as handler statements. Preserve every source offset.
-    def handler_code : Array(Char)
-      chars = @chars.dup
+    # Shared setup occupies the gaps between route switches. Avoid
+    # constructing and scanning a file-sized string of mostly spaces.
+    def each_shared(switches : Array(RouteSwitch), & : String, Int32 ->) : Nil
+      pos = 0
+      switches.each do |dispatch|
+        yield source(pos...dispatch.span.begin), pos if pos < dispatch.span.begin
+        pos = Math.max(pos, dispatch.span.end)
+      end
+      yield source(pos...@chars.size), pos if pos < @chars.size
+    end
+
+    private getter case_headers : Array(Span) do
+      headers = [] of Span
       @parser.each_node do |node|
-        next unless node.kind.case?
-        (node.start...node.body.begin).each do |i|
+        headers << (node.start...node.body.begin) if node.kind.case?
+      end
+      headers
+    end
+
+    # Only fall-through and nested switches can contain case headers.
+    private def handler_code(span : Span) : String
+      body = source(span)
+      return body unless body.matches?(/\b(?:case|default)\b/i)
+      headers = case_headers
+      index = headers.bsearch_index { |header| header.begin >= span.begin } || return body
+      masks = [] of Span
+      while (header = headers[index]?) && header.begin < span.end
+        masks << header
+        index += 1
+      end
+      blank(body, span.begin, masks)
+    end
+
+    private def blank(body : String, offset : Int32, excluded : Array(Span)) : String
+      return body if excluded.empty?
+      # Work on bytes when character and byte offsets coincide, avoiding
+      # a character array and a join for each distinct method body.
+      if body.ascii_only?
+        bytes = body.to_slice.dup
+        each_excluded(excluded, offset, bytes.size) do |i|
+          bytes[i] = ' '.ord.to_u8 unless bytes[i].in?('\n'.ord, '\r'.ord)
+        end
+        String.new(bytes)
+      else
+        chars = body.chars
+        each_excluded(excluded, offset, chars.size) do |i|
           chars[i] = ' ' unless chars[i].in?('\n', '\r')
         end
+        chars.join
       end
-      chars
+    end
+
+    private def each_excluded(excluded : Array(Span), offset : Int32, size : Int32, & : Int32 ->) : Nil
+      cursor = 0
+      excluded.each do |span|
+        cursor = Math.max(cursor, span.begin - offset)
+        stop = Math.min(size, span.end - offset)
+        while cursor < stop
+          yield cursor
+          cursor += 1
+        end
+      end
     end
 
     private def source(span : Range(Int32, Int32)) : String

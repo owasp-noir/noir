@@ -1,5 +1,5 @@
 fixture: fixtures/php/php_switch_router/
-counts: {techs: 1, endpoints: 41}
+counts: {techs: 1, endpoints: 48}
 endpoints:
   # php-javascript/index.php routes with `switch ($requestUri)`. Its case
   # labels are the routes, reported as written with no directory prefix, and
@@ -55,7 +55,6 @@ endpoints:
   - url: "/items"
     method: "DELETE"
     params:
-      - {name: "page", type: "query"}
       - {name: "X-API-TOKEN", type: "header"}
   - url: "/health"
     method: "GET"
@@ -163,3 +162,33 @@ endpoints:
     method: "DELETE"
     params:
       - {name: "id", type: "query"}
+  - url: "/products"
+    method: "GET"
+    params:
+      - {name: "locale", type: "cookie"}
+      - {name: "page", type: "query"}
+  - url: "/products"
+    method: "POST"
+    params:
+      - {name: "locale", type: "cookie"}
+      - {name: "name", type: "json"}
+  - url: "/settings"
+    method: "POST"
+    params:
+      - {name: "name", type: "form"}
+  - url: "/settings"
+    method: "PUT"
+    params:
+      - {name: "name", type: "form"}
+  - url: "/settings"
+    method: "PATCH"
+    params:
+      - {name: "enabled", type: "form"}
+  - url: "/records"
+    method: "GET"
+    params:
+      - {name: "id", type: "query"}
+  - url: "/records"
+    method: "DELETE"
+    params:
+      - {name: "reason", type: "json"}

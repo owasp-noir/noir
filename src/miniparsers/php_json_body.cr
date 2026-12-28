@@ -64,11 +64,11 @@ class Noir::PhpJsonBody
     !!pos && pos < span.end
   end
 
-  # Scan the file (or the shared code with route switches blanked) first.
+  # Scan the file or the shared segments between route switches first.
   # A case inherits earlier shared bindings but its own changes stay local.
-  def keys(code : String, offset : Int32 = 0) : Array(String)
+  def keys(code : String, offset : Int32 = 0, *, shared : Bool = offset == 0) : Array(String)
     return [] of String if positions.empty? || @decodes.empty?
-    locals = offset == 0 ? @shared : History.new
+    locals = shared ? @shared : History.new
     names = Set(String).new
     offsets = Noir::CharOffsets.new(code) unless code.bytesize == code.size
     code.scan(EVENT) do |match|

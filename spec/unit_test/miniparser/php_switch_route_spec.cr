@@ -4,12 +4,12 @@ require "../../../src/miniparsers/php_switch_route_extractor"
 private def switch_verbs(source : String)
   extractor = Noir::PhpSwitchRouteExtractor.new("<?php\n" + source)
   switches = extractor.route_switches
-  handlers = extractor.handler_code
   result = {} of String => Array(String)
   switches.each do |dispatch|
     dispatch.routes.each do |route|
-      verbs = extractor.case_methods(handlers[route.body].join, route.body.begin, dispatch.bindings)
-      route.labels.each { |path, _| result[path] = verbs }
+      extractor.each_handler(route, dispatch.bindings) do |_, verbs|
+        route.labels.each { |path, _| (result[path] ||= [] of String).concat(verbs) }
+      end
     end
   end
   result
@@ -101,5 +101,82 @@ describe Noir::PhpSwitchRouteExtractor do
       }
       PHP
     routes["/array"].should eq(["POST", "PATCH"])
+  end
+
+  it "keeps common code and masks unreachable alternatives without moving later statements" do
+    source = <<-PHP
+      <?php
+      $m = $_SERVER['REQUEST_METHOD'];
+      switch ($_SERVER['PATH_INFO']) {
+        case '/dispatch':
+          shared();
+          if ($m == 'GET' || $m == 'HEAD') {
+            readItem('검색');
+          } elseif ('DELETE' === $m) {
+            removeItem();
+          } else {
+            changeItem();
+          }
+          if ($m === 'PUT') audit();
+          finish();
+      }
+      PHP
+    extractor = Noir::PhpSwitchRouteExtractor.new(source)
+    dispatch = extractor.route_switches.first
+    route = dispatch.routes.first
+    groups = {} of String => Array(String)
+    extractor.each_handler(route, dispatch.bindings) do |body, methods|
+      (body.index!("finish") + route.body.begin).should eq(source.index!("finish"))
+      body.size.should eq(route.body.size)
+      calls = body.scan(/\b(\w+)\(/).map(&.[1])
+      methods.each { |method| groups[method] = calls }
+    end
+    groups["GET"].should eq(%w[shared readItem finish])
+    groups["HEAD"].should eq(groups["GET"])
+    groups["DELETE"].should eq(%w[shared removeItem finish])
+    groups["PUT"].should eq(%w[shared changeItem audit finish])
+  end
+
+  it "leaves inputs visible when a non-method condition can admit other verbs" do
+    source = <<-PHP
+      <?php
+      $m = $_SERVER['REQUEST_METHOD'];
+      switch ($_SERVER['PATH_INFO']) {
+        case '/mixed':
+          if ($m == 'GET' || $admin) accessible();
+          if (in_array($m, ['POST', $other])) possible();
+          if ($m == 'DELETE') removeItem();
+      }
+      PHP
+    extractor = Noir::PhpSwitchRouteExtractor.new(source)
+    dispatch = extractor.route_switches.first
+    seen = [] of String
+    extractor.each_handler(dispatch.routes.first, dispatch.bindings) do |body, methods|
+      seen.concat(methods)
+      body.should contain("accessible()")
+      body.should contain("possible()")
+      body.includes?("removeItem()").should eq(methods.includes?("DELETE"))
+    end
+    seen.sort.should eq(%w[DELETE GET POST])
+  end
+
+  it "keeps fall-through statements without treating a later label as a read" do
+    source = <<-PHP
+      <?php
+      switch ($_SERVER['PATH_INFO']) {
+        case '/start':
+          before();
+        case $_GET['label']:
+          after();
+          break;
+      }
+      PHP
+    extractor = Noir::PhpSwitchRouteExtractor.new(source)
+    dispatch = extractor.route_switches.first
+    extractor.each_handler(dispatch.routes.first, dispatch.bindings) do |body, _|
+      body.should contain("before()")
+      body.should contain("after()")
+      body.should_not contain("label")
+    end
   end
 end
