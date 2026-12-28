@@ -20,6 +20,27 @@ ensure
 end
 
 describe "Rust project route composition", tags: "functional" do
+  it "keeps other structs available after a glob lookup misses a name" do
+    root = File.expand_path("virtual-rust-globs")
+    CodeLocator.instance.clear_all
+    CodeLocator.instance.register_file(File.join(root, "src/main.rs"), <<-RUST)
+      mod pages;
+      mod users;
+      use pages::*;
+      use users::*;
+      #[get("/items")]
+      fn items(filter: web::Query<Filter>, page: web::Query<Page>) {}
+      RUST
+    CodeLocator.instance.register_file(File.join(root, "src/pages.rs"), "pub struct Page { pub offset: usize }")
+    CodeLocator.instance.register_file(File.join(root, "src/users.rs"), "pub struct Filter { pub term: String }")
+    options = create_test_options
+    options["base"] = YAML::Any.new([YAML::Any.new(root)])
+    routes = Analyzer::Rust::ActixWeb.new(options).analyze
+    routes.first.params.map(&.name).sort!.should eq(["offset", "term"])
+  ensure
+    CodeLocator.instance.clear_all
+  end
+
   it "uses the requested Axum function when handlers share a line" do
     routes = rust_project_routes(Analyzer::Rust::Axum,
       %(mod users; fn app() { Router::new().route("/me", get(users::me)); }),
@@ -378,7 +399,7 @@ describe "Rust project route composition", tags: "functional" do
           let unused = Route::new(Get, "/unused", read);
           let entry = Route::ranked(2, Get, "/<id>?<lang>", read);
           let routes = vec![entry.clone(), Route::new(Post, "/", write)];
-          rocket::build().mount("/one", routes).mount("/two", vec![entry]);
+          rocket::build().mount /* first */ ("/one", routes).mount /* second */ ("/two", vec![entry]);
       }
       RUST
     routes.map { |ep| {ep.method, ep.url} }.sort!.should eq([

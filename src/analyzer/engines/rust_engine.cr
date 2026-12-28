@@ -71,9 +71,9 @@ module Analyzer::Rust
       end
     end
 
-    # Rocket and Actix require one of these attribute names. Comments can
-    # separate tokens, so fall through to the parser on ambiguous trivia.
-    ROUTE_ATTRIBUTE = /\[\s*(?:\/|::|(?:r#)?\w+\s*(?:::|\/)|(?:get|post|put|patch|delete|head|options|route)\s*[(\[{])/i
+    # A path prefix alone (e.g. #[tokio::test]) does not identify a route.
+    # Leave comments between segments or before the arguments to the parser.
+    ROUTE_ATTRIBUTE = /\[\s*(?:::\s*)?(?:(?:r#)?\w+\s*::\s*)*(?:\/|(?:r#)?\w+\s*\/|(?:get|post|put|patch|delete|head|options|route)\s*[(\[{])/i
 
     protected def route_attribute_candidate?(source : String) : Bool
       source.includes?('#') && source.matches?(ROUTE_ATTRIBUTE)
@@ -652,7 +652,7 @@ module Analyzer::Rust
       files = @struct_index_mutex.synchronize { struct_decl_files[name]?.try(&.dup) } || return
       return expanded_struct_fields(from_path, name, depth) if files.includes?(from_path)
       scope = crate_scope_for(from_path)
-      found = files.select { |f| crate_scope_for(f) == scope && struct_fields_of_file(f).has_key?(name) }
+      found = files.select { |f| crate_scope_for(f) == scope && struct_shape(f, name) }
         .map { |f| expanded_struct_fields(f, name, depth) }.uniq!
       found.size == 1 ? found.first : nil
     end
@@ -687,7 +687,7 @@ module Analyzer::Rust
     # that is not a readable struct leaves the result incomplete, so the
     # caller adds its placeholder instead of claiming the list is whole.
     private def expanded_struct_fields(file : String, leaf : String, depth : Int32) : WireFields?
-      shape = struct_fields_of_file(file)[leaf]? || return
+      shape = struct_shape(file, leaf) || return
       return WireFields.new(shape.fields, true) if shape.flattened.empty?
       names = shape.fields.dup
       complete = true
@@ -811,12 +811,15 @@ module Analyzer::Rust
       imports.names.has_key?(name) || imports.ambiguous.includes?(name)
     end
 
-    private def struct_fields_of_file(file : String) : Hash(String, Noir::RustStructFields::Shape)
+    private def struct_shape(file : String, name : String) : Noir::RustStructFields::Shape?
       cached = @struct_index_mutex.synchronize { @struct_fields_by_file[file]? }
-      return cached if cached
+      return cached[name]? if cached
       source = read_file_content(file)
+      # A glob re-export can probe many files for one type. A miss for
+      # this name says nothing about other types, so do not cache it.
+      return unless source.includes?(name)
       fields = source.includes?("struct") ? Noir::RustStructFields.parse(source) : {} of String => Noir::RustStructFields::Shape
-      @struct_index_mutex.synchronize { @struct_fields_by_file[file] ||= fields }
+      @struct_index_mutex.synchronize { (@struct_fields_by_file[file] ||= fields)[name]? }
     end
 
     # Top-level type aliases whose target is a plain type path. Keep every
@@ -881,7 +884,7 @@ module Analyzer::Rust
       case kind
       in .fn?         then rust_imports(file).fns.has_key?(leaf)
       in .const?      then rust_imports(file).consts.has_key?(leaf)
-      in .struct?     then struct_fields_of_file(file).has_key?(leaf)
+      in .struct?     then !struct_shape(file, leaf).nil?
       in .type_alias? then rust_type_aliases_of_file(file).names.includes?(leaf)
       end
     end
