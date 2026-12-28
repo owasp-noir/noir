@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a Ktor or http4k project for paired CLI performance measurements.
+"""Generate a Ktor, http4k or Spring project for paired CLI performance measurements.
 
 No Kotlin dependencies are installed or executed. For Ktor, expect
 GET /health and POST /body, with --fields JSON parameters on the latter.
@@ -7,6 +7,8 @@ Each optional GET handler adds one query, one header and one cookie.
 Each resource adds a typed GET with a page query, four routes per file.
 With --http4k, expect GET /health plus GET /items/{index} with a query
 and a header. The models import Request but contain no routes.
+With --spring, generate only the requested controllers. Every route reads
+a page query and an X-Org header. The paths variant maps eight URLs per method.
 """
 
 import argparse
@@ -40,10 +42,34 @@ def generate_http4k(destination, models, fields, handlers):
         )
 
 
+def generate_spring(destination, mode, handlers):
+    imports = ("package bench\nimport org.springframework.web.bind.annotation.*\n"
+               "import jakarta.servlet.http.HttpServletRequest\n")
+    for start in range(0, handlers, 20):
+        methods = []
+        for i in range(start, min(start + 20, handlers)):
+            paths = f'"/items/{i}"'
+            if mode == "paths":
+                paths = "value = [" + ", ".join(f'"/v{v}/items/{i}"' for v in range(8)) + "]"
+            if mode == "servlet":
+                signature = f'req{i}: HttpServletRequest'
+                body = f'req{i}.getParameter("page") to req{i}.getHeader("X-Org")'
+            else:
+                signature = '@RequestParam("page") page: Int, @RequestHeader("X-Org") org: String'
+                body = 'page to org'
+            methods.append(f'    @GetMapping({paths})\n    fun list{i}({signature}) = {body}\n')
+        (destination / f"Items{start}.kt").write_text(
+            imports + f"@RestController\nclass Items{start} {{\n" + "".join(methods) + "}\n",
+            encoding="utf-8",
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
-    parser.add_argument("--http4k", action="store_true")
+    framework = parser.add_mutually_exclusive_group()
+    framework.add_argument("--http4k", action="store_true")
+    framework.add_argument("--spring", choices=["annotated", "servlet", "paths"])
     parser.add_argument("--models", type=int, default=4000)
     parser.add_argument("--fields", type=int, default=50)
     parser.add_argument("--handlers", type=int, default=0)
@@ -57,12 +83,17 @@ def main():
         parser.error("handler count cannot be negative")
     if args.models < 1 or args.fields < 1:
         parser.error("model and field counts must be positive")
-    if args.http4k and (args.local_functions or args.resources):
+    if args.spring and not args.handlers:
+        parser.error("--spring requires a positive --handlers count")
+    if (args.http4k or args.spring) and (args.local_functions or args.resources):
         parser.error("resources and local functions require Ktor")
     destination = args.destination
     if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
         parser.error("destination must be empty")
     destination.mkdir(parents=True, exist_ok=True)
+    if args.spring:
+        generate_spring(destination, args.spring, args.handlers)
+        return
     if args.http4k:
         generate_http4k(destination, args.models, args.fields, args.handlers)
         return

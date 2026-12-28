@@ -1,0 +1,14 @@
+fixture: fixtures/python/socketio/
+counts: {techs: 1, endpoints: 7}
+options: {include_callee: true}
+endpoints:
+  - url: "ws://ping"
+    method: SEND
+    protocol: ws
+    callees: [{name: pong, line: 9}]
+  - {url: "ws://chat/post message", method: SEND, protocol: ws}
+  - {url: "ws://rooms/join", method: SEND, protocol: ws}
+  - {url: "ws://chat/typing", method: SEND, protocol: ws}
+  - {url: "ws://admin/notice", method: SEND, protocol: ws}
+  - {url: "ws://rooms/leave", method: SEND, protocol: ws}
+  - {url: "ws://reply", method: SEND, protocol: ws}

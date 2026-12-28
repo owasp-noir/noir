@@ -224,6 +224,19 @@ describe Noir::PhpLexer do
     end
   end
 
+  it "keeps original text and character ranges independent of the in-place mask" do
+    ["text", "입력"].each do |word|
+      src = "<?php /* #{word} */\r\necho '#{word}'; // note\r\n"
+      lexer = Noir::PhpLexer.new(src)
+      lexer.source(0...src.size).should eq(src)
+      start = src.index!("'#{word}'")
+      stop = start + word.size + 2
+      lexer.masked[start...stop].all?(&.whitespace?).should be_true
+      lexer.source(start...stop).should eq("'#{word}'")
+      lexer.without_comments.should eq("<?php " + " " * (word.size + 6) + "\r\necho '#{word}';        \r\n")
+    end
+  end
+
   describe "#without_comments" do
     it "blanks comments but keeps strings, attributes, docblocks and offsets" do
       src = <<-PHP

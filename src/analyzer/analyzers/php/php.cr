@@ -256,15 +256,16 @@ module Analyzer::Php
       return endpoints if !explicit_web_root && laravel_route_declarations?(path, content)
 
       inputs = Inputs.new
-      has_superglobals = content.includes?("$_") || content.matches?(FILTER_NAME_RE)
+      has_superglobals = content.matches?(INPUT_NAME_RE)
       has_json_body = content.matches?(Noir::PhpJsonBody::STREAM)
       if has_superglobals || has_json_body
         lexer = Noir::PhpLexer.new(content)
         code = lexer.spans.any? { |kind, _, _| kind == :comment } ? lexer.without_comments(keep_docblocks: false) : content
-        scan_superglobal_reads(code, inputs, lexer) if has_superglobals
+        parser = Noir::PhpBlockParser.new(lexer) if has_json_body && Noir::PhpJsonBody.stream_literal?(lexer)
+        scan_superglobal_reads(code, inputs, lexer, parser: parser) if has_superglobals
 
-        if has_json_body && Noir::PhpJsonBody.stream_literal?(lexer)
-          body = Noir::PhpJsonBody.new(Noir::PhpBlockParser.new(lexer))
+        if parser
+          body = Noir::PhpJsonBody.new(parser)
           inputs.post = true unless body.positions.empty?
           body.keys(code).each { |name| inputs.body << {name, "json"} }
         end
@@ -308,8 +309,8 @@ module Analyzer::Php
       keys.map { |name, type| Param.new(name, "", type) }
     end
 
-    private def scan_superglobal_reads(code : String, inputs : Inputs, lexer : Noir::PhpLexer, offset : Int32 = 0)
-      each_superglobal_read(code, lexer, offset) do |source, name|
+    private def scan_superglobal_reads(code : String, inputs : Inputs, lexer : Noir::PhpLexer, offset : Int32 = 0, parser : Noir::PhpBlockParser? = nil)
+      each_superglobal_read(code, lexer, offset, parser) do |source, name|
         case source
         when "GET"
           inputs.query << {name, "query"}

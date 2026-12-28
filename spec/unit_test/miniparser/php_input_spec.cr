@@ -1,0 +1,97 @@
+require "spec"
+require "../../../src/miniparsers/php_input"
+
+private class PhpInputReader
+  include Noir::PhpInput
+
+  def keys(content : String)
+    lexer = Noir::PhpLexer.new(content, php_mode: true)
+    code = lexer.without_comments(keep_docblocks: false)
+    keys = [] of Tuple(String, String)
+    each_superglobal_read(code, lexer) { |source, name| keys << {source, name} }
+    keys
+  end
+end
+
+describe Noir::PhpInput do
+  it "matches literal presence checks on whole superglobals" do
+    source = <<-PHP
+      \\ARRAY_KEY_EXISTS('page', $_GET);
+      key_exists(array: $_POST, key: 'submit');
+      array_key_exists('avatar', $GLOBALS['_FILES']);
+      array_key_exists('name', $_GET['profile']);
+      PHP
+    PhpInputReader.new.keys(source).should eq([
+      {"GET", "page"}, {"POST", "submit"}, {"FILES", "avatar"}, {"GET", "profile"},
+    ])
+  end
+
+  it "extracts only the top-level named filter definitions" do
+    source = <<-PHP
+      filter_input_array(options: [
+        'limit' => ['filter' => FILTER_VALIDATE_INT, 'options' => ['default' => 10]],
+        'sort' => FILTER_DEFAULT,
+        'part' . $id => FILTER_DEFAULT,
+        "$field" => FILTER_DEFAULT,
+        $key => FILTER_DEFAULT,
+      ], type: INPUT_GET);
+      FILTER_INPUT_ARRAY(INPUT_COOKIE, array('mode' => FILTER_DEFAULT));
+      filter_input_array(INPUT_POST, $options);
+      filter_input_array(INPUT_ENV, ['ignore' => 1]);
+      PHP
+    PhpInputReader.new.keys(source).should eq([
+      {"GET", "limit"}, {"GET", "sort"}, {"COOKIE", "mode"},
+    ])
+  end
+
+  it "ignores lookalike calls, comments and interpolated keys" do
+    source = <<-'PHP'
+      // array_key_exists('old', $_POST);
+      echo 'key_exists("demo", $_FILES)';
+      $obj->key_exists('field', $_GET);
+      Other::array_key_exists('other', $_GET);
+      Demo\filter_input_array(INPUT_GET, ['custom' => 1]);
+      $key_exists('dynamic', $_POST);
+      key_exists("x.$id", $_GET);
+      key_exists('prefix' . $key, $_COOKIE);
+      PHP
+    PhpInputReader.new.keys(source).should be_empty
+  end
+
+  it "skips writes through subscripts but retains independent index reads and updates" do
+    source = <<-PHP
+      $_POST['created'][] = 1;
+      $_POST['profile']['address'][$_GET['idx']] = 2;
+      $GLOBALS['_COOKIE']['generated'] = 'test';
+      $_GET['stats']['count'] += 1;
+      $_POST['flags']['new'] ??= 1;
+      $same = $_POST['items'][0] === 1;
+      $map = [$_GET['labels']['key'] => 1];
+      PHP
+    PhpInputReader.new.keys(source).should eq([
+      {"GET", "idx"}, {"GET", "stats"}, {"POST", "flags"}, {"POST", "items"}, {"GET", "labels"},
+    ])
+  end
+
+  it "distinguishes deleted keys from the inputs used to select them" do
+    source = <<-PHP
+      UNSET($_POST['gone'], $_COOKIE['old'], $_GET['temp'][$_GET['which']]);
+      unset($GLOBALS['_POST']['unused']);
+      unset($local[$_GET['keep']]);
+      $unset($_GET['value']);
+      PHP
+    PhpInputReader.new.keys(source).should eq([{"GET", "which"}, {"GET", "keep"}, {"GET", "value"}])
+  end
+
+  it "preserves character offsets across UTF-8 comments, strings and CRLF" do
+    source = <<-PHP
+      /* 한글 설명 */ echo $GLOBALS['_GET']['검색'];
+      echo '$_POST["fake"]'; // 例
+      key_exists('세션', $_COOKIE);
+      echo filter_input(INPUT_GET, '전체');
+      PHP
+    PhpInputReader.new.keys(source.gsub("\n", "\r\n")).should eq([
+      {"COOKIE", "세션"}, {"GET", "검색"}, {"GET", "전체"},
+    ])
+  end
+end

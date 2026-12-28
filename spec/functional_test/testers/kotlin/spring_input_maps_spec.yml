@@ -1,0 +1,13 @@
+fixture: fixtures/kotlin/spring_input_maps/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/search"
+    method: "GET"
+    params:
+      - {name: "q", type: "query"}
+      - {name: "category", type: "query"}
+      - {name: "X-Limit", type: "header"}
+  - url: "/filters"
+    method: "GET"
+    params:
+      - {name: "facet", type: "query"}
