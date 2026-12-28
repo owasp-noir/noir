@@ -400,3 +400,100 @@ describe "Python binding snapshots" do
     key_flow("for k in [#{many}]:\n    request.args[k]").should be_empty
   end
 end
+
+private def resolved_keys(source : String)
+  index = Noir::PythonSourceIndex.parse(source)
+  globals = {"NAME" => "limit", "keys.ID" => "id", "PREFIX" => "outer_"}
+  fn = Noir::PythonRequestKeys.helper("def named(part):\n    return PREFIX + part", {"PREFIX" => "inner_"})
+  helpers = Noir::PythonRequestKeys::Functions.new { |name| fn if name.in?("named", "keys.named") }
+  Noir::PythonRequestFields.extract(index, "request", {"args" => "query", "headers" => "header"},
+    constants: globals, key_functions: helpers)
+end
+
+describe Noir::PythonRequestKeys do
+  {
+    "request.args[keys.ID]"                                => "id",
+    "request.args.get(key=keys.ID)"                        => "id",
+    "keys.ID in request.args"                              => "id",
+    "key = NAME; request.args.get(key)"                    => "limit",
+    "request.args['pre_' + NAME]"                          => "pre_limit",
+    "request.args[f'{PREFIX}{NAME}']"                      => "outer_limit",
+    "request.args['pre_' f'{keys.ID}']"                    => "pre_id",
+    "key = 'abc'; request.args[key + '_end']"              => "abc_end",
+    "request.args[named(NAME)]"                            => "inner_limit",
+    "request.args[keys.named(part='page')]"                => "inner_page",
+    "request.args[named('p' + 'age')]"                     => "inner_page",
+    "request.args[named('p') + '_size']"                   => "inner_p_size",
+    "request.args[named(part=keys.ID)]"                    => "inner_id",
+    "NAME = 'local'; request.args[named(NAME)]"            => "inner_local",
+    "key = named(NAME); NAME = 'after'; request.args[key]" => "inner_limit",
+  }.each do |source, key|
+    it "resolves #{source}" do
+      resolved_keys(source).should eq([{key, "query"}])
+    end
+  end
+
+  [
+    "request.args[f'unresolved_{value}']",
+    "request.args[f'{NAME!r}']",
+    "request.args[f'{NAME:>5}']",
+    "request.args[f'{NAME=}']",
+    "request.args[b'bytes']",
+    "request.args[NAME * 2]",
+    "request.args[NAME + dynamic]",
+    "request.args[named()]",
+    "request.args[named(*items)]",
+    "request.args[named(other=NAME)]",
+    "request.args[named(named(NAME))]",
+    "request.args[named(unknown)]",
+    "request.args[keys.ID] = 'fixed'",
+    "del request.args[keys.ID]",
+    "keys = other; request.args[keys.ID]",
+    "NAME = other; request.args[NAME + '_id']",
+    "named = other; request.args[named(NAME)]",
+    "def f(keys):\n    return request.args[keys.named(NAME)]",
+    "def f(NAME):\n    return request.args[f'{NAME}']",
+    "def f():\n    request.args[keys.ID]\n    keys = other",
+    "cache = dict(request.args); cache['inner_id'] = 'local'; cache[named('id')]",
+  ].each do |source|
+    it "does not guess a key for #{source}" do
+      resolved_keys(source).should be_empty
+    end
+  end
+
+  it "keeps real nested reads even when the outer key is unknown" do
+    resolved_keys("request.args.get(named(request.headers['Prefix']))").should eq([{"Prefix", "header"}])
+  end
+
+  [
+    "async def f(): return 'name'",
+    "@replace\ndef f(): return 'name'",
+    "def f(x='name'): return x",
+    "def f(*args): return 'name'",
+    "def f(x):\n    mutate()\n    return x",
+    "def f(x):\n    if x: return 'name'",
+  ].each do |source|
+    it "rejects the unsupported helper #{source}" do
+      Noir::PythonRequestKeys.helper(source, {} of String => String).should be_nil
+    end
+  end
+
+  it "hides a helper module behind a parameter with the same name" do
+    fn = Noir::PythonRequestKeys.helper("def f(config): return config.NAME", {"config.NAME" => "wrong"})
+    functions = Noir::PythonRequestKeys::Functions.new { |_| fn }
+    lookup = Noir::PythonRequestKeys::Lookup.new { |_| nil }
+    Noir::PythonRequestKeys.resolve("f('local')", lookup, functions).should be_nil
+  end
+
+  it "distinguishes an import from a later invalidation" do
+    source = "from config import (\n    NAME,\n)"
+    Noir::PythonSourceIndex.parse(source).unique_module_binding("NAME").should be_a(Noir::PythonSourceIndex::Import)
+    Noir::PythonSourceIndex.parse(source + "\ndel NAME").unique_module_binding("NAME").should be_nil
+  end
+
+  it "does not export a conditional or rebound module name" do
+    ["if flag: NAME = 'key'", "NAME = 'key'\nNAME = other", "NAME = 'key'\ndel NAME"].each do |source|
+      Noir::PythonSourceIndex.parse(source).unique_module_binding("NAME").should be_nil
+    end
+  end
+end

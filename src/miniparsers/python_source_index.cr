@@ -1,5 +1,6 @@
 require "./entry_point_syntax"
 require "./python_route_extractor_ts"
+require "./python_request_keys"
 require "./extraction_result_cache"
 
 module Noir
@@ -318,6 +319,27 @@ module Noir
         end
       end
       names.uniq! unless names.empty?
+    end
+
+    # A handler can run long after module initialization. Only trust a
+    # unique unconditional binding, regardless of the handler's source row.
+    def unique_module_binding(name : String)
+      result = nil.as(VisibleBinding?)
+      each_binding(nil, name) do |record|
+        return if result
+        return if record.is_a?(Assignment | Import) && !record.branch.always?
+        return if record.is_a?(Assignment) && record.conditional
+        result = record
+      end
+      return unless result
+      # The import statement itself emits one invalidation for its names.
+      remaining = result.is_a?(Import) ? 1 : 0
+      @invalidations.try &.each do |entry|
+        next unless entry.scope.nil? && entry.names.includes?(name)
+        return if remaining == 0 || entry.conditional
+        remaining -= 1
+      end
+      result
     end
 
     # Resolve a read at its evaluation site. A later local write makes
@@ -701,7 +723,7 @@ module Noir
           end
           if name.in?("get", "getlist", "getall", "getone", "pop", "setdefault", "__getitem__", "__contains__")
             arg = Call.argument(args, 0, "key")
-            key_value = arg.try(&.literal) || (arg.value if arg && arg.kind == "identifier")
+            key_value = arg.try(&.literal) || (arg.value if arg && PythonRequestKeys.expression?(arg.kind))
           end
           receiver = TS.field(function, FIELD_OBJECT).try do |object|
             key_value ? mapping_receiver(object, source, read_site(!!arg.try(&.literal))) : receiver_text(object, source)
@@ -1159,7 +1181,7 @@ module Noir
         ReadKey.new(key, true)
       else
         expr = unwrap(node)
-        ReadKey.new(TS.node_text(expr, source), false) if TS.python_node_type(expr) == "identifier"
+        ReadKey.new(TS.node_text(expr, source), false) if PythonRequestKeys.expression?(TS.python_node_type(expr))
       end
     end
 

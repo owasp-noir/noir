@@ -108,6 +108,7 @@ module Noir::PythonRequestFields
               json_helpers : Array(PythonSourceIndex::Call)? = nil,
               bindings : (Hash(String, String) | Inputs)? = nil, forwarded : Forwarded? = nil,
               helper_calls : HelperCalls? = nil, constants : Hash(String, String)? = nil,
+              key_functions : PythonRequestKeys::Functions? = nil,
               events : Array(PythonSourceIndex::Event) = index.events,
               constructors : Set(String)? = nil,
               alternate_accessor : String? = nil, body_methods : Hash(String, String)? = nil) : Array(Tuple(String, String))
@@ -123,6 +124,7 @@ module Noir::PythonRequestFields
       # shadowing then applies to parameters, later locals and imports.
       outer = State.new
       index.key_reads.try &.each do |read|
+        next if read.key.includes?('.')
         if value = constants[read.key]?
           outer[read.key] = Facts.new(keys: [value])
         end
@@ -228,11 +230,10 @@ module Noir::PythonRequestFields
           assignment.targets.each { |name| state[name] = nil } unless assignment.conditional_in_arm
           next
         end
-        type = if (index.key_reads || helper_calls) && (literal = assignment.literal)
-                 Facts.new(keys: [literal])
-               else
-                 mapping_type(index, ~event.index, assignment.receiver, state, readers, attrs, constructors)
-               end
+        type = mapping_type(index, ~event.index, assignment.receiver, state, readers, attrs, constructors)
+        if !type && (index.key_reads || helper_calls)
+          type = key_binding(assignment.kind, assignment.value, assignment.literal, state, constants, key_functions)
+        end
         state = state_for(index, assignment.scope, states, accessor) if evaluation_scope != assignment.scope
         assign(state, assignment.name, type, assignment.conditional_in_arm, readers, attrs)
       when .read?, .key_read?
@@ -244,9 +245,12 @@ module Noir::PythonRequestFields
         site = indirect ? PythonSourceIndex.key_site(event.index) : event.index
         type = mapping_type(index, site, read.receiver, state, readers, attrs, constructors)
         if indirect
-          key = state[read.key]?
-          next unless key.is_a?(Facts)
-          key.keys.try &.each { |name| add_field(result, name, type) }
+          next unless types_of(type)
+          if key = state[read.key]?.as?(Facts)
+            key.keys.try &.each { |name| add_field(result, name, type) }
+          elsif name = computed_key(read.key, state, constants, key_functions)
+            add_field(result, name, type)
+          end
         else
           add_field(result, read.key, type)
         end
@@ -258,11 +262,8 @@ module Noir::PythonRequestFields
           state = state_for(index, call.scope, states, accessor)
           unless state.has_key?(call.name)
             helper_calls[event.index] = call.args.map do |arg|
-              if key = arg.literal
-                Facts.new(keys: [key])
-              else
-                binding_type(argument_receiver(arg), state, readers, attrs)
-              end
+              binding_type(argument_receiver(arg), state, readers, attrs) ||
+                key_binding(arg.kind, arg.value, arg.literal, state, constants, key_functions)
             end
           end
         end
@@ -408,6 +409,32 @@ module Noir::PythonRequestFields
   private def assign(state, name, value, conditional, readers, attrs) : Nil
     value = merge_bindings(binding_type(name, state, readers, attrs), value) if conditional
     state[name] = value
+  end
+
+  private def key_binding(kind, text, literal, state, constants, functions) : Facts?
+    return Facts.new(keys: [literal]) if literal
+    return unless PythonRequestKeys.expression?(kind)
+    return if kind == "call" && !functions
+    if key = computed_key(text, state, constants, functions)
+      Facts.new(keys: [key])
+    end
+  end
+
+  private def computed_key(text, state, constants, functions) : String?
+    # A local or parameter shadows both an imported name and all of its
+    # attributes. Never select one arbitrary key from merged alternatives.
+    lookup = PythonRequestKeys::Lookup.new do |name|
+      if state.has_key?(name.partition('.')[0])
+        keys = state[name]?.as?(Facts).try(&.keys)
+        keys.first if keys && keys.size == 1
+      else
+        constants.try &.[name]?
+      end
+    end
+    if functions
+      visible = PythonRequestKeys::Functions.new { |name| functions.call(name) unless state.has_key?(name.partition('.')[0]) }
+    end
+    PythonRequestKeys.resolve(text, lookup, visible)
   end
 
   private def types_of(binding : Binding) : Types

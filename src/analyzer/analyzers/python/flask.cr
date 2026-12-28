@@ -2136,6 +2136,53 @@ module Analyzer::Python
       allowed
     end
 
+    private alias KeyHelper = Noir::PythonRequestKeys::Helper
+    @key_helpers = Hash(Tuple(::String, ::String), KeyHelper?).new
+    @key_constants = Hash(::String, Hash(::String, ::String)).new
+
+    # Resolve a single project import. A name rebound by the importing
+    # module no longer identifies the function or constant it imported.
+    private def key_declaration(path, name)
+      owner = python_syntax(fetch_file_lines(path))
+      binding = owner.unique_module_binding(name.partition('.')[0]) || return
+      if binding.is_a?(Noir::PythonSourceIndex::Import)
+        file, target = imported_declaration(path, name) || return
+        index = python_syntax(fetch_file_lines(file))
+        {file, index, index.unique_module_binding(target)}
+      elsif !name.includes?('.')
+        {path, owner, binding}
+      end
+    end
+
+    private def key_constants(path)
+      @key_constants[path] ||= visible_strings(path).select do |name, value|
+        binding = key_declaration(path, name).try &.[2]
+        next false unless binding.is_a?(Noir::PythonSourceIndex::Assignment)
+        # Route templates retain unknown placeholders. Braces in an
+        # ordinary quoted string are part of the key itself.
+        next true if binding.literal == value
+        !value.includes?('{') && !value.includes?('}')
+      end
+    end
+
+    private def key_helper(path, name) : KeyHelper?
+      key = {path, name}
+      return @key_helpers[key] if @key_helpers.has_key?(key)
+      value = find_key_helper(path, name)
+      Noir::ExtractionResultCache.store_capped(@key_helpers, key, value, 256)
+    end
+
+    private def find_key_helper(path, name) : KeyHelper?
+      file, index, binding = key_declaration(path, name) || return
+      return unless binding.is_a?(Noir::PythonSourceIndex::Declaration)
+      row = binding.row
+      return unless index.function_rows.has_key?(row)
+      return if index.decorators.has_key?(row)
+      return if binding.end_row - row > 32
+      source = fetch_file_lines(file)[row..binding.end_row].join('\n')
+      Noir::PythonRequestKeys.helper(source, key_constants(file))
+    end
+
     private alias HelperVisit = Tuple(::String, Int32, Int32, Noir::PythonRequestFields::Inputs)
     @helper_syntax = Hash(Tuple(::String, Int32, ::String), Noir::PythonSourceIndex).new
 
@@ -2147,9 +2194,12 @@ module Analyzer::Python
       if depth < 2 && syntax.calls.any?(&.receiver.empty?)
         calls = Noir::PythonRequestFields::HelperCalls.new
       end
-      constants = visible_strings(path) if syntax.key_reads || calls
+      if syntax.key_reads || calls
+        constants = key_constants(path)
+        functions = ->(name : ::String) { key_helper(path, name) } unless syntax.calls.empty?
+      end
       Noir::PythonRequestFields.extract(syntax, "request", REQUEST_ATTRIBUTES,
-        bindings: bindings, helper_calls: calls, constants: constants, json_helpers: json_helpers,
+        bindings: bindings, helper_calls: calls, constants: constants, key_functions: functions, json_helpers: json_helpers,
         constructors: mapping_constructors(syntax, path)).each do |name, type|
         params << Param.new(name, "", type)
       end
