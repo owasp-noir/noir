@@ -10,6 +10,7 @@ require "../utils/jackson_naming"
 require "./jvm_ts_helpers"
 require "./java_json_schema"
 require "./java_form_binding"
+require "./java_request_reads"
 
 module Noir
   # Tree-sitter-backed parameter extractor for Java/Spring.
@@ -66,9 +67,14 @@ module Noir
       "SessionAttribute", "RequestAttribute",
     }
 
-    # Subset of servlet types whose method body is scanned for
+    # Servlet and Spring request types whose method body is scanned for
     # `request.getParameter("x")` / `request.getHeader("x")` calls.
-    SERVLET_REQUEST_TYPES = Set{"HttpServletRequest", "jakarta.servlet.http.HttpServletRequest", "javax.servlet.http.HttpServletRequest"}
+    SERVLET_REQUEST_TYPES = Set{
+      "HttpServletRequest", "jakarta.servlet.http.HttpServletRequest", "javax.servlet.http.HttpServletRequest",
+      "ServletRequest", "jakarta.servlet.ServletRequest", "javax.servlet.ServletRequest",
+      "WebRequest", "org.springframework.web.context.request.WebRequest",
+      "NativeWebRequest", "org.springframework.web.context.request.NativeWebRequest",
+    }
 
     # Qualified types Spring fills from a multipart part:
     # always the request body, whatever the annotation or verb.
@@ -553,7 +559,7 @@ module Noir
         binders = binders + [BinderRule.new(class_name, nil, [] of String, denied: denied)]
       end
       model_attributes = index.suppliers[class_name] ||= model_attribute_suppliers(root, source, class_name)
-      collect_method_params(method, source, verb, parameter_format, class_fields, resolved_constants, class_name, model_attributes,
+      collect_method_params(method, source, verb, parameter_format, class_fields, resolved_constants, class_name, index, model_attributes,
         injected_annotations || Set(String).new, converted_types || Set(String).new, binders,
         injected_types || Set(String).new)
     end
@@ -711,7 +717,7 @@ module Noir
 
     # Walk every class/interface/record declaration in the tree.
     private def walk_class_containers(node : LibTreeSitter::TSNode, &block : LibTreeSitter::TSNode ->)
-      ty = Noir::TreeSitter.node_type(node)
+      ty = Noir::TreeSitter.java_node_type(node)
       if ty == "class_declaration" || ty == "interface_declaration" || ty == "record_declaration"
         block.call(node)
       end
@@ -1131,6 +1137,7 @@ module Noir
                                       class_fields : Hash(String, Array(FieldInfo)),
                                       constants : Hash(String, String),
                                       current_class : String,
+                                      index : FileIndex,
                                       model_attributes = [] of ModelAttributeSupplier,
                                       injected_annotations = Set(String).new,
                                       converted_types = Set(String).new,
@@ -1147,7 +1154,7 @@ module Noir
       current_format = parameter_format
 
       Noir::TreeSitter.each_named_child(fparams) do |fp|
-        current_format = emit_param_for(fp, method, source, verb, current_format, parameter_format, class_fields, constants, current_class, params, model_attributes, injected_annotations, converted_types, binders, injected_types)
+        current_format = emit_param_for(fp, method, source, verb, current_format, parameter_format, class_fields, constants, current_class, params, index, model_attributes, injected_annotations, converted_types, binders, injected_types)
       end
 
       return params if params.size < 2
@@ -1182,6 +1189,7 @@ module Noir
                                constants : Hash(String, String),
                                current_class : String,
                                sink : Array(Param),
+                               index : FileIndex,
                                model_attributes = [] of ModelAttributeSupplier,
                                injected_annotations = Set(String).new,
                                converted_types = Set(String).new,
@@ -1336,7 +1344,7 @@ module Noir
       carry_format = ann_kind == :body || ann_kind == :part || (ann_kind.nil? && !simple_param) ? parameter_format : effective_format
       # Spring gives a String the whole body. The argument name is never a wire key.
       if ann_kind == :body && simple_param && {"String", "java.lang.String"}.includes?(type_name)
-        scan_string_body_keys(method, source, arg_name, sink) if effective_format == "json"
+        RequestReads.new(source, constants, current_class, index, "json", sink).scan(method, arg_name, :raw) if effective_format == "json"
         return carry_format
       end
 
@@ -1367,15 +1375,8 @@ module Noir
         optional = ann_kind && (nullable || unwrapped != type_name || optional_type?(type_name, class_fields))
         param.required = default_value || optional ? false : required
         sink << param
-      elsif SERVLET_REQUEST_TYPES.includes?(type_name)
-        scan_accessor_calls(method, source, arg_name, {
-          "getParameter"       => effective_format,
-          "getParameterValues" => effective_format,
-          "getHeader"          => "header",
-          "getHeaders"         => "header",
-          "getIntHeader"       => "header",
-          "getDateHeader"      => "header",
-        }, sink)
+      elsif SERVLET_REQUEST_TYPES.includes?(type_name) && !class_fields.has_key?(type_name)
+        RequestReads.new(source, constants, current_class, index, effective_format, sink).scan(method, arg_name, :request)
       elsif map_binding
         # A `@RequestParam Map` / `@RequestHeader HttpHeaders` / `@RequestBody
         # Map` holds every value; the ones the handler reads by literal key
@@ -1383,9 +1384,7 @@ module Noir
         # A form-encoded `@RequestBody MultiValueMap` is a form body; a
         # reassigned variable no longer holds the request's values.
         map_format = ann_kind == :body && simple_type_name(type_name).ends_with?("MultiValueMap") ? "form" : effective_format
-        unless reassigned?(method, source, arg_name)
-          scan_accessor_calls(method, source, arg_name, MAP_ACCESSORS.to_h { |accessor| {accessor, map_format} }, sink)
-        end
+        RequestReads.new(source, constants, current_class, index, map_format, sink).scan(method, arg_name, :map)
       elsif ann_kind.nil? && pageable_type?(type_name)
         prefix = qualifier.try { |ann| annotation_value(ann, source) }.try { |val| resolve_annotation_string_value(val, source, constants, current_class) }
         defaults = pageable_defaults(pageable_default, source, constants, current_class)
@@ -1605,8 +1604,6 @@ module Noir
       {multipart || SIMPLE_PARAM_TYPES.includes?(simple_name(base)), multipart}
     end
 
-    # Request accessors use the same literal expressions as annotations.
-    # Without an annotation constant table, require an entirely literal key.
     private def resolve_annotation_string_value(node : LibTreeSitter::TSNode,
                                                 source : String,
                                                 constants : Hash(String, String)? = nil,
@@ -1641,148 +1638,6 @@ module Noir
       header_key = raw["HttpHeaders.".size..]
       normalised = header_key.split('_').map(&.capitalize).join('-')
       HTTP_HEADER_SPECIAL_CASES[normalised]? || normalised
-    end
-
-    private def scan_string_body_keys(method : LibTreeSitter::TSNode,
-                                      source : String,
-                                      body_name : String,
-                                      sink : Array(Param))
-      return unless body = Noir::TreeSitter.field(method, "body")
-      return if reassigned?(method, source, body_name)
-
-      parsed_locals = {} of String => Bool
-      Noir::TreeSitter.walk(body) do |node|
-        next unless Noir::TreeSitter.node_type(node) == "variable_declarator"
-        next unless local = Noir::TreeSitter.field(node, "name")
-        name = Noir::TreeSitter.node_text(local, source)
-        # A name reused in another block cannot identify one parsed object.
-        parsed_locals[name] = !parsed_locals.has_key?(name) && json_body_parse?(node, source, body_name)
-      end
-
-      accessors = MAP_ACCESSORS.to_h { |accessor| {accessor, "json"} }
-      parsed_locals.each do |name, parsed|
-        next if !parsed || reassigned?(method, source, name)
-        scan_accessor_calls(method, source, name, accessors, sink)
-      end
-    end
-
-    # Recognize locals created by a supported JSON parser from the raw body.
-    # JSON-simple yields a JSONObject from `new JSONParser().parse(body)`;
-    # Jackson yields a JsonNode from `ObjectMapper.readTree(body)`.
-    private def json_body_parse?(declaration : LibTreeSitter::TSNode, source : String, body_name : String) : Bool
-      return false unless value = Noir::TreeSitter.field(declaration, "value")
-      if Noir::TreeSitter.node_type(value) == "cast_expression"
-        return false unless value = Noir::TreeSitter.field(value, "value")
-      end
-      return false unless Noir::TreeSitter.node_type(value) == "method_invocation"
-      name = Noir::TreeSitter.field(value, "name")
-      receiver = Noir::TreeSitter.field(value, "object")
-      args = Noir::TreeSitter.field(value, "arguments")
-      return false unless name && receiver && args
-      return false unless arg = Noir::TreeSitter.first_named_arg(args)
-      return false unless Noir::TreeSitter.node_type(arg) == "identifier" && Noir::TreeSitter.node_text(arg, source) == body_name
-
-      case Noir::TreeSitter.node_text(name, source)
-      when "parse"
-        return false unless Noir::TreeSitter.node_type(receiver) == "object_creation_expression"
-        return false unless parser_type = Noir::TreeSitter.field(receiver, "type")
-        {"JSONParser", "org.json.simple.parser.JSONParser"}.includes?(Noir::TreeSitter.node_text(parser_type, source))
-      when "readTree"
-        return false unless Noir::TreeSitter.node_type(receiver) == "identifier"
-        return false unless parent = Noir::TreeSitter.parent(declaration)
-        return false unless Noir::TreeSitter.node_type(parent) == "local_variable_declaration"
-        type = Noir::TreeSitter.field(parent, "type")
-        type.try { |node| {"JsonNode", "com.fasterxml.jackson.databind.JsonNode"}.includes?(Noir::TreeSitter.node_text(node, source)) } || false
-      else
-        false
-      end
-    end
-
-    # Walk a method body for `<arg>.<accessor>("x")` calls
-    # (`request.getParameter("x")`, `params.get("key")`), turning each into
-    # a Param whose location `accessors` maps the accessor to. `arg_name` is
-    # the declared parameter. A same-class helper the handler hands the
-    # argument to (`getKeys(keysStr, params)`) is read one level deep under
-    # the name its own parameter gives it; a helper of another class is not.
-    private def scan_accessor_calls(method : LibTreeSitter::TSNode,
-                                    source : String,
-                                    arg_name : String,
-                                    accessors : Hash(String, String),
-                                    sink : Array(Param),
-                                    depth : Int32 = 0)
-      body = Noir::TreeSitter.field(method, "body")
-      return unless body
-      Noir::TreeSitter.walk(body) do |node|
-        next unless Noir::TreeSitter.node_type(node) == "method_invocation"
-        name = Noir::TreeSitter.field(node, "name")
-        args = Noir::TreeSitter.field(node, "arguments")
-        next unless name && args
-        method_name = Noir::TreeSitter.node_text(name, source)
-        obj = Noir::TreeSitter.field(node, "object").try { |receiver| Noir::TreeSitter.unwrap_expression(receiver) }
-
-        if obj && Noir::TreeSitter.node_type(obj) == "identifier" && Noir::TreeSitter.node_text(obj, source) == arg_name
-          next unless format = accessors[method_name]?
-          next unless key = Noir::TreeSitter.first_named_arg(args)
-          next unless param_name = resolve_annotation_string_value(key, source)
-          next if param_name.empty?
-          # Match legacy dedupe: same-name params collapse.
-          next if sink.any? { |p| p.name == param_name && p.param_type == format }
-          sink << Param.new(param_name, "", format)
-        elsif depth == 0 && (obj.nil? || Noir::TreeSitter.node_type(obj) == "this")
-          positions = [] of Int32
-          count = 0
-          Noir::TreeSitter.each_named_arg(args) do |arg|
-            arg = Noir::TreeSitter.unwrap_expression(arg)
-            positions << count if Noir::TreeSitter.node_type(arg) == "identifier" && Noir::TreeSitter.node_text(arg, source) == arg_name
-            count += 1
-          end
-          next if positions.empty?
-          next unless helper = same_class_method(method, source, method_name, count)
-          helper_params = [] of String
-          Noir::TreeSitter.field(helper, "parameters").try do |fparams|
-            Noir::TreeSitter.each_named_child(fparams) do |fp|
-              next unless Noir::TreeSitter.node_type(fp) == "formal_parameter"
-              helper_params << (Noir::TreeSitter.field(fp, "name").try { |n| Noir::TreeSitter.node_text(n, source) } || "")
-            end
-          end
-          positions.each do |position|
-            next unless helper_name = helper_params[position]?
-            scan_accessor_calls(helper, source, helper_name, accessors, sink, depth + 1)
-          end
-        end
-      end
-    end
-
-    # Whether `method`'s body assigns `name` (`body = loadOther();`).
-    private def reassigned?(method : LibTreeSitter::TSNode, source : String, name : String) : Bool
-      return false unless body = Noir::TreeSitter.field(method, "body")
-      found = false
-      Noir::TreeSitter.walk(body) do |node|
-        next if found || Noir::TreeSitter.node_type(node) != "assignment_expression"
-        left = Noir::TreeSitter.field(node, "left")
-        found = true if left && Noir::TreeSitter.node_type(left) == "identifier" && Noir::TreeSitter.node_text(left, source) == name
-      end
-      found
-    end
-
-    # The only method named `name` with `arity` formal parameters declared
-    # in `method`'s own class body; nil when there is none or overloads
-    # make it ambiguous.
-    private def same_class_method(method : LibTreeSitter::TSNode, source : String, name : String, arity : Int32) : LibTreeSitter::TSNode?
-      return unless class_body = Noir::TreeSitter.parent(method)
-      found : LibTreeSitter::TSNode? = nil
-      Noir::TreeSitter.each_named_child(class_body) do |member|
-        next unless Noir::TreeSitter.node_type(member) == "method_declaration"
-        next unless Noir::TreeSitter.field(member, "name").try { |n| Noir::TreeSitter.node_text(n, source) } == name
-        params = 0
-        Noir::TreeSitter.field(member, "parameters").try do |fparams|
-          Noir::TreeSitter.each_named_child(fparams) { |fp| params += 1 if Noir::TreeSitter.node_type(fp) == "formal_parameter" }
-        end
-        next unless params == arity
-        return if found
-        found = member
-      end
-      found
     end
   end
 

@@ -1433,3 +1433,132 @@ describe "Spring request accessor arguments" do
     ])
   end
 end
+
+describe "Spring request read tracking" do
+  it "uses the object at each read and evaluates the right side before rebinding" do
+    params = java_binding_params("@RequestParam Map<String,String> params", <<-JAVA)
+      Map<String,String> alias;
+      alias = (params);
+      params = Map.of("internal", params.getOrDefault("first", ""));
+      params.get("internal");
+      alias.get("second");
+      alias = other;
+      alias.get("ignored");
+      JAVA
+    params.map(&.name).should eq %w[first second]
+  end
+
+  it "tracks aliases in blocks and lambdas without entering nested classes" do
+    params = java_binding_params("HttpServletRequest req", <<-JAVA)
+      { var copy = req; Runnable task = () -> copy.getHeader("X-Trace"); task.run(); }
+      { var copy = other; copy.getHeader("not-an-input"); }
+      class Local { void f(HttpServletRequest req) { req.getParameter("local"); } }
+      var o = new Object() { HttpServletRequest req; String get() { return req.getHeader("hidden"); } };
+      req = other;
+      req.getParameter("replaced");
+      JAVA
+    params.map { |p| {p.name, p.param_type} }.should eq [{"X-Trace", "header"}]
+  end
+
+  it "distinguishes local keys, class constants and dynamic expressions" do
+    source = <<-JAVA
+      class Example {
+        static final String PREFIX = "app-";
+        static final String key = "wrong";
+        void find(HttpServletRequest req) {
+          String key = PREFIX + "one";
+          req.getParameter(key);
+          key = Example.PREFIX + "two";
+          req.getParameter(key);
+          key = req.getParameter("selector");
+          req.getParameter(key);
+          req.getHeader(HttpHeaders.USER_AGENT);
+          req.getHeader("app-one");
+        }
+      }
+      JAVA
+    fields = Hash(String, Array(Noir::TreeSitterJavaParameterExtractor::FieldInfo)).new
+    params = method_params(source, "Example", "find", "GET", nil, fields)
+    params.map { |p| {p.name, p.param_type} }.should eq [
+      {"app-one", "query"}, {"app-two", "query"}, {"selector", "query"},
+      {"User-Agent", "header"}, {"app-one", "header"},
+    ]
+  end
+
+  it "follows parameter maps through two helper calls without revisiting cycles" do
+    source = <<-JAVA
+      class Example {
+        void find(NativeWebRequest req) {
+          this.read(0, req.getParameterMap());
+          this.read(1, req.getParameterMap());
+          other.read(2, req.getParameterMap());
+          overloaded(req);
+        }
+        void read(int n, Map<String,String[]> q) { var copy = q; extract(copy); }
+        void extract(Map<String,String[]> q) { q.containsKey("id"); read(3, q); }
+        void overloaded(Object r) {}
+        void overloaded(NativeWebRequest r) { r.getParameter("ambiguous"); }
+      }
+      JAVA
+    fields = Hash(String, Array(Noir::TreeSitterJavaParameterExtractor::FieldInfo)).new
+    params = method_params(source, "Example", "find", "GET", nil, fields)
+    params.map(&.name).should eq ["id"]
+  end
+
+  it "recognizes Spring and servlet request APIs and multipart locations" do
+    params = java_binding_params("WebRequest web, jakarta.servlet.ServletRequest plain, HttpServletRequest req", <<-JAVA)
+      web.getHeader("X-Web");
+      plain.getParameterValues("values");
+      req.getParameterMap().get("mode");
+      req.getPart("attachment");
+      JAVA
+    params.map { |p| {p.name, p.param_type} }.should eq [
+      {"X-Web", "header"}, {"values", "query"}, {"mode", "query"}, {"attachment", "form"},
+    ]
+  end
+
+  it "tracks top-level reads on parsed bodies independently of later assignments" do
+    params = java_binding_params("@RequestBody String body", <<-JAVA)
+      { JsonNode data = mapper.readTree((body)); data.path("owner").get("nested"); }
+      JsonNode data = mapper.readTree(body);
+      body = "{}";
+      data.has("id");
+      data.hasNonNull("title");
+      data = mapper.readTree(body);
+      data.get("unrelated");
+      JAVA
+    params.map { |p| {p.name, p.param_type} }.should eq [
+      {"owner", "json"}, {"id", "json"}, {"title", "json"},
+    ]
+  end
+end
+
+describe "Spring request read tracking boundaries" do
+  it "keeps an application WebRequest DTO distinct from a Spring request" do
+    source = <<-JAVA
+      class WebRequest { public String title; }
+      class Example {
+        void find(WebRequest model, org.springframework.web.context.request.WebRequest req) {
+          req.getParameter("filter");
+        }
+      }
+      JAVA
+    fields = Noir::TreeSitterJavaParameterExtractor.extract_class_fields(source)
+    params = method_params(source, "Example", "find", "GET", nil, fields)
+    params.map(&.name).should eq %w[title filter]
+  end
+
+  it "visits a shallower call even when a deeper path reached the helper first" do
+    source = <<-JAVA
+      class Example {
+        void find(HttpServletRequest req) { wrap(req); read(req); }
+        void wrap(HttpServletRequest req) { read(req); }
+        void read(HttpServletRequest req) { next(req); }
+        void next(HttpServletRequest req) { req.getHeader("X-Id"); }
+      }
+      JAVA
+    fields = Hash(String, Array(Noir::TreeSitterJavaParameterExtractor::FieldInfo)).new
+    params = method_params(source, "Example", "find", "GET", nil, fields)
+    params.map(&.name).should eq ["X-Id"]
+  end
+end
