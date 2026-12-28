@@ -36,6 +36,20 @@ describe "Rust project route composition", tags: "functional" do
     route.callees.map { |call| {call.name, call.line} }.should eq([{"load_user", 3}])
   end
 
+  it "keeps handler locations and parameters from a large Axum router module" do
+    handlers = "// " + ("x" * (512 * 1024)) + "\n" + <<-RUST
+      pub fn me(agent: TypedHeader<UserAgent>) { load_user(); }
+      pub fn app() { Router::new().merge(other()); }
+      RUST
+    routes = rust_project_routes(Analyzer::Rust::Axum,
+      %(mod users; fn app() { Router::new().route("/me", get(users::me)); }),
+      handlers, callees: true)
+    route = routes.find! { |entry| entry.url == "/me" }
+    route.handler.try(&.line).should eq(2)
+    route.params.map(&.name).should eq(["User-Agent"])
+    route.callees.map { |call| {call.name, call.line} }.should eq([{"load_user", 2}])
+  end
+
   it "keeps raw Axum handler spelling after resolving an import alias" do
     routes = rust_project_routes(Analyzer::Rust::Axum,
       %(mod users; use users::r#match as lookup; fn app() { Router::new().route("/me", get(lookup)); }),

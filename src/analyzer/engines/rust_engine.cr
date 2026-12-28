@@ -977,10 +977,10 @@ module Analyzer::Rust
       nil
     end
 
-    protected def rust_imports(file : String) : Noir::RustUseImports::Imports
+    protected def rust_imports(file : String, source : String? = nil) : Noir::RustUseImports::Imports
       cached = @rust_resolve_mutex.synchronize { @rust_imports_by_file[file]? }
       return cached if cached
-      imports = Noir::RustUseImports.parse(read_file_content(file))
+      imports = Noir::RustUseImports.parse(source || read_file_content(file))
       @rust_resolve_mutex.synchronize { @rust_imports_by_file[file] ||= imports }
     end
 
