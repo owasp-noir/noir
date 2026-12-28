@@ -5,12 +5,15 @@ require "./commands/completion"
 require "./commands/version"
 require "./commands/explain"
 require "./commands/help"
+require "./commands/cache"
+require "./commands/config"
+require "./commands/doctor"
+require "../options"
 
 module Noir::CLI::Router
-  # Resolve legacy aliases and global flags once. Commands whose entire
-  # implementation is required above can finish here, before Crystal runs
-  # the scan engine's top-level initializers. Return the remaining work to
-  # the caller, including per-command help (which uses the command parsers).
+  # Resolve legacy aliases and global flags once. Local settings and help
+  # need neither the tagger registry nor the scan engine. The help pages
+  # use the commands' own printers, including the real scan option parser.
   def self.prepare(argv : Array(String)) : Tuple(String, Array(String))?
     # First, before any code can log: stdout belongs to the report.
     Noir::CLI.route_library_logs_to_stderr!
@@ -52,15 +55,22 @@ module Noir::CLI::Router
     end
 
     if !head.starts_with?("-") && Catalog::NAMES.includes?(head)
+      # Only a lone help flag is unambiguous. Leave mixed arguments to
+      # their parser: --help can be a value or follow a positional --.
+      if rest.size == 2 && (rest.last == "-h" || rest.last == "--help")
+        HelpCommand.run([head])
+        return
+      end
+
       args = globals + rest[1..]
       case head
       when "version"    then VersionCommand.run(strip_global_flags(args))
       when "completion" then CompletionCommand.run(strip_global_flags(args))
       when "explain"    then ExplainCommand.run(strip_global_flags(args))
-      when "help"
-        args = strip_global_flags(args)
-        return {head, args} unless args.empty?
-        HelpCommand.print_top_level
+      when "cache"      then CacheCommand.run(strip_global_flags(args))
+      when "config"     then ConfigCommand.run(strip_global_flags(args))
+      when "doctor"     then DoctorCommand.run(strip_global_flags(args))
+      when "help"       then HelpCommand.run(strip_global_flags(args))
       else
         return {head, args}
       end

@@ -234,11 +234,25 @@ module Noir::CLI::ListCommand
     end
   end
 
+  # Build a detached document for augmentation. The catalog generator
+  # emits symbol-keyed mappings, string lists, strings and booleans.
+  private def self.catalog_node(value : Hash) : JSON::Any
+    JSON::Any.new(value.to_h { |key, child| {key.to_s, catalog_node(child)} })
+  end
+
+  private def self.catalog_node(value : Array(String)) : JSON::Any
+    JSON::Any.new(value.map { |item| JSON::Any.new(item) })
+  end
+
+  private def self.catalog_node(value : String | Bool) : JSON::Any
+    JSON::Any.new(value)
+  end
+
   # Structured techs catalog: the raw `NoirTechs.techs` metadata augmented with
   # the synthesized `callee` / `ai_context` support flags, so JSON/YAML output
   # carries the exact same information the text view prints under `supported:`.
   private def self.techs_document : JSON::Any
-    doc = JSON.parse(NoirTechs.techs.to_json)
+    doc = catalog_node(NoirTechs.techs)
     doc.as_h.each do |tech, info|
       # Only declarations carry `:view`; everything else is code.
       info.as_h["view"] = JSON::Any.new(NoirTechs.view(tech))

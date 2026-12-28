@@ -100,6 +100,26 @@ describe Noir::CLI::ListCommand do
       doc["nginx"]["tier"].as_s.should eq("extended")
     end
 
+    it "keeps every original catalog field and leaves the source untouched" do
+      original = NoirTechs.techs.to_json
+      io = IO::Memory.new
+      Noir::CLI::ListCommand.print_techs("json", io)
+      NoirTechs.techs.to_json.should eq(original)
+
+      source = JSON.parse(original).as_h
+      output = JSON.parse(io.to_s).as_h
+      output.keys.should eq(source.keys)
+      source.each do |tech, info|
+        info.as_h.each do |key, value|
+          if key == "supported"
+            value.as_h.each { |flag, enabled| output[tech][key][flag].should eq(enabled) }
+          else
+            output[tech][key].should eq(value)
+          end
+        end
+      end
+    end
+
     it "emits valid YAML" do
       io = IO::Memory.new
       Noir::CLI::ListCommand.print_techs("yaml", io)
