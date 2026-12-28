@@ -91,3 +91,83 @@ describe "Fiber request receiver checks" do
     guarded_inputs(%(get := c.Get; { c := cache(); c.Get("out"); get("in") }), "fiber").should eq([{"in", "header"}])
   end
 end
+
+describe "Framework key flow" do
+  it "resolves the original range binding through a nested shadow" do
+    guarded_inputs(<<-GO).should eq([{"inner", "query"}, {"outer", "header"}])
+      for _, key := range []string{"outer"} {
+        stored := key
+        for _, key := range []string{"inner"} {
+          c.Query(key)
+          c.GetHeader(stored)
+        }
+      }
+      GO
+  end
+
+  it "does not use an array index as the value" do
+    guarded_inputs(%(for index := range []string{"wrong"} { c.Query(string(rune(index))) })).should be_empty
+  end
+
+  it "does not reuse a shadowed key for an unknown inner range" do
+    guarded_inputs(<<-GO).should be_empty
+      for _, key := range []string{"outer"} {
+        for _, key := range incoming { c.Query(key) }
+      }
+      GO
+  end
+
+  it "does not resurrect a slice element replaced before iteration" do
+    guarded_inputs(<<-GO).should be_empty
+      fields := []string{"stale"}
+      fields[0] = dynamic()
+      for _, key := range fields { c.Query(key) }
+      GO
+  end
+
+  it "does not prune a reassigned predicate" do
+    guarded_inputs(<<-GO).should eq([{"a", "query"}, {"b", "query"}])
+      enabled := c.Request.Method == "POST"
+      enabled = external()
+      if enabled { c.Query("a") } else { c.Query("b") }
+      GO
+  end
+
+  it "keeps the tail when an earlier switch option might not return" do
+    guarded_inputs(<<-GO).should eq([{"other", "query"}, {"tail", "query"}])
+      switch {
+      case flag():
+        c.Query("other")
+      case c.Request.Method == "GET":
+        return
+      }
+      c.Query("tail")
+      GO
+  end
+
+  it "skips later comma-separated tests after a match" do
+    guarded_inputs(%(switch { case c.Request.Method == "GET", c.Query("skip") != "": c.Query("ok") })).should eq([{"ok", "query"}])
+  end
+end
+
+describe "Framework range source boundaries" do
+  it "keeps concrete siblings of a dynamic element" do
+    guarded_inputs(%(for _, key := range []string{"page", input(), "size"} { c.Query(key) })).should eq([{"page", "query"}, {"size", "query"}])
+  end
+
+  it "ignores writes after the loop" do
+    guarded_inputs(<<-GO).should eq([{"old", "query"}])
+      fields := []string{"old"}
+      for _, key := range fields { c.Query(key) }
+      fields[0] = "new"
+      GO
+  end
+
+  it "does not assume a list passed to another function is unchanged" do
+    guarded_inputs(<<-GO).should be_empty
+      fields := []string{"old"}
+      update(fields)
+      for _, key := range fields { c.Query(key) }
+      GO
+  end
+end

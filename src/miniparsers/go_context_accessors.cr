@@ -68,31 +68,32 @@ module Noir::GoRequestParamExtractor
   # Method tests in both accessor and binding passes use the same typed
   # receiver. An explicit method override makes the registered verb unsafe
   # to assume anywhere in this fragment.
-  private record FrameworkGuard, ctx : Context, framework : Symbol, include_literals : Bool
+  # Recursive walks share one guard instead of copying its entire context.
+  private class FrameworkGuard
+    getter ctx : Context, framework : Symbol
+    getter? include_literals : Bool
+
+    def initialize(@ctx, @framework, @include_literals)
+    end
+  end
 
   private def framework_guard(root, source, ctx, framework, include_literals = false)
     return unless ctx.lines.any?(&.includes?("Method"))
+    # Field assignments were already indexed with the local bindings.
+    return if ctx.scope.try(&.method_write)
+    guard = FrameworkGuard.new(ctx, framework, include_literals)
+    return guard if framework == :gin
+
     changed = false
     TS.walk(root) do |node|
-      next if changed
-      case TS.go_node_type(node)
-      when "assignment_statement"
-        left = TS.field(node, "left") || next
-        TS.each_named_arg(left) do |target|
-          target = TS.unwrap_expression(target)
-          next unless TS.node_type?(target, "selector_expression")
-          changed = true if GoBinding.node_field(target, "field", source).in?("Method", "Request")
-        end
-      when "call_expression"
-        next if framework == :gin
-        args = TS.field(node, "arguments") || next
-        next if TS.named_arg_count(args) == 0
-        function = TS.field(node, "function") || next
-        selector = context_selector(function, source, ctx) || next
-        changed = true if GoBinding.node_field(selector, "field", source).in?("SetRequest", "Method")
-      end
+      next if changed || !TS.node_type?(node, "call_expression")
+      args = TS.field(node, "arguments") || next
+      next if TS.named_arg_count(args) == 0
+      function = TS.field(node, "function") || next
+      selector = context_selector(function, source, ctx) || next
+      changed = true if GoBinding.node_field(selector, "field", source).in?("SetRequest", "Method")
     end
-    FrameworkGuard.new(ctx, framework, include_literals) unless changed
+    guard unless changed
   end
 
   private def framework_condition_string(node, source, verb, guard, depth) : String?
@@ -206,8 +207,37 @@ module Noir::GoRequestParamExtractor
       kind = accessor_kind(origin, method, framework)
     end
     return unless kind && key
-    name = request_key(key, source, ctx) || return
-    {name, kind} unless name.empty?
+    if name = request_key(key, source, ctx)
+      {name, kind} unless name.empty?
+    elsif TS.go_node_type(key).in?("identifier", "binary_expression", "parenthesized_expression")
+      context_range_reads(key, kind, source, ctx)
+    end
+  end
+
+  # Retry only an unresolved accessor key, without rescanning the whole
+  # loop once per item. The request-key resolver follows local aliases and
+  # concatenations and verifies that the binding is the same range clause.
+  private def context_range_reads(key, kind, source, ctx) : Array(Param)?
+    node = key
+    while parent = TS.parent(node)
+      case TS.go_node_type(parent)
+      when "function_declaration", "method_declaration", "func_literal"
+        break
+      when "for_statement"
+        unless TS.field(parent, "body").try(&.id) == node.id
+          node = parent
+          next
+        end
+        params = [] of Param
+        each_range_literal(parent, source, ctx) do |_, loop_ctx|
+          name = request_key(key, source, loop_ctx) || next
+          params << Param.new(name, "", kind) unless name.empty?
+        end
+        return params unless params.empty?
+      end
+      node = parent
+    end
+    nil
   end
 
   # A method value captures its receiver at selection, not invocation.

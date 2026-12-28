@@ -107,15 +107,24 @@ module Noir::TreeSitterGoRouteExtractor
     scope
   end
 
+  # The request reader also needs to distinguish an unchanged local
+  # slice from a list whose elements may have been replaced or escaped.
+  def unchanged_range_source?(declaration, name, source, loop_body) : Bool
+    return false unless LexicalAST.node_type(declaration).in?("short_var_declaration", "var_spec")
+    scope = binding_scope(declaration) || return false
+    method_value_kept?(scope, declaration, name, source, true, [] of String, LibTreeSitter.ts_node_end_byte(loop_body))
+  end
+
   # Whether every occurrence of `name` under `scope` that may be the
   # variable `declaration` binds (a package-level one when nil) leaves its
   # value as declared. A nested declaration of the name shadows it and is
   # skipped, with the uses it reaches.
   private def method_value_kept?(scope : LibTreeSitter::TSNode, declaration : LibTreeSitter::TSNode?, name : String,
-                                 source : String, slice : Bool, slot_calls : Array(String)) : Bool
+                                 source : String, slice : Bool, slot_calls : Array(String), before = nil) : Bool
     kept = true
     LexicalAST.walk(scope) do |node|
       next unless kept && LexicalAST.node_type(node) == "identifier" && LexicalAST.node_text(node, source) == name
+      next if before && LibTreeSitter.ts_node_start_byte(node) >= before
       parent = LexicalAST.parent(node) || next
       write = false
       case LexicalAST.node_type(parent)

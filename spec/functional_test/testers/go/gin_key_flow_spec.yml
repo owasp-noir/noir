@@ -1,0 +1,64 @@
+fixture: fixtures/go/gin_key_flow/
+counts: {techs: 1, endpoints: 14}
+endpoints:
+  - url: "/selection"
+    method: "GET"
+    params:
+      - {name: "search", type: "query"}
+  - url: "/selection"
+    method: "POST"
+    params:
+      - {name: "title", type: "form"}
+  - url: "/alias"
+    method: "GET"
+    params:
+      - {name: "list", type: "query"}
+  - url: "/alias"
+    method: "POST"
+    params:
+      - {name: "label", type: "form"}
+  - url: "/guard"
+    method: "GET"
+    params:
+      - {name: "sort", type: "query"}
+  - url: "/guard"
+    method: "POST"
+    params:
+      - {name: "enabled", type: "query"}
+      - {name: "note", type: "form"}
+      - {name: "other", type: "query"}
+  - url: "/keys"
+    method: "GET"
+    params:
+      - {name: "filter_name", type: "query"}
+      - {name: "filter_age", type: "query"}
+  - url: "/headers"
+    method: "GET"
+    params:
+      - {name: "X-Trace", type: "header"}
+      - {name: "X-Request", type: "header"}
+  - url: "/stores"
+    method: "GET"
+    params:
+      - {name: "a", type: "cookie"}
+      - {name: "b", type: "cookie"}
+  - url: "/bound"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+  - url: "/bound"
+    method: "POST"
+    params:
+      - {name: "label", type: "json"}
+  - url: "/detail"
+    method: "GET"
+    params:
+      - {name: "mode", type: "query"}
+      - {name: "detail", type: "query"}
+  - url: "/detail"
+    method: "POST"
+    params: []
+  - url: "/empty"
+    method: "GET"
+    params:
+      - {name: "keep", type: "query"}

@@ -1,0 +1,60 @@
+fixture: fixtures/go/fiber_key_flow/
+counts: {techs: 1, endpoints: 12}
+endpoints:
+  - url: "/choose"
+    method: "GET"
+    params:
+      - {name: "name", type: "query"}
+  - url: "/choose"
+    method: "POST"
+    params:
+      - {name: "title", type: "form"}
+  - url: "/early"
+    method: "GET"
+    params:
+      - {name: "list", type: "query"}
+  - url: "/early"
+    method: "POST"
+    params:
+      - {name: "mode", type: "query"}
+      - {name: "list", type: "query"}
+      - {name: "create", type: "form"}
+  - url: "/skip"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+      - {name: "shared", type: "query"}
+  - url: "/skip"
+    method: "POST"
+    params:
+      - {name: "check", type: "query"}
+      - {name: "shared", type: "query"}
+      - {name: "fallback", type: "query"}
+  - url: "/flags"
+    method: "GET"
+    params:
+      - {name: "preview", type: "query"}
+      - {name: "public", type: "query"}
+  - url: "/sessions"
+    method: "GET"
+    params:
+      - {name: "sid", type: "cookie"}
+      - {name: "locale", type: "cookie"}
+  - url: "/mapkeys"
+    method: "GET"
+    params:
+      - {name: "sort", type: "query"}
+      - {name: "filter", type: "query"}
+  - url: "/header"
+    method: "GET"
+    params:
+      - {name: "X-A", type: "header"}
+      - {name: "X-B", type: "header"}
+  - url: "/overwritten"
+    method: "GET"
+    params:
+      - {name: "current", type: "query"}
+  - url: "/unknown"
+    method: "GET"
+    params:
+      - {name: "visible", type: "query"}

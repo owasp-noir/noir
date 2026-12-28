@@ -372,3 +372,33 @@ Use [the Linux comparison script](go_scan_memory.py) with eight alternating pair
 | Gin grouped | 8 | 776 | 809.5 | 74900 | 75208 |
 
 The table reports medians. The first eight Fiber pairs took 689 and 796 ms. A repeat with 20 more pairs took 872.5 and 868 ms. The table pools both runs. Timing varied substantially and peak RSS rose by 1.2% on Fiber. The comparison does not establish a general speedup.
+
+## Switch execution and keys read in loops
+
+Build both CLIs with `just build-compact` on Crystal 1.22.0. Compare main `82a4722d7716766af49bf33b37bf4b4283a8f51a` with the Go changes on that same base. Each comparison below uses one method and URL in the linked tester. Count each extra or missing (name, type) pair once per endpoint.
+
+| Cases in tester order | Endpoints | Expected pairs | Baseline extra | Baseline missing | Updated extra | Updated missing |
+|---|---:|---:|---:|---:|---:|---:|
+| 1–14 [Gin](../spec/functional_test/testers/go/gin_key_flow_spec.yml) | 14 | 19 | 13 | 6 | 0 | 0 |
+| 15–26 [Echo](../spec/functional_test/testers/go/echo_key_flow_spec.yml) | 12 | 20 | 9 | 8 | 0 | 0 |
+| 27–38 [Fiber](../spec/functional_test/testers/go/fiber_key_flow_spec.yml) | 12 | 21 | 9 | 8 | 0 | 0 |
+| Total | 38 | 60 | 31 | 22 | 0 | 0 |
+
+The examples cover predicate variables, switches without a tag, case evaluation order, default placement, fallthrough, conditional breaks and reads from string arrays and slices. In particular, the GET and POST routes for `/detail` guard against discarding a reachable read after a conditional break. Uncertain conditions keep possible branches open. The loop reader can resolve individual literal elements and local aliases. It does not infer arbitrary runtime lists or every combination of nested loops. These targeted examples do not estimate error rates across Go projects.
+
+The existing 89 Gin, Echo and Fiber fixture directories retained all 673 method, URL and parameter records. The Go YAML comparison matched 943 expected endpoints across 130 testers, including the three new fixtures.
+
+### Runtime and allocation checks
+
+Use 100 sibling Gin handler files with GET and POST registrations per handler. Each handler switches on `c.Request.Method`, reads query `page` for GET and form `title` for POST, and reads query `fallback` in the default case. Compare the same 200 expected routes with [the Linux measurement helper](go_scan_memory.py) in alternating order after warmup.
+
+| Scope | Pairs | Baseline median | Updated median |
+|---|---:|---:|---:|
+| CLI wall time | 40 | 740 ms | 773.5 ms |
+| CLI peak RSS | 40 | 66396 KiB | 66934 KiB |
+| Parser wall time | 12 | 707.7 ms | 502.0 ms |
+| Parser allocated bytes | 12 | 41440984 | 26171208 |
+
+The parser measurement calls `apply_context_reads` 3,000 times on one handler and both endpoints with the same resolver. Each iteration checks both names and clears both parameter lists. After ten warmups and a collection, measure elapsed time and the change in `GC.stats.total_bytes`. This counts cumulative allocations, distinct from process peak RSS.
+
+Reusing Go node names and indexing field writes with local declarations reduced parser allocations by 37%. The CLI was faster in 19 of 40 pairs. The median paired difference was +10 ms, with the middle half spanning approximately −136 to +138 ms. Across the two sets of CLI runs the medians increased by 4.5% for wall time and 0.8% for peak RSS. The isolated improvement did not establish an end-to-end speedup.

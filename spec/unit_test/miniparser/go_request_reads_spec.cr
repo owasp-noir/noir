@@ -562,3 +562,38 @@ describe "Go closure visit identity" do
     request_keys("read := func() { another(w, r) }; read()", preamble: preamble).should eq([{"real", "cookie"}])
   end
 end
+
+describe "Go request switch execution" do
+  it "stops evaluating cases at the first definite match" do
+    request_keys(<<-GO).should eq([{"choice", "header"}, {"selected", "cookie"}])
+      switch r.Method {
+      case r.Header.Get("choice"), "GET", r.Header.Get("later"):
+        r.Cookie("selected")
+      default:
+        r.Cookie("other")
+      }
+      GO
+  end
+
+  it "follows a fallthrough to a returning default" do
+    request_keys(%(switch { case r.Method == "GET": fallthrough; default: r.Cookie("hit"); return }; r.Cookie("skip"))).should eq([{"hit", "cookie"}])
+  end
+
+  it "keeps an assigned net/http key array" do
+    request_keys(%(var keys []string; keys = []string{"known"}; for _, k := range keys { r.Cookie(k) })).should eq([{"known", "cookie"}])
+  end
+end
+
+describe "Go switch exits" do
+  it "does not credit reads after a direct break" do
+    request_keys(%(switch { case r.Method == "GET": break; r.Cookie("unreachable") }; r.Cookie("tail"))).should eq([{"tail", "cookie"}])
+  end
+
+  it "keeps a break inside a nested loop local to the loop" do
+    request_keys(%(switch { case r.Method == "GET": for { break }; return }; r.Cookie("unreachable"))).should be_empty
+  end
+
+  it "ignores a break in a branch ruled out by the method" do
+    request_keys(%(switch { default: if r.Method == "POST" { break }; return }; r.Cookie("unreachable"))).should be_empty
+  end
+end
