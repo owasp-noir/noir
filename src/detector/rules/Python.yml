@@ -566,6 +566,24 @@ Sanic:
       - {path: app.py, content: "# from sanic import Sanic"}
       - {path: app.py, content: "from sanic_ext import Extend"}
 
+SocketIO:
+  key: python_socketio
+  files: {extensions: [.py]}
+  match:
+    all:
+      - contains: socketio
+      - regex: '(?m)^[ \t]*(?:from[ \t]+(?:flask_)?socketio[ \t]+import\b|import[ \t]+(?:[\w.]+\s*,\s*)*(?:flask_)?socketio\b)'
+      - regex: '\b(?:AsyncServer|Server|SocketIO)\b'
+  examples:
+    match:
+      - {path: app.py, content: "import socketio as io\nsio = io.AsyncServer()"}
+      - {path: chat.py, content: "from flask_socketio import SocketIO as IO"}
+    no_match:
+      - {path: client.py, content: "import socketio\nsio = socketio.Client()"}
+      - {path: chat.py, content: "# from flask_socketio import SocketIO"}
+      - {path: app.py, content: "from socketio_utils import Server"}
+      - {path: app.txt, content: "from socketio import Server"}
+
 Starlette:
   key: python_starlette
   files: {extensions: [.py]}
