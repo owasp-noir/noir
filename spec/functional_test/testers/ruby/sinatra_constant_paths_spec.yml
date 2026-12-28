@@ -1,0 +1,78 @@
+# A constant given to `namespace`, `map`, `Rack::URLMap` or a verb is read as
+# Ruby reads it, across files and `config.ru`. A prefix without a certain value
+# stays a `{NAME}` placeholder instead of being dropped.
+fixture: fixtures/ruby/sinatra_constant_paths/
+counts: {techs: 1, endpoints: 66}
+endpoints:
+  # config.ru: the reported case, with GET /status and GET /daily gone.
+  - {url: "/api/v2/status", method: "GET"}
+  - {url: "/reports/daily", method: "GET"}
+  # mapped.rb
+  - {url: "/mapped/one/nested", method: "GET"}
+  - {url: "/mapped-two/interpolated", method: "GET"}
+  - {url: "/table/mapped/urlmap", method: "GET"}
+  - {url: "/table/plain/urlmap", method: "GET"}
+  - {url: "/{ENV}/env", method: "GET", params: [{name: "ENV", type: "path"}]}
+  - {url: "/known/aliased", method: "GET"}
+  - {url: "/root", method: "GET"}
+  - {url: "/mapped-admin/admin-panel", method: "GET"}
+  - {url: "/public-panel", method: "GET"}
+  - {url: "/hosted/h", method: "GET"}
+  - {url: "/hosted-literal/h", method: "GET"}
+  - {url: "/mapped-shop/cart", method: "GET"}
+  - {url: "/shop-literal/cart", method: "GET"}
+  - {url: "/web", method: "GET"}
+  # namespaces.rb
+  - {url: "/outer/top", method: "GET"}
+  - {url: "/outer/inner/leaf", method: "GET"}
+  - {url: "/outer/lit/leaf", method: "GET"}
+  - {url: "/lit/inner/leaf", method: "GET"}
+  - {url: "/outer/again", method: "POST"}
+  - {url: "/base/interp/a", method: "GET"}
+  - {url: "/base/concat/b", method: "GET"}
+  - {url: "/base/derived/c", method: "GET"}
+  - {url: "/base/d", method: "GET"}
+  - {url: "/only-conditions", method: "GET"}
+  - {url: "/constant-conditions", method: "GET"}
+  - {url: "/variable-conditions", method: "GET"}
+  - {url: "/first/x", method: "GET"}
+  - {url: "/top-level/x", method: "GET"}
+  - {url: "/second/x", method: "GET"}
+  - {url: "/top-level/third", method: "GET"}
+  - {url: "/superclass/x", method: "GET"}
+  - {url: "/mixin/x", method: "GET"}
+  - {url: "/headtail/t", method: "GET"}
+  - {url: "/empty", method: "GET"}
+  - {url: "/slashed-literal/?", method: "GET"}
+  # conditions.rb: only what is seen to hold a string adds a placeholder.
+  - {url: "/hash-first", method: "GET"}
+  - {url: "/{opts}/block-path", method: "GET", params: [{name: "opts", type: "path"}]}
+  - {url: "/{opts}/maybe-path", method: "GET", params: [{name: "opts", type: "path"}]}
+  - {url: "/{opts}/path-second", method: "GET", params: [{name: "opts", type: "path"}]}
+  - {url: "/hash-third", method: "GET"}
+  - {url: "/merge", method: "GET"}
+  - {url: "/dup", method: "GET"}
+  - {url: "/frozen", method: "GET"}
+  - {url: "/inline", method: "GET"}
+  - {url: "/constructed", method: "GET"}
+  - {url: "/instance", method: "GET"}
+  - {url: "/element", method: "GET"}
+  - {url: "/first", method: "GET"}
+  - {url: "/method", method: "GET"}
+  - {url: "/method-path", method: "GET"}
+  - {url: "/each", method: "GET"}
+  # routes.rb and ping.rb
+  - {url: "/healthz", method: "GET"}
+  - {url: "/healthz/deep", method: "GET"}
+  - {url: "/healthz/plus", method: "GET"}
+  - {url: "/healthz", method: "PUT"}
+  - {url: "/base/healthz", method: "POST"}
+  - {url: "/ping", method: "GET"}
+  # unknown.rb
+  - {url: "/{FROM_ENV}/x", method: "GET", params: [{name: "FROM_ENV", type: "path"}]}
+  - {url: "/{CHOSEN}/x", method: "GET", params: [{name: "CHOSEN", type: "path"}]}
+  - {url: "/{GROWN}/x", method: "GET", params: [{name: "GROWN", type: "path"}]}
+  - {url: "/{MAYBE}/x", method: "GET", params: [{name: "MAYBE", type: "path"}]}
+  - {url: "/{local}/x", method: "GET", params: [{name: "local", type: "path"}]}
+  - {url: "/{SHARED}/x", method: "GET", params: [{name: "SHARED", type: "path"}]}
+  - {url: "/base/{SHARED}/partly", method: "GET", params: [{name: "SHARED", type: "path"}]}

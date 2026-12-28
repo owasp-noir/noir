@@ -31,7 +31,8 @@ module Noir::RubyStringLiteral
     bounds(text).try { |part| text.byte_slice(part.start_byte, part.end_byte - part.start_byte) }
   end
 
-  def decode(text : String, spans : Array(Interpolation)? = nil) : String?
+  # `read` may put a value in place of an interpolated expression.
+  def decode(text : String, spans : Array(Interpolation)? = nil, read : Proc(String, String?)? = nil) : String?
     # Ordinary quotes dominate source indexes. Avoid building delimiter state
     # or entering the escape decoder when the literal needs no decoding.
     if spans.nil? && text.bytesize >= 2
@@ -51,7 +52,8 @@ module Noir::RubyStringLiteral
         span = spans.try(&.[span_index]?)
         if span && span.start_byte == index
           return if span.end_byte > part.end_byte
-          value = placeholder(text.byte_slice(index, span.end_byte - index)) || return
+          code = text.byte_slice(index, span.end_byte - index)
+          value = (read.call(code.lchop("\#{").rchop('}').strip) if read && code.starts_with?("\#{")) || placeholder(code) || return
           io << value
           index = span.end_byte
           span_index += 1

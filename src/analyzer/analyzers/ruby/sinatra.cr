@@ -7,20 +7,24 @@ module Analyzer::Ruby
   class Sinatra < RubyEngine
     analyzer_for "ruby_sinatra"
 
+    @class_names = {} of String => Set(String)?
+    @scope_names = {} of String => Array(String)
+
     def analyze
       include_callee = callees_needed?
-      rack_mounts = build_rack_mounts
+      constants = collect_constants
+      rack_mounts = build_rack_mounts(constants)
 
       parallel_file_scan do |path|
         next if ruby_non_production_path?(path)
         content = read_file_content(path)
-        next unless Noir::RubyRouteExtractor.candidate?(content)
-        next if rails_router_source?(content) || hanami_router_source?(content)
+        next unless route_source?(content)
 
-        Noir::RubyRouteExtractor.extract(content, require_block: true).each do |route|
-          mount = rack_mount_prefix(rack_mounts, path, route.owner) || ""
-          prefixes = route.prefixes.map { |prefix| {depth: 0, path: prefix} }
-          url = sinatra_prefixed_path(prefixes, route.path, mount)
+        mounted = Hash(String, String).new { |known, owner| known[owner] = rack_mount_prefix(rack_mounts, path, owner) || "" }
+        view = constants.view(path, Noir::RubySourceIndex.parse(content).scopes)
+        Noir::RubyRouteExtractor.extract(content, require_block: true, view: view).each do |route|
+          prefixes = [{depth: 0, path: Noir::RubyRouteExtractor.join(route.prefixes + [route.path])}]
+          url = sinatra_prefixed_path(prefixes, "", mounted[route.owner])
           params = Noir::RubyRequestExtractor.extract_rack(route.body, route.parameters).compact_map do |param|
             next if param.type == "query" && SINATRA_RESERVED_PARAMS.includes?(param.name)
             Param.new(param.name, "", param.type)
@@ -36,53 +40,120 @@ module Analyzer::Ruby
       @result
     end
 
-    # One `config.ru` mapping: the class it runs and the path it is mapped
-    # at, scoped to the rackup file's directory tree.
-    record RackMount, root : String, klass : String, prefix : String
+    # Every constant that prefixes and paths read, `config.ru` included.
+    private def collect_constants : Noir::RubyConstantTable
+      constants = Noir::RubyConstantTable.new
+      sources = get_files_by_extensions(RUBY_SOURCE_EXTENSIONS).reject { |path| ruby_non_production_path?(path) }
+      wanted = Set(String).new
+      sources.each do |path|
+        content = read_file_content(path)
+        next unless route_source?(content) || (path.ends_with?(".ru") && content.matches?(/map/i))
+        index = Noir::RubySourceIndex.parse(content)
+        names = Noir::RubyRouteExtractor.constant_names(content, path.ends_with?(".ru") ? %w[namespace map] : %w[namespace])
+        next if names.empty?
+        constants.add(path, content, index)
+        wanted.concat(names).concat(constants.dependencies(index.scopes.map(&.name.split("::").last).to_set, "Sinatra"))
+      end
+      close_constants(constants, sources, wanted, "Sinatra")
+    end
 
-    private def build_rack_mounts : Array(RackMount)
+    private def route_source?(content : String) : Bool
+      Noir::RubyRouteExtractor.candidate?(content, constants: true) && !rails_router_source?(content) && !hanami_router_source?(content)
+    end
+
+    # One `config.ru` mapping: the class it runs and the path it is mapped
+    # at, scoped to the rackup file's directory tree. `rank` is 0 for a path
+    # written as a string, 1 for one read otherwise and 2 for one not known.
+    # `written` is what the strings alone tell.
+    record RackMount, root : String, klass : String, nesting : Array(String), prefix : String, rank : Int32, written : String
+
+    private def build_rack_mounts(constants : Noir::RubyConstantTable) : Array(RackMount)
       mounts = [] of RackMount
       get_files_by_extension(".ru").each do |path|
         content = read_file_content(path)
         next unless content.includes?("map") || content.includes?("URLMap")
         root = File.dirname(path)
         index = Noir::RubySourceIndex.parse(content)
+        view = constants.view(path, index.scopes)
         index.calls.each do |call|
-          if call.name == "run" && call.receiver.empty?
-            target = call.arguments.first?
+          targets = Noir::RubyRouteExtractor.url_map_pairs(call).map { |pair| {pair.elements[0], pair.elements[1]} }
+          targets = [{nil, call.arguments.first?}] if call.name == "run" && call.receiver.empty?
+          next if targets.empty?
+          scopes = call.ancestors.map { |id| index.calls[id] }.select { |scope| scope.name == "map" && scope.receiver.empty? }
+          outer = scopes.compact_map { |scope| scope.arguments.first?.try { |arg| map_part(arg, scope.scope, view) } }
+          targets.each do |key, target|
             next unless target && target.kind.in?("constant", "scope_resolution")
-            prefixes = call.ancestors.compact_map do |ancestor|
-              scope = index.calls[ancestor]
-              next unless scope.name == "map" && scope.receiver.empty?
-              scope.arguments.first?.try { |arg| Noir::RubyRouteExtractor.path_value(arg) }
-            end
-            prefix = sinatra_prefixed_path(prefixes.map { |part| {depth: 0, path: part} }, "")
-            mounts << RackMount.new(root, target.text.lchop("::"), prefix) unless prefix == "/"
-          elsif call.name == "new" && call.receiver == "Rack::URLMap"
-            call.arguments.each do |arg|
-              pairs = arg.kind == "hash" ? arg.elements : [arg]
-              pairs.each do |pair|
-                next unless pair.kind == "pair" && pair.elements.size == 2
-                prefix = pair.elements[0].value
-                target = pair.elements[1]
-                next unless prefix && target.kind.in?("constant", "scope_resolution")
-                mounts << RackMount.new(root, target.text.lchop("::"), prefix) unless prefix == "/"
-              end
-            end
+            inner = key.try { |arg| map_part(arg, call.scope, view) || arg.value.try { |text| {text, 0} } }
+            next if key && !inner
+            parts = inner ? outer + [inner] : outer
+            prefix = sinatra_prefixed_path(parts.map { |text, _| {depth: 0, path: text} }, "")
+            strings = key ? [key.value] : scopes.map { |scope| scope.arguments.first?.try { |arg| Noir::RubyRouteExtractor.path_value(arg) } }
+            written = sinatra_prefixed_path(strings.compact.map { |text| {depth: 0, path: text} }, "")
+            mounts << RackMount.new(root, target.text.lchop("::"), call.scope.try { |id| index.scopes[id].nesting } || [] of String, prefix, parts.max_of?(&.[1]) || 0, written)
           end
         end
       end
       mounts
     end
 
+    MAP_HOST = %r{\Ahttps?://[^/]*(?=/)}
+
+    # What a `map` or a `Rack::URLMap` key adds, and its rank. Rack takes a path
+    # with a leading slash, after an optional host.
+    private def map_part(arg : Noir::RubySourceIndex::Argument, scope : Int32?, view : Noir::RubyConstantTable::View) : {String, Int32}?
+      part = Noir::RubyRouteExtractor.resolve(arg, scope, view) || return
+      text = part.text.sub(MAP_HOST, "")
+      return unless text.starts_with?('/') || text.starts_with?('{')
+      {text, arg.value || Noir::RubyRouteExtractor.path_value(arg) ? 0 : part.known ? 1 : 2}
+    end
+
     # nil for a class no rackup file maps (a nested helper class keeps the
-    # enclosing app's prefix).
+    # enclosing app's prefix). A class surely mapped, and never at a path that is
+    # written out or `/`, has the prefix read; else the written ones are searched.
     private def rack_mount_prefix(mounts : Array(RackMount), path : String, klass : String) : String?
       name = klass.split("::").last
-      candidates = mounts.select { |mount| path.starts_with?("#{mount.root}/") }
-      match = candidates.find { |mount| mount.klass == klass }
-      match ||= candidates.find { |mount| mount.klass.split("::").last == name }
-      match.try(&.prefix)
+      candidates = mounts.select { |mount| path.starts_with?("#{mount.root}/") && mount.klass.split("::").last == name }
+      exact = candidates.find { |mount| mount.klass == klass && mount.rank == 0 && mount.prefix != "/" }
+      return exact.prefix if exact
+      sure = candidates.select { |mount| mount.klass == klass || shortened?(mount, klass) } if candidates.any?(&.rank.> 0)
+      return sure.min_by(&.rank).prefix if sure && !sure.empty? && sure.none? { |mount| mount.rank == 0 || mount.prefix == "/" }
+      candidates.reject!(&.written.==("/"))
+      (candidates.find(&.klass.== klass) || candidates.first?).try(&.written)
+    end
+
+    # Full names of the classes and modules called `name`, nil if it is assigned.
+    private def class_names(name : String) : Set(String)?
+      @class_names.fetch(name) do
+        found = Set(String).new
+        pattern = /\b#{name}\s*=(?![=~>])/
+        assigned = get_files_by_extensions(RUBY_SOURCE_EXTENSIONS).any? do |path|
+          next if ruby_non_production_path?(path)
+          content = read_file_content(path)
+          next unless content.includes?(name)
+          next true if content.matches?(pattern)
+          @scope_names[path] ||= Noir::RubySourceIndex.parse(content).scopes.map(&.name)
+          found.concat(@scope_names[path].select { |scope| scope.split("::").last == name })
+          false
+        end
+        @class_names[name] = assigned ? nil : found
+      end
+    end
+
+    # What is included at top level, anywhere.
+    private getter included_modules : Set(String) do
+      get_files_by_extensions(RUBY_SOURCE_EXTENSIONS).reject { |path| ruby_non_production_path?(path) }.flat_map do |path|
+        read_file_content(path).scan(/^include\b([^\n#]*)/m).flat_map(&.[1].scan(/(?<![\w:])(?:::)?([\w:]+)/).map(&.[1]))
+      end.to_set
+    end
+
+    # Whether `mount` names `klass` without its outer modules: they are around the
+    # mapping or included at top level, and no other constant has the last name.
+    private def shortened?(mount : RackMount, klass : String) : Bool
+      return false unless klass.ends_with?("::#{mount.klass}")
+      outer = klass.rchop("::#{mount.klass}")
+      named = class_names(mount.klass.split("::").last)
+      return false if named.nil? || named.any?(&.!=(klass))
+      mount.nesting.includes?(outer) || included_modules.includes?(outer)
     end
 
     # `params[:splat]` (the `*` wildcard matches) and `params[:captures]`
