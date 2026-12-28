@@ -2,7 +2,7 @@
 # at a time: a containing call must not rescan its arguments as source text.
 module Noir::GoRequestParamExtractor
   record ReadLocal, local : GoBinding::Local, scope : LibTreeSitter::TSNode
-  record ReadScope, requests : Set(String)?, closures : Set(String), bindings : Set(String), locals : Hash(String, ReadLocal)
+  record ReadScope, requests : Set(String)?, closures : Set(String), bindings : Set(String), locals : Hash(String, ReadLocal), method_write : Bool = false
 
   private def request_read(node, source, method, ctx) : Param?
     kind = nil
@@ -47,7 +47,11 @@ module Noir::GoRequestParamExtractor
     when "identifier"
       name = Noir::TreeSitter.node_text(node, source)
       if local = request_local(name, node, source, ctx)
-        return ctx.range_bindings.try(&.[name]?) if Noir::TreeSitter.node_type(local.declaration) == "range_clause"
+        if Noir::TreeSitter.node_type(local.declaration) == "range_clause"
+          binding = ctx.range_binding || return
+          return binding.value if binding.name == name && binding.clause_id == local.declaration.id
+          return
+        end
         value = local.value
         value ? request_key(value, source, ctx, depth + 1) : (local.parameter ? ctx.parameter_bindings.try(&.[name]?) : nil)
       else
@@ -118,6 +122,7 @@ module Noir::GoRequestParamExtractor
     locals = Hash(String, ReadLocal).new
     scope = ReadScope.new(stable, closures, bindings, locals)
     return scope unless index_parameters || source.includes?('=') || source.includes?('&') || source.includes?("var") || source.includes?("const") || nested_function?(source)
+    method_write = false
     counts = Hash(String, Int32).new(0)
     add = ->(name : String, local : GoBinding::Local?) do
       counts[name] += 1
@@ -125,11 +130,11 @@ module Noir::GoRequestParamExtractor
       stable.try &.delete(name)
       if local && (local.value || local.parameter) && (owner = binding_scope(local.declaration))
         locals[name] = ReadLocal.new(local, owner)
-        closures << name if (value = local.value) && Noir::TreeSitter.node_type(Noir::TreeSitter.unwrap_expression(value)) == "func_literal"
+        closures << name if (value = local.value) && TS.go_node_type(Noir::TreeSitter.unwrap_expression(value)) == "func_literal"
       end
     end
     Noir::TreeSitter.walk(body) do |node|
-      type = Noir::TreeSitter.node_type(node)
+      type = TS.go_node_type(node)
       if {"short_var_declaration", "assignment_statement", "var_spec", "const_spec"}.includes?(type)
         declaration = type == "var_spec" || type == "const_spec"
         left = declaration ? node : (Noir::TreeSitter.field(node, "left") || next)
@@ -138,11 +143,21 @@ module Noir::GoRequestParamExtractor
         values.try { |list| Noir::TreeSitter.each_named_arg(list) { |value| expressions << value } }
         slot = 0
         Noir::TreeSitter.each_named_arg(left) do |id|
-          unless Noir::TreeSitter.node_type(id) == "identifier"
+          unless TS.go_node_type(id) == "identifier"
+            if type == "assignment_statement"
+              target = TS.unwrap_expression(id)
+              if TS.node_type?(target, "selector_expression")
+                method_write = true if GoBinding.node_field(target, "field", source).in?("Method", "Request")
+              end
+            end
             slot += 1 unless declaration
             next
           end
           name = Noir::TreeSitter.node_text(id, source)
+          if name == "_"
+            slot += 1
+            next
+          end
           local = GoBinding::Local.new(declaration ? GoBinding.node_field(node, "type", source) : "", expressions[slot]?, node)
           add.call(name, local)
           slot += 1
@@ -154,7 +169,7 @@ module Noir::GoRequestParamExtractor
                     end
         left.try do |list|
           Noir::TreeSitter.each_named_arg(list) do |id|
-            add.call(Noir::TreeSitter.node_text(id, source), parameter) if Noir::TreeSitter.node_type(id) == "identifier"
+            add.call(Noir::TreeSitter.node_text(id, source), parameter) if TS.go_node_type(id) == "identifier"
           end
         end
       elsif type == "type_switch_statement"
@@ -166,7 +181,7 @@ module Noir::GoRequestParamExtractor
       end
     end
     locals.reject! { |name, _| counts[name] != 1 }
-    scope
+    method_write ? scope.copy_with(method_write: true) : scope
   end
 
   private def nested_function?(source) : Bool
@@ -349,6 +364,12 @@ module Noir::GoRequestParamExtractor
   private def request_condition(node, source, verb, requests, route_path = nil, depth = 0) : Bool?
     return if depth > 16
     case Noir::TreeSitter.node_type(node)
+    when "identifier"
+      # Follow a saved predicate only for a single, unmodified local.
+      return unless requests.is_a?(FrameworkGuard)
+      local = scoped_local(requests.ctx.scope, TS.node_text(node, source), node) || return
+      value = local.value || return
+      request_condition(value, source, verb, requests, route_path, depth + 1)
     when "parenthesized_expression"
       Noir::TreeSitter.first_named_arg(node).try { |child| request_condition(child, source, verb, requests, route_path, depth + 1) }
     when "unary_expression"

@@ -242,3 +242,28 @@ describe "Go JSON map flow boundaries" do
     json_keys(%(key := "name"; _ = data[key]), setup: setup).should eq(["name"])
   end
 end
+
+describe "Go decoded JSON keys in switch conditions" do
+  it "reads evaluated tests even if the selected branch is later" do
+    json_keys(<<-GO).should eq(%w[actual checked])
+      switch {
+      case data["checked"] != nil && r.Method == "GET":
+        _ = data["wrong"]
+      case r.Method == "POST":
+        _ = data["actual"]
+      case data["later"] != nil:
+        _ = data["unreachable"]
+      }
+      GO
+  end
+
+  it "keeps a fallthrough body without reading its condition" do
+    json_keys(%(switch { case r.Method == "POST": fallthrough; case data["test"] != nil: _ = data["actual"] })).should eq(["actual"])
+  end
+end
+
+describe "Go decoded JSON body field" do
+  it "distinguishes a concrete key from an opaque body marker" do
+    json_keys(%(_ = data["body"])).should eq(["body"])
+  end
+end

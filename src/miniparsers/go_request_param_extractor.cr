@@ -168,6 +168,8 @@ module Noir::GoRequestParamExtractor
     end
   end
 
+  record RangeBinding, clause_id : Void*, name : String, value : String
+
   # What a body is read with: the file it is declared in, its lines (for a
   # decode target's declaration) and the names that stand for strings in
   # it (package constants, and a helper's parameters bound to the literal
@@ -178,7 +180,7 @@ module Noir::GoRequestParamExtractor
   record Context, resolver : Resolver?, file : String?, lines : Array(String), bindings : Hash(String, String),
     requests : Set(String)? = nil, destinations : GoBinding::Arguments = GoBinding::Arguments.new, decoded_bytes : Bool = false, route_path : String? = nil,
     parameter_bindings : Hash(String, String)? = nil, scope : ReadScope? = nil,
-    range_bindings : Hash(String, String)? = nil,
+    range_binding : RangeBinding? = nil,
     captures : Array(Tuple(LibTreeSitter::TSNode, LibTreeSitter::TSNode))? = nil
 
   REQUEST_PARAM = /([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s+\*\s*([A-Za-z_]\w*)\s*\.\s*Request\b/
@@ -757,7 +759,16 @@ module Noir::GoRequestParamExtractor
     end
     if flow && requests
       flow.analyze(body, source, requests.to_h { |name| {name, :request} })
-      flow.names.each { |name| push_param(sink, Param.new(name, "", "json"), seen) }
+      flow.names.each do |name|
+        # A literal data["body"] is stronger evidence than the unresolved
+        # marker emitted for the map itself. Keep a single concrete key.
+        param = Param.new(name, "", "json")
+        if name == "body" && (index = sink.index { |p| p == param && p.tags.any?(&.name.==("unresolved")) })
+          sink[index] = param
+        else
+          push_param(sink, param, seen)
+        end
+      end
     end
   end
 
@@ -765,7 +776,7 @@ module Noir::GoRequestParamExtractor
   # in the same block. Unknown conditions keep both paths open.
   def reachable_nodes(node, source, verb, requests, route_path = nil, &block : LibTreeSitter::TSNode ->) : Bool
     yield node
-    case Noir::TreeSitter.node_type(node)
+    case TS.go_node_type(node)
     when "return_statement"
       Noir::TreeSitter.each_named_arg(node) { |child| reachable_nodes(child, source, verb, requests, route_path, &block) }
       true
@@ -808,15 +819,15 @@ module Noir::GoRequestParamExtractor
     when "func_literal"
       expression = node
       parent = Noir::TreeSitter.parent(expression)
-      while parent && Noir::TreeSitter.node_type(parent) == "parenthesized_expression"
+      while parent && TS.go_node_type(parent) == "parenthesized_expression"
         expression = parent
         parent = Noir::TreeSitter.parent(expression)
       end
       function = parent.try { |call| Noir::TreeSitter.field(call, "function") }
       invoked = function && function.id == expression.id
-      callback = parent && Noir::TreeSitter.node_type(parent) == "argument_list" &&
-                 Noir::TreeSitter.parent(parent).try { |call| Noir::TreeSitter.node_type(call) == "call_expression" }
-      if invoked || callback || (requests.is_a?(FrameworkGuard) && requests.include_literals)
+      callback = parent && TS.go_node_type(parent) == "argument_list" &&
+                 Noir::TreeSitter.parent(parent).try { |call| TS.go_node_type(call) == "call_expression" }
+      if invoked || callback || (requests.is_a?(FrameworkGuard) && requests.include_literals?)
         Noir::TreeSitter.each_named_arg(node) { |child| reachable_nodes(child, source, verb, requests, route_path, &block) }
       end
       false
@@ -826,38 +837,86 @@ module Noir::GoRequestParamExtractor
     end
   end
 
+  # Evaluate case expressions in source order, stopping at the first
+  # definite match. An unknown earlier test can still win. The default
+  # runs only when every explicit case can miss, regardless of its position.
   private def reachable_request_switch(node, source, verb, requests, route_path, &block : LibTreeSitter::TSNode ->) : Bool?
-    value = Noir::TreeSitter.field(node, "value") || return
-    selected = request_condition_string(value, source, verb, requests, route_path) || return
-    cases = [] of LibTreeSitter::TSNode
-    matching = nil.as(Int32?)
-    fallback = nil.as(Int32?)
-    Noir::TreeSitter.each_named_arg(node) do |branch|
-      type = Noir::TreeSitter.node_type(branch)
-      next unless type == "expression_case" || type == "default_case"
-      index = cases.size
-      cases << branch
-      if type == "default_case"
-        fallback = index
-      elsif values = Noir::TreeSitter.field(branch, "value")
-        Noir::TreeSitter.each_named_arg(values) do |expr|
-          key = request_condition_string(expr, source, verb, requests, route_path) || return
-          matching ||= index if key == selected
-        end
-      end
-    end
-    if init = Noir::TreeSitter.field(node, "initializer")
+    tag = TS.field(node, "value")
+    selected = tag ? request_condition_string(tag, source, verb, requests, route_path) : true
+    selected = request_condition(tag, source, verb, requests, route_path) if tag && selected.nil?
+    return if selected.nil?
+    if init = TS.field(node, "initializer")
       reachable_nodes(init, source, verb, requests, route_path, &block)
     end
-    index = matching || fallback
-    return false unless index
-    while branch = cases[index]?
-      returns = reachable_nodes(branch, source, verb, requests, route_path, &block)
-      return true if returns
+    reachable_nodes(tag, source, verb, requests, route_path, &block) if tag
+
+    cases = [] of LibTreeSitter::TSNode
+    entries = [] of Bool
+    matched = nil.as(Int32?)
+    fallback = nil.as(Int32?)
+    TS.each_named_arg(node) do |branch|
+      type = TS.go_node_type(branch)
+      next unless type == "expression_case" || type == "default_case"
+      possible = false
+      if type == "default_case"
+        fallback = cases.size
+      elsif !matched && (values = TS.field(branch, "value"))
+        # JSON map tracking needs a connected chain of visited parents.
+        block.call(branch)
+        block.call(values)
+        TS.each_named_arg(values) do |expr|
+          break if matched
+          reachable_nodes(expr, source, verb, requests, route_path, &block)
+          value = if selected.is_a?(String)
+                    request_condition_string(expr, source, verb, requests, route_path)
+                  else
+                    request_condition(expr, source, verb, requests, route_path)
+                  end
+          next unless value.nil? || value == selected
+          possible = true
+          matched = cases.size unless value.nil?
+        end
+      end
+      cases << branch
+      entries << possible
+    end
+    entries[fallback] = true if fallback && !matched
+
+    # A fallthrough jumps to the next body without testing its expressions.
+    # Only stop the caller's walk if all possible paths return.
+    all_return = !matched.nil? || !fallback.nil?
+    # Even when the last statement returns, an earlier conditional break
+    # can reach the statement after this switch.
+    visit = ->(part : LibTreeSitter::TSNode) do
+      if all_return && TS.node_type?(part, "break_statement") && exits_switch?(part, node)
+        all_return = false
+      end
+      block.call(part)
+    end
+    falls = false
+    cases.each_with_index do |branch, index|
+      next unless entries[index] || falls
+      block.call(branch) if index == fallback || (matched && index > matched)
       falls = false
-      Noir::TreeSitter.each_named_arg(branch) { |child| falls = true if Noir::TreeSitter.node_type(child) == "fallthrough_statement" }
-      return false unless falls
-      index += 1
+      returns = false
+      values = TS.field(branch, "value")
+      TS.each_named_arg(branch) do |child|
+        next if values && child.id == values.id
+        falls = true if TS.node_type?(child, "fallthrough_statement")
+        returns = reachable_nodes(child, source, verb, requests, route_path, &visit)
+        break if returns || TS.node_type?(child, "break_statement")
+      end
+      all_return = false unless returns || falls
+    end
+    all_return && !falls
+  end
+
+  private def exits_switch?(statement, target) : Bool
+    return true if TS.first_named_arg(statement) # A labeled break can leave a nested loop.
+    while owner = TS.parent(statement)
+      return true if owner.id == target.id
+      return false if TS.go_node_type(owner).in?("for_statement", "expression_switch_statement", "type_switch_statement", "select_statement", "func_literal")
+      statement = owner
     end
     false
   end
@@ -924,10 +983,15 @@ module Noir::GoRequestParamExtractor
     loop_body = Noir::TreeSitter.field(node, "body") || return
     names = Noir::TreeSitter.node_text(left, source).split(',').map(&.strip)
     return unless names.size == 2 && names[1].matches?(/\A[A-Za-z_]\w*\z/)
+    framework = ctx.resolver.try(&.framework)
     list = right
     if Noir::TreeSitter.node_type(list) == "identifier"
-      local = GoBinding.local(Noir::TreeSitter.node_text(list, source), list, source) || return
+      name = TS.node_text(list, source)
+      local = request_local(name, list, source, ctx) || return
       list = local.value || return
+      if framework
+        return unless Noir::TreeSitterGoRouteExtractor.unchanged_range_source?(local.declaration, name, source, loop_body)
+      end
     end
     return unless Noir::TreeSitter.node_type(list) == "composite_literal"
     type = GoBinding.node_field(list, "type", source)
@@ -936,13 +1000,21 @@ module Noir::GoRequestParamExtractor
     values = [] of String
     Noir::TreeSitter.each_named_arg(items) do |item|
       return unless Noir::TreeSitter.node_type(item) == "literal_element"
-      value = Noir::TreeSitter.first_named_arg(item).try { |expr| request_key(expr, source, ctx) } || return
-      values << value
+      value = Noir::TreeSitter.first_named_arg(item).try { |expr| request_key(expr, source, ctx) }
+      # A dynamic sibling does not invalidate a known accessor key.
+      next if framework && !value
+      values << (value || return)
     end
     values.uniq.each do |value|
-      bindings = ctx.bindings.dup
-      bindings[names[1]] = value
-      yield loop_body, ctx.copy_with(bindings: bindings, range_bindings: {names[1] => value})
+      # Framework accessors resolve a key at its use site. Only the
+      # net/http helper walk also needs the name in its argument map.
+      bindings = ctx.bindings
+      unless framework
+        bindings = bindings.dup
+        bindings[names[1]] = value
+      end
+      binding = RangeBinding.new(range.id, names[1], value)
+      yield loop_body, ctx.copy_with(bindings: bindings, range_binding: binding)
     end
   end
 

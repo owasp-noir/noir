@@ -1,0 +1,59 @@
+fixture: fixtures/go/echo_key_flow/
+counts: {techs: 1, endpoints: 12}
+endpoints:
+  - url: "/dispatch"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+  - url: "/dispatch"
+    method: "POST"
+    params:
+      - {name: "item", type: "form"}
+  - url: "/first"
+    method: "GET"
+    params:
+      - {name: "flag", type: "query"}
+      - {name: "variant", type: "query"}
+      - {name: "view", type: "query"}
+  - url: "/first"
+    method: "POST"
+    params:
+      - {name: "flag", type: "query"}
+      - {name: "variant", type: "query"}
+      - {name: "edit", type: "query"}
+  - url: "/compare"
+    method: "GET"
+    params:
+      - {name: "read", type: "query"}
+  - url: "/compare"
+    method: "POST"
+    params:
+      - {name: "write", type: "form"}
+  - url: "/rangequery"
+    method: "GET"
+    params:
+      - {name: "term", type: "query"}
+      - {name: "lang", type: "query"}
+  - url: "/indexes"
+    method: "GET"
+    params:
+      - {name: "X-A", type: "header"}
+      - {name: "X-B", type: "header"}
+  - url: "/alias"
+    method: "POST"
+    params:
+      - {name: "filter_name", type: "form"}
+      - {name: "filter_email", type: "form"}
+  - url: "/mixed"
+    method: "GET"
+    params:
+      - {name: "q", type: "query"}
+      - {name: "page", type: "query"}
+  - url: "/mixed"
+    method: "POST"
+    params:
+      - {name: "body", type: "form"}
+  - url: "/shadow"
+    method: "GET"
+    params:
+      - {name: "local", type: "query"}
