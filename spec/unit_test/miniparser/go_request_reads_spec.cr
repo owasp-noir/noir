@@ -597,3 +597,32 @@ describe "Go switch exits" do
     request_keys(%(switch { default: if r.Method == "POST" { break }; return }; r.Cookie("unreachable"))).should be_empty
   end
 end
+
+describe "Go multipart request reads" do
+  it "keeps both multipart maps as form fields regardless of method" do
+    request_keys(<<-GO).should eq([{"docs", "form"}, {"title", "form"}])
+      _ = r.MultipartForm.File["docs"][0]
+      _ = r.MultipartForm.Value["title"]
+      GO
+  end
+
+  it "resolves aliases of the request, multipart form, and files" do
+    request_keys(<<-GO, "POST").should eq([{"docs", "form"}])
+      req := r
+      form := (req.MultipartForm)
+      files := form.File
+      const key = "docs"
+      _ = files[key]
+      files = other
+      _ = files["unrelated"]
+      GO
+  end
+
+  it "rejects writes, non-request maps and methods on multipart maps" do
+    request_keys(<<-GO).should be_empty
+      r.MultipartForm.Value["generated"] = nil
+      _ = x.MultipartForm.File["other"]
+      _ = r.MultipartForm.Value.Get("wrong")
+      GO
+  end
+end

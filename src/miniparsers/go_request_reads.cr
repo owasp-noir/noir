@@ -9,7 +9,7 @@ module Noir::GoRequestParamExtractor
     if Noir::TreeSitter.node_type(node) == "index_expression"
       return if request_index_write?(node)
       operand = Noir::TreeSitter.field(node, "operand") || return
-      kind = request_collection(operand, source, ctx)
+      kind = request_collection(operand, source, ctx, indexed: true)
       key = Noir::TreeSitter.field(node, "index")
     else
       function = Noir::TreeSitter.field(node, "function") || return
@@ -189,11 +189,34 @@ module Noir::GoRequestParamExtractor
     !first.nil? && !source.index("func", first + 4).nil?
   end
 
-  private def request_collection(node, source, ctx, depth = 0) : String?
+  private def multipart_form?(node, source, ctx, depth) : Bool
+    return false if depth > 16
+    node = TS.unwrap_expression(node)
+    case TS.go_node_type(node)
+    when "identifier"
+      local = request_local(TS.node_text(node, source), node, source, ctx)
+      value = local.try(&.value) || return false
+      multipart_form?(value, source, ctx, depth + 1)
+    when "selector_expression"
+      return false unless GoBinding.node_field(node, "field", source) == "MultipartForm"
+      receiver = TS.field(node, "operand") || return false
+      request_receiver?(receiver, source, ctx, depth + 1)
+    else
+      false
+    end
+  end
+
+  private def request_collection(node, source, ctx, depth = 0, indexed = false) : String?
     return if depth > 16
     case Noir::TreeSitter.node_type(node)
     when "selector_expression"
       name = GoBinding.node_field(node, "field", source)
+      # multipart.Form exposes plain maps, unlike url.Values with Get/Has.
+      if indexed && name.in?("File", "Value")
+        form = TS.field(node, "operand") || return
+        return "form" if multipart_form?(form, source, ctx, depth + 1)
+        return
+      end
       return unless {"Header", "Form", "PostForm"}.includes?(name)
       receiver = Noir::TreeSitter.field(node, "operand") || return
       return unless request_receiver?(receiver, source, ctx)
@@ -214,10 +237,10 @@ module Noir::GoRequestParamExtractor
     when "identifier"
       name = Noir::TreeSitter.node_text(node, source)
       if local = request_local(name, node, source, ctx)
-        local.value.try { |value| request_collection(value, source, ctx, depth + 1) }
+        local.value.try { |value| request_collection(value, source, ctx, depth + 1, indexed) }
       end
     when "parenthesized_expression"
-      Noir::TreeSitter.first_named_arg(node).try { |child| request_collection(child, source, ctx, depth + 1) }
+      Noir::TreeSitter.first_named_arg(node).try { |child| request_collection(child, source, ctx, depth + 1, indexed) }
     end
   end
 

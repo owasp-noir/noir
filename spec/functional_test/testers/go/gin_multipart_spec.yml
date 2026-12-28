@@ -1,0 +1,12 @@
+fixture: fixtures/go/gin_multipart/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/upload"
+    method: "POST"
+    params:
+      - {name: "files", type: "form"}
+      - {name: "name", type: "form"}
+  - url: "/edit"
+    method: "POST"
+    params:
+      - {name: "caption", type: "form"}
