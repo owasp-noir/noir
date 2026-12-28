@@ -204,13 +204,15 @@ module Analyzer::Kotlin
       local_string_constants = Hash(String, Hash(String, String)).new
       dto_builder = Noir::TreeSitterKotlinDtoIndex.new
       include_callee = callees_needed?
-      functional_router_seen = false
+      handler_reference_possible = false
 
       file_list = spring_kotlin_files(get_files_by_extension(".kt"))
       path_configs = path_configs_for(file_list)
       file_list.each do |path|
         content = read_file_content(path)
-        functional_router_seen ||= kotlin_functional_router_file?(content)
+        # Without callee enrichment, only a callable reference can need
+        # another file's handler. Inline routers use their own syntax tree.
+        handler_reference_possible ||= !include_callee && content.includes?("::") && kotlin_functional_router_file?(content)
         constants = Noir::TreeSitterKotlinRouteExtractor.extract_string_constants(content)
         local_string_constants[path] = constants
         self.class.companion_object_names(content).each { |name| @companion_names << name }
@@ -255,7 +257,7 @@ module Analyzer::Kotlin
       string_constants = merge_string_constants(string_constants_by_base)
       collect_meta_mappings(file_list, string_constants, local_string_constants)
       interface_route_index, method_index = collect_spring_indexes(
-        file_list, string_constants, local_string_constants, include_callee || functional_router_seen
+        file_list, string_constants, local_string_constants, include_callee || handler_reference_possible
       )
       stomp_prefixes = stomp_application_prefixes_for(file_list, string_constants, local_string_constants)
       graphql_paths = graphql_paths_for(file_list, path_configs)
@@ -465,7 +467,7 @@ module Analyzer::Kotlin
                                          imports : Array(Noir::ImportGraph::ImportRef)) : Hash(String, Array(String))
       results = Hash(String, Array(String)).new
       walk_kotlin_nodes(root) do |node|
-        next unless {"class_declaration", "object_declaration"}.includes?(Noir::TreeSitter.node_type(node))
+        next unless {"class_declaration", "object_declaration"}.includes?(Noir::TreeSitter.kotlin_node_type(node))
         class_name = kotlin_type_identifier_text(node, source)
         next if class_name.empty?
 
@@ -480,14 +482,14 @@ module Analyzer::Kotlin
     private def kotlin_supertype_names(node : LibTreeSitter::TSNode, source : String) : Array(String)
       names = [] of String
       Noir::TreeSitter.each_named_child(node) do |child|
-        next unless Noir::TreeSitter.node_type(child).includes?("delegation")
+        next unless Noir::TreeSitter.kotlin_node_type(child).includes?("delegation")
 
         # Kotlin represents implemented interfaces as bare `user_type`
         # delegation specifiers. Constructor invocations (`Base()`)
         # are superclass calls and are not useful for DI-interface
         # method expansion here.
         Noir::TreeSitter.each_named_child(child) do |sub|
-          next unless Noir::TreeSitter.node_type(sub) == "user_type"
+          next unless Noir::TreeSitter.kotlin_node_type(sub) == "user_type"
           names << simple_kotlin_type_name(Noir::TreeSitter.node_text(sub, source))
         end
       end
@@ -1375,13 +1377,13 @@ module Analyzer::Kotlin
                                                     class_name : String) : Hash(String, String)
       types = Hash(String, String).new
       walk_kotlin_nodes(root) do |node|
-        next unless {"class_declaration", "object_declaration"}.includes?(Noir::TreeSitter.node_type(node))
+        next unless {"class_declaration", "object_declaration"}.includes?(Noir::TreeSitter.kotlin_node_type(node))
         next unless kotlin_type_identifier_text(node, source) == class_name
 
         Noir::TreeSitter.each_named_child(node) do |child|
-          next unless Noir::TreeSitter.node_type(child) == "primary_constructor"
+          next unless Noir::TreeSitter.kotlin_node_type(child) == "primary_constructor"
           Noir::TreeSitter.each_named_child(child) do |param|
-            next unless Noir::TreeSitter.node_type(param) == "class_parameter"
+            next unless Noir::TreeSitter.kotlin_node_type(param) == "class_parameter"
             text = Noir::TreeSitter.node_text(param, source)
             if match = text.match(/\b(?:val|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([A-Za-z_][A-Za-z0-9_.]*)/)
               types[match[1]] = match[2].split('.').last
@@ -1401,7 +1403,7 @@ module Analyzer::Kotlin
 
     private def kotlin_type_identifier_text(decl : LibTreeSitter::TSNode, source : String) : String
       Noir::TreeSitter.each_named_child(decl) do |child|
-        if Noir::TreeSitter.node_type(child) == "type_identifier"
+        if Noir::TreeSitter.kotlin_node_type(child) == "type_identifier"
           return Noir::TreeSitter.node_text(child, source)
         end
       end
