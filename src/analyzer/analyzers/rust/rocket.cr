@@ -47,7 +47,10 @@ module Analyzer::Rust
     # modules never cross-contaminate.
     @mount_index : Hash(ScopedRouteKey, Array(String))? = nil
 
+    @direct_mount_files = Set(String).new
+
     def analyze
+      @direct_mount_files.clear
       @mount_index = build_mount_index
       super
     end
@@ -55,12 +58,17 @@ module Analyzer::Rust
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
       source = read_file_content(path)
-      # Only attributed functions can declare a Rocket route.
-      return endpoints unless route_attribute_candidate?(source)
+      manual = source.includes?("mount") && source.includes?("Route") && source.matches?(/::\s*(?:new|ranked)\b/)
+      attributes = route_attribute_candidate?(source)
+      return endpoints unless attributes || manual
       include_callee = callees_needed?
       test_regions = RustEngine.collect_cfg_test_regions(source)
 
-      Noir::TreeSitter.parse_rust(source) do |root|
+      tree_source = manual ? expose_route_vectors(source) : source
+      Noir::TreeSitter.parse_rust(tree_source) do |root|
+        collect_manual_routes(root, source, path, test_regions, endpoints) if manual
+        next unless attributes
+        references = nil.as(Hash(String, Int32)?)
         each_routing_pair(root) do |attr, function|
           next if RustEngine.inside_test_region?(attr, test_regions)
 
@@ -83,27 +91,57 @@ module Analyzer::Rust
           # bases (or at none) emits one endpoint per resolved URL.
           handler_leaf = rocket_function_name(function, source)
           prefixes = handler_leaf ? lookup_mount_prefixes(handler_leaf, path, function, source) : nil
+          if !prefixes && handler_leaf && @direct_mount_files.includes?(path) && File.basename(path) == "main.rs" && private_top_level?(function)
+            references ||= binary_references(source, test_regions)
+            next if references.try(&.[](handler_leaf)) == 1
+          end
           urls = if prefixes && !prefixes.empty?
                    prefixes.map { |pfx| Noir::URLPath.join(pfx, canonical_path, :rooted_mount) }
                  else
                    [canonical_path]
                  end
 
+          # The modern method-less #[route("/...")] accepts any verb.
+          # Require a Rocket registration for this ambiguous spelling.
+          next if method == "*" && !prefixes
+          methods = method == "*" ? ANY_ROUTE_HTTP_METHODS : [method]
           urls.each do |url|
-            details = Details.new(PathInfo.new(path, attr_row))
-            params = extract_params(route_path, data_param, function, source, path)
-            endpoint = Endpoint.new(url, method, params, details)
+            methods.each do |http_method|
+              details = Details.new(PathInfo.new(path, attr_row))
+              params = extract_params(route_path, data_param, function, source, path)
+              endpoint = Endpoint.new(url, http_method, params, details)
 
-            endpoint.handler = rust_handler(function, source, path)
-            extract_function_extras(function, source, endpoint)
-            attach_handler_callees(function, source, path, endpoint) if include_callee
+              endpoint.handler = rust_handler(function, source, path)
+              extract_function_extras(function, source, endpoint)
+              attach_handler_callees(function, source, path, endpoint) if include_callee
 
-            endpoints << endpoint
+              endpoints << endpoint
+            end
           end
         end
       end
 
       endpoints
+    end
+
+    # Only suppress a private declaration when a binary registers routes
+    # here and no code can name this handler outside its declaration.
+    # An out-of-line module could still use `super::handler`.
+    private def binary_references(source : String, regions : Array(Tuple(Int32, Int32))) : Hash(String, Int32)
+      counts = Hash(String, Int32).new(0)
+      code = Noir::RustCodeView.byte_view(source)
+      return counts unless code.matches?(/\brocket\s*::\s*(?:build|custom)\s*\(/)
+      return counts unless code.matches?(/\bfn\s+main\s*\(|\[\s*(?:rocket\s*::\s*)?launch\s*\]/)
+      code.scan(/\bmod\s+(?:r#)?\w+\s*;|\binclude\s*!/) do |match|
+        return counts unless Noir::RustCfg.region_contains_byte?(match.byte_begin, regions)
+      end
+      code.scan(/\w+/) { |match| counts[match[0]] += 1 }
+      counts
+    end
+
+    private def private_top_level?(function : LibTreeSitter::TSNode) : Bool
+      parent = Noir::TreeSitter.parent(function) || return false
+      Noir::TreeSitter.node_type(parent) == "source_file" && !find_named_child(function, "visibility_modifier")
     end
 
     # ── cross-file `.mount()` prefix index ───────────────────────────
@@ -226,7 +264,26 @@ module Analyzer::Rust
     private def collect_mounts(node : LibTreeSitter::TSNode, source : String,
                                base : String, path : String, test_regions : Array(Tuple(Int32, Int32)),
                                mounts : Array(MountEntry))
-      bindings = Noir::RustBindings.new(source, test_regions)
+      bindings = Noir::RustBindings.new(source, test_regions, immutable_only: true)
+      each_mount(node, source, path, test_regions, bindings) do |prefix, arg|
+        case Noir::TreeSitter.node_type(arg)
+        when "macro_invocation"
+          leaves = [] of RouteLeaf
+          collect_routes_macro_leaves(arg, source, path, leaves)
+          unless leaves.empty?
+            @direct_mount_files << path
+            mounts << {prefix, :list, leaves, nil, base}
+          end
+        when "call_expression"
+          cfn = Noir::TreeSitter.field(arg, "function")
+          if cfn && {"scoped_identifier", "identifier"}.includes?(Noir::TreeSitter.node_type(cfn))
+            mounts << {prefix, :call, [] of RouteLeaf, Noir::TreeSitter.node_text(cfn, source), base}
+          end
+        end
+      end
+    end
+
+    private def each_mount(node, source, path, test_regions, bindings, &block : String, LibTreeSitter::TSNode ->)
       walk(node) do |n|
         next unless Noir::TreeSitter.node_type(n) == "call_expression"
         next if RustEngine.inside_test_region?(n, test_regions)
@@ -238,23 +295,122 @@ module Analyzer::Rust
         next unless args
         named = [] of LibTreeSitter::TSNode
         Noir::TreeSitter.each_named_arg(args) { |c| named << c }
-        next if named.size < 2
+        next unless named.size == 2
 
-        prefix = extract_mount_prefix(named[0], source)
+        prefix = extract_mount_prefix(bindings.resolve(named[0]), source, path, bindings)
         next unless prefix
         arg = bindings.resolve(named[1])
-        case Noir::TreeSitter.node_type(arg)
-        when "macro_invocation"
-          leaves = [] of RouteLeaf
-          collect_routes_macro_leaves(arg, source, path, leaves)
-          mounts << {prefix, :list, leaves, nil, base} unless leaves.empty?
-        when "call_expression"
-          cfn = Noir::TreeSitter.field(arg, "function")
-          if cfn && {"scoped_identifier", "identifier"}.includes?(Noir::TreeSitter.node_type(cfn))
-            mounts << {prefix, :call, [] of RouteLeaf, Noir::TreeSitter.node_text(cfn, source), base}
+        block.call(prefix, arg)
+      end
+    end
+
+    # Tree-sitter exposes vec![...] as unparsed tokens. Blanking only
+    # the macro prefix makes its elements ordinary array expressions,
+    # with the same byte offsets, line numbers and lexical bindings.
+    private def expose_route_vectors(source : String) : String
+      code = Noir::RustCodeView.byte_view(source)
+      String.new(source.bytesize) do |buffer|
+        bytes = Slice.new(buffer, source.bytesize)
+        source.to_slice.copy_to(bytes)
+        code.scan(/\b(?:std\s*::\s*)?vec\s*!(?=\s*\[)/) do |match|
+          (match.byte_begin...match.byte_end).each do |i|
+            bytes[i] = ' '.ord.to_u8 unless bytes[i].in?('\n'.ord, '\r'.ord)
           end
         end
+        {source.bytesize, 0}
       end
+    end
+
+    # Follow only vectors supplied to mount. A Route constructed elsewhere
+    # (e.g. a candidate that was never selected) is not a registration.
+    private def collect_manual_routes(root, source, path, regions, endpoints)
+      bindings = Noir::RustBindings.new(source, regions, immutable_only: true)
+      functions = build_function_index(root, source, regions)
+      imports = rust_imports(path, source)
+      each_mount(root, source, path, regions, bindings) do |prefix, arg|
+        vector = manual_vector(arg, source, functions) || next
+        Noir::TreeSitter.each_named_arg(vector) do |item|
+          next if RustEngine.inside_test_region?(item, regions)
+          route = bindings.resolve(item)
+          if receiver = clone_receiver(route, source)
+            route = bindings.resolve(receiver)
+          end
+          next unless Noir::TreeSitter.node_type(route) == "call_expression"
+          next if RustEngine.inside_test_region?(route, regions) || Noir::TreeSitter.node_has_error?(route)
+          endpoint = manual_endpoint(route, prefix, path, source, imports, functions, bindings)
+          endpoints << endpoint if endpoint
+        end
+      end
+    end
+
+    private def clone_receiver(node, source) : LibTreeSitter::TSNode?
+      return unless Noir::TreeSitter.node_type(node) == "call_expression"
+      fn = Noir::TreeSitter.field(node, "function") || return
+      field = Noir::TreeSitter.field(fn, "field") || return
+      return unless Noir::TreeSitter.node_text(field, source) == "clone"
+      args = Noir::TreeSitter.field(node, "arguments") || return
+      Noir::TreeSitter.field(fn, "value") unless Noir::TreeSitter.first_named_arg(args)
+    end
+
+    # A local collector can return a vector directly. Never pick up an
+    # intermediate vector or borrow a method from a different impl.
+    private def manual_vector(arg, source, functions) : LibTreeSitter::TSNode?
+      return arg if Noir::TreeSitter.node_type(arg) == "array_expression"
+      return unless Noir::TreeSitter.node_type(arg) == "call_expression"
+      ref = call_function_text(arg, source) || return
+      segments = ref.split("::")
+      function = functions[segments.last]? || return
+      owner = Noir::TreeSitter.parent(function) || return
+      if segments.size == 2
+        impl = Noir::TreeSitter.parent(owner) || return
+        return unless Noir::TreeSitter.node_type(impl) == "impl_item"
+        type = Noir::TreeSitter.field(impl, "type") || return
+        return unless Noir::TreeSitter.node_text(type, source) == segments.first
+      elsif segments.size != 1 || Noir::TreeSitter.node_type(owner) != "source_file"
+        return
+      end
+      body = Noir::TreeSitter.field(function, "body") || return
+      tail = nil.as(LibTreeSitter::TSNode?)
+      Noir::TreeSitter.each_named_arg(body) { |expr| tail = expr }
+      tail if tail && Noir::TreeSitter.node_type(tail) == "array_expression"
+    end
+
+    private def rocket_reference(text : String, imports : Noir::RustUseImports::Imports) : String
+      ref = Noir::RustCodeView.byte_view(text, comments_only: true).gsub(/\s+/, "").lchop("::")
+      head, _, rest = ref.partition("::")
+      if target = imports.names[head]?
+        return rest.empty? ? target : "#{target}::#{rest}"
+      end
+      return ref if imports.ambiguous.includes?(head)
+      return "rocket::Route::#{rest}" if head == "Route" && imports.globs.includes?("rocket")
+      return "rocket::http::Method::#{ref}" if rest.empty? && imports.globs.includes?("rocket::http::Method")
+      ref
+    end
+
+    private def manual_endpoint(route, prefix, path, source, imports, functions, bindings) : Endpoint?
+      constructor = call_function_text(route, source) || return
+      owner, _, name = rocket_reference(constructor, imports).rpartition("::")
+      return unless owner == "rocket::Route"
+      return unless name.in?("new", "ranked")
+      arguments = Noir::TreeSitter.field(route, "arguments") || return
+      args = [] of LibTreeSitter::TSNode
+      Noir::TreeSitter.each_named_arg(arguments) { |child| args << child }
+      return unless args.size == (name == "new" ? 3 : 4)
+      method_ref = rocket_reference(Noir::TreeSitter.node_text(args[-3], source), imports)
+      return unless method_ref.starts_with?("rocket::http::Method::")
+      method = method_ref.lchop("rocket::http::Method::").downcase
+      return unless rocket_method?(method)
+      uri = resolve_rust_str(bindings.resolve(args[-2]), source, path) || return
+      return unless uri.starts_with?('/')
+      url = Noir::URLPath.join(prefix, canonicalize_rocket_path(uri), :rooted_mount)
+      params = extract_params(uri, nil, nil, source, path)
+      details = Details.new(PathInfo.new(path, Noir::TreeSitter.node_start_row(route) + 1))
+      endpoint = Endpoint.new(url, method.upcase, params, details)
+      if handler = functions[Noir::TreeSitter.node_text(args.last, source)]?
+        endpoint.handler = rust_handler(handler, source, path)
+        attach_handler_callees(handler, source, path, endpoint) if callees_needed?
+      end
+      endpoint
     end
 
     # Pull handler leaves out of a `routes![a, mod::b, x::y::z]` macro. The
@@ -276,16 +432,12 @@ module Analyzer::Rust
     end
 
     private def parse_routes_list(text : String, path : String, leaves : Array(RouteLeaf))
-      inner = text.strip
-      inner = inner[1..] if inner.starts_with?('[') || inner.starts_with?('(')
-      inner = inner[0...-1] if inner.ends_with?(']') || inner.ends_with?(')')
-      inner = inner.gsub(/\/\/[^\n]*/, " ").gsub(%r{/\*.*?\*/}m, " ")
-      inner.split(',').each do |raw|
-        m = raw.match(/([A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*)/)
-        next unless m
-        segs = m[1].split("::").map(&.strip)
-        next if segs.empty?
-        leaves << {segs.join("::"), path}
+      inner = Noir::RustCodeView.byte_view(text)
+      return if inner.bytesize < 2
+      inner[1...-1].split(',').each do |raw|
+        ref = raw.split("::").map(&.strip).join("::").lchop("::")
+        next unless ref.matches?(/\A(?:r#)?\w+(?:::(?:r#)?\w+)*\z/)
+        leaves << {ref.gsub("r#", ""), path}
       end
     end
 
@@ -341,33 +493,53 @@ module Analyzer::Rust
     # segments (a `basepath` config var) contribute nothing; the literal parts
     # are joined, matching Rocket's runtime concatenation for the common
     # empty-base default.
-    private def extract_mount_prefix(node : LibTreeSitter::TSNode, source : String) : String?
-      case Noir::TreeSitter.node_type(node)
-      when "string_literal", "raw_string_literal"
-        string_content(node, source)
-      when "array_expression"
-        parts = [] of String
-        Noir::TreeSitter.each_named_child(node) do |el|
-          if {"string_literal", "raw_string_literal"}.includes?(Noir::TreeSitter.node_type(el))
-            if s = string_content(el, source)
-              parts << s
-            end
-          end
-        end
-        parts.empty? ? nil : parts.join
-      when "call_expression"
-        fnf = Noir::TreeSitter.field(node, "function")
-        return unless fnf && Noir::TreeSitter.node_type(fnf) == "field_expression"
-        fld = Noir::TreeSitter.field(fnf, "field")
-        return unless fld && {"concat", "join", "to_string", "to_owned", "into"}.includes?(Noir::TreeSitter.node_text(fld, source))
-        recv = Noir::TreeSitter.field(fnf, "value")
-        recv ? extract_mount_prefix(recv, source) : nil
+    private def extract_mount_prefix(node : LibTreeSitter::TSNode, source : String, path : String,
+                                     bindings : Noir::RustBindings, depth : Int32 = 0) : String?
+      return if depth > 16
+      if literal = resolve_rust_str(node, source, path)
+        return literal
       end
+      return unless Noir::TreeSitter.node_type(node) == "call_expression"
+      fnf = Noir::TreeSitter.field(node, "function") || return
+      fld = Noir::TreeSitter.field(fnf, "field") || return
+      recv = Noir::TreeSitter.field(fnf, "value") || return
+      args = Noir::TreeSitter.field(node, "arguments") || return
+      separator = ""
+      method = Noir::TreeSitter.node_text(fld, source)
+      case method
+      when "to_owned", "to_string", "as_str", "into"
+        return if Noir::TreeSitter.first_named_arg(args)
+        return extract_mount_prefix(bindings.resolve(recv), source, path, bindings, depth + 1)
+      when "join"
+        arg = Noir::TreeSitter.first_named_arg(args) || return
+        separator = mount_segment(arg, source, path, bindings) || return
+      when "concat"
+        return if Noir::TreeSitter.first_named_arg(args)
+      else
+        return
+      end
+      array = bindings.resolve(recv)
+      return unless Noir::TreeSitter.node_type(array) == "array_expression"
+      parts = [] of String
+      Noir::TreeSitter.each_named_arg(array) do |el|
+        if part = mount_segment(el, source, path, bindings)
+          parts << part
+        elsif method == "join"
+          return
+        end
+      end
+      parts.join(separator) unless parts.empty?
+    end
+
+    private def mount_segment(node, source, path, bindings) : String?
+      value = bindings.resolve(node)
+      # Empty strings are meaningful separators or boundary segments.
+      Noir::RustStringLiteral.from_node(value, source) || resolve_rust_str(value, source, path)
     end
 
     private def rocket_function_name(function : LibTreeSitter::TSNode, source : String) : String?
       name = Noir::TreeSitter.field(function, "name")
-      name ? Noir::TreeSitter.node_text(name, source) : nil
+      name ? Noir::TreeSitter.node_text(name, source).lchop("r#") : nil
     end
 
     # Mount prefix(es) for a handler, matched module-aware so a leaf shared
@@ -385,7 +557,7 @@ module Analyzer::Rust
       current = node
       while current = Noir::TreeSitter.parent(current)
         next unless Noir::TreeSitter.node_type(current) == "mod_item"
-        return Noir::TreeSitter.field(current, "name").try { |n| Noir::TreeSitter.node_text(n, source) }
+        return Noir::TreeSitter.field(current, "name").try { |n| Noir::TreeSitter.node_text(n, source).lchop("r#") }
       end
       nil
     end
@@ -415,8 +587,12 @@ module Analyzer::Rust
 
       return unless attr_name == "route" || HTTP_VERBS.includes?(attr_name)
       route_path, verb, data_param = parse_token_tree(arguments, source, attr_name)
-      return unless route_path && verb && HTTP_VERBS.includes?(verb)
+      return unless route_path && verb && (verb == "*" || rocket_method?(verb))
       {route_path, verb.upcase, data_param, Noir::TreeSitter.node_start_row(attr_item) + 1}
+    end
+
+    private def rocket_method?(method : String) : Bool
+      HTTP_VERBS.includes?(method) || method.in?("trace", "connect")
     end
 
     # Both #[route(GET, uri = "...")] and #[route("...", method = GET)]
@@ -434,19 +610,22 @@ module Analyzer::Rust
         when "string_literal", "raw_string_literal"
           if first || key == "uri"
             route_path = string_content(child, source)
+            verb = "*" if first && attr_name == "route"
           elsif key == "data"
             data_param = strip_angle_brackets(string_content(child, source))
           elsif key == "method" && attr_name == "route"
             verb = string_content(child, source).try(&.downcase)
+            verb = nil if verb == "*"
           end
           key = nil
         when "identifier", "scoped_identifier"
           name = Noir::TreeSitter.node_text(child, source)
-          if attr_name == "route" && (first || key == "method") && HTTP_VERBS.includes?(name.downcase)
+          if attr_name == "route" && (key == "method" || (first && rocket_method?(name.downcase)))
             verb = name.downcase
             key = nil
           else
             key = name
+            verb = nil if name == "method" && attr_name == "route"
           end
         else
           key = nil
@@ -485,9 +664,9 @@ module Analyzer::Rust
     end
 
     private def extract_params(route : String, data_param : String?,
-                               function : LibTreeSitter::TSNode, source : String, path : String) : Array(Param)
+                               function : LibTreeSitter::TSNode?, source : String, path : String) : Array(Param)
       params = [] of Param
-      types = parameter_types(function, source)
+      types = parameter_types(function, source) if function && (data_param || route.includes?("..>"))
 
       parts = route.split("?", 2)
       path_part = parts[0]
@@ -508,7 +687,7 @@ module Analyzer::Rust
         # `?<data..>` hands every remaining query field to `data`'s
         # `FromForm` type, so its fields are the query params.
         query_part.scan(/<(\w+)\.\.>/) do |match|
-          next unless (type = types[match[1]]?) && (resolved = resolve_input_type(type))
+          next unless (type = types.try(&.[]?(match[1]))) && (resolved = resolve_input_type(type))
           rust_struct_fields(resolved[1], path).try &.names.each do |name|
             params << Param.new(name, "", "query") unless params.any? { |p| p.name == name && p.param_type == "query" }
           end
@@ -516,7 +695,7 @@ module Analyzer::Rust
       end
 
       if data_param && !data_param.empty?
-        type = types[data_param]?
+        type = types.try(&.[]?(data_param))
         resolved = type ? resolve_input_type(type) : nil
         fields = resolved && resolved[0] ? rust_struct_fields(resolved[1], path) : nil
         if fields && resolved && (location = resolved[0])
