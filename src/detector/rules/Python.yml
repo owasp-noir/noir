@@ -53,6 +53,22 @@ AwsLambdaPowertools:
       - {path: 'app.py', content: "from aws_lambda_powertools.event_handler.appsync import Router"}
       - {path: 'app.txt', content: "from aws_lambda_powertools.event_handler import APIGatewayRestResolver"}
 
+BentoML:
+  key: python_bentoml
+  files: {extensions: [.py]}
+  match:
+    all:
+      - contains: bentoml
+      - regex: '(?m)^[ \t]*(?:from[ \t]+bentoml(?:\.\w+)*[ \t]+import\b|import[ \t]+(?:[\w.]+\s*,\s*)*bentoml\b)'
+  examples:
+    match:
+      - {path: app.py, content: "import bentoml as lib"}
+      - {path: main.py, content: "from bentoml import service"}
+    no_match:
+      - {path: helper.py, content: "# import bentoml"}
+      - {path: unrelated.py, content: "import bentoml_extras"}
+      - {path: app.txt, content: "import bentoml"}
+
 Bottle:
   key: python_bottle
   files: {extensions: [.py]}

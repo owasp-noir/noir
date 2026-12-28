@@ -22,6 +22,18 @@ python_aws_lambda_powertools:
     websocket: false
   context: {callee: true}
 
+python_bentoml:
+  framework: "BentoML"
+  language: "Python"
+  similar: ["bentoml", "python-bentoml", "python_bentoml"]
+  supported:
+    endpoint: true
+    method: true
+    params: {query: true, path: false, body: true, header: false, cookie: false}
+    static_path: false
+    websocket: false
+  context: {callee: true}
+
 python_bottle:
   framework: "Bottle"
   language: "Python"

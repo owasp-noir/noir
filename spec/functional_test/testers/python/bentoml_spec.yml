@@ -1,0 +1,26 @@
+fixture: fixtures/python/bentoml/
+counts: {techs: 1, endpoints: 7}
+options: {include_callee: true}
+endpoints:
+  - url: /v1/predict
+    method: POST
+    callees: [{name: normalize, line: 5}]
+    params: [{name: text, type: json}]
+  - url: /v1/batch
+    method: POST
+    params: [{name: items, type: json}]
+  - url: /v1/batch/submit
+    method: POST
+    params: [{name: items, type: json}]
+  - url: /v1/batch/status
+    method: GET
+    params: [{name: task_id, type: query}]
+  - url: /v1/batch/get
+    method: GET
+    params: [{name: task_id, type: query}]
+  - url: /v1/batch/retry
+    method: POST
+    params: [{name: task_id, type: query}]
+  - url: /v1/batch/cancel
+    method: PUT
+    params: [{name: task_id, type: query}]
