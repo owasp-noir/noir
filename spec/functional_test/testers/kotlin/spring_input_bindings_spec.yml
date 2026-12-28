@@ -1,0 +1,14 @@
+fixture: fixtures/kotlin/spring_input_bindings/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/upload"
+    method: "POST"
+    params:
+      - {name: "metadata", type: "form"}
+      - {name: "pictures", type: "form"}
+  - url: "/albums"
+    method: "GET"
+    params:
+      - {name: "albums_page", type: "query"}
+      - {name: "albums_size", type: "query"}
+      - {name: "albums_sort", type: "query"}

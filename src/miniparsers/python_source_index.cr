@@ -112,6 +112,9 @@ module Noir
     # Handler-only indexes rarely contain declarations, pairs or integer
     # indices. Materialize optional tables on their first use.
     getter decorators : Hash(Int32, Array(String)) { Hash(Int32, Array(String)).new }
+    # Keep bare decorators separate from calls, including when both forms
+    # of the same decorator are stacked on one function.
+    getter bare_decorators : Hash(Int32, Array(String)) { Hash(Int32, Array(String)).new }
     getter fields : Array(Field) { Array(Field).new }
     getter pairs : Array(Pair) { Array(Pair).new }
     getter? main_guard = false
@@ -493,8 +496,11 @@ module Noir
       when "decorator"
         decorator = true
         if (parent_def = TS.parent(node)) && (definition = TS.field(parent_def, "definition")) && (expr = TS.first_named_arg(node))
-          ref = TS.field(expr, FIELD_FUNCTION) || expr
-          (decorators[TS.node_start_row(definition)] ||= [] of String) << TS.node_text(ref, source)
+          callee = TS.field(expr, FIELD_FUNCTION)
+          ref = TS.node_text(callee || expr, source)
+          row = TS.node_start_row(definition)
+          (decorators[row] ||= [] of String) << ref
+          (bare_decorators[row] ||= [] of String) << ref unless callee || branch.inactive?
         end
       when "import_from_statement", "import_statement"
         first_import = @imports.size
