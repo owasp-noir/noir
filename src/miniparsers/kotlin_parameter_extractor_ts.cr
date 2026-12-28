@@ -77,7 +77,7 @@ module Noir
     }
 
     # Verbs whose `params = [...]` constraint emits as query
-    # parameters. Anything else uses form data.
+    # parameters regardless of the body format.
     QUERY_VERB_PARAMS = Set{"GET", "HEAD", "OPTIONS"}
 
     HTTP_HEADER_SPECIAL_CASES = {
@@ -764,55 +764,34 @@ module Noir
       {key_node ? :keyword : :positional, key, value}
     end
 
-    # Collect every literal string value reachable from `node`,
-    # whether bare, in a `collection_literal` (`["a","b"]`), or wrapped
-    # in `arrayOf("a","b")`.
-    private def string_values_in(node : LibTreeSitter::TSNode, source : String) : Array(String)
-      sink = [] of String
-      collect_string_values(node, source, sink, Hash(String, String).new, Hash(String, String).new)
-      sink
-    end
-
-    private def string_values_in(node : LibTreeSitter::TSNode,
-                                 source : String,
-                                 string_constants : Hash(String, String),
-                                 local_string_constants : Hash(String, String)) : Array(String)
-      sink = [] of String
-      collect_string_values(node, source, sink, string_constants, local_string_constants)
-      sink
-    end
-
-    private def collect_string_values(node : LibTreeSitter::TSNode,
-                                      source : String,
-                                      sink : Array(String),
-                                      string_constants : Hash(String, String),
-                                      local_string_constants : Hash(String, String))
-      case Noir::TreeSitter.kotlin_node_type(node)
-      when "string_literal"
-        text = decode_string_literal(node, source)
-        sink << text unless text.empty?
-      when "simple_identifier", "navigation_expression"
-        if text = resolve_string_or_const(node, source, string_constants, local_string_constants)
-          sink << text unless text.empty?
-        end
+    # Only Kotlin annotation arrays carry their arguments through as
+    # mapping conditions. An arbitrary call's argument is not its result.
+    private def string_values_in(node : Node, source, constants, locals) : Array(String)
+      values = [] of String
+      case TS.kotlin_node_type(node)
       when "collection_literal"
-        Noir::TreeSitter.each_named_child(node) do |elem|
-          collect_string_values(elem, source, sink, string_constants, local_string_constants)
-        end
+        TS.each_named_arg(node) { |elem| append_constraint_value(elem, source, constants, locals, values) }
       when "call_expression"
-        Noir::TreeSitter.each_named_child(node) do |child|
-          if Noir::TreeSitter.kotlin_node_type(child) == "call_suffix"
-            Noir::TreeSitter.each_named_child(child) do |suf|
-              next unless Noir::TreeSitter.kotlin_node_type(suf) == "value_arguments"
-              Noir::TreeSitter.each_named_child(suf) do |va|
-                next unless Noir::TreeSitter.kotlin_node_type(va) == "value_argument"
-                Noir::TreeSitter.each_named_child(va) do |v|
-                  collect_string_values(v, source, sink, string_constants, local_string_constants)
-                end
-              end
+        return values unless JvmTsHelpers.kotlin_array_constructor?(node, source)
+        TS.each_named_arg(node) do |suffix|
+          next unless TS.node_type?(suffix, "call_suffix")
+          TS.each_named_arg(suffix) do |args|
+            next unless TS.node_type?(args, "value_arguments")
+            TS.each_named_arg(args) do |arg|
+              _, _, value = classify_value_argument(arg, source)
+              append_constraint_value(value, source, constants, locals, values) if value
             end
           end
         end
+      else
+        append_constraint_value(node, source, constants, locals, values)
+      end
+      values
+    end
+
+    private def append_constraint_value(node, source, constants, locals, values)
+      if value = wire_value(node, source, constants, locals)
+        values << value unless value.empty?
       end
     end
 
@@ -1391,7 +1370,7 @@ module Noir
     BODY_WRAPPER_TYPES   = Set{"List", "MutableList", "Set", "MutableSet", "Collection", "Iterable", "Array", "Mono", "Flux", "Flow", "Optional"} | ENTITY_BODY_TYPES
     SINGLE_TYPE_ARGUMENT = /<\s*(?:[\w.]+\.)?(\w+)\s*\??\s*>\s*\??\z/
     # `get` also stands for the index form `map["key"]`.
-    MAP_ACCESSORS   = {"get", "getFirst", "getOrDefault", "containsKey", "getValue", "getValuesAsList"}
+    MAP_ACCESSORS   = {"get", "getFirst", "getOrDefault", "getOrElse", "containsKey", "getValue", "getValuesAsList"}
     PAGEABLE_PARAMS = {"page", "size", "sort"}
 
     REQUEST_TYPES   = Set{"HttpServletRequest", "ServletRequest", "MultipartHttpServletRequest", "WebRequest", "NativeWebRequest"}
@@ -1514,65 +1493,44 @@ module Noir
       ""
     end
 
-    # `value = "x"` literal, local/shared Kotlin constants, or
-    # `value = HttpHeaders.X_FOO` constants. Nil for a constant that
-    # resolves to nothing — its identifier text is not a wire name.
-    private def resolve_string_or_const(value : LibTreeSitter::TSNode,
-                                        source : String,
-                                        string_constants : Hash(String, String),
-                                        local_string_constants : Hash(String, String)) : String?
-      case Noir::TreeSitter.kotlin_node_type(value)
-      when "string_literal"
-        decode_string_literal(value, source)
-      when "simple_identifier"
-        name = Noir::TreeSitter.node_text(value, source)
-        KotlinStringLiteral.render(local_string_constants[name]? || string_constants[name]?)
-      when "navigation_expression"
-        text = Noir::TreeSitter.node_text(value, source)
-        KotlinStringLiteral.render(local_string_constants[text]? || string_constants[text]?) ||
-          (normalise_http_header_constant(text) if text.starts_with?("HttpHeaders."))
-      else
-        Noir::TreeSitter.node_text(value, source)
-      end
-    end
-
-    # Names and defaults must resolve in full. Do not publish a fragment
-    # of a template, a dynamic expression or an argument label as a key.
+    # Resolve the entire expression. Templates and additions share the
+    # same depth and byte limits so no partial or oversized key escapes.
     private def wire_value(node : Node, source : String, constants : Hash(String, String), locals : Hash(String, String), depth = 0, bindings : Bindings? = nil) : String?
       return if depth > JvmTsHelpers::KOTLIN_EXPRESSION_DEPTH
       case TS.kotlin_node_type(node)
-      when "string_literal"
-        if LibTreeSitter.ts_node_named_child_count(node) == 1 && (part = TS.first_named_arg(node))
-          return TS.kotlin_string_content(part, node, source) if TS.node_type?(part, "string_content")
-          return
-        end
-        String.build do |io|
-          TS.each_named_arg(node) do |fragment|
-            return unless TS.node_type?(fragment, "string_content")
-            io << TS.kotlin_string_content(fragment, node, source)
-          end
-        end
-      when "simple_identifier"
-        # Bare handler keys must be in scope. A project-wide name alone
-        # cannot prove which value a runtime expression reads.
+      when "simple_identifier", "interpolated_identifier"
+        key = TS.node_text(node, source)
         if bindings
-          key = TS.node_text(node, source)
-          return if bindings.has_key?(key)
+          # A project-wide bare name is insufficient evidence in a handler.
+          return bindings.lookup(key).as?(String) if bindings.has_key?(key)
           KotlinStringLiteral.render(locals[key]?)
         else
-          resolve_string_or_const(node, source, constants, locals)
+          KotlinStringLiteral.render(locals[key]? || constants[key]?)
         end
       when "navigation_expression"
-        resolve_string_or_const(node, source, constants, locals)
-      when "parenthesized_expression"
+        key = TS.node_text(node, source)
+        return if bindings && bindings.has_key?(key.partition('.').first)
+        KotlinStringLiteral.render(locals[key]? || constants[key]?) || normalise_http_header_constant(key)
+      when "interpolated_expression", "parenthesized_expression"
+        return "$" if TS.node_type?(node, "interpolated_expression") && TS.node_text(node, source).strip == "'$'"
         if child = TS.first_named_arg(node)
           wire_value(child, source, constants, locals, depth + 1, bindings)
         end
-      when "additive_expression"
-        return unless JvmTsHelpers.kotlin_string_addition?(node)
+      when "string_literal", "additive_expression"
+        if TS.node_type?(node, "string_literal")
+          if LibTreeSitter.ts_node_named_child_count(node) == 1 && (content = TS.first_named_arg(node)) && TS.node_type?(content, "string_content")
+            return TS.kotlin_string_content(content, node, source)
+          end
+        else
+          return unless JvmTsHelpers.kotlin_string_addition?(node)
+        end
         value = String::Builder.new
         TS.each_named_arg(node) do |child|
-          part = wire_value(child, source, constants, locals, depth + 1, bindings)
+          part = if TS.node_type?(child, "string_content")
+                   TS.kotlin_string_content(child, node, source)
+                 else
+                   wire_value(child, source, constants, locals, depth + 1, bindings)
+                 end
           return unless part
           return if value.bytesize + part.bytesize > JvmTsHelpers::KOTLIN_EXPRESSION_SIZE
           value << part
@@ -1581,11 +1539,19 @@ module Noir
       end
     end
 
-    private def normalise_http_header_constant(raw : String) : String
-      return raw unless raw.starts_with?("HttpHeaders.")
-      header_key = raw["HttpHeaders.".size..]
+    private def normalise_http_header_constant(raw : String) : String?
+      match = raw.match(/\A(?:org\.springframework\.http\.)?HttpHeaders\.([A-Z][A-Z0-9_]*)\z/)
+      return unless match
+      header_key = match[1]
       normalised = header_key.split('_').map(&.capitalize).join('-')
       HTTP_HEADER_SPECIAL_CASES[normalised]? || normalised
+    end
+
+    private def input_bound?(params, name, location)
+      params.any? do |param|
+        next false unless param.param_type == location
+        param.name == name || (location == "header" && param.name.compare(name, case_insensitive: true) == 0)
+      end
     end
 
     # ---- params= / headers= constraint synthesis ---------------------
@@ -1612,18 +1578,15 @@ module Noir
         next unless kind == :keyword && value
         case key
         when "params"
-          # Spring `params=` is a routing constraint. Use the verb's
-          # natural format (GET/HEAD/OPTIONS → query, otherwise form)
-          # — matches legacy single-verb behaviour. Multi-verb
-          # `@RequestMapping(method = [GET, POST])` callers should
-          # supply `verb` of the first method so all expansions share
-          # one format (mirrors the legacy `||=` quirk).
-          format = QUERY_VERB_PARAMS.includes?(verb.upcase) ? "query" : "form"
+          # Match the formal-parameter pass: a JSON request cannot
+          # carry form fields, even when its verb normally permits them.
+          query = QUERY_VERB_PARAMS.includes?(verb.upcase) || sink.any? { |param| param.param_type == "json" }
+          format = query ? "query" : "form"
           string_values_in(value, source, string_constants, local_string_constants).each do |raw|
             next unless pair = as_conditions ? condition_constraint(raw) : split_constraint(raw)
             name, default = pair
             # Already bound by a `@RequestParam` of the same name.
-            next if name.empty? || sink.any? { |param| param.name == name }
+            next if name.empty? || sink.any? { |param| param.name == name && param.param_type.in?("query", "form") }
             sink << Param.new(name, default, format)
           end
         when "headers"
@@ -1631,6 +1594,7 @@ module Noir
             next unless pair = as_conditions ? condition_constraint(raw) : split_constraint(raw)
             name, default = pair
             next if name.empty?
+            next if !as_conditions && input_bound?(sink, name, "header")
             sink << Param.new(name, default, "header")
           end
         end

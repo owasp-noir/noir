@@ -10,33 +10,41 @@ module Noir::TreeSitterKotlinParameterExtractor
   # Most handlers have one receiver. Allocate the hash only for a second
   # receiver or a local alias. Nested scopes must own their additional names.
   private class Bindings
+    property receiver : Symbol?
     @name : String?
-    @kind : Symbol?
-    protected setter others : Hash(String, Symbol?)?
+    # A symbol denotes a request source, a string is an immutable key,
+    # and a nil entry masks an outer constant or receiver.
+    alias Value = (Symbol | String)?
+    @value : Value
+    protected setter others : Hash(String, Value)?
 
     def empty?
       @name.nil?
     end
 
-    def []?(name : String)
-      name == @name ? @kind : @others.try(&.[name]?)
+    def lookup(name : String) : Value
+      name == @name ? @value : @others.try(&.[name]?)
+    end
+
+    def []?(name : String) : Symbol?
+      lookup(name).as?(Symbol)
     end
 
     def has_key?(name : String)
       name == @name || @others.try(&.has_key?(name))
     end
 
-    def []=(name : String, kind : Symbol?)
+    def []=(name : String, value : Value)
       if @name.nil? || name == @name
         @name = name
-        @kind = kind
+        @value = value
       else
-        (@others ||= Hash(String, Symbol?).new)[name] = kind
+        (@others ||= Hash(String, Value).new)[name] = value
       end
     end
 
-    def hide(name : String, local_constant : Bool)
-      if name == @name || local_constant
+    def hide(name : String, mask : Bool)
+      if name == @name || mask
         self[name] = nil
       else
         @others.try(&.delete(name))
@@ -57,26 +65,26 @@ module Noir::TreeSitterKotlinParameterExtractor
     bodies : Array(String)? = nil
 
   private def scan_request_body(method : Node, bindings : Bindings, context : ReadContext)
-    unless context.locals.empty?
-      if params = function_value_parameters(method)
-        TS.each_named_arg(params) do |param|
+    TS.each_named_arg(method) do |child|
+      case TS.kotlin_node_type(child)
+      when "function_value_parameters"
+        # A single parameter is the request that triggered this walk.
+        next if LibTreeSitter.ts_node_named_child_count(child) == 1
+        TS.each_named_arg(child) do |param|
           next unless TS.node_type?(param, "parameter") && (id = TS.first_named_arg(param))
           name = TS.node_text(id, context.source)
-          bindings[name] = nil if context.locals.has_key?(name) && !bindings.has_key?(name)
+          unbind(bindings, name, context) unless bindings.has_key?(name)
         end
+      when "function_body"
+        read_expression(child, bindings, context, 0)
+        break
       end
-    end
-    TS.each_named_arg(method) do |child|
-      next unless TS.node_type?(child, "function_body")
-      read_expression(child, bindings, context, 0)
-      break
     end
   end
 
-  # A nil entry masks a file constant in this lexical scope. Ordinary
-  # local values that cannot collide need no space in the request table.
+  # A parameter or local can hide the owner of a qualified constant too.
   private def unbind(bindings, name, ctx)
-    bindings.hide(name, ctx.locals.has_key?(name))
+    bindings.hide(name, !bindings.receiver.nil? || !ctx.locals.empty? || !ctx.constants.empty? || name.in?("HttpHeaders", "org", "parameterMap"))
   end
 
   # The result describes the value of the expression, not its children.
@@ -88,7 +96,12 @@ module Noir::TreeSitterKotlinParameterExtractor
     kind = TS.kotlin_node_type(node)
     case kind
     when "simple_identifier"
-      return bindings[TS.node_text(node, source)]?
+      name = TS.node_text(node, source)
+      return parameter_map(bindings.receiver) if name == "parameterMap" && !bindings.has_key?(name)
+      return bindings[name]?
+    when "this_expression"
+      return bindings.receiver if TS.node_text(node, source) == "this"
+      return
     when "parenthesized_expression", "postfix_expression"
       if inner = TS.first_named_arg(node)
         return read_expression(inner, bindings, ctx, depth + 1)
@@ -103,9 +116,21 @@ module Noir::TreeSitterKotlinParameterExtractor
       return
     when "property_declaration", "assignment"
       name = binding_name(node, kind, source)
+      immutable = false
       value = nil
       TS.each_named_arg(node) do |child|
+        if TS.node_type?(child, "binding_pattern_kind")
+          immutable = TS.node_text(child, source) == "val"
+          next
+        end
+        next if TS.node_type?(child, "variable_declaration")
+        if name && kind == "property_declaration" && TS.node_type?(child, "lambda_literal")
+          next unless local_declaration_referenced?(node, source, name.strip('`'))
+        end
         value = read_expression(child, bindings, ctx, depth + 1)
+        if name && immutable && !value
+          value = wire_value(child, source, ctx.constants, ctx.locals, bindings: bindings)
+        end
       end
       if name
         value ? (bindings[name] = value) : unbind(bindings, name, ctx)
@@ -119,9 +144,7 @@ module Noir::TreeSitterKotlinParameterExtractor
       receiver = TS.first_named_arg(node)
       return unless receiver
       origin = read_expression(receiver, bindings, ctx, depth + 1)
-      if origin && origin.in?(:servlet_query, :servlet_form) && last_navigation_segment(node, source) == "parameterMap"
-        return origin == :servlet_form ? :form : :query
-      end
+      return parameter_map(origin) if origin && last_navigation_segment(node, source) == "parameterMap"
       return
     when "call_expression"
       return read_call(node, bindings, ctx, depth)
@@ -145,6 +168,7 @@ module Noir::TreeSitterKotlinParameterExtractor
     when "function_declaration", "class_declaration", "object_declaration"
       return unless local_declaration_referenced?(node, source)
       bindings = bindings.dup
+      bindings.receiver = nil unless kind == "function_declaration"
       if kind == "function_declaration" && (arguments = function_value_parameters(node))
         TS.each_named_arg(arguments) do |argument|
           next unless TS.node_type?(argument, "parameter")
@@ -168,13 +192,22 @@ module Noir::TreeSitterKotlinParameterExtractor
       each_scope_binding(node, source) { |id| unbind(bindings, id, ctx) }
     when "control_structure_body", "object_literal", "try_expression", "finally_block"
       bindings = bindings.dup
+      bindings.receiver = nil if kind == "object_literal"
     end
     TS.each_named_arg(node) { |child| read_expression(child, bindings, ctx, depth + 1) }
     nil
   end
 
-  private def read_lambda(node, bindings, ctx, depth, origin, capture)
+  private def parameter_map(origin)
+    case origin
+    when :servlet_form  then :form
+    when :servlet_query then :query
+    end
+  end
+
+  private def read_lambda(node, bindings, ctx, depth, origin, capture, receiver = bindings.receiver)
     nested = bindings.dup
+    nested.receiver = receiver
     params = TS.first_named_arg(node)
     if params && TS.node_type?(params, "lambda_parameters")
       each_parameter_name(params, ctx.source) do |id|
@@ -192,18 +225,10 @@ module Noir::TreeSitterKotlinParameterExtractor
     TS.each_named_arg(node) { |child| read_expression(child, nested, ctx, depth + 1) }
   end
 
-  private def read_call(node : Node, bindings : Bindings, ctx : ReadContext, depth : Int32) : Symbol?
-    callee = TS.first_named_arg(node)
-    return unless callee
-    origin = nil
-    if TS.node_type?(callee, "navigation_expression")
-      if receiver = TS.first_named_arg(callee)
-        origin = read_expression(receiver, bindings, ctx, depth + 1)
-      end
-    elsif !TS.node_type?(callee, "simple_identifier")
-      read_expression(callee, bindings, ctx, depth + 1)
-    end
+  RECEIVER_SCOPES = {"with", "run", "runCatching", "apply"}
+  ARGUMENT_SCOPES = {"let", "also", "takeIf", "takeUnless"}
 
+  private def call_parts(node)
     args = types = trailing = nil
     TS.each_named_child(node) do |suffix|
       next unless TS.node_type?(suffix, "call_suffix")
@@ -215,27 +240,81 @@ module Noir::TreeSitterKotlinParameterExtractor
         end
       end
     end
-    name = ""
-    if origin || trailing
-      name = TS.node_type?(callee, "simple_identifier") ? TS.node_text(callee, ctx.source) : last_navigation_segment(callee, ctx.source)
+    {args, types, trailing}
+  end
+
+  private def read_call(node : Node, bindings : Bindings, ctx : ReadContext, depth : Int32) : Symbol?
+    callee = TS.first_named_arg(node)
+    return unless callee
+    args, types, trailing = call_parts(node)
+    # with(r) { ... } and map.getOrElse(key) { ... } are nested calls
+    # in the grammar. Keep a previous lambda call as a separate expression.
+    if trailing && TS.node_type?(callee, "call_expression")
+      inner_args, inner_types, inner_block = call_parts(callee)
+      if inner_args && !inner_block && (target = TS.first_named_arg(callee))
+        args, types, callee = inner_args, inner_types, target
+      end
     end
-    result = nil
+
+    origin = nil
+    name = ""
+    case TS.kotlin_node_type(callee)
+    when "navigation_expression"
+      if receiver = TS.first_named_arg(callee)
+        origin = read_expression(receiver, bindings, ctx, depth + 1)
+      end
+      if origin || trailing || bindings.receiver
+        name = last_navigation_segment(callee, ctx.source)
+        name = "" if name == "with" && TS.node_text(callee, ctx.source) != "kotlin.with"
+      elsif receiver && TS.node_type?(receiver, "simple_identifier") && TS.node_text(callee, ctx.source) == "kotlin.with"
+        name = "with"
+      end
+    when "simple_identifier"
+      origin = bindings.receiver
+      name = TS.node_text(callee, ctx.source)
+      if bindings.has_key?(name)
+        origin = nil
+        name = ""
+      end
+    else
+      read_expression(callee, bindings, ctx, depth + 1)
+    end
+
+    block = nil
+    if trailing
+      TS.each_named_arg(trailing) do |part|
+        block = part if TS.node_type?(part, "lambda_literal")
+      end
+    end
     if args
       if origin
         result = read_accessor(origin, name, args, types, ctx, bindings)
-        return if result == :static_key
+        return if result == :static_key && !block
       end
-      # Setter values, defaults and nested expressions may read other keys.
-      TS.each_named_arg(args) { |arg| read_expression(arg, bindings, ctx, depth + 1) }
-    end
-    if trailing
-      alias_kind = origin if name.in?("let", "also", "takeIf", "takeUnless")
-      capture = name.in?("apply", "run", "runCatching", "with")
-      TS.each_named_arg(trailing) do |child|
-        read_lambda(child, bindings, ctx, depth + 1, alias_kind, capture) if TS.node_type?(child, "lambda_literal")
+      unless result == :static_key
+        # Kotlin permits the block inside parentheses as well. Evaluate
+        # the with receiver once and visit defaults and dynamic keys too.
+        scope_call = RECEIVER_SCOPES.includes?(name) || ARGUMENT_SCOPES.includes?(name) || name == "getOrElse"
+        TS.each_named_arg(args) do |arg|
+          if scope_call && (value = classify_value_argument(arg, ctx.source)[2])
+            if !trailing && TS.node_type?(value, "lambda_literal")
+              block = value
+              next
+            elsif name == "with"
+              origin = read_expression(value, bindings, ctx, depth + 1)
+              next
+            end
+          end
+          read_expression(arg, bindings, ctx, depth + 1)
+        end
       end
     end
-    result
+    return result unless block
+    alias_kind = origin if ARGUMENT_SCOPES.includes?(name)
+    receiver_scope = RECEIVER_SCOPES.includes?(name)
+    scope = receiver_scope ? origin : bindings.receiver
+    read_lambda(block, bindings, ctx, depth + 1, alias_kind, receiver_scope || name == "getOrElse", scope)
+    origin if name.in?("apply", "also", "takeIf", "takeUnless")
   end
 
   private def read_accessor(origin, name, args, types, ctx, bindings) : Symbol?
@@ -264,7 +343,7 @@ module Noir::TreeSitterKotlinParameterExtractor
       read_body_type(types, args, ctx)
       return
     end
-    return unless count == (name == "getOrDefault" ? 2 : 1)
+    return unless count == (name == "getOrDefault" ? 2 : 1) || (name == "getOrElse" && count == 2)
     location = case origin
                when :query, :form, :header, :cookie
                  origin.to_s if MAP_ACCESSORS.includes?(name)
@@ -292,7 +371,7 @@ module Noir::TreeSitterKotlinParameterExtractor
   private def emit_key(key : Node, location : String, ctx : ReadContext, bindings : Bindings)
     name = wire_value(key, ctx.source, ctx.constants, ctx.locals, bindings: bindings)
     return if !name || name.empty?
-    unless ctx.params.any? { |param| param.name == name && param.param_type == location }
+    unless input_bound?(ctx.params, name, location)
       ctx.params << Param.new(name, "", location)
     end
     true
