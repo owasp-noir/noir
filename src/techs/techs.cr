@@ -6,6 +6,10 @@ module NoirTechs
   # catalog order. The generator rejects duplicate keys across all entries.
   TECHS = {{ run("./catalog_literal.cr", __DIR__ + "/catalog") }}
 
+  # Keep the symbol-keyed public catalog. CLI flags and the capability
+  # checks for each row of `list techs` arrive as strings.
+  private TECH_KEYS = TECHS.keys.to_h { |key| {key.to_s, key} }
+
   # Resolve the default outside the raw entries. Some implementation entries
   # have no String values, and inserting "extended" would widen typeof(TECHS).
   TIERS = TECHS.to_h { |key, info| {key.to_s, info.fetch(:tier, "extended").as(String)} }
@@ -167,9 +171,7 @@ module NoirTechs
     w = word.to_s
 
     # Accept canonical tech keys exactly (e.g. js_fastify)
-    TECHS.each_key do |key|
-      return key.to_s if key.to_s == w
-    end
+    return w if TECH_KEYS.has_key?(w)
 
     # Fall back to alias lookup. Compare case-insensitively on both sides so
     # mixed-case aliases (e.g. "BaseHTTPRequestHandler", "WEBrick::HTTPServer")
@@ -231,11 +233,7 @@ module NoirTechs
   end
 
   def self.language_tech?(tech : String) : Bool
-    TECHS.each do |key, info|
-      next unless key.to_s == tech
-      return info.has_key?(:language)
-    end
-
-    false
+    return false unless key = TECH_KEYS[tech]?
+    TECHS[key].has_key?(:language)
   end
 end
