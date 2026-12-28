@@ -1563,3 +1563,139 @@ and 12,710 core examples, for 61,079 total with no failures, errors or
 pending examples. The Python functional filter passed 512 examples,
 and the focused key-flow run passed 103. Seven scorer tests, build,
 format, lint and a smoke scan of 136 Crystal endpoints passed.
+
+## Request key updates and helper reuse (rounds 523–572)
+
+Base `6da5e5adc9e6a25c507c75db62fe199fae38aca6` from `origin/main`.
+Each row records a behavior or validation step. Related rows share test
+runs. The five earlier reproductions stay separate from the new fixture.
+
+| Round | Check | Expected behavior or measurement |
+| --- | --- | --- |
+| 523 | Replay the five dynamic cases on main. | Five missing fields and no extra fields. |
+| 524 | Resolve the absolute import. | The interpolated key is `bad_symbols`. |
+| 525 | Replace an import with a list join. | Emit `new_name` and drop `previous`. |
+| 526 | Apply a module suffix. | Emit `page_size` and drop `page`. |
+| 527 | Follow a replacement lambda. | Read the cookie `actual`. |
+| 528 | Mask an imported module with a local class. | Read the query field `runtime`. |
+| 529 | Change the module name and alias the constant. | `/alias` reads `key_labels_tag`. |
+| 530 | Use a qualified import. | `/module` reads the same name from cookies. |
+| 531 | Reuse an index for different module names. | Keep the two interpolations separate. |
+| 532 | Scan without a known import name. | Avoid guessing the entry point name. |
+| 533 | Join a tuple over an imported name. | `/sort` reads `sort-order`. |
+| 534 | Copy a name before an append. | `/before` still reads `item`. |
+| 535 | Derive a key after the append. | `/after` reads `item_count_max` and drops `item_max`. |
+| 536 | Append two imported suffixes. | `/page` reads `page_size`. |
+| 537 | Append within a handler. | `/local` reads the form field `order_id`. |
+| 538 | Append an unknown value. | Drop stale local and module values. |
+| 539 | Multiply a module string. | Avoid treating other operators as appends. |
+| 540 | Append conditionally. | Drop the uncertain module value. |
+| 541 | Replace a key conditionally. | Avoid choosing one arm. |
+| 542 | Delete a module key. | Drop the old value. |
+| 543 | Unpack into a module key. | Clear the previous scalar. |
+| 544 | Import over a previously assigned name. | Avoid keeping the first value. |
+| 545 | Define a function over a scalar. | Remove the scalar from exported keys. |
+| 546 | Reuse a name inside a function. | Keep the module value intact. |
+| 547 | Join a local name with a literal. | `/tuple` reads `file.name`. |
+| 548 | Use an empty separator. | `/parts` reads `X-Server`. |
+| 549 | Join an unordered collection. | Avoid assuming set order. |
+| 550 | Mix bytes and strings. | Reject both joins and appends. |
+| 551 | Use an unknown splat. | Reject the partial join. |
+| 552 | Call a custom join method. | Require a literal string receiver. |
+| 553 | Expand a large separator. | Stop at the 4,096-byte output bound. |
+| 554 | Call a replaced function through a direct import. | `/session` omits the discarded header read. |
+| 555 | Call it through a module alias. | `/qualified` reads the session cookie. |
+| 556 | Return a lambda with parameters. | Reject the unsupported wrapper. |
+| 557 | Call the original function from the lambda. | Avoid folding an unknown return value. |
+| 558 | Read one of several class attributes. | `/namespace` reads only `X-Id`. |
+| 559 | Replace a class after an attribute write. | `/replaced` reads `current` and drops `old`. |
+| 560 | Shadow the built-in type constructor. | Ignore module, parameter and local replacements. |
+| 561 | Supply a base class. | Avoid resolving inherited behavior. |
+| 562 | Unpack dynamic namespace members. | Reject unknown class attributes. |
+| 563 | Mutate a class through an alias. | Invalidate the original attribute. |
+| 564 | Delete a class attribute. | Suppress the previous key. |
+| 565 | Forward a computed argument. | `/forward` reads the query field `item_type`. |
+| 566 | Call the same helper with different inputs. | `/bound` reads only the header `X-Order`. |
+| 567 | Reuse a helper with a guarded child. | GET and POST at `/shared` have distinct fields. |
+| 568 | Check the earlier key and method matrices. | Compare both revisions with Flask handler results. |
+| 569 | Rescore all fully labeled Python fixtures. | Separate existing fixtures from both key fixtures. |
+| 570 | Compare the frozen external examples. | Check httpbin and both Airflow source sets. |
+| 571 | Measure CLI performance. | Alternate fresh processes and verify output. |
+| 572 | Review the changes and run repository checks. | See validation below. |
+
+### Accuracy and scope
+
+Repeat the commands from rounds 473–522 with the current checker,
+including `--dynamic` on both binaries. The checker also verifies the
+17 new labels against request reads in Flask contexts. Only the trusted
+fixtures and generated examples run in Python. Noir analyzes source
+statically. Each field includes the verb, path, name and location.
+
+| Typed fields | Reference | Base TP / extra / missing | Branch TP / extra / missing |
+| --- | ---: | ---: | ---: |
+| Earlier dynamic cases | 5 | 0 / 0 / 5 | 5 / 0 / 0 |
+| New key update fixture | 17 | 4 / 3 / 13 | 17 / 0 / 0 |
+| Earlier computed key fixture | 18 | 18 / 0 / 0 | 18 / 0 / 0 |
+| Generated key matrix | 96 | 96 / 0 / 0 | 96 / 0 / 0 |
+| Other 49 labeled fixtures | 413 | 413 / 0 / 0 | 413 / 0 / 0 |
+
+The three extra fields were a derived value using a pre-append prefix,
+an uncalled function's header and a previous class's attribute. The
+22 targeted cases were chosen to exercise these changes. Their scores
+cannot estimate accuracy on arbitrary Python applications.
+
+The method checker returned identical results. Sorted operation and field
+identities matched across builds for the frozen httpbin and Airflow source
+sets described above. The Airflow contract comparison still misses 30
+fields without the model files and finds all 335 with them. The source
+audit confirmed the same 73 extra reads outside the contract.
+
+The evaluator knows an imported module's name only for explicit absolute
+imports. It handles literal suffixes, literal separators with ordered
+string parts, single decorators that return a constant zero-argument
+lambda, and three-argument `type` calls with empty bases and literal
+string members. Arbitrary wrappers, inheritance, dynamic mutations and
+runtime module loading remain outside this model.
+
+### CLI performance
+
+Use the previous debug build procedure on CPU 2 with the same three
+earlier compiler processes isolated on CPU 4. No new compilation ran
+during measurement. Each sample uses a fresh CLI process. Alternate
+the order, validate output and take medians. For the larger key matrix,
+repeat the generated handlers ten times in one file with unique route
+and function numbers. Check every field against its original matrix row.
+
+| Workload | Pairs | Base wall ms | Branch wall ms | Base CPU ms | Branch CPU ms | Base peak KiB | Branch peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| httpbin | 24 | 637.77 | 565.55 | 613.69 | 556.84 | 56504 | 56420 |
+| 96 computed keys | 24 | 466.78 | 468.27 | 464.74 | 466.29 | 51458 | 52424 |
+| 960 computed keys | 12 | 873.99 | 793.25 | 870.02 | 774.40 | 72836 | 71422 |
+| 1,000 Flask decorators | 12 | 812.27 | 840.63 | 782.20 | 822.69 | 72928 | 74290 |
+| 1,000 Flask decorators, repeat | 12 | 762.61 | 760.56 | 760.22 | 744.59 | 73044 | 74484 |
+
+The branch was faster in 21 of 24 httpbin pairs. Its median wall time
+fell 11.3%. A second comparison used 18 runs per binary, cycling through
+all six orderings of the earlier `8a2033950` binary, this base and this
+branch. Median wall times were 686.68, 614.77 and 571.06 ms, respectively.
+Peak RSS was 53,078, 56,198 and 56,772 KiB. The older binary also differs
+in unrelated code. This run confirms the speedup over this base and
+leaves the earlier peak memory regression unresolved.
+
+In a separate 12 pairs, sample Linux process status every 4 ms. At the
+highest sampled RSS, median anonymous memory on httpbin went from
+28,304 to 27,604 KiB and file-backed memory from 28,052 to 29,268 KiB.
+On 96 keys the corresponding figures were 24,190 to 24,204 KiB and
+26,880 to 28,394 KiB. Sampling can miss short peaks. On the larger
+matrix both time and peak RSS fell. Plain decorators showed variable
+timings and a repeatable increase of about 1.4 MiB in peak RSS.
+
+### Validation for rounds 523–572
+
+The focused key flow and helper tests passed 159 examples. The seven
+scorer tests, CLI build, format, lint and a strict smoke scan of 136
+Crystal endpoints passed.
+The serial `just test-compact` run passed 46,635 runner, 2,259 component
+and 12,888 core examples (61,782 total). The Python functional filter
+passed 528 examples. Both runs had zero failures, errors and pending
+examples. These local counts and measurements precede the rebase.

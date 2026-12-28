@@ -821,22 +821,43 @@ module Analyzer::Python
       end
     end
 
-    # Plain handlers need only their own events. Defer to the full handler
-    # pipeline for method guards, module constants, helpers, forms and reqparse.
-    private def direct_request_fields(syntax : Noir::PythonSourceIndex, row : Int32, lines : Array(::String))
+    # Reuse the module's event slice. A method guard, nested definition,
+    # constructor, form or parser needs the full handler pipeline instead.
+    private def direct_request_fields(syntax : Noir::PythonSourceIndex, row : Int32, lines : Array(::String), path : ::String)
       events = syntax.function_events(row) || return
       return if lines.any?(&.includes?("request.method"))
+      sites = nil.as(Set(Int32)?)
+      computed = false
       events.each do |event|
         case event.kind
-        when .key_read?, .definition?
+        when .definition?
           return
+        when .key_read?
+          computed = true
         when .call?
           call = syntax.calls[event.index]
-          return if call.receiver.empty? || call.name == "parse_args" || call.name[0]?.try(&.uppercase?) ||
+          return if call.name.in?("dict", "parse_args", "type") || call.name[0]?.try(&.uppercase?) ||
                     call.args[1]?.try(&.strings) || call.argument(0, "formdata").try(&.value) == "request.form"
+          if call.scope == row && call.receiver.empty? && helper_target(path, call.callee)
+            (sites ||= Set(Int32).new) << event.index
+          end
         end
       end
-      Noir::PythonRequestFields.extract(syntax, "request", REQUEST_ATTRIBUTES, events: events)
+      unless computed || sites
+        return Noir::PythonRequestFields.extract(syntax, "request", REQUEST_ATTRIBUTES, events: events)
+      end
+      calls = Noir::PythonRequestFields::HelperCalls.new if sites
+      fields = Noir::PythonRequestFields.extract(syntax, "request", REQUEST_ATTRIBUTES,
+        events: events, root_scope: row, helper_calls: calls, helper_sites: sites,
+        constants: key_constants(path), key_functions: ->(name : ::String) { key_helper(path, name) })
+      reached = calls || return fields
+      return fields if reached.empty?
+      # Nested helpers can have method guards even when this handler has none.
+      ->(verb : ::String) do
+        params = fields.map { |name, type| Param.new(name, "", type) }
+        follow_helpers(syntax, path, verb, 0, Set(HelperVisit).new, params, reached)
+        params
+      end
     end
 
     # Emit endpoints for the `@<router>.route(...)`-style decorators
@@ -900,7 +921,7 @@ module Analyzer::Python
 
             codeblock_lines = lines[member.row..member.end_row]
             codeblock = codeblock_lines.join('\n') if callees_needed?
-            direct_fields = direct_request_fields(syntax, member.row, codeblock_lines)
+            direct_fields = direct_request_fields(syntax, member.row, codeblock_lines, path)
 
             # Get the HTTP method from the function name when it is not specified in the route decorator
             method = http_verb ? http_verb.upcase : "GET"
@@ -2138,7 +2159,7 @@ module Analyzer::Python
 
     private alias KeyHelper = Noir::PythonRequestKeys::Helper
     @key_helpers = Hash(Tuple(::String, ::String), KeyHelper?).new
-    @key_constants = Hash(::String, Hash(::String, ::String)).new
+    @key_constants = Hash(Tuple(::String, ::String?), Hash(::String, ::String)).new
 
     # Resolve a single project import. A name rebound by the importing
     # module no longer identifies the function or constant it imported.
@@ -2154,15 +2175,28 @@ module Analyzer::Python
       end
     end
 
-    private def key_constants(path)
-      @key_constants[path] ||= visible_strings(path).select do |name, value|
-        binding = key_declaration(path, name).try &.[2]
-        next false unless binding.is_a?(Noir::PythonSourceIndex::Assignment)
-        # Route templates retain unknown placeholders. Braces in an
-        # ordinary quoted string are part of the key itself.
-        next true if binding.literal == value
-        !value.includes?('{') && !value.includes?('}')
+    # Resolve only referenced imports. The same source may be reached
+    # with different module names, or scanned as an entry point.
+    private def key_exports(path, module_name = nil)
+      @key_constants[{path, module_name}] ||= python_syntax(fetch_file_lines(path)).request_key_strings(module_name)
+    end
+
+    private def key_constants(path) : Noir::PythonRequestKeys::Lookup
+      Noir::PythonRequestKeys::Lookup.new { |name| key_constant(path, name) }
+    end
+
+    private def key_constant(path, name) : ::String?
+      if value = key_exports(path)[name]?
+        return value
       end
+      root, _, tail = name.partition('.')
+      binding = python_syntax(fetch_file_lines(path)).unique_module_binding(root)
+      return unless binding.is_a?(Noir::PythonSourceIndex::Import)
+      file, target = imported_declaration(path, name) || return
+      mod = tail.empty? ? binding.target.rpartition('.')[0] : binding.target
+      # A relative import does not establish an absolute __name__.
+      module_name = mod unless mod.empty? || mod.starts_with?('.')
+      key_exports(file, module_name)[target]?
     end
 
     private def key_helper(path, name) : KeyHelper?
@@ -2177,38 +2211,80 @@ module Analyzer::Python
       return unless binding.is_a?(Noir::PythonSourceIndex::Declaration)
       row = binding.row
       return unless index.function_rows.has_key?(row)
-      return if index.decorators.has_key?(row)
+      replacement = index.decorators.has_key?(row)
+      if replacement
+        decorators = index.bare_decorators[row]? || return
+        return unless decorators.size == 1 && index.decorators[row].size == 1
+        wrapper = index.unique_module_binding(decorators.first)
+        return unless wrapper.is_a?(Noir::PythonSourceIndex::Declaration) && wrapper.row < row
+        return unless index.function_rows.has_key?(wrapper.row)
+        return if index.decorators.has_key?(wrapper.row)
+        binding = wrapper
+        row = wrapper.row
+      end
       return if binding.end_row - row > 32
       source = fetch_file_lines(file)[row..binding.end_row].join('\n')
-      Noir::PythonRequestKeys.helper(source, key_constants(file))
+      Noir::PythonRequestKeys.helper(source, key_constants(file), replacement: replacement)
     end
 
     private alias HelperVisit = Tuple(::String, Int32, Int32, Noir::PythonRequestFields::Inputs)
     @helper_syntax = Hash(Tuple(::String, Int32, ::String), Noir::PythonSourceIndex).new
 
-    # Keep the existing two-hop limit. A helper can run more than once
-    # with different mappings or keys, including in the same statement.
-    private def helper_request_params(syntax : Noir::PythonSourceIndex, path : ::String, method : ::String, depth : Int32,
-                                      seen : Set(HelperVisit), params : Array(Param), bindings : Noir::PythonRequestFields::Inputs? = nil,
-                                      json_helpers : Array(Noir::PythonSourceIndex::Call)? = nil) : Nil
-      if depth < 2 && syntax.calls.any?(&.receiver.empty?)
-        calls = Noir::PythonRequestFields::HelperCalls.new
+    private alias HelperFields = Tuple(Array(Tuple(::String, ::String)), Noir::PythonRequestFields::HelperCalls?)
+    @unbound_fields = Hash(Tuple(::String, Noir::PythonSourceIndex, Int32), HelperFields).new
+
+    private def helper_target(path, name)
+      return unless name.matches?(/\A[A-Za-z_]\w*\z/)
+      return if name.starts_with?("__") || Noir::PythonCalleeExtractor::BUILTINS.includes?(name)
+      function_definition(path, name)
+    end
+
+    # Cache just one frame of a shared helper with no caller-specific
+    # inputs. The syntax already reflects method guards. Nested calls
+    # still use the current verb, depth and visited set.
+    private def helper_fields(syntax, path, depth, bindings, json_helpers) : HelperFields
+      if bindings && bindings.empty? && !json_helpers
+        key = {path, syntax, depth}
+        if cached = @unbound_fields[key]?
+          return cached
+        end
       end
+      sites = nil.as(Set(Int32)?)
+      root = syntax.functions.first?.try(&.row)
+      if depth < 2
+        syntax.calls.each_with_index do |call, i|
+          next unless call.receiver.empty? && call.scope == root && helper_target(path, call.callee)
+          (sites ||= Set(Int32).new) << i
+        end
+      end
+      calls = Noir::PythonRequestFields::HelperCalls.new if sites
       if syntax.key_reads || calls
         constants = key_constants(path)
         functions = ->(name : ::String) { key_helper(path, name) } unless syntax.calls.empty?
       end
-      Noir::PythonRequestFields.extract(syntax, "request", REQUEST_ATTRIBUTES,
-        bindings: bindings, helper_calls: calls, constants: constants, key_functions: functions, json_helpers: json_helpers,
-        constructors: mapping_constructors(syntax, path)).each do |name, type|
+      builtin_type = !syntax.calls.any? { |call| call.callee == "type" } || !python_syntax(fetch_file_lines(path)).module_binds?("type")
+      fields = Noir::PythonRequestFields.extract(syntax, "request", REQUEST_ATTRIBUTES,
+        bindings: bindings, helper_calls: calls, helper_sites: sites, constants: constants, key_functions: functions,
+        json_helpers: json_helpers, builtin_type: builtin_type, constructors: mapping_constructors(syntax, path))
+      result = {fields, calls}
+      Noir::ExtractionResultCache.store_capped(@unbound_fields, key, result, 128) if key
+      result
+    end
+
+    private def helper_request_params(syntax : Noir::PythonSourceIndex, path : ::String, method : ::String, depth : Int32,
+                                      seen : Set(HelperVisit), params : Array(Param), bindings : Noir::PythonRequestFields::Inputs? = nil,
+                                      json_helpers : Array(Noir::PythonSourceIndex::Call)? = nil) : Nil
+      fields, calls = helper_fields(syntax, path, depth, bindings, json_helpers)
+      fields.each do |name, type|
         params << Param.new(name, "", type)
       end
-      return unless calls
+      follow_helpers(syntax, path, method, depth, seen, params, calls) if calls
+    end
+
+    private def follow_helpers(syntax, path, method, depth, seen, params, calls) : Nil
       calls.each do |index, values|
         call = syntax.calls[index]
         name = call.callee
-        next unless name.matches?(/\A[A-Za-z_]\w*\z/)
-        next if name.starts_with?("__") || Noir::PythonCalleeExtractor::BUILTINS.includes?(name)
         lines, row, file = function_definition(path, name) || next
         key = {file, row, method}
         unless helper = @helper_syntax[key]?
@@ -2247,8 +2323,10 @@ module Analyzer::Python
       return if target[1].empty?
       lines = fetch_file_lines(target[0])
       if idx = find_function_def(lines, target[1])
-        return {lines, idx, target[0]} unless lines[idx][0]?.try(&.ascii_whitespace?)
-        return
+        return if lines[idx][0]?.try(&.ascii_whitespace?)
+        # A proven constant replacement never executes the original body.
+        return if python_syntax(lines).decorators.has_key?(idx) && key_helper(path, name)
+        return {lines, idx, target[0]}
       end
       return unless alias_hop
       prefix = "#{target[1]} = "
