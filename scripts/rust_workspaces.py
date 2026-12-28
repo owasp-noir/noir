@@ -8,7 +8,9 @@ Copy both Crystal drivers to scripts/ on the baseline too. In each checkout:
     scripts/compile_gate.sh crystal build --no-debug scripts/rust_workspace_roots.cr -o tmp/roots
     python3 scripts/rust_workspaces.py ROOT tmp/routes tmp/roots > results.jsonl
 
-Use --extended for rust_workspaces_extended.tsv or --cpu for rust_workspaces_cpu.tsv.
+Use --extended for rust_workspaces_extended.tsv, --cpu for rust_workspaces_cpu.tsv
+or --large-files for rust_workspaces_large_files.tsv. The latter selects 50
+additional workspaces by their largest Rust file, including generated code.
 Compare the two JSONL files by id. Use the same absolute root for both.
 Each adapter runs in a new process. CPU and peak RSS include startup, source
 loading and serialization. Analysis time and GC allocation exclude those.
@@ -86,12 +88,15 @@ if __name__ == "__main__":
     cohort = parser.add_mutually_exclusive_group()
     cohort.add_argument("--extended", action="store_true", help="Use the second set of 50 projects")
     cohort.add_argument("--cpu", action="store_true", help="Use the CPU comparison set of 50 projects")
+    cohort.add_argument("--large-files", action="store_true", help="Use the large Rust file comparison set")
     opts = parser.parse_args()
     name = "rust_workspaces.tsv"
     if opts.extended:
         name = "rust_workspaces_extended.tsv"
     elif opts.cpu:
         name = "rust_workspaces_cpu.tsv"
+    elif opts.large_files:
+        name = "rust_workspaces_large_files.tsv"
     with Path(__file__).with_name(name).open() as manifest:
         cases = [case for case in csv.DictReader(manifest, delimiter="\t")
                  if opts.id is None or case["id"] == opts.id]

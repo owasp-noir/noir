@@ -1474,6 +1474,11 @@ module Analyzer::Rust
                 logger.debug "axum utoipa index scan error #{fpath}: #{e}"
               end
             end
+
+            # Keep owned import spans for large routers while this tree is
+            # live. Resolving a handler from another file later would have
+            # to hold both large trees at once. Small files stay lazy.
+            rust_imports(fpath, src) if src.bytesize >= 512 * 1024
           end
         rescue e
           logger.debug "axum prefix-index parse error #{fpath}: #{e}"
