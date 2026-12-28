@@ -12,10 +12,14 @@ module Noir::CLI::HelpCommand
   # Every verb in `Catalog::NAMES` needs a branch here; the catalog spec
   # runs `noir help <verb>` for each one, so a missing branch fails there
   # instead of becoming a verb that quietly has no help page.
+  #
+  # Scan's option parser prints help and exits. Calling ScanCommand.run
+  # here makes Crystal generate lazy constant reads for the whole scan
+  # engine because help is reachable before engine initialization.
   def self.run(argv : Array(String))
     case argv.first?
     when nil, "help", "-h", "--help" then print_top_level
-    when "scan"                      then ScanCommand.run(["--help"])
+    when "scan"                      then ScanCommand.parse_options(["--help"])
     when "trace"                     then TraceCommand.print_help
     when "reach"                     then ReachCommand.print_help
     when "query"                     then QueryCommand.print_help
