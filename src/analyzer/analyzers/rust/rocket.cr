@@ -28,7 +28,7 @@ module Analyzer::Rust
     record RouteList, path : String, scope : String, imports : Noir::RustUseImports::Imports?,
       leaves : Array(RouteLeaf) = [] of RouteLeaf, calls : Array(String) = [] of String
 
-    MOUNT_INDEX_EVIDENCE_RE = /\b(?:(?:openapi_get_)?routes\s*(?:!|as\b|\/)|mount\s*[(\/])/
+    MOUNT_INDEX_EVIDENCE_RE = /\bmount\s*[(\/]/
 
     # Cross-file `.mount()` prefix composition. A Rocket handler's real URL
     # is its `#[get("/x")]` attribute path prefixed by the base it is mounted
@@ -62,6 +62,7 @@ module Analyzer::Rust
       attributes = route_attribute_candidate?(source)
       return endpoints unless attributes || manual
       include_callee = callees_needed?
+      extras = source.includes?("CookieJar") || source.includes?(".headers().get")
       test_regions = RustEngine.collect_cfg_test_regions(source)
 
       tree_source = manual ? expose_route_vectors(source) : source
@@ -112,7 +113,7 @@ module Analyzer::Rust
               endpoint = Endpoint.new(url, http_method, params, details)
 
               endpoint.handler = rust_handler(function, source, path)
-              extract_function_extras(function, source, endpoint)
+              extract_function_extras(function, source, endpoint) if extras
               attach_handler_callees(function, source, path, endpoint) if include_callee
 
               endpoints << endpoint
@@ -151,34 +152,37 @@ module Analyzer::Rust
     private def build_mount_index : Hash(ScopedRouteKey, Array(String))
       collectors = {} of ScopedRouteKey => RouteList
       mounts = [] of Tuple(String, RouteList)
+      unvisited = nil.as(Set(String)?)
       accepted_rust_files.each do |path|
         src = read_file_content(path)
-        next unless src.matches?(MOUNT_INDEX_EVIDENCE_RE)
-        begin
-          regions = RustEngine.collect_cfg_test_regions(src)
-          Noir::TreeSitter.parse_rust(src) do |root|
-            bindings = Noir::RustBindings.new(src, regions, immutable_only: true)
-            maps = Noir::RustRocketBase.new(root, src, regions, bindings) if src.includes?("map_base") || src.includes?("rebase")
-            imports = {} of UInt32 => Noir::RustUseImports::Imports
-            collect_route_fns(root, src, path, regions, maps, collectors, imports)
-            each_mount(root, src, path, regions, bindings) do |prefix, arg|
-              routes = route_list(arg, path, src, imports)
-              if mapped = maps.try(&.mapped_list(arg))
-                collect_routes_macro_leaves(mapped[0], src, routes, mapped[1])
-              elsif Noir::TreeSitter.node_type(arg) == "macro_invocation"
-                collect_routes_macro_leaves(arg, src, routes)
-              elsif ref = collector_ref(arg, src)
-                routes.calls << ref
-              end
-              @direct_mount_files << path unless routes.leaves.empty?
-              mounts << {prefix, routes} unless routes.leaves.empty? && routes.calls.empty?
+        next unless src.includes?("mount") && src.matches?(MOUNT_INDEX_EVIDENCE_RE)
+        with_route_file(path, src) do |root, regions, bindings, maps, imports|
+          has_calls = false
+          each_mount(root, src, path, regions, bindings) do |prefix, arg|
+            routes = route_list(arg, path, src, imports)
+            if mapped = maps.try(&.mapped_list(arg))
+              collect_routes_macro_leaves(mapped[0], src, routes, mapped[1])
+            elsif Noir::TreeSitter.node_type(arg) == "macro_invocation"
+              collect_routes_macro_leaves(arg, src, routes)
+            elsif ref = collector_ref(arg, src)
+              routes.calls << ref
+              has_calls = true
+            elsif lists = mutable_route_lists(arg, src, regions, bindings)
+              lists.each { |list| collect_routes_macro_leaves(list, src, routes) }
             end
+            @direct_mount_files << path unless routes.leaves.empty?
+            mounts << {prefix, routes} unless routes.leaves.empty? && routes.calls.empty?
           end
-        rescue e
-          logger.debug "rocket mount-index scan error #{path}: #{e}"
+          # Reuse this tree for local collectors while it is still alive.
+          if has_calls
+            (unvisited ||= accepted_rust_files.to_set).delete(path)
+            collect_route_fns(root, src, path, regions, maps, collectors, imports)
+          end
         end
       end
 
+      # Follow calls from mounts, including forwarding modules without a
+      # routes! macro. Never open a resolved file outside the scan snapshot.
       index = {} of ScopedRouteKey => Array(String)
       mounts.each do |prefix, routes|
         visited = Set(ScopedRouteKey).new
@@ -193,6 +197,13 @@ module Analyzer::Rust
           current.calls.each do |ref|
             key = route_key(ref, current)
             next unless visited.add?(key)
+            path = key[0]
+            if unvisited.try(&.delete(path))
+              src = read_file_content(path)
+              with_route_file(path, src) do |root, regions, _, maps, imports|
+                collect_route_fns(root, src, path, regions, maps, collectors, imports)
+              end
+            end
             if child = collectors[key]?
               pending << child
             end
@@ -200,6 +211,77 @@ module Analyzer::Rust
         end
       end
       index
+    end
+
+    private def with_route_file(path, src, &)
+      regions = RustEngine.collect_cfg_test_regions(src)
+      Noir::TreeSitter.parse_rust(src) do |root|
+        bindings = Noir::RustBindings.new(src, regions, immutable_only: true)
+        maps = Noir::RustRocketBase.new(root, src, regions, bindings) if src.includes?("map_base") || src.includes?("rebase")
+        imports = {} of UInt32 => Noir::RustUseImports::Imports
+        yield root, regions, bindings, maps, imports
+      end
+    rescue e
+      logger.debug "rocket mount-index scan error #{path}: #{e}"
+    end
+
+    # Mutable vectors are safe to follow only while every use between the
+    # initializer and mount adds known routes. Reject the entire prefix on
+    # reassignment, borrowing, or a mutation inside another expression.
+    private def mutable_route_lists(arg, source, regions, bindings) : Array(LibTreeSitter::TSNode)?
+      binding = bindings.lookup(arg) || return
+      return if binding.value
+      block = Noir::TreeSitter.parent(arg)
+      while block && Noir::TreeSitter.node_type(block) != "block"
+        return if Noir::TreeSitter.node_type(block).in?("closure_expression", "function_item")
+        block = Noir::TreeSitter.parent(block)
+      end
+      return unless block
+
+      name = Noir::TreeSitter.node_text(arg, source).lchop("r#")
+      # The routes! macro and a variable named routes can coexist.
+      use = Regex.new("(?<!\\w)#{Regex.escape(name)}(?!\\w|\\s*!)")
+      stop = LibTreeSitter.ts_node_start_byte(arg).to_i
+      lists = [] of LibTreeSitter::TSNode
+      Noir::TreeSitter.each_named_child(block) do |stmt|
+        start = LibTreeSitter.ts_node_start_byte(stmt).to_i
+        next if start < binding.id || RustEngine.inside_test_region?(stmt, regions)
+        break if start >= stop
+        if start == binding.id
+          pattern = Noir::TreeSitter.field(stmt, "pattern") || return
+          return unless Noir::TreeSitter.node_type(pattern) == "identifier" && find_named_child(stmt, "mutable_specifier")
+          list = Noir::TreeSitter.field(stmt, "value") || return
+        else
+          finish = Math.min(stop, LibTreeSitter.ts_node_end_byte(stmt).to_i)
+          text = source.byte_slice(start, finish - start)
+          next unless text.includes?(name) && Noir::RustCodeView.byte_view(text).matches?(use)
+          return if finish == stop || lists.empty?
+          list = appended_list(stmt, name, source) || return
+        end
+        return unless route_macro?(list, source)
+        lists << list
+      end
+      lists
+    end
+
+    private def appended_list(stmt, name, source)
+      return unless Noir::TreeSitter.node_type(stmt) == "expression_statement"
+      call = Noir::TreeSitter.first_named_arg(stmt) || return
+      return unless Noir::TreeSitter.node_type(call) == "call_expression"
+      fn = Noir::TreeSitter.field(call, "function") || return
+      receiver = Noir::TreeSitter.field(fn, "value") || return
+      return unless Noir::TreeSitter.node_text(receiver, source).lchop("r#") == name
+      field = Noir::TreeSitter.field(fn, "field") || return
+      args = Noir::TreeSitter.field(call, "arguments") || return
+      return unless Noir::TreeSitter.named_arg_count(args) == 1
+      arg = Noir::TreeSitter.first_named_arg(args) || return
+      case Noir::TreeSitter.node_text(field, source)
+      when "extend"
+        arg
+      when "append"
+        return unless Noir::TreeSitter.node_type(arg) == "reference_expression" && find_named_child(arg, "mutable_specifier")
+        Noir::TreeSitter.field(arg, "value")
+      end
     end
 
     # Resolve aliases, grouped re-exports and module files with the shared
@@ -304,6 +386,11 @@ module Analyzer::Rust
             next
           end
         end
+        if forwarded = forwarded_collector(body, source, regions)
+          routes.calls << forwarded
+          collectors[{path, owner_scope, name}] = routes
+          next
+        end
         mapped = {} of UInt32 => String if maps
         each_collector_expression(body, regions) do |node|
           case Noir::TreeSitter.node_type(node)
@@ -322,6 +409,20 @@ module Analyzer::Rust
         next if routes.leaves.empty? && routes.calls.empty?
         collectors[{path, owner_scope, name}] = routes
       end
+    end
+
+    # A tail call with no arguments cannot consume earlier local vectors.
+    # Keep the full walk for branches with early returns or cfg alternatives.
+    private def forwarded_collector(body, source, regions) : String?
+      tail = nil.as(LibTreeSitter::TSNode?)
+      Noir::TreeSitter.each_named_arg(body) { |expr| tail = expr }
+      call = tail || return
+      return if RustEngine.inside_test_region?(call, regions)
+      ref = collector_ref(call, source) || return
+      args = Noir::TreeSitter.field(call, "arguments") || return
+      return if Noir::TreeSitter.first_named_arg(args)
+      text = Noir::TreeSitter.node_text(body, source)
+      ref unless Noir::RustCodeView.byte_view(text).matches?(/\b(?:return|cfg|cfg_attr)\b/)
     end
 
     # Nested functions own their own lists. A statement that discards a
@@ -480,11 +581,16 @@ module Analyzer::Rust
       endpoint
     end
 
+    private def route_macro?(node, source) : Bool
+      return false unless Noir::TreeSitter.node_type(node) == "macro_invocation"
+      mname = Noir::TreeSitter.field(node, "macro") || return false
+      Noir::TreeSitter.node_text(mname, source).split("::").last.in?("routes", "openapi_get_routes")
+    end
+
     # Macro arguments are a flat token tree. Keep the registration
     # scope even when the same handler name appears in another list.
     private def collect_routes_macro_leaves(macro_node, source, routes, base = "")
-      mname = Noir::TreeSitter.field(macro_node, "macro") || return
-      return unless Noir::TreeSitter.node_text(mname, source).split("::").last.in?("routes", "openapi_get_routes")
+      return unless route_macro?(macro_node, source)
       tree = find_named_child(macro_node, "token_tree") || return
       inner = Noir::RustCodeView.byte_view(Noir::TreeSitter.node_text(tree, source))
       return if inner.bytesize < 2
