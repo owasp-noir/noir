@@ -1,0 +1,13 @@
+fixture: fixtures/kotlin/spring_functional_inputs/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/catalog"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+      - {name: "X-Region", type: "header"}
+      - {name: "sid", type: "cookie"}
+  - url: "/catalog"
+    method: "POST"
+    params:
+      - {name: "label", type: "json"}

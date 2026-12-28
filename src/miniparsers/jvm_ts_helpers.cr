@@ -581,20 +581,20 @@ module Noir
     # route extractor.
     module KotlinNavigation
       private def last_navigation_segment(node : LibTreeSitter::TSNode, source : String) : String
-        result = ""
+        result = nil
         Noir::TreeSitter.each_named_child(node) do |child|
-          case Noir::TreeSitter.node_type(child)
+          case Noir::TreeSitter.kotlin_node_type(child)
           when "simple_identifier"
-            result = Noir::TreeSitter.node_text(child, source)
+            result = child
           when "navigation_suffix"
             Noir::TreeSitter.each_named_child(child) do |sub|
-              if Noir::TreeSitter.node_type(sub) == "simple_identifier"
-                result = Noir::TreeSitter.node_text(sub, source)
+              if Noir::TreeSitter.kotlin_node_type(sub) == "simple_identifier"
+                result = sub
               end
             end
           end
         end
-        result
+        result ? Noir::TreeSitter.node_text(result, source) : ""
       end
     end
   end
