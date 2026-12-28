@@ -187,6 +187,18 @@ js_fresh:
     websocket: false
   context: {callee: true}
 
+js_gatsby_functions:
+  framework: "Gatsby Functions"
+  language: "JavaScript"
+  similar: ["gatsby", "gatsby functions", "gatsby-functions", "js-gatsby-functions", "js_gatsby_functions"]
+  supported:
+    endpoint: true
+    method: true
+    params: {query: true, path: true, body: true, header: true, cookie: true}
+    static_path: false
+    websocket: false
+  context: {callee: true}
+
 js_google_functions_framework:
   framework: "Google Functions Framework"
   language: "JavaScript"
