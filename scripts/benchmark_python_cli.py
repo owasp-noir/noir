@@ -24,13 +24,16 @@ def items_{i}():
         (root / ("app.py" if files == 1 else f"app{part}.py")).write_text("".join(code), encoding="utf-8")
 
 
-def generate_fastapi(root, count, files, programmatic=False):
+def generate_fastapi(root, count, files, programmatic=False, calls=0):
     # Keep the expected fields identical across revisions. Each route uses
     # a different multiline alias from the same module.
     (root / "app.py").write_text(
         "from fastapi import FastAPI\napp = FastAPI()\n" +
         "".join(f"from routes{part} import router as r{part}\napp.include_router(r{part})\n"
                 for part in range(files)), encoding="utf-8")
+    # Extra calls in the handler body exercise grouping and syntax indexes
+    # without changing registration, request fields or the response.
+    body = "    trace.strip()\n" * calls
     for part in range(files):
         code = ["from typing import Annotated\nfrom fastapi import APIRouter, Header, Query\n"
                 "router = APIRouter()\n"]
@@ -43,7 +46,7 @@ Page{i} = Annotated[
 
 {decorator}
 def items_{i}(page_number: Page{i}, trace: str = Header(alias="X-Trace")):
-    return page_number, trace
+{body}    return page_number, trace
 """)
             if programmatic:
                 code.append(f'router.add_api_route("/items/{i}", items_{i})\n')
@@ -81,12 +84,15 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--framework", choices=["flask", "fastapi"], default="flask")
     parser.add_argument("--programmatic", action="store_true", help="use FastAPI add_api_route registrations")
+    parser.add_argument("--calls", type=int, default=0, help="extra calls per FastAPI handler")
     parser.add_argument("--routes", type=int, default=1000)
     parser.add_argument("--files", type=int, default=1)
     parser.add_argument("--pairs", type=int, default=8)
     args = parser.parse_args()
     if args.programmatic and args.framework != "fastapi":
         parser.error("--programmatic requires --framework fastapi")
+    if args.calls < 0 or (args.calls and args.framework != "fastapi"):
+        parser.error("--calls requires FastAPI and a nonnegative count")
     if not sys.platform.startswith("linux"):
         parser.error("peak RSS is reported in KiB on Linux")
     if args.pairs < 1 or not 1 <= args.files <= args.routes:
@@ -97,7 +103,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         if args.framework == "fastapi":
-            generate_fastapi(root, args.routes, args.files, args.programmatic)
+            generate_fastapi(root, args.routes, args.files, args.programmatic, args.calls)
         else:
             generate_flask(root, args.routes, args.files)
         for pair in range(args.pairs):
@@ -105,7 +111,7 @@ def main():
                 samples[name].append(measure(binary, root, args.routes))
     medians = {name: {key: statistics.median(row[key] for row in rows) for key in rows[0]}
                for name, rows in samples.items()}
-    print(json.dumps({"framework": args.framework, "programmatic": args.programmatic,
+    print(json.dumps({"framework": args.framework, "programmatic": args.programmatic, "calls": args.calls,
                       "routes": args.routes, "files": args.files, "medians": medians,
                       "samples": samples}, indent=2))
 
