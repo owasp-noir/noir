@@ -1,5 +1,6 @@
 require "../models/code_locator"
 require "./text_file"
+require "./json"
 
 module Noir
   # File-system layout rules shared by the file-routed serverless platforms
@@ -46,6 +47,39 @@ module Noir
       dir = path
       levels.times { dir = File.dirname(dir) }
       dir
+    end
+
+    GATSBY_EXTENSIONS = [".js", ".ts"]
+    GATSBY_CONFIGS    = {"gatsby-config.js", "gatsby-config.ts", "gatsby-config.mjs", "gatsby-config.cjs"}
+
+    # Gatsby discovers functions only in a site's src/api tree. Keep the
+    # project check local to that tree even in a multi-package scan.
+    def gatsby_route(path : String, relative : String) : Array(String)?
+      return unless relative.includes?("src/api/") || relative.includes?("src\\api\\")
+      return unless GATSBY_EXTENSIONS.includes?(File.extname(path))
+      return if non_handler_file?(path)
+      _, marker, remainder = "/#{relative.gsub('\\', '/')}".rpartition("/src/api/")
+      return if marker.empty? || remainder.empty?
+      segments = remainder.split('/')
+      return if segments.any? { |seg| seg.starts_with?('.') || seg == "__tests__" }
+      root = ancestor(path, segments.size + 2)
+      return unless gatsby_project?(root)
+      segments[-1] = stem(segments.last)
+      segments.pop if segments.last == "index"
+      segments.map! { |seg| seg == "[...]" ? "{splat}" : seg }
+    end
+
+    private def gatsby_project?(root : String) : Bool
+      locator = CodeLocator.instance
+      return true if GATSBY_CONFIGS.any? { |config| locator.source_file?(File.join(root, config)) }
+      source = locator.read_source(File.join(root, "package.json")) || return false
+      return false unless source.includes?("\"gatsby\"")
+      package = json_any?(source).try(&.as_h?) || return false
+      {"dependencies", "devDependencies", "peerDependencies"}.any? do |key|
+        package[key]?.try(&.as_h?).try(&.has_key?("gatsby"))
+      end
+    rescue IO::Error
+      false
     end
 
     VERCEL_CONFIGS         = {"vercel.json", "now.json"}
