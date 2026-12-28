@@ -1136,3 +1136,147 @@ groups (45,312 + 2,232 + 12,141 examples) with no failures, errors or
 pending examples. The Python functional filter passed 498 examples.
 The focused parser run passed 65 examples. Seven scorer tests, CLI build,
 format, lint and a Crystal fixture scan of 136 endpoints also passed.
+
+## HTTP method input precision (rounds 373–422)
+
+Base `3342655339a06b1169259fc7d221ffe805929c0c` from `origin/main`.
+A round covers one behavior or validation. Tests for related behaviors run
+together. The primary unit of comparison is a unique (method, path, field
+name, location) tuple. The route comparison uses just method and path.
+
+| Round | Check | Evidence |
+| --- | --- | --- |
+| 373 | Repeat the API-only Airflow comparison. | 99 operations, 30 fields missing and 73 outside the contract. |
+| 374 | Include the eight model files. | All 335 contract fields found, with the same 73 extras. |
+| 375 | Trace the header differences to their dependencies. | 36 reads of `content-type`. |
+| 376 | Trace query reads in logging. | 36 reads of `logical_date`. |
+| 377 | Resolve the remaining query difference. | The permission check reads `section`. |
+| 378 | Move ORM coverage into the control group. | 45 fully labeled fixtures. |
+| 379 | Establish Flask labels independently. | Execute 35 handler and method combinations in test contexts. |
+| 380 | Run the base against those labels. | 39 extra and four missing typed fields. |
+| 381 | Cross ten predicates with four handler forms. | 120 runtime observations over three verbs. |
+| 382 | Score the generated cases on the base. | 87 extra and 30 missing fields. |
+| 383 | Resolve tuple membership. | POST and PUT share a header on `/membership`. |
+| 384 | Check set exclusion. | Only GET reads the cookie on `/excluded`. |
+| 385 | Check list membership. | `/mapping` reads different locations for the same key. |
+| 386 | Reverse equality operands. | A quoted verb can precede the receiver. |
+| 387 | Resolve inequality. | GET and POST take different outcomes. |
+| 388 | Reverse inequality operands. | Form and header stay separate on `/reversed`. |
+| 389 | Preserve string case. | Raw GET differs from lowercase get. |
+| 390 | Evaluate explicit lowercasing. | Query and header separate on `/normalized`. |
+| 391 | Evaluate explicit uppercasing. | The matrix selects POST. |
+| 392 | Negate a grouped comparison. | GET takes the complement of POST and PUT. |
+| 393 | Combine two literal predicates with OR. | GET and PUT take one arm. |
+| 394 | Combine two literal predicates with AND. | Only POST satisfies both inequalities. |
+| 395 | Select an inline first arm. | GET reads a query key on `/inline`. |
+| 396 | Select an inline elif. | POST reads the creation header. |
+| 397 | Select the inline fallback. | PATCH reads the edit cookie. |
+| 398 | Continue past an unmatched guard. | POST reaches the second test on `/sequential`. |
+| 399 | Stop at a nested return. | The write methods on `/nested` skip the GET tail. |
+| 400 | Keep a shared tail after assignment. | The selected mapping supplies the later read. |
+| 401 | Handle a mapping alias before a guard. | `/shared` distinguishes preview from confirm. |
+| 402 | Specialize a helper before resolving its argument. | `/helper` selects show or update. |
+| 403 | Select a local key. | Both missing fields on `/key` have runtime labels. |
+| 404 | Select a getter argument. | Both missing fields on `/argument` have runtime labels. |
+| 405 | Select the read itself. | `/expression` distinguishes query and header. |
+| 406 | Check byte offsets. | A multibyte literal before a conditional survives. |
+| 407 | Match a literal case. | GET reads the pattern query. |
+| 408 | Match alternative literals. | POST and PATCH read the same header. |
+| 409 | Match a wildcard. | DELETE reads the fallback cookie. |
+| 410 | Allow a match with no selected case. | Preserve the following read. |
+| 411 | Review sequence patterns and tuple subjects. | A comma changes the semantics even with one item. |
+| 412 | Reject dynamic patterns. | Keep guards, captures and dotted values intact. |
+| 413 | Reject unknown membership. | Preserve dynamic lists, substring tests and reversed membership. |
+| 414 | Reject partial predicate evaluation. | Preserve runtime operands and chained comparisons. |
+| 415 | Distinguish request bindings. | Test a shadowed Flask proxy and DRF action signatures. |
+| 416 | Stop after potential mutation. | Test assignments, calls, loop and context targets. |
+| 417 | Check expression-local scope. | Protect lambdas, comprehensions and later call arguments. |
+| 418 | Recheck exits after calls. | A direct return still excludes the outer tail. |
+| 419 | Recheck a conditional exit. | An unknown nested path can reach the shared tail. |
+| 420 | Compare the candidate with runtime labels and existing controls. | See field scores below. |
+| 421 | Repeat the external controls and measure process cost. | See external and timing results below. |
+| 422 | Review the change and run repository checks. | See local validation below. |
+
+### Reproducing the method checks
+
+Use Python 3.12 with Flask 2.2.5, Werkzeug 2.3.8 and PyYAML. The optional
+checker executes only the checked-in example and its own generated code.
+It supplies distinct values for each input name and location, then calls
+each handler inside a Flask test request context. Each handler returns
+one value. The checker also compares the responses with the YAML labels.
+No server is started. Noir itself continues to analyze source statically.
+
+```sh
+python3 scripts/check_python_method_inputs.py "$BASE"
+python3 scripts/check_python_method_inputs.py bin/noir
+python3 scripts/evaluate_python_inputs.py "$BASE"
+python3 scripts/evaluate_python_inputs.py bin/noir
+```
+
+The first command exits with status 1 on the reproduced differences.
+The generated cases vary the spelling of a predicate, the use of a block,
+an inline return or a conditional expression, and the HTTP method.
+They exercise related behavior, so report the two sets separately.
+
+| Typed fields | Reference | Base TP / extra / missing | Branch TP / extra / missing |
+| --- | ---: | ---: | ---: |
+| 45 existing fixtures | 334 | 334 / 0 / 0 | 334 / 0 / 0 |
+| Flask method fixture | 35 | 31 / 39 / 4 | 35 / 0 / 0 |
+| Generated combinations | 120 | 90 / 87 / 30 | 120 / 0 / 0 |
+| Airflow API only | 335 | 305 / 73 / 30 | 305 / 73 / 30 |
+| Airflow API with models | 335 | 335 / 73 / 0 | 335 / 73 / 0 |
+
+All 248 control routes, 35 method fixture routes and 120 generated
+routes matched on both revisions. On the method fixture, precision
+rose from 44.29% to 100% and recall from 88.57% to 100%. These scores
+apply to the labeled examples. Dynamic conditions can still lead to
+extra fields. The parser stops specializing at unknown control flow or
+possible request mutations. Conditional expressions must fit on one line.
+
+### External controls and cost
+
+Repeat the httpbin and Airflow Core 3.0.6 comparisons from rounds 323–372.
+The httpbin scan retained all 81 routes and 21 selected query positives.
+The full set of extracted httpbin typed fields was unchanged. Both Airflow
+comparisons preserved all 99 public operations and produced identical
+lists of extra and missing fields across revisions.
+
+For each Airflow extra, follow the operation's dependency to the nested
+function returned by its factory. Compare the location and key with
+the literal getter on the request parameter. In `logging/decorators.py`,
+`action_logging` reads the `content-type` header and the `logical_date`
+query key on 36 operations each. In `core_api/security.py`,
+`requires_access_configuration` reads the `section` query key once.
+Keep all 73 in the strict OpenAPI comparison. The code contains real
+reads even though the contract omits them.
+
+Measure eight alternating pairs of fresh CLI processes pinned to CPU 2.
+Check each output against that binary's initial scan for the workload.
+Use the matrix from the checker and the 1,000-route Flask workload from
+`scripts/benchmark_python_cli.py`. The table shows medians.
+
+| Workload | Base wall ms | Branch wall ms | Base CPU ms | Branch CPU ms | Base peak KiB | Branch peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Method matrix | 463.78 | 487.26 | 461.40 | 475.44 | 50820 | 52512 |
+| httpbin | 580.69 | 600.33 | 572.66 | 584.23 | 56016 | 56582 |
+| 1,000 Flask decorators | 833.50 | 772.91 | 808.62 | 755.25 | 73004 | 74948 |
+
+The first sample showed slower medians for the method matrix and httpbin.
+After the suite stopped, repeat those workloads for 24 alternating pairs
+with the same binaries. For the matrix, wall time changed from 408.61 to
+413.74 ms (+1.3%), CPU from 406.43 to 411.91 ms and peak RSS from
+49,958 to 50,216 KiB (+258 KiB). For httpbin, wall time changed from
+564.38 to 530.08 ms, CPU from 538.59 to 527.77 ms and peak RSS from
+55,194 to 55,650 KiB. The httpbin slowdown did not repeat. These are
+local debug builds and the small timing differences vary across runs.
+
+### Local validation for rounds 373–422
+
+The serial `just test-compact` run passed 45,629 runner and 12,399 core
+examples. The components group deferred the two built-binary groups
+after a style edit. After `just build`, rerunning the entire components
+group passed 2,236 examples with none pending. The three groups total
+60,264 passing examples. The Python functional filter passed 504 examples
+and the focused parser run passed 43. Seven scorer tests, format, lint
+and a smoke scan of 136 Crystal endpoints passed. The rebuilt CLI
+reproduced the method scores and all fixture comparisons.
