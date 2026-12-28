@@ -89,15 +89,15 @@ describe Noir::JSHandlerRequestFields do
     fields.query_params.should eq(["page", "term", "user"])
   end
 
-  it "keeps a conditional alias only when both alternatives name the same input kind" do
+  it "keeps all known conditional sources and avoids guessing an unknown alternative" do
     fields = ast_request_fields(<<-JS)
       const q = flag ? req.query : req.query; q.page;
-      const mixed = flag ? req.query : req.headers; mixed.fake;
+      const mixed = flag ? req.query : req.headers; mixed.sort;
       const unknown = flag ? req.query : other; unknown.fake;
       req.query.enabled ? req.query.yes : req.query.no;
       JS
-    fields.query_params.should eq(["page", "enabled", "yes", "no"])
-    fields.header_params.should be_empty
+    fields.query_params.should eq(["page", "sort", "enabled", "yes", "no"])
+    fields.header_params.should eq(["sort"])
   end
 
   it "ignores TypeScript type queries but keeps runtime typeof operands" do
@@ -495,12 +495,12 @@ describe Noir::JSHandlerRequestFields do
       JS
   end
 
-  it "forgets stale aliases without guessing between two replacements" do
-    expect_handler_fields(<<-JS)
+  it "drops stale aliases while keeping both replacement kinds" do
+    expect_handler_fields(<<-JS, headers: ["shared"], cookies: ["shared"])
       let a = req.query, b = req.headers;
       if (flag) a = req.state; else a = req.headers;
       flag ? (b = local) : (b = {});
-      a.ambiguous; b.generated;
+      a.shared; b.generated;
       JS
   end
 
@@ -566,6 +566,125 @@ describe Noir::JSHandlerRequestFields do
       if (flag) { if (other) return read(); else throw new Error(); }
       else fields = req.headers;
       fields.token;
+      JS
+  end
+
+  it "unions the incoming field map with a one-sided write in either arm" do
+    expect_handler_fields(<<-JS, query: ["first", "second"], headers: ["first", "second"], cookies: ["second"])
+      let a = req.query;
+      if (flag) a = req.headers;
+      a.first;
+      if (next) log(a); else a = req.state;
+      a.second;
+      JS
+  end
+
+  it "tracks field maps alongside local objects without inventing local inputs" do
+    expect_handler_fields(<<-JS, query: ["term"], headers: ["mode"], cookies: ["sid"])
+      let a = {};
+      if (flag) a = req.query;
+      a.term;
+      const b = flag ? req.headers : { mode: "default" };
+      b.mode;
+      let c = req.query;
+      if (flag) c = {}; else c = req.state;
+      c.sid;
+      const local = flag ? {} : { generated: 1 };
+      local.generated;
+      JS
+  end
+
+  it "keeps ternary results separate from writes in nested branches" do
+    expect_handler_fields(<<-JS, query: ["item", "mode"], headers: ["item"], cookies: ["item", "mode"])
+      let fields;
+      const out = flag ? (fields = req.headers, req.state) :
+        (fields = next ? req.state : req.query, req.query);
+      fields.item; out.mode;
+      JS
+  end
+
+  it "propagates compatible origins through copies and stops at the first field" do
+    expect_handler_fields(<<-JS, query: ["user", "page", "token"], headers: ["user", "page", "token"])
+      const fields = flag ? req.query : req.headers;
+      const { user, ...rest } = fields;
+      user.nested;
+      const copy = { ...rest };
+      copy?.["page"]; 'token' in copy;
+      copy.local = 1; delete copy.removed;
+      const override = { ...fields, local: 1 };
+      override.local;
+      JS
+  end
+
+  it "keeps whole request and field map alternatives at their own depth" do
+    expect_handler_fields(<<-JS, query: ["id"], headers: ["query", "local"])
+      const source = flag ? req : req.headers;
+      source.query.id;
+      const copy = { ...source };
+      copy.local;
+      JS
+  end
+
+  it "discards overwritten inputs and isolates conditional writes in callbacks" do
+    expect_handler_fields(<<-JS, query: ["outer"], headers: ["inner"], cookies: ["inner", "final"])
+      let a = req.query;
+      const work = () => {
+        if (flag) a = req.state; else a = req.headers;
+        a.inner;
+      };
+      a.outer;
+      if (flag) a = req.headers; else a = req.state;
+      a = req.state;
+      a.final;
+      JS
+  end
+
+  it "evaluates only reachable boolean branches including typed guards" do
+    expect_handler_fields(<<-JS, query: ["page"], headers: ["token"], cookies: ["sid"])
+      const a = (false as boolean) ? req.query.dead : req.headers;
+      a.token;
+      let b = req.state;
+      if (true) { b = req.query; } else b = req.headers;
+      b.page;
+      if (false) b = req.state;
+      if (false) return req.headers.dead; else return req.state.sid;
+      req.query.unreachable;
+      JS
+  end
+
+  it "does not revive an exited path or an uninitialized alternative" do
+    expect_handler_fields(<<-JS, query: ["exit"], headers: ["key"], cookies: ["key"])
+      let a = req.query, unbound;
+      if (flag) { return a.exit; }
+      else if (other) a = req.headers;
+      else a = req.state;
+      a.key;
+      if (flag) unbound = req.query;
+      unbound.unknown;
+      JS
+  end
+
+  it "does not combine mutually exclusive outcomes of adjacent checks of the same flag" do
+    expect_handler_fields(<<-JS, query: ["page"], cookies: ["page"])
+      let fields = req.query;
+      if (flag) fields = req.headers;
+      // The same flag also controls the overwrite.
+      if (flag) { fields = req.state; }
+      fields.page;
+      JS
+  end
+
+  it "keeps checks independent after the flag changes or a call intervenes" do
+    expect_handler_fields(<<-JS, query: ["page", "next"], headers: ["page", "next"], cookies: ["page", "next"])
+      let a = req.query, b = req.query;
+      if (flag) a = req.headers;
+      flag = other;
+      if (flag) a = req.state;
+      a.page;
+      if (flag) b = req.headers;
+      change();
+      if (flag) b = req.state;
+      b.next;
       JS
   end
 end
