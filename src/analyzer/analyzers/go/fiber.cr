@@ -90,7 +90,7 @@ module Analyzer::Go
               endpoints << new_endpoint
             end
           end
-          add_fiber_body_params(body, path, endpoints, named_scope.structs)
+          Noir::GoRequestParamExtractor.apply_context_reads(body, endpoints, path, resolver)
           add_binding_params(body, path, endpoints, resolver)
         end
 
@@ -100,93 +100,19 @@ module Analyzer::Go
           (builder_bodies[ep.params.object_id] ||= {ep, [] of String})[1] << line
         end
         builder_bodies.each_value do |(ep, body)|
-          add_fiber_body_params(body, path, [ep], named_scope.structs)
+          Noir::GoRequestParamExtractor.apply_context_reads(body, [ep], path, resolver)
           add_binding_params(body, path, [ep], resolver)
         end
 
-        named.each_bound_body { |file, body_lines, eps| add_fiber_body_params(body_lines, file, eps, named_scope.structs) }
+        named.each_target_body do |file, body_lines, eps, middleware|
+          Noir::GoRequestParamExtractor.apply_context_reads(body_lines, eps, file, resolver, middleware)
+        end
         named.each_bound_body(direct_only: true) { |file, body_lines, eps| add_binding_params(body_lines, file, eps, resolver) }
       end
 
       resolve_public_dirs(public_dirs, STATIC_GET_HEAD)
 
       result
-    end
-
-    REQUEST_HEADER_GET_RE = /\b(?:c|ctx)\.Get\(\s*"([^"]+)"/
-
-    # The context's readers, every one on the line: `Query` and its typed
-    # forms, `FormValue`, `FormFile`, `Params` / `ParamsInt`.
-    ACCESSOR_RE = /\.(Query(?:Int|Bool|Float)?|FormValue|FormFile|Params(?:Int)?)\s*\(\s*"([^"]*)"/
-
-    # Fiber's struct parsers (`c.QueryParser(&f)`) and the tags each fills
-    # from, by param type. `BodyParser` takes `json` or `form` by
-    # Content-Type, so both are listed.
-    PARSER_CALL = /\.(BodyParser|QueryParser|ReqHeaderParser|ParamsParser|CookieParser)\s*\(\s*&?\s*([A-Za-z_]\w*)\s*\)/
-    PARSER_TAGS = {
-      "BodyParser"      => {"json" => "json", "form" => "form"},
-      "QueryParser"     => {"query" => "query"},
-      "ReqHeaderParser" => {"reqHeader" => "header"},
-      "ParamsParser"    => {"params" => "path"},
-      "CookieParser"    => {"cookie" => "cookie"},
-    }
-
-    # Lines that belong to one route (an inline closure's body, or a named
-    # handler's): a parser call read as the tagged fields of its target's
-    # struct, the generic body marker kept only for a `BodyParser` whose
-    # target does not resolve.
-    private def add_fiber_body_params(lines : Array(String), file : String, eps : Array(Endpoint), index : Noir::GoStructFields::Index)
-      found = [] of Param
-      unresolved = false
-      lines.each do |line|
-        next unless line.includes?("Parser(")
-        body_read = false
-        line.scan(PARSER_CALL) do |m|
-          fields = index.target_fields(lines, m[2], file) || next
-          params = fields.flat_map do |field|
-            PARSER_TAGS[m[1]].compact_map { |tag, type| Noir::GoStructFields.tag_value(field.tag, tag).try { |name| Param.new(name, "", type) } }
-          end
-          found.concat(params)
-          body_read = true if m[1] == "BodyParser" && !params.empty?
-        end
-        unresolved = true if line.includes?(".BodyParser(") && !body_read
-      end
-      lines.each { |line| eps.each { |ep| add_fiber_param_patterns(line, ep, body_marker: unresolved) } }
-      eps.each { |ep| found.each { |param| add_param_to_endpoint(param, ep) } }
-    end
-
-    private def add_fiber_param_patterns(line : String, ep : Endpoint, body_marker : Bool = true)
-      line.scan(ACCESSOR_RE) do |m|
-        # `app.Query("/search", h)` is a registration, not a read.
-        next if m[2].starts_with?("/")
-        type = if m[1].starts_with?("Query")
-                 "query"
-               elsif m[1].starts_with?("Params")
-                 "path"
-               else
-                 "form"
-               end
-        add_param_to_endpoint(Param.new(m[2], "", type), ep)
-      end
-
-      if body_marker && line.includes?(".BodyParser(")
-        add_param_to_endpoint(Param.new("body", "", "json"), ep)
-      end
-
-      # `c.Get("X-Api-Key")` reads a request header (`GetRespHeader` and
-      # `Vary` act on the response, so they are not request params). The
-      # context receiver is pinned to the conventional names so a cache or
-      # config `Get` is not read as a header; a path literal is a route
-      # registration (`app.Get("/x", h)`).
-      if line.includes?(".Get(") && (match = line.match(REQUEST_HEADER_GET_RE)) && !match[1].starts_with?("/")
-        add_param_to_endpoint(Param.new(match[1], "", "header"), ep)
-      end
-
-      # `c.Cookies("session")`, `c.Cookies("session", "none")`.
-      if line.includes?("Cookies(") &&
-         !line.includes?("Header.Get") && !line.includes?("Cookie.Get")
-        line.scan(/Cookies\(\s*"([^"]*)"/) { |m| add_param_to_endpoint(Param.new(m[1], "", "cookie"), ep) }
-      end
     end
   end
 end

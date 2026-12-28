@@ -394,9 +394,10 @@ module Noir::GoRequestParamExtractor
     if (helpers = resolver.binding_helpers) && !text.matches?(BINDING_READ)
       return [] of Param unless mentions_helper?(text, helpers)
     end
-    ctx = Context.new(resolver, file, lines, Hash(String, String).new, destinations: destinations)
-    result = [] of Param
     dir = File.dirname(file)
+    constants = text.includes?("Method") ? resolver.constants(dir) : Hash(String, String).new
+    ctx = Context.new(resolver, file, lines, constants, destinations: destinations)
+    result = [] of Param
     named = text.lstrip.matches?(HELPER_PARAMS)
     resolver.with_binding_tree(text, file, named: named) do |root, source|
       entry = root
@@ -666,7 +667,10 @@ module Noir::GoRequestParamExtractor
       flow = JSONMapReads.new(map_resolver, map_file, http_method, ctx)
     end
     decoded_reads = consumed_byte_reads(body, source, ctx)
-    reachable_nodes(body, source, http_method, ctx.scope.try(&.requests) || ctx.requests, ctx.route_path) do |node|
+    if adapter = context_framework(ctx.resolver.try(&.framework))
+      guard = framework_guard(body, source, ctx, adapter)
+    end
+    reachable_nodes(body, source, http_method, guard || ctx.scope.try(&.requests) || ctx.requests, ctx.route_path) do |node|
       flow.try &.mark_reachable(node)
       type = Noir::TreeSitter.node_type(node)
       # `items := r.Form["i"]` reads the form outside any call.
@@ -812,7 +816,7 @@ module Noir::GoRequestParamExtractor
       invoked = function && function.id == expression.id
       callback = parent && Noir::TreeSitter.node_type(parent) == "argument_list" &&
                  Noir::TreeSitter.parent(parent).try { |call| Noir::TreeSitter.node_type(call) == "call_expression" }
-      if invoked || callback
+      if invoked || callback || (requests.is_a?(FrameworkGuard) && requests.include_literals)
         Noir::TreeSitter.each_named_arg(node) { |child| reachable_nodes(child, source, verb, requests, route_path, &block) }
       end
       false
@@ -1016,6 +1020,7 @@ module Noir::GoRequestParamExtractor
   # or target other than a formal parameter needs the context-sensitive walk.
   def forwarded_bindings(fn, resolver) : Array(ForwardedBinding)?
     return unless fn.source.includes?("Bind")
+    return if fn.source.includes?("Method")
     helpers = resolver.binding_helpers || return
     reads = [] of ForwardedBinding
     complete = true
