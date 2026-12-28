@@ -593,6 +593,19 @@ Http:
           http.get('http://example.com/users', res => {});
       - {path: 'package.json', content: "{\"type\":\"module\",\"engines\":{\"node\":\">=20\"}}"}
 
+Keystone:
+  key: js_keystone
+  files: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .mts, .cts, .tsx]}
+  match:
+    javascript_import: '@keystone-6/core'
+  examples:
+    match:
+      - {path: keystone.ts, content: "import { config } from '@keystone-6/core'"}
+      - {path: app.js, content: "const { config: make } = require('@keystone-6/core')"}
+    no_match:
+      - {path: helper.ts, content: "import { text } from '@keystone-6/core/fields'"}
+      - {path: README.md, content: "import { config } from '@keystone-6/core'"}
+
 Koa:
   key: js_koa
   gate: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .mts, .cts, .tsx], basenames: [package.json]}

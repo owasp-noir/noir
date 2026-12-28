@@ -1,0 +1,29 @@
+require "spec"
+require "../../../src/miniparsers/keystone"
+
+describe Noir::Keystone do
+  it "uses the defaults only for omitted options and ignores unrelated factories" do
+    source = <<-JS
+      const { config: make } = require('@keystone-6/core')
+      config({ graphql: { path: '/other' } })
+      module.exports = make({ lists })
+      JS
+    configs = Noir::Keystone.extract(source, "keystone.js")
+    configs.map(&.graphql).should eq ["/api/graphql"]
+    configs.map(&.ui).should eq ["/"]
+  end
+
+  it "honors disabled UI and avoids fallback routes for dynamic configuration" do
+    source = <<-TS
+      import * as ks from '@keystone-6/core'
+      ks.config({ graphql: { path: process.env.PATH }, ui: { isDisabled: true } })
+      ks.config({ graphql: { path: '/ignored' }, ...options })
+      TS
+    configs = Noir::Keystone.extract(source, "keystone.ts")
+    configs.size.should eq 2
+    configs.each do |config|
+      config.graphql.should be_nil
+      config.ui.should be_nil
+    end
+  end
+end
