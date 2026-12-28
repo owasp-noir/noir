@@ -31,6 +31,15 @@ describe "Similar to tech" do
 end
 
 describe "Supported metadata schema" do
+  it "looks up language support by exact catalog key" do
+    NoirTechs.techs.each do |key, info|
+      NoirTechs.language_tech?(key.to_s).should eq(info.has_key?(:language))
+    end
+    NoirTechs.language_tech?("rails").should be_false
+    NoirTechs.language_tech?("JS_EXPRESS").should be_false
+    NoirTechs.language_tech?("unknown").should be_false
+  end
+
   # Every framework-level tech (one with a :framework key) should declare
   # :static_path and :websocket explicitly so `noir list techs` renders a
   # consistent shape across siblings instead of silently omitting lines.
