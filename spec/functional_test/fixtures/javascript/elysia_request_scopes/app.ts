@@ -35,5 +35,18 @@ const app = new Elysia()
     let fields = {};
     if (context.headers.enabled) fields = context.query;
     return fields['page'];
+  })
+  .get('/js-request-hardening/elysia/paired', context => {
+    const custom = context.query.custom;
+    let fields = context.cookie;
+    if (custom) fields = context['headers'];
+    if (!custom) fields = context.query;
+    return fields.locale;
+  })
+  .get('/js-request-hardening/elysia/narrow', context => {
+    const mobile = context.query.mobile;
+    let fields = context.headers;
+    if (!mobile) fields = context.query;
+    return mobile ? fields['x-layout'] : fields.layout;
   });
 export default app;
