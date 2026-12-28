@@ -1,0 +1,18 @@
+fixture: fixtures/javascript/keystone/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - {url: /admin, method: GET}
+  - url: /cms/graphql
+    method: GET
+    params:
+      - {name: query, type: query}
+      - {name: variables, type: query}
+      - {name: operationName, type: query}
+      - {name: extensions, type: query}
+  - url: /cms/graphql
+    method: POST
+    params:
+      - {name: query, type: json}
+      - {name: variables, type: json}
+      - {name: operationName, type: json}
+      - {name: extensions, type: json}

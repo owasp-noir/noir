@@ -269,6 +269,17 @@ js_http:
     static_path: false
     websocket: false
 
+js_keystone:
+  framework: "KeystoneJS"
+  language: "JavaScript"
+  similar: ["keystone", "keystonejs", "keystone-6", "js-keystone", "js_keystone"]
+  supported:
+    endpoint: true
+    method: true
+    params: {query: true, path: false, body: true, header: false, cookie: false}
+    static_path: false
+    websocket: false
+
 js_koa:
   framework: "Koa"
   language: "JavaScript"
