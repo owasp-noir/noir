@@ -54,7 +54,7 @@ module Analyzer::Java
     # misses this cannot set any of the individual flags, so the per-flag
     # scans only run for the handful of files that get past it.
     ANY_BINDING_RE = Regex.union(
-      SPRING_WEB_BIND_PACKAGE,
+      SPRING_WEB_BIND_PACKAGE, "@Controller", "org.springframework.stereotype.Controller",
       FEIGN_CLIENT_PACKAGE, "@FeignClient",
       SPRING_HTTP_EXCHANGE_PACKAGE,
       "@HttpExchange", "@GetExchange", "@PostExchange",
@@ -67,13 +67,12 @@ module Analyzer::Java
       "ResourceHandlerRegistry", "addResourceHandler",
     )
 
-    # `build_spring_indexes` gate: neither index can want a file that
-    # mentions neither marker.
+    # A composed annotation can import only another project annotation
+    # and have no Spring import of its own.
     STOMP_PREFIX_RE           = Regex.union("setApplicationDestinationPrefixes")
-    SPRING_WEB_BIND_RE        = Regex.union(SPRING_WEB_BIND_PACKAGE)
     META_ANNOTATION_RE        = Regex.union("@interface")
     PATH_PREFIX_RE            = Regex.union("addPathPrefix")
-    SPRING_INDEX_PRESCREEN_RE = Regex.union("setApplicationDestinationPrefixes", SPRING_WEB_BIND_PACKAGE, "addPathPrefix")
+    SPRING_INDEX_PRESCREEN_RE = Regex.union("setApplicationDestinationPrefixes", "@interface", "addPathPrefix")
     INJECTED_META_RE          = Regex.union(Noir::TreeSitterJavaParameterExtractor::INJECTED_PARAM_ANNOTATIONS.map { |name| "@#{name}" })
     # `implements Formatter<PetType>` / `Converter<String, PetType>`: the target type.
     CONVERTER_TARGET_RE = /\b(?:Formatter|Converter)\s*<\s*(?:[\w.]+\s*,\s*)?(?:[\w]+\.)*(\w+)\s*>/
@@ -92,7 +91,8 @@ module Analyzer::Java
     alias SpringRoute = Noir::TreeSitterJavaRouteExtractor::Route
     alias PackageScopeKey = Tuple(String, String)
 
-    private struct SpringMetaAnnotationIndex
+    private struct SpringMappingIndex
+      getter names = Set(String).new
       getter by_package : Hash(PackageScopeKey, Hash(String, SpringRouteMapping))
       getter by_fqcn : Hash(PackageScopeKey, SpringRouteMapping)
 
@@ -104,8 +104,9 @@ module Analyzer::Java
       # Each mapping is filed under its module (`project_root`) and under the
       # configured scan base (`scope_base`), so a controller can use a
       # meta-annotation declared in a sibling Maven/Gradle module. The
-      # module's own declaration wins (see `visible_meta_annotation_mappings`).
+      # module's own declaration wins (see `visible_spring_mappings`).
       def add(project_root : String, scope_base : String, package_name : String, annotation_name : String, mapping : SpringRouteMapping)
+        @names << annotation_name
         {project_root, "base:#{scope_base}"}.each do |scope|
           package_mappings = @by_package[{scope, package_name}] ||= Hash(String, SpringRouteMapping).new
           package_mappings[annotation_name] ||= mapping
@@ -121,13 +122,36 @@ module Analyzer::Java
       getter route : SpringRoute
       getter path : String
       getter source : String
-      getter package_name : String
 
-      def initialize(@route, @path, @source, @package_name)
+      def initialize(@route, @path, @source)
+      end
+
+      # The closest type annotation replaces the entire inherited one.
+      # Combine it with the method mapping before inferring parameter
+      # formats, which depend on the effective HTTP verb.
+      def bind(mapping : SpringRouteMapping?, &)
+        unless mapping
+          yield self
+          return
+        end
+        paths = mapping.paths.empty? ? [""] : mapping.paths
+        verbs = mapping.verbs
+        verbs = (verbs + [@route.verb]).uniq! if verbs.empty? || @route.verb != "ANY"
+        params = mapping.params + @route.params
+        params.uniq! { |param| {param.name, param.param_type, param.value} }
+        paths.each do |prefix|
+          path = Noir::URLPath.join_absorbing(prefix, @route.path)
+          verbs.each do |verb|
+            bound = SpringRoute.new(verb, path, @route.class_name, @route.method_name, @route.line, params,
+              @route.signature_line, mapping.prefix_unresolved? || @route.prefix_unresolved?, @route.declaration_byte)
+            yield SpringInterfaceRouteEntry.new(bound, @path, @source)
+          end
+        end
       end
     end
 
     private struct SpringInterfaceRouteIndex
+      getter type_mappings = SpringMappingIndex.new
       getter by_package : Hash(PackageScopeKey, Hash(String, Array(SpringInterfaceRouteEntry)))
       getter by_fqcn : Hash(PackageScopeKey, Array(SpringInterfaceRouteEntry))
 
@@ -211,7 +235,7 @@ module Analyzer::Java
             dto_index = with_jackson_defaults(dto_builder.build_for_with_root(path, content, root), path)
             feign_clients = Noir::TreeSitterJavaParameterExtractor.extract_feign_client_classes_from(root, content)
             http_exchange_clients = Noir::TreeSitterJavaParameterExtractor.extract_http_exchange_client_classes_from(root, content)
-            visible_meta_mappings = visible_meta_annotation_mappings(path, content, package_name, meta_annotation_index)
+            visible_meta_mappings = visible_spring_mappings(path, content, package_name, meta_annotation_index)
             imports = java_imports(content)
 
             # The file's String-constant table is identical for every
@@ -233,7 +257,23 @@ module Analyzer::Java
             model_attribute_methods = nil.as(Hash(String, Array(Tuple(String, Array(String))))?)
 
             inert_annotations = spring6_module?(project_root) ? spring_inert_annotations(path) : nil
-            Noir::TreeSitterJavaRouteExtractor.extract_routes_from(root, content, visible_meta_mappings, file_constants, inert_annotations).each do |route|
+            implementations = Noir::TreeSitterJavaRouteExtractor.extract_controller_interface_implementations_from(root, content, visible_meta_mappings, file_constants)
+            # A controller inherits its closest type mapping even for a new
+            # method or an override with its own method-level annotation.
+            inherited = nil
+            if implementations.any? { |impl| impl.mapping.nil? }
+              visible_types = visible_spring_mappings(path, content, package_name, interface_route_index.type_mappings)
+              inherited = Hash(String, SpringRouteMapping).new
+              implementations.each do |impl|
+                next if impl.mapping
+                impl.interface_names.each do |name|
+                  next unless parent = visible_types[name]?
+                  inherited[impl.class_name] = parent
+                  break
+                end
+              end
+            end
+            Noir::TreeSitterJavaRouteExtractor.extract_routes_from(root, content, visible_meta_mappings, file_constants, inert_annotations, inherited).each do |route|
               is_feign_client = feign_clients.includes?(route.class_name)
               is_http_exchange_client = http_exchange_clients.includes?(route.class_name)
               is_internal_client = is_feign_client || is_http_exchange_client
@@ -298,59 +338,61 @@ module Analyzer::Java
               @result << endpoint
             end
 
-            Noir::TreeSitterJavaRouteExtractor.extract_controller_interface_implementations_from(root, content, visible_meta_mappings, file_constants).each do |implementation|
+            implementations.each do |implementation|
+              mapping = implementation.mapping || inherited.try(&.[implementation.class_name]?)
               implementation.interface_names.each do |interface_name|
-                next if implementation.paths.empty?
                 # Concrete @Override that re-declares its own mapping
                 # annotation shadows the interface's method-level
                 # mapping (Spring closest-annotation-wins). The direct
                 # scan already emitted that route — skip the duplicate.
-                entries = visible_interface_routes(interface_route_index, path, package_name, imports, interface_name).reject do |entry|
-                  implementation.annotated_method_names.includes?(entry.route.method_name)
+                entries = [] of SpringInterfaceRouteEntry
+                visible_interface_routes(interface_route_index, path, package_name, imports, interface_name).each do |entry|
+                  next if implementation.annotated_method_names.includes?(entry.route.method_name)
+                  entry.bind(mapping) { |bound| entries << bound }
                 end
+                # A class verb can be shared by multiple method verbs.
+                entries.uniq! { |entry| {entry.path, entry.route.declaration_byte, entry.route.path, entry.route.verb} }
                 entry_params = interface_route_params(entries, dto_builder, injected_annotations, converted_types, injected_types)
                 handler_prefix, prefix_how = Noir::SpringPathPrefix.prefix_for(prefix_rules, prefix_types.fqn_for(path, implementation.class_name), prefix_types)
                 entries.each_with_index do |entry, entry_index|
                   entry_route = entry.route
-                  implementation.paths.each do |implementation_path|
-                    inherited_path = Noir::URLPath.join_rooted(implementation_path, entry_route.path)
-                    inherited_path = Noir::URLPath.join_rooted(handler_prefix, inherited_path) unless handler_prefix.empty?
-                    parameters = entry_params[entry_index].dup
-                    merge_route_condition_params(parameters, Noir::TreeSitterJavaRouteExtractor.request_params(implementation.params + entry_route.params))
+                  inherited_path = entry_route.path
+                  inherited_path = Noir::URLPath.join_rooted(handler_prefix, inherited_path) unless handler_prefix.empty?
+                  parameters = entry_params[entry_index].dup
+                  merge_route_condition_params(parameters, Noir::TreeSitterJavaRouteExtractor.request_params(entry_route.params))
 
-                    details = Details.new(@annotations.bind(PathInfo.new(entry.path, entry_route.line + 1), entry_route.method_name, PathInfo.new(path, implementation.line + 1), entry_route.declaration_byte))
-                    endpoint = spring_endpoint(spring_properties,
-                      Noir::URLPath.join_rooted(configured_base_path, inherited_path),
-                      entry_route.verb, parameters, details
-                    )
-                    prefix_how.try { |how| endpoint.mark_resolution("prefix", how) }
-                    endpoint.mark_resolution("prefix") if entry_route.prefix_unresolved? || implementation.prefix_unresolved?
-                    endpoint.route_conditions = implementation.params + entry_route.params
-                    # The body lives on the `@Override`, not the interface method;
-                    # no override in this class, no handler.
-                    param_index ||= Noir::TreeSitterJavaParameterExtractor.build_file_index(root, content)
-                    if (overloads = param_index.methods["#{implementation.class_name}##{entry_route.method_name}"]?) && (impl_method = overloads.first?) &&
-                       (impl_row = Noir::TreeSitter.name_row(impl_method))
-                      endpoint.mark_resolution("handler", Endpoint::RESOLUTION_HEURISTIC) if overloads.size > 1
-                      endpoint.handler = Handler.new("#{implementation.class_name}.#{entry_route.method_name}", path, impl_row + 1)
-                    end
-
-                    # The route is declared on the interface (springdoc /
-                    # OpenAPI `*Api` contracts), but the behaviour — and
-                    # thus the callees worth surfacing for ai-context —
-                    # lives in the `@Override` method on the concrete
-                    # controller currently being walked. Pull 1-hop
-                    # callees from that implementing body rather than the
-                    # empty interface method.
-                    if include_callee && !(implementation.class_name.empty? || entry_route.method_name.empty?)
-                      file_callees.callees_in_method(implementation.class_name, entry_route.method_name).each do |callee_entry|
-                        name, callee_path, callee_line = callee_entry
-                        endpoint.push_callee(Callee.new(name, path: callee_path, line: callee_line))
-                      end
-                    end
-
-                    @result << endpoint
+                  details = Details.new(@annotations.bind(PathInfo.new(entry.path, entry_route.line + 1), entry_route.method_name, PathInfo.new(path, implementation.line + 1), entry_route.declaration_byte))
+                  endpoint = spring_endpoint(spring_properties,
+                    Noir::URLPath.join_rooted(configured_base_path, inherited_path),
+                    entry_route.verb, parameters, details
+                  )
+                  prefix_how.try { |how| endpoint.mark_resolution("prefix", how) }
+                  endpoint.mark_resolution("prefix") if entry_route.prefix_unresolved?
+                  endpoint.route_conditions = entry_route.params
+                  # The body lives on the `@Override`, not the interface method;
+                  # no override in this class, no handler.
+                  param_index ||= Noir::TreeSitterJavaParameterExtractor.build_file_index(root, content)
+                  if (overloads = param_index.methods["#{implementation.class_name}##{entry_route.method_name}"]?) && (impl_method = overloads.first?) &&
+                     (impl_row = Noir::TreeSitter.name_row(impl_method))
+                    endpoint.mark_resolution("handler", Endpoint::RESOLUTION_HEURISTIC) if overloads.size > 1
+                    endpoint.handler = Handler.new("#{implementation.class_name}.#{entry_route.method_name}", path, impl_row + 1)
                   end
+
+                  # The route is declared on the interface (springdoc /
+                  # OpenAPI `*Api` contracts), but the behaviour — and
+                  # thus the callees worth surfacing for ai-context —
+                  # lives in the `@Override` method on the concrete
+                  # controller currently being walked. Pull 1-hop
+                  # callees from that implementing body rather than the
+                  # empty interface method.
+                  if include_callee && !(implementation.class_name.empty? || entry_route.method_name.empty?)
+                    file_callees.callees_in_method(implementation.class_name, entry_route.method_name).each do |callee_entry|
+                      name, callee_path, callee_line = callee_entry
+                      endpoint.push_callee(Callee.new(name, path: callee_path, line: callee_line))
+                    end
+                  end
+
+                  @result << endpoint
                 end
               end
             end
@@ -526,7 +568,7 @@ module Analyzer::Java
       Hash(String, SpringPathConfig),
       Hash(String, Hash(String, String)),
       Hash(String, Array(String)),
-      SpringMetaAnnotationIndex,
+      SpringMappingIndex,
       SpringInterfaceRouteIndex,
       Hash(String, Set(String)),
       Hash(String, Set(String)),
@@ -536,7 +578,8 @@ module Analyzer::Java
       path_configs = Hash(String, SpringPathConfig).new
       spring_property_maps = Hash(String, Hash(String, String)).new
       stomp_prefixes = Hash(String, Array(String)).new
-      meta_index = SpringMetaAnnotationIndex.new
+      meta_index = SpringMappingIndex.new
+      pending = Hash(String, Tuple(String, Set(String))).new
       # Per project root: `@interface` names meta-annotated with an injected
       # argument annotation (`@CurrentMember` carrying `@AuthenticationPrincipal`).
       # The index uses project-wide simple names, independent of imports.
@@ -559,12 +602,10 @@ module Analyzer::Java
           content.scan(CONVERTER_TARGET_RE) { |match| (converted_types[project_root] ||= Set(String).new) << match[1] }
         end
         needs_advice = content.includes?("ControllerAdvice") && content.includes?("InitBinder")
-        # One union pass rejects the files that can feed neither index
-        # before the two individual scans run.
-        needs_injected = content_matches?(content, META_ANNOTATION_RE) && content_matches?(content, INJECTED_META_RE)
-        next unless needs_advice || needs_injected || content_matches?(content, SPRING_INDEX_PRESCREEN_RE)
+        next unless needs_advice || content_matches?(content, SPRING_INDEX_PRESCREEN_RE)
         needs_stomp = content_matches?(content, STOMP_PREFIX_RE)
-        needs_meta = content_matches?(content, SPRING_WEB_BIND_RE) && content_matches?(content, META_ANNOTATION_RE)
+        needs_meta = content_matches?(content, META_ANNOTATION_RE)
+        needs_injected = needs_meta && content_matches?(content, INJECTED_META_RE)
         needs_prefix = content_matches?(content, PATH_PREFIX_RE)
         next unless needs_stomp || needs_meta || needs_injected || needs_prefix || needs_advice
 
@@ -587,9 +628,11 @@ module Analyzer::Java
 
           if needs_meta
             package_name = Noir::TreeSitterJavaParameterExtractor.extract_package_name_from(root, content)
-            Noir::TreeSitterJavaRouteExtractor.extract_meta_mappings_from(root, content, constants).each do |name, mapping|
+            unresolved = Set(String).new
+            Noir::TreeSitterJavaRouteExtractor.extract_meta_mappings_from(root, content, constants, pending: unresolved).each do |name, mapping|
               meta_index.add(project_root, configured_base_for(path), package_name, name, mapping)
             end
+            pending[path] = {package_name, unresolved} unless unresolved.empty?
           end
 
           (path_prefix_rules[project_root] ||= [] of Noir::SpringPathPrefix::Rule).concat(Noir::SpringPathPrefix.extract_rules(root, content, constants, path)) if needs_prefix
@@ -606,12 +649,37 @@ module Analyzer::Java
         path_configs[root] = spring_path_config(values)
       end
 
+      resolve_composed_mappings(pending, meta_index)
       interface_index = collect_interface_route_index(java_files, meta_index)
       {path_configs, spring_property_maps, stomp_prefixes, meta_index, interface_index, injected_annotations, converted_types, advice_binders, path_prefix_rules}
     end
 
+    # Retry only files that gained a visible parent. Keep names, never
+    # syntax nodes, between parses. Cycles stop when no parent resolves.
+    private def resolve_composed_mappings(pending : Hash(String, Tuple(String, Set(String))), index : SpringMappingIndex)
+      Noir::TreeSitterJavaRouteExtractor::MAX_MAPPING_DISTANCE.times do
+        changed = false
+        pending.reject! do |path, (package_name, parents)|
+          next false unless parents.any? { |name| index.names.includes?(name) }
+          content = read_file_content(path)
+          visible = visible_spring_mappings(path, content, package_name, index)
+          next false unless parents.any? { |name| visible.has_key?(name) }
+          parents.clear
+          Noir::TreeSitter.parse_java(content) do |root|
+            constants = Noir::TreeSitterJavaRouteExtractor.extract_string_constants_from(root, content, java_project_constants(path))
+            Noir::TreeSitterJavaRouteExtractor.extract_meta_mappings_from(root, content, constants, visible, parents).each do |name, mapping|
+              index.add(project_root_for(path), configured_base_for(path), package_name, name, mapping)
+              changed = true
+            end
+          end
+          parents.empty?
+        end
+        break unless changed
+      end
+    end
+
     private def collect_interface_route_index(java_files : Array(String),
-                                              meta_annotation_index : SpringMetaAnnotationIndex) : SpringInterfaceRouteIndex
+                                              meta_annotation_index : SpringMappingIndex) : SpringInterfaceRouteIndex
       index = SpringInterfaceRouteIndex.new
 
       # `java_files` is already extension-filtered and test-path-free.
@@ -623,18 +691,27 @@ module Analyzer::Java
         # keyword — the bulk of controller classes — can't contribute, so
         # skip the parse before the annotation gate below.
         next unless content_matches?(content, INTERFACE_OR_ABSTRACT_RE)
-        next unless content_matches?(content, INTERFACE_ROUTE_MARKER_RE)
+        # A contract may use only a local composed annotation. The
+        # package/import lookup below still decides which one is visible.
+        unless content_matches?(content, INTERFACE_ROUTE_MARKER_RE)
+          next if meta_annotation_index.names.empty?
+          next unless content.scan(/@([\w$]+)/).any? { |match| meta_annotation_index.names.includes?(match[1]) }
+        end
 
         Noir::TreeSitter.parse_java(content) do |root|
           package_name = Noir::TreeSitterJavaParameterExtractor.extract_package_name_from(root, content)
 
-          visible_meta_mappings = visible_meta_annotation_mappings(path, content, package_name, meta_annotation_index)
+          visible_meta_mappings = visible_spring_mappings(path, content, package_name, meta_annotation_index)
           constants = Noir::TreeSitterJavaRouteExtractor.extract_string_constants_from(root, content, java_project_constants(path))
           index_spring_annotations(root, content, path)
-          Noir::TreeSitterJavaRouteExtractor.extract_interface_routes_from(root, content, visible_meta_mappings, constants).each do |interface_name, routes|
+          type_mappings = Hash(String, SpringRouteMapping).new
+          Noir::TreeSitterJavaRouteExtractor.extract_interface_routes_from(root, content, visible_meta_mappings, constants, type_mappings).each do |interface_name, routes|
             routes.each do |route|
-              index.add(project_root_for(path), package_name, interface_name, SpringInterfaceRouteEntry.new(route, path, content, package_name))
+              index.add(project_root_for(path), package_name, interface_name, SpringInterfaceRouteEntry.new(route, path, content))
             end
+          end
+          type_mappings.each do |name, mapping|
+            index.type_mappings.add(project_root_for(path), configured_base_for(path), package_name, name, mapping)
           end
         end
       end
@@ -642,10 +719,10 @@ module Analyzer::Java
       index
     end
 
-    private def visible_meta_annotation_mappings(path : String,
-                                                 content : String,
-                                                 package_name : String,
-                                                 index : SpringMetaAnnotationIndex) : Hash(String, SpringRouteMapping)
+    private def visible_spring_mappings(path : String,
+                                        content : String,
+                                        package_name : String,
+                                        index : SpringMappingIndex) : Hash(String, SpringRouteMapping)
       mappings = Hash(String, SpringRouteMapping).new
       imports = java_imports(content)
       on_demand, single_type = imports.partition(&.ends_with?(".*"))

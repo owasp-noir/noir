@@ -1,0 +1,21 @@
+fixture: fixtures/java/spring_composition/
+counts: {techs: 1, endpoints: 6}
+endpoints:
+  - url: "/archive"
+    method: "GET"
+  - url: "/api/books"
+    method: "GET"
+  - url: "/api/books"
+    method: "POST"
+  - url: "/api/save"
+    method: "POST"
+    params:
+      - {name: "draft", type: "query"}
+  - url: "/reports/view"
+    method: "POST"
+    params:
+      - {name: "X-View", type: "header"}
+  - url: "/reports/new"
+    method: "GET"
+    params:
+      - {name: "X-View", type: "header"}

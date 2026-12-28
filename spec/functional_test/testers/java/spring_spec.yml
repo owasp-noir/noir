@@ -93,13 +93,13 @@ endpoints:
     params:
       - {name: "id", type: "path"}
       - {name: "id", type: "query"}
-  # CatalogApi.java + CatalogController.java
-  - url: "/api/catalog/{id}"
+  # CatalogController replaces the type mapping on CatalogApi.
+  - url: "/api/{id}"
     method: "GET"
     params:
       - {name: "id", type: "path"}
       - {name: "view", type: "query"}
-  - url: "/api/catalog"
+  - url: "/api"
     method: "POST"
     params:
       - {name: "title", type: "json"}
