@@ -62,6 +62,10 @@ module Noir::TSContractExtractor
     schema = static_value(value, ctx) || return "payload"
     # Plain field maps are wrapped as form-encoded structs by Effect 4.
     return "form" if ctx.grammar.type(schema) == "object"
+    if ctx.grammar.type(schema) == "member_expression"
+      prop = TreeSitter.field(schema, ctx.grammar.property_id)
+      return "form" if prop && text(prop, ctx) == "fields"
+    end
     return "payload" unless call_property(schema, ctx) == "pipe"
     kind = "payload"
     each_arg(schema, ctx) do |step|
