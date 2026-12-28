@@ -7,8 +7,9 @@ Each optional GET handler adds one query, one header and one cookie.
 Each resource adds a typed GET with a page query, four routes per file.
 With --http4k, expect GET /health plus GET /items/{index} with a query
 and a header. The models import Request but contain no routes.
-With --spring, generate only the requested controllers. Every route reads
+With --spring, generate only the requested controllers. Every controller route reads
 a page query and an X-Org header. The paths variant maps eight URLs per method.
+The inline and reference scenarios exercise route discovery with no inputs.
 """
 
 import argparse
@@ -42,6 +43,21 @@ def generate_http4k(destination, models, fields, handlers):
         )
 
 
+def generate_webflux(destination, mode, handlers):
+    imports = ("package bench\nimport org.springframework.context.annotation.*\n"
+               "import org.springframework.web.reactive.function.server.*\n")
+    for start in range(0, handlers, 25):
+        lines = [imports, f"@Configuration\nclass Items{start} {{",
+                 "    @Bean", "    fun routes(h: Handler) = coRouter {"]
+        for i in range(start, min(start + 25, handlers)):
+            if mode == "inline":
+                lines.append(f'        GET("/items/{i}") {{ ServerResponse.ok().buildAndAwait() }}')
+            else:
+                lines.append(f'        GET("/items/{i}", h::show)')
+        lines += ["    }", "}", ""]
+        (destination / f"Items{start}.kt").write_text("\n".join(lines), encoding="utf-8")
+
+
 def generate_spring(destination, mode, handlers):
     imports = ("package bench\nimport org.springframework.web.bind.annotation.*\n"
                "import jakarta.servlet.http.HttpServletRequest\n")
@@ -69,7 +85,7 @@ def main():
     parser.add_argument("destination", type=Path)
     framework = parser.add_mutually_exclusive_group()
     framework.add_argument("--http4k", action="store_true")
-    framework.add_argument("--spring", choices=["annotated", "servlet", "paths"])
+    framework.add_argument("--spring", choices=["annotated", "servlet", "paths", "inline", "reference"])
     parser.add_argument("--models", type=int, default=4000)
     parser.add_argument("--fields", type=int, default=50)
     parser.add_argument("--handlers", type=int, default=0)
@@ -91,6 +107,9 @@ def main():
     if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
         parser.error("destination must be empty")
     destination.mkdir(parents=True, exist_ok=True)
+    if args.spring in ("inline", "reference"):
+        generate_webflux(destination, args.spring, args.handlers)
+        return
     if args.spring:
         generate_spring(destination, args.spring, args.handlers)
         return

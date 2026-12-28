@@ -2,6 +2,7 @@
 # Each iteration reuses the parsed tree, as the Spring adapter does.
 require "../src/models/logger"
 require "../src/miniparsers/kotlin_parameter_extractor_ts"
+require "../src/miniparsers/kotlin_route_extractor_ts"
 
 private alias SpringParams = Noir::TreeSitterKotlinParameterExtractor
 
@@ -47,3 +48,47 @@ benchmark_handlers("annotated", %(@RequestParam("page") INPUT: Int, @RequestHead
 benchmark_handlers("servlet", "INPUT: HttpServletRequest", %(save(INPUT.getParameter("page"), INPUT.getHeader("X-Org"))), iterations)
 benchmark_handlers("maps", "@RequestParam INPUT: Map<String, String>, @RequestHeader headers: HttpHeaders", %(save(INPUT["page"], headers.getFirst("X-Org"))), iterations)
 benchmark_handlers("functional", "INPUT: ServerRequest", %(save(INPUT.queryParam("page"), INPUT.headers().firstHeader("X-Org"))), iterations)
+
+# The adapter has already parsed the source. Include the handler and
+# callee checks here so a missing registration cannot look like a speedup.
+private def benchmark_spring_routes(kind : String, iterations : Int32)
+  source = String.build do |io|
+    io << "class Api {\n"
+    io << "fun routes(h: Handler) = coRouter {\n" unless kind == "controller"
+    100.times do |i|
+      case kind
+      when "controller"
+        io << "@GetMapping(\"/items/" << i << "\")\nfun list" << i << "() = emptyList<String>()\n"
+      when "reference"
+        io << "GET(\"/items/" << i << "\", h::list" << i << ")\n"
+      when "inline"
+        io << "GET(\"/items/" << i << "\") { audit.record() }\n"
+      end
+    end
+    io << "}\n" unless kind == "controller"
+    io << "}\n"
+  end
+  constants = Hash(String, String).new
+  Noir::TreeSitter.parse_kotlin(source) do |root|
+    routes = Noir::TreeSitterKotlinRouteExtractor.extract_routes_from(root, source, constants, constants)
+    raise "lost routes" unless routes.size == 100
+    routes.each_with_index do |route, i|
+      raise "wrong route" unless route.verb == "GET" && route.path == "/items/#{i}"
+      raise "wrong reference" if kind == "reference" && route.handler_reference != "h::list#{i}"
+      raise "wrong callee" if kind == "inline" && route.inline_callees.first[:name] != "audit.record"
+    end
+    GC.collect
+    before = GC.stats.total_bytes
+    start = Process.times
+    checksum = 0_i64
+    iterations.times do
+      checksum += Noir::TreeSitterKotlinRouteExtractor.extract_routes_from(root, source, constants, constants).size
+    end
+    finish = Process.times
+    allocated = GC.stats.total_bytes - before
+    cpu_ms = (finish.utime - start.utime + finish.stime - start.stime) * 1000
+    puts "#{kind} #{cpu_ms.round(3)} #{allocated} #{checksum}"
+  end
+end
+
+%w[controller reference inline].each { |kind| benchmark_spring_routes(kind, iterations) }
