@@ -455,6 +455,186 @@ describe "Rust project route composition", tags: "functional" do
     routes.map { |ep| {ep.method, ep.url} }.should eq([{"POST", "/api/items"}])
   end
 
+  it "composes a mapped Rocket list at each mount and retains its path parameters" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      fn prepend(path: &str, item: Route) -> Route {
+          item.map_base(|old| format!("{}{}", path, /* old base */ old)).unwrap()
+      }
+      fn under(routes: Vec<Route>, base: &str) -> Vec<Route> {
+          routes.into_iter().map(|r| prepend(base, r)).collect()
+      }
+      mod api {
+          #[get("/items/<id>")] fn read(id: u64) {}
+          pub fn routes() -> Vec<Route> {
+              super::under(routes![read], "/v1")
+          }
+      }
+      fn app() { rocket::build().mount("/", api::routes()).mount("/api", api::routes()); }
+      RUST
+    routes.map(&.url).sort!.should eq(["/api/v1/items/{id}", "/v1/items/{id}"])
+    routes.each do |ep|
+      ep.handler.try(&.name).should eq("read")
+      ep.params.map(&.name).should eq(["id"])
+    end
+  end
+
+  it "binds Rocket collectors and leaves to their full inline scope" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      mod web { pub mod posts {
+          #[post("/new")] pub fn create() {}
+          pub fn routes() -> Vec<Route> { routes![self::create] }
+      }}
+      mod api { pub mod posts {
+          #[post("/posts")] pub fn create() {}
+          pub fn routes() -> Vec<Route> { routes![create] }
+      }}
+      fn app() {
+          rocket::build().mount("/", web::posts::routes()).mount("/api", api::posts::routes());
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/api/posts", "/new"])
+  end
+
+  it "distinguishes identically named files under different Rocket modules" do
+    root = File.expand_path("rocket-posts")
+    CodeLocator.instance.clear_all
+    {
+      "main.rs"      => %(mod web; mod api; fn app() { rocket::build().mount("/", routes![web::posts::create]).mount("/v1", routes![api::posts::create]); }),
+      "web/mod.rs"   => "pub mod posts;",
+      "api/mod.rs"   => "pub mod posts;",
+      "web/posts.rs" => %(#[post("/new")] pub fn create() {}),
+      "api/posts.rs" => %(#[post("/posts")] pub fn create() {}),
+    }.each { |file, text| CodeLocator.instance.register_file(File.join(root, "src", file), text) }
+    options = create_test_options
+    options["base"] = YAML::Any.new([YAML::Any.new(root)])
+    routes = Analyzer::Rust::Rocket.new(options).analyze
+    routes.map(&.url).sort!.should eq(["/new", "/v1/posts"])
+  ensure
+    CodeLocator.instance.clear_all
+  end
+
+  it "resolves an inline Rocket module inside an external file" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket,
+      %(mod users; fn app() { rocket::build().mount("/v1", routes![users::api::list]); }),
+      %(pub mod api { #[get("/users")] pub fn list() {} }))
+    routes.map(&.url).should eq(["/v1/users"])
+  end
+
+  it "follows Rocket route list appends without treating discarded calls as registrations" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      #[get("/one")] fn one() {}
+      #[get("/two")] fn two() {}
+      #[get("/other")] fn other() {}
+      fn first() -> Vec<Route> { routes![one] }
+      fn second() -> Vec<Route> { routes![two] }
+      fn unused() -> Vec<Route> { routes![other] }
+      fn combined() -> Vec<Route> {
+          unused();
+          let mut all = first();
+          all.append(&mut second());
+          all
+      }
+      fn app() { rocket::build().mount("/api", combined()).mount("/separate", unused()); }
+      RUST
+    routes.map(&.url).sort!.should eq(["/api/one", "/api/two", "/separate/other"])
+  end
+
+  it "follows simple rebase iterators, ignoring disabled wrapper definitions" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      #[get("/data")] fn read() {}
+      #[cfg(false)] fn under(p: &str, v: Vec<Route>) -> Vec<Route> { v }
+      fn under(p: &str, v: Vec<Route>) -> Vec<Route> {
+          v.into_iter().map(|r| r.rebase(p)).collect()
+      }
+      fn app() {
+          let prefix = "/v1";
+          rocket::build()
+              .mount("/api", under(prefix, routes![read]))
+              .mount("/", routes![read].into_iter().map(|r| r.rebase("/v2")).collect());
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/api/v1/data", "/v2/data"])
+  end
+
+  it "keeps manual Rocket rebases in outer-to-inner order" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      use rocket::{Route, http::Method};
+      fn app() {
+          let r = Route::new(Method::Get, "/x", handler);
+          let inner = r.map_base(|old| format!("{}{}", "/inside", old)).unwrap();
+          rocket::build().mount("/api", vec![inner.rebase("/outside")]);
+      }
+      RUST
+    routes.map(&.url).should eq(["/api/outside/inside/x"])
+  end
+
+  it "does not infer a prefix from unrelated or non-prepending Rocket helpers" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      #[get("/x")] fn x() {}
+      fn wrong(p: &str, input: Vec<Route>) -> Vec<Route> {
+          input.into_iter().map(|r| r.map_base(|old| format!("{}{}", old, p)).unwrap()).collect()
+      }
+      fn shadow(p: &str, input: Vec<Route>) -> Vec<Route> {
+          input.into_iter().map(|r| r.map_base(|p| format!("{}{}", p, p)).unwrap()).collect()
+      }
+      fn wrap(p: &str, input: Vec<Route>) -> Vec<Route> {
+          input.into_iter().map(|r| r.rebase(p)).collect()
+      }
+      fn app() {
+          {
+              let wrap = |_, list| list;
+              rocket::build().mount("/shadow", wrap("/guess", routes![x]));
+          }
+          rocket::build().mount("/one", wrong("/guess", routes![x]))
+              .mount("/two", shadow("/guess", routes![x]))
+              .mount("/three", foreign::wrap("/guess", routes![x]))
+              .mount("/four", wrap(config(), routes![x]))
+              .mount("/verified", routes![x]);
+      }
+      RUST
+    routes.map(&.url).should eq(["/verified/x"])
+  end
+
+  it "keeps impl collectors, nested functions and inline aliases separate" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      #[get("/first")] fn first() {}
+      #[get("/second")] fn second() {}
+      struct Site;
+      impl Site { fn routes() -> Vec<Route> { routes![first] } }
+      mod api {
+          #[get("/other")] fn other() {}
+          pub fn routes() -> Vec<Route> { routes![other] }
+      }
+      use api::routes as api_routes;
+      fn routes() -> Vec<Route> {
+          fn ignored() -> Vec<Route> { routes![first] }
+          routes![first];
+          routes![second]
+      }
+      fn app() {
+          rocket::build().mount("/site", Site::routes())
+              .mount("/api", api_routes()).mount("/main", routes());
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/api/other", "/main/second", "/site/first"])
+  end
+
+  it "resolves parent globs and explicit aliases without overriding local handlers" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      #[get("/parent")] fn index() {}
+      #[get("/shared")] fn shared() {}
+      mod inner {
+          use super::*;
+          use super::index as root;
+          #[get("/local")] fn index() {}
+          fn app() {
+              rocket::build().mount("/v1", routes![index, shared]).mount("/v2", routes![root]);
+          }
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/v1/local", "/v1/shared", "/v2/parent"])
+  end
+
   it "keeps Rocket mounts in files without route attributes" do
     routes = rust_project_routes(Analyzer::Rust::Rocket,
       %(mod users; fn app() { rocket::build().mount("/api", routes![users::show]); }),
