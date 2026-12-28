@@ -1,0 +1,53 @@
+# Extra registrations at the same Rocket revision as rust_routes.txt.
+# Each integration test is an independent app. Count explicit routes in
+# mount and Client::debug_with, including the seven common verbs for *.
+rocket/examples/config/src GET /
+rocket/examples/databases/src GET / GET,POST,DELETE /mysql GET,DELETE /mysql/{} GET,POST,DELETE /diesel GET,DELETE /diesel/{} GET,POST,DELETE /rusqlite GET,DELETE /rusqlite/{} GET,POST,DELETE /sqlx GET,DELETE /sqlx/{}
+rocket/examples/fairings/src GET /counts PUT / GET /token
+rocket/examples/manual-routing/src GET / GET /echo/{} GET,POST /upload GET /hello/{} GET /hi/{} GET /custom/{}
+rocket/examples/responders/src POST,GET,DELETE /file GET /stream/hi GET /stream/hi/{} GET /progress GET /redir GET /redir/login GET /redir/{} GET /content GET /content/{} GET /custom
+rocket/examples/static-files/src GET /second/{}
+rocket/examples/templating/src GET / GET /tera GET /tera/hello/{} GET /tera/about GET /hbs GET /hbs/hello/{} GET /hbs/about GET /minijinja GET /minijinja/hello/{} GET /minijinja/about
+rocket/examples/tls/src GET / * /{}
+rocket/examples/upgrade/src GET /echo
+rocket/core/lib/tests/absolute-uris-okay-issue-443.rs GET /http GET /rocket
+rocket/core/lib/tests/adhoc-uri-normalizer.rs GET /foo GET /bar GET /foo/{}/{} GET /doggy/{}/{} GET /base/foo GET /base/bar GET /base/foo/{}/{} GET /base/doggy/{}/{} GET /base/{}
+rocket/core/lib/tests/catcher-cookies-1213.rs GET /
+rocket/core/lib/tests/conditionally-set-server-header-996.rs GET /do_not_overwrite GET /use_default
+rocket/core/lib/tests/config-proxy-proto-header.rs GET /
+rocket/core/lib/tests/config-real-ip-header.rs GET /
+rocket/core/lib/tests/content-length.rs GET /
+rocket/core/lib/tests/cookies-private.rs POST,GET / GET /oh-no
+rocket/core/lib/tests/disconnect-handler-completion.rs GET /
+rocket/core/lib/tests/fairing_before_head_strip-issue-546.rs HEAD,GET /
+rocket/core/lib/tests/file_server.rs GET /default/{} GET /default/{}/{}
+rocket/core/lib/tests/forward-includes-status-1560.rs GET /auth GET /need-auth
+rocket/core/lib/tests/invalid-request-uri.rs GET /admin GET /{}
+rocket/core/lib/tests/limits.rs POST /
+rocket/core/lib/tests/lingering-shutdown.rs GET /
+rocket/core/lib/tests/local-request-content-type-issue-505.rs POST / POST /data
+rocket/core/lib/tests/local_request_private_cookie-issue-368.rs GET /
+rocket/core/lib/tests/many-cookie-jars-at-once.rs POST,GET /
+rocket/core/lib/tests/mapped-base-issue-1262.rs GET /a/b/{} GET /foo/a/b/{}
+rocket/core/lib/tests/msgpack_encoding.rs POST /named POST /compact
+rocket/core/lib/tests/multipart-binary-without-content-type-issue-2934.rs POST / POST /number POST /contents POST /capped-file POST /string POST /capped-bytes POST /capped-string POST /dispatch
+rocket/core/lib/tests/multipart-limit.rs POST /
+rocket/core/lib/tests/nested-fairing-attaches.rs GET /
+rocket/core/lib/tests/panic-handling.rs GET /panic GET /pre
+rocket/core/lib/tests/precise-content-type-matching.rs POST /first POST /second
+rocket/core/lib/tests/replace-content-type-518.rs POST /
+rocket/core/lib/tests/request-body-errors.rs POST /
+rocket/core/lib/tests/response-cancellation.rs GET / GET /ready
+rocket/core/lib/tests/response-framing.rs GET /failed-stream GET /{}/{}
+rocket/core/lib/tests/route_guard.rs GET /first/{} GET /second/{} GET /
+rocket/core/lib/tests/scoped-uri.rs GET / GET /{}
+rocket/core/lib/tests/segments-issues-41-86.rs GET /test/{} GET /two/{} GET /one/two/{} GET /{} GET /static/{}/is/{} GET /point/test/{} GET /point/two/{} GET /point/one/two/{} GET /point/static/{}/is/{}
+rocket/core/lib/tests/session-cookies-issue-1506.rs GET /
+rocket/core/lib/tests/shield.rs GET /
+rocket/core/lib/tests/shutdown-completion.rs GET / GET /infinite
+rocket/core/lib/tests/shutdown-fairings.rs GET /
+rocket/core/lib/tests/tls-handshakes.rs GET / GET /identity
+rocket/core/lib/tests/unread-request-body-issue-3004.rs POST /
+rocket/core/lib/tests/untracked-vs-tracked.rs POST,GET /
+rocket/core/lib/tests/upgrade-half-close.rs GET /
+rocket/core/lib/tests/uri-percent-encoding-issue-808.rs GET /hello/{} GET /raw GET /uri

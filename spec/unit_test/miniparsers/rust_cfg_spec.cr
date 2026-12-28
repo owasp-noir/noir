@@ -3,6 +3,15 @@ require "../../../src/miniparsers/rust_cfg"
 
 describe Noir::RustCfg do
   describe ".test_only_attribute?" do
+    it "evaluates boolean literals without interpreting raw flags or quoted values" do
+      ["false", "not(true)", "any(false, test)", "all(unix, false)"].each do |predicate|
+        Noir::RustCfg.test_only_attribute?("#[cfg(#{predicate})]").should be_true, predicate
+      end
+      ["true", "not(false)", "r#false", "not(r#true)", "any(test, true)", %q(feature = "false")].each do |predicate|
+        Noir::RustCfg.test_only_attribute?("#[cfg(#{predicate})]").should be_false, predicate
+      end
+    end
+
     it "evaluates nested predicates with test disabled and features unknown" do
       ["test", "all(test,unix)", "any(test,all(test,unix))", "not(not(test))", "any()"].each do |predicate|
         Noir::RustCfg.test_only_attribute?("#[cfg(#{predicate})]").should be_true
