@@ -978,53 +978,48 @@ module Analyzer::Kotlin
           @result << endpoint
         end
 
-        # Pin the parameter format to the FIRST verb seen for each
-        # (class, method) — for multi-verb `@RequestMapping(method =
-        # [GET, POST])` we want a single shared format so the
-        # `params=` constraint expansion matches across both routes
-        # (mirrors the legacy `||=` quirk: first verb wins).
-        first_verb = Hash(String, String).new
+        # Keep the first verb's binding format for multi-verb mappings.
+        # Expanded paths are adjacent. Keep only the last annotated handler
+        # and never share the cache across files or functional references.
+        first_verb = Hash(UInt32 | Tuple(String, String), String).new
+        local_constants = local_string_constants || Hash(String, String).new
+        previous = nil.as(HandlerInputs?)
         model_attribute_functions = nil.as(Hash(String, Array(String))?)
-        route_methods = routes.map { |route| route_method_node(method_nodes, route.class_name, route.method_name, route.line) }
-        routes.each_with_index do |route, idx|
-          first_verb[route_verb_key(route, route_methods[idx])] ||= route.verb
-        end
-
-        routes.each_with_index do |route, idx|
-          method = route_methods[idx]
-          format_verb = first_verb[route_verb_key(route, method)]? || route.verb
-
-          # Pass only the `consumes`-derived format (nil when absent). The
-          # verb default (POST → form, others → query) is applied
-          # per-parameter inside the extractor so an explicit @RequestBody
-          # on a POST resolves to json instead of being dragged to form.
-          parameter_format =
-            if method
-              Noir::TreeSitterKotlinParameterExtractor.extract_consumes_from_method(method, content)
-            else
-              Noir::TreeSitterKotlinParameterExtractor.extract_consumes_from(
-                root, content, route.class_name, route.method_name
+        routes.each do |route|
+          method = route_method_node(method_nodes, route.class_name, route.method_name, route.line)
+          offset = method.try { |node| LibTreeSitter.ts_node_start_byte(node) }
+          format_verb = first_verb[offset || {route.class_name, route.method_name}] ||= route.verb
+          conditions = nil
+          parameter_format = nil
+          if !route.handler_reference && (cached = previous) && cached.offset == offset
+            # Endpoint.new detaches parameters. Conditions are assigned separately.
+            parameters = cached.parameters
+            conditions = cached.conditions.map(&.detached_copy)
+          elsif method
+            parameter_format = Noir::TreeSitterKotlinParameterExtractor.extract_consumes_from_method(method, content)
+            parameters = Noir::TreeSitterKotlinParameterExtractor.extract_method_parameters_from_method(
+              method, content, format_verb, parameter_format, dto_index, string_constants, local_constants,
+              resolver_injected_annotations(path), resolver_injected_types(path)
+            )
+            conditions = Noir::TreeSitterKotlinParameterExtractor.extract_route_conditions_from_method(
+              method, content, format_verb, string_constants, local_constants
+            )
+            if route.handler_reference
+              parameters.concat(
+                Noir::TreeSitterKotlinParameterExtractor.extract_server_request_parameters_from_method(
+                  method, content, format_verb, parameter_format, dto_index
+                )
               )
+            elsif offset
+              previous = HandlerInputs.new(offset, parameters, conditions)
             end
-
-          parameters =
-            if method
-              Noir::TreeSitterKotlinParameterExtractor.extract_method_parameters_from_method(
-                method, content, format_verb, parameter_format, dto_index, string_constants, local_string_constants || Hash(String, String).new,
-                resolver_injected_annotations(path), resolver_injected_types(path)
-              )
-            else
-              Noir::TreeSitterKotlinParameterExtractor.extract_method_parameters_from(
-                root, content, route.class_name, route.method_name, format_verb, parameter_format, dto_index,
-                string_constants, local_string_constants || Hash(String, String).new, resolver_injected_annotations(path),
-                resolver_injected_types(path)
-              )
-            end
-          if route.handler_reference && method
-            parameters.concat(
-              Noir::TreeSitterKotlinParameterExtractor.extract_server_request_parameters_from_method(
-                method, content, format_verb, parameter_format, dto_index
-              )
+          else
+            parameter_format = Noir::TreeSitterKotlinParameterExtractor.extract_consumes_from(
+              root, content, route.class_name, route.method_name
+            )
+            parameters = Noir::TreeSitterKotlinParameterExtractor.extract_method_parameters_from(
+              root, content, route.class_name, route.method_name, format_verb, parameter_format, dto_index,
+              string_constants, local_constants, resolver_injected_annotations(path), resolver_injected_types(path)
             )
           end
 
@@ -1035,11 +1030,7 @@ module Analyzer::Kotlin
           endpoint = spring_endpoint(spring_properties, Noir::URLPath.join_rooted(base_path, route.path), route.verb, parameters, details)
           endpoint.mark_resolution("prefix") if route.prefix_unresolved?
           endpoint.handler = jvm_route_handler(route, path)
-          if method
-            endpoint.route_conditions = Noir::TreeSitterKotlinParameterExtractor.extract_route_conditions_from_method(
-              method, content, format_verb, string_constants, local_string_constants || Hash(String, String).new
-            )
-          end
+          endpoint.route_conditions = conditions if conditions
           attach_method_security_tags(endpoint, method, content, path)
 
           # Functional router method references can point at a handler
@@ -1196,11 +1187,7 @@ module Analyzer::Kotlin
       Noir::TreeSitter.node_start_row(node) <= line <= Noir::TreeSitter.node_end_row(node)
     end
 
-    # Pins the `params=` format per handler function, not per name.
-    private def route_verb_key(route, method : LibTreeSitter::TSNode?) : String
-      row = method ? Noir::TreeSitter.node_start_row(method) : -1
-      "#{route.class_name}##{route.method_name}@#{row}"
-    end
+    private record HandlerInputs, offset : UInt32, parameters : Array(Param), conditions : Array(Param)
 
     # Preserve the analyzer's method-only tags (also used without -T) and
     # their display order. Use the same declaration data as the auth tagger.

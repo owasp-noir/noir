@@ -3,11 +3,11 @@ require "../models/endpoint"
 require "../models/code_locator"
 require "./extraction_result_cache"
 require "./import_graph"
-require "./kotlin_source_mask"
 require "../utils/text_file"
 require "../utils/jvm_literal"
 require "../utils/jackson_naming"
 require "./jvm_ts_helpers"
+require "./kotlin_spring_request_reads"
 
 module Noir
   # Tree-sitter-backed parameter extractor for Kotlin Spring.
@@ -38,7 +38,7 @@ module Noir
   #     dispatch convention).
   #
   # Not covered yet (see #1298):
-  #   * HttpServletRequest body scan — Kotlin idiom rarely uses it.
+  #   * Raw servlet input stream decoding.
   #   * Meta-annotations (custom annotations composing `@RequestMapping`).
   module TreeSitterKotlinParameterExtractor
     extend self
@@ -73,7 +73,7 @@ module Noir
 
     INJECTED_PARAM_ANNOTATIONS = Set{
       "AuthenticationPrincipal", "CurrentUser", "CurrentSecurityContext",
-      "SessionAttribute", "RequestAttribute",
+      "SessionAttribute", "RequestAttribute", "Value",
     }
 
     # Verbs whose `params = [...]` constraint emits as query
@@ -225,7 +225,7 @@ module Noir
       qualified = name
       node = decl
       while node = Noir::TreeSitter.parent(node)
-        ty = Noir::TreeSitter.node_type(node)
+        ty = Noir::TreeSitter.kotlin_node_type(node)
         next unless ty == "class_declaration" || ty == "object_declaration"
         outer = type_identifier_text(node, source)
         qualified = "#{outer}.#{qualified}" unless outer.empty?
@@ -308,7 +308,7 @@ module Noir
     def extract_class_supertypes_from(root : LibTreeSitter::TSNode, source : String) : Hash(String, String)
       results = Hash(String, String).new
       walk_class_containers(root) do |decl|
-        next unless Noir::TreeSitter.node_type(decl) == "class_declaration"
+        next unless Noir::TreeSitter.kotlin_node_type(decl) == "class_declaration"
         name = type_identifier_text(decl, source)
         next if name.empty?
         sup = superclass_name(decl, source)
@@ -324,7 +324,7 @@ module Noir
       count = LibTreeSitter.ts_node_named_child_count(decl)
       count.times do |i|
         child = LibTreeSitter.ts_node_named_child(decl, i.to_u32)
-        ty = Noir::TreeSitter.node_type(child)
+        ty = Noir::TreeSitter.kotlin_node_type(child)
         next unless ty.includes?("delegation")
         name = constructor_super_in(child, source, 0)
         return name unless name.empty?
@@ -334,9 +334,9 @@ module Noir
 
     private def constructor_super_in(node : LibTreeSitter::TSNode, source : String, depth : Int32) : String
       return "" if depth > 4
-      if Noir::TreeSitter.node_type(node) == "constructor_invocation"
+      if Noir::TreeSitter.kotlin_node_type(node) == "constructor_invocation"
         Noir::TreeSitter.each_named_child(node) do |c|
-          return leaf_type_name(c, source) if Noir::TreeSitter.node_type(c) == "user_type"
+          return leaf_type_name(c, source) if Noir::TreeSitter.kotlin_node_type(c) == "user_type"
         end
         return ""
       end
@@ -400,36 +400,32 @@ module Noir
       conditions
     end
 
+    private EMPTY_REQUEST_CONSTANTS = Hash(String, String).new
+
     def extract_server_request_parameters_from_method(method : LibTreeSitter::TSNode,
                                                       source : String,
                                                       verb : String,
                                                       parameter_format : String?,
                                                       class_fields : Hash(String, Array(FieldInfo))) : Array(Param)
       params = [] of Param
-      body = Noir::KotlinSourceMask.code_only(Noir::TreeSitter.node_text(method, source))
-      request_names = server_request_parameter_names(body)
-      return params if request_names.empty?
-
-      request_names.each do |request_name|
-        query_re, first_header_re, header_re = server_request_param_regexes(request_name)
-
-        body.scan(query_re) do |match|
-          push_unique_param(params, Param.new(match[1], "", "query"))
-        end
-
-        body.scan(first_header_re) do |match|
-          push_unique_param(params, Param.new(match[1], "", "header"))
-        end
-
-        body.scan(header_re) do |match|
-          push_unique_param(params, Param.new(match[1], "", "header"))
+      arguments = function_value_parameters(method)
+      return params unless arguments
+      bindings = Bindings.new
+      TS.each_named_arg(arguments) do |param|
+        next unless TS.node_type?(param, "parameter")
+        id = TS.first_named_arg(param)
+        next unless id && TS.node_type?(id, "simple_identifier")
+        TS.each_named_arg(param) do |child|
+          next unless TS.kotlin_node_type(child).in?("user_type", "nullable_type")
+          bindings[TS.node_text(id, source)] = :server if simple_declared_type(child, source) == "ServerRequest"
         end
       end
-
-      body_type_names(body, request_names).each do |type_name|
-        append_body_type_params(params, type_name, verb, parameter_format, class_fields)
+      return params if bindings.empty?
+      bodies = [] of String if verb.upcase.in?("POST", "PUT", "PATCH")
+      scan_request_body(method, bindings, ReadContext.new(source, params, EMPTY_REQUEST_CONSTANTS, EMPTY_REQUEST_CONSTANTS, bodies))
+      bodies.try &.each do |type_name|
+        append_body_type_params(params, type_name, parameter_format, class_fields)
       end
-
       params
     end
 
@@ -448,7 +444,7 @@ module Noir
       return unless args
       result : String? = nil
       Noir::TreeSitter.each_named_child(args) do |arg|
-        next unless Noir::TreeSitter.node_type(arg) == "value_argument"
+        next unless Noir::TreeSitter.kotlin_node_type(arg) == "value_argument"
         kind, key, value = classify_value_argument(arg, source)
         next unless kind == :keyword && key == "consumes"
         next unless value
@@ -476,9 +472,9 @@ module Noir
 
     def extract_package_name_from(root : LibTreeSitter::TSNode, source : String) : String
       Noir::TreeSitter.each_named_child(root) do |node|
-        next unless Noir::TreeSitter.node_type(node) == "package_header"
+        next unless Noir::TreeSitter.kotlin_node_type(node) == "package_header"
         Noir::TreeSitter.each_named_child(node) do |child|
-          ty = Noir::TreeSitter.node_type(child)
+          ty = Noir::TreeSitter.kotlin_node_type(child)
           if ty == "identifier" || ty == "simple_identifier"
             return Noir::TreeSitter.node_text(child, source)
           end
@@ -507,14 +503,14 @@ module Noir
     # changing the language-neutral import graph.
     def each_import_from(root : LibTreeSitter::TSNode, source : String, &)
       Noir::TreeSitter.each_named_child(root) do |node|
-        next unless Noir::TreeSitter.node_type(node) == "import_list"
+        next unless Noir::TreeSitter.kotlin_node_type(node) == "import_list"
         Noir::TreeSitter.each_named_child(node) do |header|
-          next unless Noir::TreeSitter.node_type(header) == "import_header"
+          next unless Noir::TreeSitter.kotlin_node_type(header) == "import_header"
           path = ""
           wildcard = false
           alias_name = nil
           Noir::TreeSitter.each_named_child(header) do |child|
-            case Noir::TreeSitter.node_type(child)
+            case Noir::TreeSitter.kotlin_node_type(child)
             when "identifier", "simple_identifier"
               path = Noir::TreeSitter.node_text(child, source) if path.empty?
             when "wildcard_import"
@@ -538,7 +534,7 @@ module Noir
         body = class_body_of(decl)
         next unless body
         Noir::TreeSitter.each_named_child(body) do |member|
-          next unless Noir::TreeSitter.node_type(member) == "function_declaration"
+          next unless Noir::TreeSitter.kotlin_node_type(member) == "function_declaration"
           method_name = function_name(member, source)
           next if method_name.empty?
           key = "#{class_name}##{method_name}"
@@ -558,7 +554,7 @@ module Noir
                                             result : Hash(String, LibTreeSitter::TSNode))
       orphan_class : String? = nil
       Noir::TreeSitter.each_named_child(root) do |child|
-        case Noir::TreeSitter.node_type(child)
+        case Noir::TreeSitter.kotlin_node_type(child)
         when "class_declaration", "object_declaration", "interface_declaration"
           if class_body_of(child).nil? && !abstract_type?(child, source)
             class_name = type_identifier_text(child, source)
@@ -608,7 +604,7 @@ module Noir
                                               source : String,
                                               class_name : String,
                                               result : Hash(String, LibTreeSitter::TSNode))
-      if Noir::TreeSitter.node_type(node) == "function_declaration"
+      if Noir::TreeSitter.kotlin_node_type(node) == "function_declaration"
         method_name = function_name(node, source)
         result["#{class_name}##{method_name}"] ||= node unless method_name.empty?
         return
@@ -620,7 +616,7 @@ module Noir
     end
 
     private def walk_class_containers(node : LibTreeSitter::TSNode, &block : LibTreeSitter::TSNode ->)
-      ty = Noir::TreeSitter.node_type(node)
+      ty = Noir::TreeSitter.kotlin_node_type(node)
       if ty == "class_declaration" || ty == "object_declaration" || ty == "interface_declaration"
         block.call(node)
       end
@@ -633,7 +629,7 @@ module Noir
       count = LibTreeSitter.ts_node_named_child_count(decl)
       count.times do |i|
         child = LibTreeSitter.ts_node_named_child(decl, i.to_u32)
-        return child if Noir::TreeSitter.node_type(child) == "class_body"
+        return child if Noir::TreeSitter.kotlin_node_type(child) == "class_body"
       end
       nil
     end
@@ -642,7 +638,7 @@ module Noir
       count = LibTreeSitter.ts_node_named_child_count(decl)
       count.times do |i|
         child = LibTreeSitter.ts_node_named_child(decl, i.to_u32)
-        return child if Noir::TreeSitter.node_type(child) == "primary_constructor"
+        return child if Noir::TreeSitter.kotlin_node_type(child) == "primary_constructor"
       end
       nil
     end
@@ -660,7 +656,7 @@ module Noir
         next unless body
         Noir::TreeSitter.each_named_child(body) do |member|
           next if result
-          next unless Noir::TreeSitter.node_type(member) == "function_declaration"
+          next unless Noir::TreeSitter.kotlin_node_type(member) == "function_declaration"
           fname = function_name(member, source)
           if fname == method_name
             result = member
@@ -674,7 +670,7 @@ module Noir
       count = LibTreeSitter.ts_node_named_child_count(func)
       count.times do |i|
         child = LibTreeSitter.ts_node_named_child(func, i.to_u32)
-        if Noir::TreeSitter.node_type(child) == "simple_identifier"
+        if Noir::TreeSitter.kotlin_node_type(child) == "simple_identifier"
           return Noir::TreeSitter.node_text(child, source)
         end
       end
@@ -687,14 +683,14 @@ module Noir
       mods = find_modifiers(decl)
       return unless mods
       Noir::TreeSitter.each_named_child(mods) do |ann|
-        next unless Noir::TreeSitter.node_type(ann) == "annotation"
+        next unless Noir::TreeSitter.kotlin_node_type(ann) == "annotation"
         Noir::TreeSitter.each_named_child(ann) do |child|
-          ty = Noir::TreeSitter.node_type(child)
+          ty = Noir::TreeSitter.kotlin_node_type(child)
           if ty == "user_type" || ty == "constructor_invocation"
             user_type_node = ty == "user_type" ? child : nil
             if ty == "constructor_invocation"
               Noir::TreeSitter.each_named_child(child) do |sub|
-                user_type_node = sub if Noir::TreeSitter.node_type(sub) == "user_type"
+                user_type_node = sub if Noir::TreeSitter.kotlin_node_type(sub) == "user_type"
               end
             end
             next unless user_type_node
@@ -711,9 +707,9 @@ module Noir
     # node when present.
     private def annotation_args(ann : LibTreeSitter::TSNode) : LibTreeSitter::TSNode?
       Noir::TreeSitter.each_named_child(ann) do |child|
-        next unless Noir::TreeSitter.node_type(child) == "constructor_invocation"
+        next unless Noir::TreeSitter.kotlin_node_type(child) == "constructor_invocation"
         Noir::TreeSitter.each_named_child(child) do |sub|
-          return sub if Noir::TreeSitter.node_type(sub) == "value_arguments"
+          return sub if Noir::TreeSitter.kotlin_node_type(sub) == "value_arguments"
         end
       end
       nil
@@ -728,8 +724,8 @@ module Noir
       key = ""
       key_node : LibTreeSitter::TSNode? = nil
       value : LibTreeSitter::TSNode? = nil
-      Noir::TreeSitter.each_named_child(arg) do |child|
-        case Noir::TreeSitter.node_type(child)
+      Noir::TreeSitter.each_named_arg(arg) do |child|
+        case Noir::TreeSitter.kotlin_node_type(child)
         when "simple_identifier"
           if key_node
             value = child
@@ -770,7 +766,7 @@ module Noir
                                       sink : Array(String),
                                       string_constants : Hash(String, String),
                                       local_string_constants : Hash(String, String))
-      case Noir::TreeSitter.node_type(node)
+      case Noir::TreeSitter.kotlin_node_type(node)
       when "string_literal"
         text = decode_string_literal(node, source)
         sink << text unless text.empty?
@@ -784,11 +780,11 @@ module Noir
         end
       when "call_expression"
         Noir::TreeSitter.each_named_child(node) do |child|
-          if Noir::TreeSitter.node_type(child) == "call_suffix"
+          if Noir::TreeSitter.kotlin_node_type(child) == "call_suffix"
             Noir::TreeSitter.each_named_child(child) do |suf|
-              next unless Noir::TreeSitter.node_type(suf) == "value_arguments"
+              next unless Noir::TreeSitter.kotlin_node_type(suf) == "value_arguments"
               Noir::TreeSitter.each_named_child(suf) do |va|
-                next unless Noir::TreeSitter.node_type(va) == "value_argument"
+                next unless Noir::TreeSitter.kotlin_node_type(va) == "value_argument"
                 Noir::TreeSitter.each_named_child(va) do |v|
                   collect_string_values(v, source, sink, string_constants, local_string_constants)
                 end
@@ -802,7 +798,7 @@ module Noir
     private def decode_string_literal(node : LibTreeSitter::TSNode, source : String) : String
       buf = String.build do |io|
         Noir::TreeSitter.each_named_child(node) do |child|
-          if Noir::TreeSitter.node_type(child) == "string_content"
+          if Noir::TreeSitter.kotlin_node_type(child) == "string_content"
             io << Noir::TreeSitter.kotlin_string_content(child, node, source)
           end
         end
@@ -814,7 +810,8 @@ module Noir
 
     # `org.x.Sort?` -> `Sort`, `List<Item>` -> `List`.
     private def simple_declared_type(node : LibTreeSitter::TSNode, source : String) : String
-      Noir::TreeSitter.node_text(node, source).split('<').first.rchop('?').split('.').last.strip
+      text = TS.node_text(node, source)
+      text.partition('<').first.rchop('?').rpartition('.').last.strip
     end
 
     # `private` / `protected` / `internal` from a property's modifiers;
@@ -822,9 +819,9 @@ module Noir
     # so binders that accept "public or settable" are unaffected.
     private def field_visibility(node : LibTreeSitter::TSNode, source : String) : String
       Noir::TreeSitter.each_named_child(node) do |child|
-        next unless Noir::TreeSitter.node_type(child) == "modifiers"
+        next unless Noir::TreeSitter.kotlin_node_type(child) == "modifiers"
         Noir::TreeSitter.each_named_child(child) do |modifier|
-          return Noir::TreeSitter.node_text(modifier, source) if Noir::TreeSitter.node_type(modifier) == "visibility_modifier"
+          return Noir::TreeSitter.node_text(modifier, source) if Noir::TreeSitter.kotlin_node_type(modifier) == "visibility_modifier"
         end
       end
       "public"
@@ -838,13 +835,13 @@ module Noir
       # 1. Primary constructor `class_parameter`s.
       if pc = primary_constructor_of(decl)
         Noir::TreeSitter.each_named_child(pc) do |param|
-          next unless Noir::TreeSitter.node_type(param) == "class_parameter"
+          next unless Noir::TreeSitter.kotlin_node_type(param) == "class_parameter"
           name = ""
           init = ""
           init_string = false
           type_name = ""
           Noir::TreeSitter.each_named_child(param) do |child|
-            case Noir::TreeSitter.node_type(child)
+            case Noir::TreeSitter.kotlin_node_type(child)
             when "simple_identifier"
               name = Noir::TreeSitter.node_text(child, source) if name.empty?
             when "string_literal"
@@ -882,7 +879,7 @@ module Noir
         auto_detect = header.matches?(JSON_AUTO_DETECT_RE)
         last_prop_name : String? = nil
         Noir::TreeSitter.each_named_child(body) do |member|
-          case Noir::TreeSitter.node_type(member)
+          case Noir::TreeSitter.kotlin_node_type(member)
           when "getter", "setter", "property_accessor"
             # A standalone accessor parsed as a sibling belongs to the
             # property just before it (`val isNew: Boolean\n  get() =
@@ -903,10 +900,10 @@ module Noir
             init_string = false
             type_name = ""
             Noir::TreeSitter.each_named_child(member) do |child|
-              case Noir::TreeSitter.node_type(child)
+              case Noir::TreeSitter.kotlin_node_type(child)
               when "variable_declaration"
                 Noir::TreeSitter.each_named_child(child) do |sub|
-                  case Noir::TreeSitter.node_type(sub)
+                  case Noir::TreeSitter.kotlin_node_type(sub)
                   when "simple_identifier"
                     name = Noir::TreeSitter.node_text(sub, source) if name.empty?
                   when "user_type", "nullable_type"
@@ -956,7 +953,7 @@ module Noir
 
     private def json_property_annotated?(decl : LibTreeSitter::TSNode, source : String) : Bool
       Noir::TreeSitter.each_named_child(decl) do |child|
-        case Noir::TreeSitter.node_type(child)
+        case Noir::TreeSitter.kotlin_node_type(child)
         when "modifiers", "annotation"
           return true if Noir::TreeSitter.node_text(child, source).matches?(JSON_PROPERTY_ANNOTATION_RE)
         end
@@ -966,7 +963,7 @@ module Noir
 
     private def json_property_name(decl : LibTreeSitter::TSNode, source : String) : String?
       Noir::TreeSitter.each_named_child(decl) do |child|
-        case Noir::TreeSitter.node_type(child)
+        case Noir::TreeSitter.kotlin_node_type(child)
         when "modifiers", "parameter_modifiers", "annotation"
           if match = Noir::TreeSitter.node_text(child, source).match(JSON_PROPERTY_RE)
             return match[1]
@@ -981,7 +978,7 @@ module Noir
     # backing field, which must not be treated as a bindable request field.
     private def property_has_accessor?(member : LibTreeSitter::TSNode) : Bool
       Noir::TreeSitter.each_named_child(member) do |child|
-        ty = Noir::TreeSitter.node_type(child)
+        ty = Noir::TreeSitter.kotlin_node_type(child)
         return true if ty == "getter" || ty == "setter" || ty == "property_accessor" || ty == "property_delegate"
       end
       false
@@ -1090,19 +1087,25 @@ module Noir
       return params unless fparams
 
       current_format = parameter_format
+      bindings = nil.as(Bindings?)
       pending_modifiers : LibTreeSitter::TSNode? = nil
 
       Noir::TreeSitter.each_named_child(fparams) do |child|
-        case Noir::TreeSitter.node_type(child)
+        case Noir::TreeSitter.kotlin_node_type(child)
         when "parameter_modifiers"
           pending_modifiers = child
         when "parameter"
           current_format = emit_param_for(
-            child, method, pending_modifiers, source, verb, current_format, parameter_format, class_fields, params,
+            child, pending_modifiers, source, verb, current_format, parameter_format, class_fields, params,
             string_constants, local_string_constants, injected_annotations, injected_types
-          )
+          ) do |name, kind|
+            (bindings ||= Bindings.new)[name] = kind
+          end
           pending_modifiers = nil
         end
+      end
+      if receivers = bindings
+        scan_request_body(method, receivers, ReadContext.new(source, params, string_constants, local_string_constants))
       end
       # A JSON body and a form body cannot share one request: a value Spring
       # binds implicitly next to a JSON `@RequestBody` (`create(type: String,
@@ -1120,13 +1123,12 @@ module Noir
       count = LibTreeSitter.ts_node_named_child_count(method)
       count.times do |i|
         child = LibTreeSitter.ts_node_named_child(method, i.to_u32)
-        return child if Noir::TreeSitter.node_type(child) == "function_value_parameters"
+        return child if Noir::TreeSitter.kotlin_node_type(child) == "function_value_parameters"
       end
       nil
     end
 
     private def emit_param_for(param : LibTreeSitter::TSNode,
-                               method : LibTreeSitter::TSNode,
                                modifiers : LibTreeSitter::TSNode?,
                                source : String,
                                verb : String,
@@ -1137,12 +1139,13 @@ module Noir
                                string_constants : Hash(String, String),
                                local_string_constants : Hash(String, String),
                                injected_annotations : Set(String),
-                               injected_types : Set(String)) : String?
+                               injected_types : Set(String),
+                               & : String, Symbol ->) : String?
       arg_name = ""
       type_name = ""
       type_text = ""
       Noir::TreeSitter.each_named_child(param) do |child|
-        case Noir::TreeSitter.node_type(child)
+        case Noir::TreeSitter.kotlin_node_type(child)
         when "simple_identifier"
           arg_name = Noir::TreeSitter.node_text(child, source) if arg_name.empty?
         when "user_type", "nullable_type", "type_identifier"
@@ -1150,16 +1153,8 @@ module Noir
           # DTO key. `nullable_type` wraps a `user_type`; `user_type`
           # wraps a `type_identifier`.
           if type_name.empty?
-            type_name = leaf_type_name(child, source)
-            type_text = Noir::TreeSitter.node_text(child, source)
-            # `leaf_type_name` keeps the first segment of `Outer.Inner`,
-            # which names the outer class; bind the nested one it means.
-            segments = type_segments(child, source)
-            # The longest dotted suffix the index knows, else the simple name.
-            if segments.size > 1
-              type_name = (0...segments.size - 1).map { |i| segments[i..].join('.') }
-                .find { |key| class_fields.has_key?(key) } || segments.last
-            end
+            type_text = TS.node_text(child, source)
+            type_name = declared_parameter_type(child, source, type_text, class_fields)
           end
         end
       end
@@ -1169,14 +1164,23 @@ module Noir
       ann_node : LibTreeSitter::TSNode? = nil
       injected_param = false
       model_attribute = false
-      validation_groups = active_validation_groups(modifiers, source)
+      qualifier = nil
       if modifiers
         Noir::TreeSitter.each_named_child(modifiers) do |ann|
-          next unless Noir::TreeSitter.node_type(ann) == "annotation"
+          next unless Noir::TreeSitter.kotlin_node_type(ann) == "annotation"
           name = annotation_simple_name(ann, source)
           injected_param = true if INJECTED_PARAM_ANNOTATIONS.includes?(name) || injected_annotations.includes?(name)
           model_attribute = true if name == "ModelAttribute"
           case name
+          when "Qualifier"
+            if (qualifier_args = annotation_args(ann)) && (arg = TS.first_named_arg(qualifier_args))
+              _, _, value = classify_value_argument(arg, source)
+              qualifier = wire_value(value, source, string_constants, local_string_constants) if value
+            end
+          when "RequestPart"
+            ann_kind = :part
+            ann_node = ann
+            break
           when "PathVariable", "DestinationVariable"
             ann_kind = :path
             ann_node = ann
@@ -1219,12 +1223,16 @@ module Noir
       # Inputs read through the request object, and a `Pageable`'s query
       # values; neither passes a format on to the next argument.
       if ann_kind.nil? && !class_fields.has_key?(type_name)
-        if type_name == "HttpServletRequest"
-          value_format = method_format == "form" || verb == "POST" ? "form" : "query"
-          scan_key_reads(method, source, arg_name, {"getParameter" => value_format, "getHeader" => "header"}, sink)
+        if REQUEST_TYPES.includes?(type_name)
+          form = method_format == "form" || (method_format.nil? && verb == "POST")
+          yield arg_name, form ? :servlet_form : :servlet_query
           return parameter_format
-        elsif type_name == "Pageable"
-          PAGEABLE_PARAMS.each { |name| sink << Param.new(name, "", "query") }
+        elsif type_name.in?("Pageable", "Sort")
+          prefix = qualifier.presence.try { |value| "#{value}_" } || ""
+          PAGEABLE_PARAMS.each do |name|
+            next if type_name == "Sort" && name != "sort"
+            sink << Param.new(prefix + name, "", "query")
+          end
           return parameter_format
         end
       end
@@ -1236,11 +1244,14 @@ module Noir
       if ann_kind.nil? && (effective_format == "header" || effective_format == "cookie")
         effective_format = nil
       end
+      multipart = ann_kind == :part || (ann_kind.in?(nil, :query) && multipart_type?(type_text, class_fields))
       case ann_kind
+      when :part
+        effective_format = "form"
       when :body
         # Map and JsonNode describe the whole JSON document, not a wire
         # field named after the Kotlin variable.
-        return parameter_format if type_name == "Map" || type_name == "JsonNode"
+        return parameter_format if type_name.in?("Map", "MutableMap", "JsonNode")
         # @RequestBody is JSON unless an explicit `consumes` already pinned
         # the format (e.g. form-urlencoded). Only the method-level format
         # counts: the carry-over from a preceding @RequestParam/@RequestHeader/
@@ -1263,7 +1274,7 @@ module Noir
         # surface. Applying the verb default here — rather than seeding the
         # whole method — lets an explicit @RequestBody on the same POST
         # resolve to json instead of being dragged to form.
-        bindable = simple_bindable_param?(type_name) || class_fields.has_key?(type_name)
+        bindable = multipart || simple_bindable_param?(type_name) || class_fields.has_key?(type_name)
         return parameter_format unless bindable
         effective_format = verb == "POST" ? "form" : "query"
       end
@@ -1277,52 +1288,41 @@ module Noir
       # A multipart file is a body part even when `@RequestParam` names it;
       # the next parameter still inherits the format it would have.
       carry_format = effective_format
-      effective_format = "form" if ann_kind != :body && multipart_type?(type_text, class_fields)
+      effective_format = "form" if multipart
 
       default_value : String? = nil
-      parameter_name = arg_name
+      parameter_name = arg_name.strip('`')
+      named = false
 
       if ann_node && (args = annotation_args(ann_node))
         Noir::TreeSitter.each_named_child(args) do |arg|
-          next unless Noir::TreeSitter.node_type(arg) == "value_argument"
+          next unless Noir::TreeSitter.kotlin_node_type(arg) == "value_argument"
           kind, key, value = classify_value_argument(arg, source)
           next unless value
           if kind == :positional || key == "value" || key == "name"
             # An unresolved constant names nothing on the wire; keep the
             # argument name rather than emitting the identifier text.
-            if resolved = resolve_string_or_const(value, source, string_constants, local_string_constants)
+            if (resolved = wire_value(value, source, string_constants, local_string_constants)) && !resolved.empty?
               parameter_name = resolved
+              named = true
             end
           else
             case key
             when "defaultValue"
-              if Noir::TreeSitter.node_type(value) == "string_literal"
-                default_value = decode_string_literal(value, source)
-              end
+              default_value = wire_value(value, source, string_constants, local_string_constants)
             end
           end
         end
       end
 
-      case ann_kind
-      when :query
-        # A Map captures every request value, so it has no single parameter
-        # name; the keys the handler reads from it are the inputs.
-        if type_name == "Map"
-          scan_key_reads(method, source, arg_name, MAP_ACCESSORS.to_h { |accessor| {accessor, effective_format} }, sink)
-        else
-          sink << Param.new(parameter_name, default_value || "", effective_format)
-        end
-      when :header, :cookie
-        # `@RequestHeader headers: HttpHeaders` (or a Map) receives every
-        # header; no header is named after the variable, only the ones read.
-        if ann_kind == :header && HEADER_MAP_TYPES.includes?(type_name)
-          scan_key_reads(method, source, arg_name, MAP_ACCESSORS.to_h { |accessor| {accessor, "header"} }, sink)
-          return parameter_format
-        end
-        # An explicit scalar request input (possibly a collection of
-        # scalars like `@RequestParam ids: List<Long>`) — emit by its
-        # declared name; never DTO-expand.
+      # Unnamed maps collect all values. With an explicit name Spring
+      # resolves a single parameter through its conversion service.
+      if !named && ann_kind == :query && PARAM_MAP_TYPES.includes?(type_name)
+        yield arg_name, effective_format == "form" ? :form : :query
+      elsif ann_kind == :header && HEADER_MAP_TYPES.includes?(type_name)
+        yield arg_name, :header
+        return parameter_format
+      elsif multipart || ann_kind.in?(:query, :header, :cookie)
         sink << Param.new(parameter_name, default_value || "", effective_format)
       else
         # @RequestBody or an un-annotated command object: a scalar emits
@@ -1333,6 +1333,7 @@ module Noir
           sink << Param.new(parameter_name, default_value || "", effective_format)
         elsif fields = class_fields[type_name]?
           json_body = effective_format == "json"
+          validation_groups = active_validation_groups(modifiers, source)
           fields.each do |field|
             next if field.server_managed?
             next if json_body && field.json_ignored?
@@ -1362,7 +1363,7 @@ module Noir
       # method-wide default, though — propagating it would drag a sibling
       # command object into json, so a body param leaves the carry
       # untouched (returns the incoming carry-over).
-      ann_kind == :body ? parameter_format : carry_format
+      ann_kind.in?(:body, :part) ? parameter_format : carry_format
     end
 
     ENTITY_BODY_TYPES    = Set{"HttpEntity", "RequestEntity"}
@@ -1372,32 +1373,39 @@ module Noir
     MAP_ACCESSORS   = {"get", "getFirst", "getOrDefault", "containsKey", "getValue", "getValuesAsList"}
     PAGEABLE_PARAMS = {"page", "size", "sort"}
 
-    @@key_read_regexes = Hash(String, Regex).new
+    REQUEST_TYPES   = Set{"HttpServletRequest", "ServletRequest", "MultipartHttpServletRequest", "WebRequest", "NativeWebRequest"}
+    PARAM_MAP_TYPES = Set{"Map", "MutableMap", "MultiValueMap"}
 
-    # Literal keys read from `receiver` in `method`'s source:
-    # `receiver.accessor("key")` (also `?.` / `!!.`) and `receiver["key"]`,
-    # each emitted in the format `accessors` gives that accessor.
-    private def scan_key_reads(method : LibTreeSitter::TSNode, source : String, receiver : String,
-                               accessors : Hash(String, String), sink : Array(Param))
-      regex = @@key_read_regexes[receiver] ||=
-        /\b#{Regex.escape(receiver)}\s*(?:!!|\?)?\s*(?:\.\s*(\w+)\s*\(\s*"([^"$\\]+)"|\[\s*"([^"$\\]+)"\s*\])/
-      Noir::TreeSitter.node_text(method, source).scan(regex) do |match|
-        next unless format = accessors[match[1]? || "get"]?
-        name = match[2]? || match[3]
-        next if sink.any? { |param| param.name == name && param.param_type == format }
-        sink << Param.new(name, "", format)
+    # The common unqualified type needs neither a segments array nor
+    # construction of every dotted suffix.
+    private def declared_parameter_type(node, source, type_text, class_fields)
+      unless type_text.includes?('.') || type_text.includes?('/') || type_text.includes?('`')
+        return type_text.partition('<').first.rchop('?').strip
       end
+      if TS.node_type?(node, "nullable_type")
+        node = TS.first_named_arg(node) || node
+      end
+      if TS.node_type?(node, "type_identifier")
+        return TS.node_text(node, source)
+      end
+      segments = type_segments(node, source)
+      return "" if segments.empty?
+      (segments.size - 1).times do |i|
+        key = segments[i..].join('.')
+        return key if class_fields.has_key?(key)
+      end
+      segments.last
     end
 
     # `Outer.Inner?` -> `["Outer", "Inner"]`: the dotted segments of a
     # declared type, not descending into its type arguments.
     private def type_segments(node : LibTreeSitter::TSNode, source : String) : Array(String)
-      if Noir::TreeSitter.node_type(node) == "nullable_type"
+      if Noir::TreeSitter.kotlin_node_type(node) == "nullable_type"
         node = Noir::TreeSitter.first_named_child(node) || node
       end
       segments = [] of String
       Noir::TreeSitter.each_named_child(node) do |child|
-        segments << Noir::TreeSitter.node_text(child, source) if Noir::TreeSitter.node_type(child) == "type_identifier"
+        segments << Noir::TreeSitter.node_text(child, source) if Noir::TreeSitter.kotlin_node_type(child) == "type_identifier"
       end
       segments
     end
@@ -1411,6 +1419,7 @@ module Noir
     SERVLET_PART         = /\A(?:jakarta|javax)\.servlet\.http\.Part\z/
 
     private def multipart_type?(type_text : String, class_fields : Hash(String, Array(FieldInfo))) : Bool
+      return false unless type_text.includes?("MultipartFile") || type_text.includes?("Part")
       return false unless element = type_text.match(MULTIPART_COLLECTION).try(&.[1])
       return true if element.matches?(MULTIPART_FILE) || element.matches?(SERVLET_PART)
       element == "Part" && !class_fields.has_key?("Part")
@@ -1425,64 +1434,6 @@ module Noir
       PRIMITIVE_TYPES.includes?(type_name.downcase)
     end
 
-    private def server_request_parameter_names(body : String) : Array(String)
-      names = [] of String
-      if match = body.match(/\bfun\s+[A-Za-z_][A-Za-z0-9_]*\s*\((.*?)\)/m)
-        match[1].scan(/\b([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:[A-Za-z_][A-Za-z0-9_.]*\.)?ServerRequest\b/) do |param_match|
-          names << param_match[1]
-        end
-      end
-
-      names.uniq
-    end
-
-    # The receiver names are discovered per handler but draw from a tiny
-    # vocabulary (`request`, `req`, …), so the compiled patterns are
-    # memoized per name/prefix — interpolated literals here would be
-    # recompiled for every handler method.
-    @@server_request_param_regexes = Hash(String, Tuple(Regex, Regex, Regex)).new
-    @@body_type_regexes = Hash(String, Tuple(Regex, Regex, Regex)).new
-
-    private def server_request_param_regexes(request_name : String) : Tuple(Regex, Regex, Regex)
-      @@server_request_param_regexes[request_name] ||= begin
-        receiver = Regex.escape(request_name)
-        {
-          /\b#{receiver}\s*\.\s*queryParam\s*\(\s*"([^"]+)"/,
-          /\b#{receiver}\s*\.\s*headers\s*\(\s*\)\s*\.\s*firstHeader\s*\(\s*"([^"]+)"/,
-          /\b#{receiver}\s*\.\s*header\s*\(\s*"([^"]+)"/,
-        }
-      end
-    end
-
-    private def body_type_regexes(prefix : String) : Tuple(Regex, Regex, Regex)
-      @@body_type_regexes[prefix] ||= {
-        /#{prefix}\.\s*(?:awaitBody|bodyToMono)\s*<\s*([A-Za-z_][A-Za-z0-9_.]*)\s*>/,
-        /#{prefix}\.\s*awaitBodyOrNull\s*\(\s*([A-Za-z_][A-Za-z0-9_.]*)\s*::\s*class/,
-        /#{prefix}\.\s*bodyToMono\s*\(\s*([A-Za-z_][A-Za-z0-9_.]*)\s*::\s*class(?:\.java)?/,
-      }
-    end
-
-    private def body_type_names(body : String, request_names : Array(String)? = nil) : Array(String)
-      names = [] of String
-      receiver = request_names && !request_names.empty? ? "(?:#{request_names.map { |name| Regex.escape(name) }.join("|")})" : nil
-      prefix = receiver ? "\\b#{receiver}\\s*" : ""
-      await_body_re, await_body_or_null_re, body_to_mono_re = body_type_regexes(prefix)
-
-      body.scan(await_body_re) do |match|
-        add_type_name(names, match[1])
-      end
-
-      body.scan(await_body_or_null_re) do |match|
-        add_type_name(names, match[1])
-      end
-
-      body.scan(body_to_mono_re) do |match|
-        add_type_name(names, match[1])
-      end
-
-      names
-    end
-
     private def add_type_name(names : Array(String), raw_name : String)
       name = raw_name.split('.').last
       return if name.empty? || names.includes?(name)
@@ -1491,11 +1442,8 @@ module Noir
 
     private def append_body_type_params(params : Array(Param),
                                         type_name : String,
-                                        verb : String,
                                         parameter_format : String?,
                                         class_fields : Hash(String, Array(FieldInfo)))
-      return unless {"POST", "PUT", "PATCH"}.includes?(verb.upcase)
-
       format = parameter_format || "json"
       if fields = class_fields[type_name]?
         fields.each do |field|
@@ -1531,12 +1479,12 @@ module Noir
 
     private def annotation_simple_name(ann : LibTreeSitter::TSNode, source : String) : String
       Noir::TreeSitter.each_named_child(ann) do |child|
-        case Noir::TreeSitter.node_type(child)
+        case Noir::TreeSitter.kotlin_node_type(child)
         when "user_type"
           return simple_annotation_name(Noir::TreeSitter.node_text(child, source))
         when "constructor_invocation"
           Noir::TreeSitter.each_named_child(child) do |sub|
-            if Noir::TreeSitter.node_type(sub) == "user_type"
+            if Noir::TreeSitter.kotlin_node_type(sub) == "user_type"
               return simple_annotation_name(Noir::TreeSitter.node_text(sub, source))
             end
           end
@@ -1552,7 +1500,7 @@ module Noir
                                         source : String,
                                         string_constants : Hash(String, String),
                                         local_string_constants : Hash(String, String)) : String?
-      case Noir::TreeSitter.node_type(value)
+      case Noir::TreeSitter.kotlin_node_type(value)
       when "string_literal"
         decode_string_literal(value, source)
       when "simple_identifier"
@@ -1564,6 +1512,51 @@ module Noir
           (normalise_http_header_constant(text) if text.starts_with?("HttpHeaders."))
       else
         Noir::TreeSitter.node_text(value, source)
+      end
+    end
+
+    # Names and defaults must resolve in full. Do not publish a fragment
+    # of a template, a dynamic expression or an argument label as a key.
+    private def wire_value(node : Node, source : String, constants : Hash(String, String), locals : Hash(String, String), depth = 0, bindings : Bindings? = nil) : String?
+      return if depth > JvmTsHelpers::KOTLIN_EXPRESSION_DEPTH
+      case TS.kotlin_node_type(node)
+      when "string_literal"
+        if LibTreeSitter.ts_node_named_child_count(node) == 1 && (part = TS.first_named_arg(node))
+          return TS.kotlin_string_content(part, node, source) if TS.node_type?(part, "string_content")
+          return
+        end
+        String.build do |io|
+          TS.each_named_arg(node) do |fragment|
+            return unless TS.node_type?(fragment, "string_content")
+            io << TS.kotlin_string_content(fragment, node, source)
+          end
+        end
+      when "simple_identifier"
+        # Bare handler keys must be in scope. A project-wide name alone
+        # cannot prove which value a runtime expression reads.
+        if bindings
+          key = TS.node_text(node, source)
+          return if bindings.has_key?(key)
+          KotlinStringLiteral.render(locals[key]?)
+        else
+          resolve_string_or_const(node, source, constants, locals)
+        end
+      when "navigation_expression"
+        resolve_string_or_const(node, source, constants, locals)
+      when "parenthesized_expression"
+        if child = TS.first_named_arg(node)
+          wire_value(child, source, constants, locals, depth + 1, bindings)
+        end
+      when "additive_expression"
+        return unless JvmTsHelpers.kotlin_string_addition?(node)
+        value = String::Builder.new
+        TS.each_named_arg(node) do |child|
+          part = wire_value(child, source, constants, locals, depth + 1, bindings)
+          return unless part
+          return if value.bytesize + part.bytesize > JvmTsHelpers::KOTLIN_EXPRESSION_SIZE
+          value << part
+        end
+        value.to_s
       end
     end
 
@@ -1593,7 +1586,7 @@ module Noir
       return unless args
 
       Noir::TreeSitter.each_named_child(args) do |arg|
-        next unless Noir::TreeSitter.node_type(arg) == "value_argument"
+        next unless Noir::TreeSitter.kotlin_node_type(arg) == "value_argument"
         kind, key, value = classify_value_argument(arg, source)
         next unless kind == :keyword && value
         case key
