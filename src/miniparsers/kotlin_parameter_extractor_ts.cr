@@ -412,7 +412,7 @@ module Noir
       params = [] of Param
       arguments = function_value_parameters(method)
       return params unless arguments
-      bindings = Bindings.new
+      bindings = Bindings.new(HandlerKeys.new(constants, locals))
       TS.each_named_arg(arguments) do |param|
         next unless TS.node_type?(param, "parameter")
         id = TS.first_named_arg(param)
@@ -423,7 +423,7 @@ module Noir
         end
       end
       return params if bindings.empty?
-      server_request_inputs(source, verb, parameter_format, class_fields, constants, locals, params) do |ctx|
+      server_request_inputs(source, verb, parameter_format, class_fields, params) do |ctx|
         scan_request_body(method, bindings, ctx)
       end
     end
@@ -436,14 +436,14 @@ module Noir
       params = [] of Param
       body = LibTreeSitter.ts_node_named_descendant_for_byte_range(root, span[0], span[1])
       return params if LibTreeSitter.ts_node_is_null(body) || !TS.node_type?(body, "lambda_literal")
-      server_request_inputs(source, verb, nil, class_fields, constants, locals, params) do |ctx|
-        read_lambda(body, Bindings.new, ctx, 0, :server, false)
+      server_request_inputs(source, verb, nil, class_fields, params) do |ctx|
+        read_lambda(body, Bindings.new(HandlerKeys.new(constants, locals)), ctx, 0, :server, false)
       end
     end
 
-    private def server_request_inputs(source, verb, parameter_format, class_fields, constants, locals, params, &)
+    private def server_request_inputs(source, verb, parameter_format, class_fields, params, &)
       bodies = [] of String if verb.upcase.in?("POST", "PUT", "PATCH")
-      yield ReadContext.new(source, params, constants, locals, bodies)
+      yield ReadContext.new(source, params, bodies)
       bodies.try &.each do |type_name|
         append_body_type_params(params, type_name, parameter_format, class_fields)
       end
@@ -1099,13 +1099,13 @@ module Noir
             child, pending_modifiers, source, verb, current_format, parameter_format, class_fields, params,
             string_constants, local_string_constants, injected_annotations, injected_types
           ) do |name, kind|
-            (bindings ||= Bindings.new)[name] = kind
+            (bindings ||= Bindings.new(HandlerKeys.new(string_constants, local_string_constants)))[name] = kind
           end
           pending_modifiers = nil
         end
       end
       if receivers = bindings
-        scan_request_body(method, receivers, ReadContext.new(source, params, string_constants, local_string_constants))
+        scan_request_body(method, receivers, ReadContext.new(source, params))
       end
       # A JSON body and a form body cannot share one request: a value Spring
       # binds implicitly next to a JSON `@RequestBody` (`create(type: String,
@@ -1493,53 +1493,7 @@ module Noir
       ""
     end
 
-    # Resolve the entire expression. Templates and additions share the
-    # same depth and byte limits so no partial or oversized key escapes.
-    private def wire_value(node : Node, source : String, constants : Hash(String, String), locals : Hash(String, String), depth = 0, bindings : Bindings? = nil) : String?
-      return if depth > JvmTsHelpers::KOTLIN_EXPRESSION_DEPTH
-      case TS.kotlin_node_type(node)
-      when "simple_identifier", "interpolated_identifier"
-        key = TS.node_text(node, source)
-        if bindings
-          # A project-wide bare name is insufficient evidence in a handler.
-          return bindings.lookup(key).as?(String) if bindings.has_key?(key)
-          KotlinStringLiteral.render(locals[key]?)
-        else
-          KotlinStringLiteral.render(locals[key]? || constants[key]?)
-        end
-      when "navigation_expression"
-        key = TS.node_text(node, source)
-        return if bindings && bindings.has_key?(key.partition('.').first)
-        KotlinStringLiteral.render(locals[key]? || constants[key]?) || normalise_http_header_constant(key)
-      when "interpolated_expression", "parenthesized_expression"
-        return "$" if TS.node_type?(node, "interpolated_expression") && TS.node_text(node, source).strip == "'$'"
-        if child = TS.first_named_arg(node)
-          wire_value(child, source, constants, locals, depth + 1, bindings)
-        end
-      when "string_literal", "additive_expression"
-        if TS.node_type?(node, "string_literal")
-          if LibTreeSitter.ts_node_named_child_count(node) == 1 && (content = TS.first_named_arg(node)) && TS.node_type?(content, "string_content")
-            return TS.kotlin_string_content(content, node, source)
-          end
-        else
-          return unless JvmTsHelpers.kotlin_string_addition?(node)
-        end
-        value = String::Builder.new
-        TS.each_named_arg(node) do |child|
-          part = if TS.node_type?(child, "string_content")
-                   TS.kotlin_string_content(child, node, source)
-                 else
-                   wire_value(child, source, constants, locals, depth + 1, bindings)
-                 end
-          return unless part
-          return if value.bytesize + part.bytesize > JvmTsHelpers::KOTLIN_EXPRESSION_SIZE
-          value << part
-        end
-        value.to_s
-      end
-    end
-
-    private def normalise_http_header_constant(raw : String) : String?
+    private def builtin_key(raw : String) : String?
       match = raw.match(/\A(?:org\.springframework\.http\.)?HttpHeaders\.([A-Z][A-Z0-9_]*)\z/)
       return unless match
       header_key = match[1]

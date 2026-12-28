@@ -7,61 +7,9 @@ module Noir::TreeSitterKotlinParameterExtractor
   private alias TS = Noir::TreeSitter
   private alias Node = LibTreeSitter::TSNode
 
-  # Most handlers have one receiver. Allocate the hash only for a second
-  # receiver or a local alias. Nested scopes must own their additional names.
-  private class Bindings
-    property receiver : Symbol?
-    @name : String?
-    # A symbol denotes a request source, a string is an immutable key,
-    # and a nil entry masks an outer constant or receiver.
-    alias Value = (Symbol | String)?
-    @value : Value
-    protected setter others : Hash(String, Value)?
-
-    def empty?
-      @name.nil?
-    end
-
-    def lookup(name : String) : Value
-      name == @name ? @value : @others.try(&.[name]?)
-    end
-
-    def []?(name : String) : Symbol?
-      lookup(name).as?(Symbol)
-    end
-
-    def has_key?(name : String)
-      name == @name || @others.try(&.has_key?(name))
-    end
-
-    def []=(name : String, value : Value)
-      if @name.nil? || name == @name
-        @name = name
-        @value = value
-      else
-        (@others ||= Hash(String, Value).new)[name] = value
-      end
-    end
-
-    def hide(name : String, mask : Bool)
-      if name == @name || mask
-        self[name] = nil
-      else
-        @others.try(&.delete(name))
-      end
-    end
-
-    def dup
-      copy = super
-      copy.others = @others.try(&.dup)
-      copy
-    end
-  end
-
   # All request arguments share one walk. Each handler owns its binding
   # table, so request names never become keys in a process-wide cache.
   private record ReadContext, source : String, params : Array(Param),
-    constants : Hash(String, String), locals : Hash(String, String),
     bodies : Array(String)? = nil
 
   private def scan_request_body(method : Node, bindings : Bindings, context : ReadContext)
@@ -73,7 +21,7 @@ module Noir::TreeSitterKotlinParameterExtractor
         TS.each_named_arg(child) do |param|
           next unless TS.node_type?(param, "parameter") && (id = TS.first_named_arg(param))
           name = TS.node_text(id, context.source)
-          unbind(bindings, name, context) unless bindings.has_key?(name)
+          unbind(bindings, name) unless bindings.has_key?(name)
         end
       when "function_body"
         read_expression(child, bindings, context, 0)
@@ -83,8 +31,8 @@ module Noir::TreeSitterKotlinParameterExtractor
   end
 
   # A parameter or local can hide the owner of a qualified constant too.
-  private def unbind(bindings, name, ctx)
-    bindings.hide(name, !bindings.receiver.nil? || !ctx.locals.empty? || !ctx.constants.empty? || name.in?("HttpHeaders", "org", "parameterMap"))
+  private def unbind(bindings, name)
+    bindings.hide(name, !bindings.receiver.nil? || !bindings.keys.locals.empty? || !bindings.keys.constants.empty? || name.in?("HttpHeaders", "org", "parameterMap"))
   end
 
   # The result describes the value of the expression, not its children.
@@ -129,14 +77,14 @@ module Noir::TreeSitterKotlinParameterExtractor
         end
         value = read_expression(child, bindings, ctx, depth + 1)
         if name && immutable && !value
-          value = wire_value(child, source, ctx.constants, ctx.locals, bindings: bindings)
+          value = handler_key(child, source, bindings)
         end
       end
       if name
-        value ? (bindings[name] = value) : unbind(bindings, name, ctx)
+        value ? (bindings[name] = value) : unbind(bindings, name)
       elsif kind == "property_declaration"
         TS.each_named_arg(node) do |child|
-          each_parameter_name(child, source) { |id| unbind(bindings, id, ctx) } if TS.node_type?(child, "multi_variable_declaration")
+          each_parameter_name(child, source) { |id| unbind(bindings, id) } if TS.node_type?(child, "multi_variable_declaration")
         end
       end
       return
@@ -173,7 +121,7 @@ module Noir::TreeSitterKotlinParameterExtractor
         TS.each_named_arg(arguments) do |argument|
           next unless TS.node_type?(argument, "parameter")
           if id = TS.first_named_arg(argument)
-            unbind(bindings, TS.node_text(id, source), ctx)
+            unbind(bindings, TS.node_text(id, source))
           end
         end
       end
@@ -182,14 +130,14 @@ module Noir::TreeSitterKotlinParameterExtractor
         scope = bindings
         if TS.node_type?(child, "control_structure_body")
           scope = bindings.dup
-          each_scope_binding(node, source) { |id| unbind(scope, id, ctx) }
+          each_scope_binding(node, source) { |id| unbind(scope, id) }
         end
         read_expression(child, scope, ctx, depth + 1)
       end
       return
     when "catch_block"
       bindings = bindings.dup
-      each_scope_binding(node, source) { |id| unbind(bindings, id, ctx) }
+      each_scope_binding(node, source) { |id| unbind(bindings, id) }
     when "control_structure_body", "object_literal", "try_expression", "finally_block"
       bindings = bindings.dup
       bindings.receiver = nil if kind == "object_literal"
@@ -214,13 +162,13 @@ module Noir::TreeSitterKotlinParameterExtractor
         if origin && id != "_"
           nested[id] = origin
         else
-          unbind(nested, id, ctx)
+          unbind(nested, id)
         end
       end
     elsif origin
       nested["it"] = origin
     elsif !capture
-      unbind(nested, "it", ctx)
+      unbind(nested, "it")
     end
     TS.each_named_arg(node) { |child| read_expression(child, nested, ctx, depth + 1) }
   end
@@ -369,7 +317,7 @@ module Noir::TreeSitterKotlinParameterExtractor
   end
 
   private def emit_key(key : Node, location : String, ctx : ReadContext, bindings : Bindings)
-    name = wire_value(key, ctx.source, ctx.constants, ctx.locals, bindings: bindings)
+    name = handler_key(key, ctx.source, bindings)
     return if !name || name.empty?
     unless input_bound?(ctx.params, name, location)
       ctx.params << Param.new(name, "", location)

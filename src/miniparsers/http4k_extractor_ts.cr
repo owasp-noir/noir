@@ -432,11 +432,11 @@ module Noir
       query, header, form = [] of String, [] of String, [] of String
       cookies = [] of String
       has_body = false
-      requests = nil
+      requests = Bindings.new(HandlerKeys.new(ctx.constants, ctx.local_constants))
       if TS.node_type?(handler, "callable_reference") && TS.named_arg_count(handler) == 1
         if (name = TS.first_named_arg(handler)) && (target = ctx.handlers[TS.node_text(name, source)]?)
           handler = target.body
-          requests = Set{target.parameter}
+          requests[target.parameter] = :request
         end
       end
       scan_handler(handler, source, requests, 0) do |kind, value|
@@ -562,17 +562,18 @@ module Noir
 
     # Unknown handler wrappers retain the old best-effort scan. Once a
     # lambda binds the request, only reads through that binding count.
-    private def scan_handler(node : LibTreeSitter::TSNode, source : String, requests : Set(String)?, depth : Int32, lambda_body : Bool = false, &block : Symbol, String ->)
+    private def scan_handler(node : LibTreeSitter::TSNode, source : String, requests : Bindings, depth : Int32, lambda_body : Bool = false, &block : Symbol, String ->)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
       ty = TS.kotlin_node_type(node)
-      binding : String? = nil
-      alias_read = false
       case ty
       when "function_declaration"
-        return unless local_declaration_referenced?(node, source)
+        scope = local_function_scope(node, source, requests) { |arg| :request if request_receiver?(arg, source, requests) }
+        return unless scope
+        requests = scope
       when "class_declaration", "object_declaration"
         return unless local_declaration_referenced?(node, source)
-        requests = requests.try(&.dup)
+        requests = requests.dup
+        requests.receiver = nil
       when "user_type"
         return
       when "string_literal"
@@ -585,8 +586,8 @@ module Noir
       when "for_statement"
         Noir::TreeSitter.each_named_arg(node) do |child|
           if TS.kotlin_node_type(child) == "control_structure_body"
-            scoped = requests.try(&.dup)
-            each_scope_binding(node, source) { |name| scoped.try(&.delete(name)) }
+            scoped = requests.dup
+            each_scope_binding(node, source) { |name| scoped[name] = :shadowed }
             scan_handler(child, source, scoped, depth + 1, &block)
           else
             scan_handler(child, source, requests, depth + 1, &block)
@@ -594,25 +595,21 @@ module Noir
         end
         return
       when "catch_block"
-        requests = requests.try(&.dup)
-        each_scope_binding(node, source) { |name| requests.try(&.delete(name)) }
+        requests = requests.dup
+        each_scope_binding(node, source) { |name| requests[name] = :shadowed }
       when "object_literal"
-        requests = requests.try(&.dup)
+        requests = requests.dup
+        requests.receiver = nil
       when "lambda_literal"
-        requests = lambda_requests(node, source, requests)
+        return if depth > 0 && unused_handler_lambda?(node, source)
+        requests = lambda_requests(node, source, requests, depth == 0)
       when "statements", "control_structure_body"
         # lambda_requests already created an independent scope.
-        requests = requests.try(&.dup) unless lambda_body
-      when "property_declaration", "assignment"
-        if requests && (binding = binding_name(node, ty, source))
-          value_node = nil
-          Noir::TreeSitter.each_named_arg(node) { |child| value_node = child }
-          alias_read = request_receiver?(value_node, source, requests) if value_node
-        end
+        requests = requests.dup unless lambda_body
       when "navigation_expression"
         # A property read such as req.body.stream also consumes the body.
         # A call to body(value) is a writer and is handled by its parent.
-        if requests && navigation_method_name(node, source, requests) == "body"
+        if !requests.empty? && navigation_method_name(node, source, requests) == "body"
           parent = Noir::TreeSitter.parent(node)
           block.call(:body, "") unless parent && TS.kotlin_node_type(parent) == "call_expression"
         end
@@ -622,22 +619,22 @@ module Noir
         # Keep descending through dynamic arguments and setter values.
         case method
         when "query", "queries"
-          if value = first_string_argument(node, source)
+          if value = first_string_argument(node, source, requests)
             block.call(:query, value)
             return
           end
         when "header"
-          if value = first_string_argument(node, source)
+          if value = first_string_argument(node, source, requests)
             block.call(:header, value)
             return
           end
         when "cookie"
-          if value = first_string_argument(node, source)
+          if value = first_string_argument(node, source, requests)
             block.call(:cookie, value)
             return
           end
         when "form"
-          if value = first_string_argument(node, source)
+          if value = first_string_argument(node, source, requests)
             block.call(:form, value)
             return
           end
@@ -653,56 +650,70 @@ module Noir
         scan_handler(child, source, requests, depth + 1, ty == "lambda_literal", &block)
       end
 
-      # The initializer still sees the previous value of a shadowed name.
-      if (names = requests) && binding
-        alias_read ? names.add(binding) : names.delete(binding)
+      if ty.in?("property_declaration", "assignment")
+        bind_handler_value(node, ty, source, requests) { |rhs| :request if request_receiver?(rhs, source, requests) }
       end
     end
 
-    private def lambda_requests(node : LibTreeSitter::TSNode, source : String, outer : Set(String)?) : Set(String)
-      binding = outer ? nested_request_binding(node, source, outer) : :request
-      names = outer.try(&.dup) || Set(String).new
-      params = Noir::TreeSitter.first_named_arg(node)
-      if params && TS.kotlin_node_type(params) == "lambda_parameters"
+    private def lambda_requests(node : Node, source : String, outer : Bindings, root : Bool) : Bindings
+      names = root ? outer : outer.dup
+      binding = outer.empty? ? :request : nested_request_binding(node, source, outer)
+      params = TS.first_named_arg(node)
+      if params && TS.node_type?(params, "lambda_parameters")
         each_parameter_name(params, source) do |name|
-          if binding == :request && name != "_"
-            names << name
-          else
-            names.delete(name)
-          end
+          names[name] = binding == :request && name != "_" ? :request : :shadowed
         end
       elsif binding == :request
-        names << "it"
-      elsif binding != :capture
-        names.delete("it")
+        names["it"] = :request
+      elsif binding == :other
+        names["it"] = :shadowed
       end
+      names.receiver = :request if binding == :receiver
+      names.receiver = nil if binding == :unrelated
       names
     end
 
-    # A trailing lambda on let/also receives the object. Receiver lambdas
-    # on run/apply/with do not introduce an implicit parameter.
-    private def nested_request_binding(node : LibTreeSitter::TSNode, source : String, outer : Set(String)) : Symbol
-      parent = Noir::TreeSitter.parent(node)
+    # Argument lambdas replace it. Receiver lambdas preserve it and
+    # replace this, including when the inner receiver is unrelated.
+    private def nested_request_binding(node : Node, source : String, outer : Bindings) : Symbol
+      parent = TS.parent(node)
       while parent && TS.kotlin_node_type(parent).in?("annotated_lambda", "call_suffix")
-        parent = Noir::TreeSitter.parent(parent)
+        parent = TS.parent(parent)
       end
-      return :other unless parent && TS.kotlin_node_type(parent) == "call_expression"
-      callee = Noir::TreeSitter.first_named_arg(parent)
-      return :other unless callee
-      name = last_navigation_segment(callee, source)
-      name = call_function_name(parent, source) if name.empty?
-      return :capture if name.in?("run", "apply", "with", "runCatching")
+      return :other unless parent && TS.node_type?(parent, "call_expression")
+      callee = TS.first_named_arg(parent) || return :other
+      if TS.node_type?(callee, "call_expression")
+        target = TS.first_named_arg(callee) || return :other
+        return :other unless TS.node_text(target, source).in?("with", "kotlin.with")
+        args = call_value_arguments(callee)
+        if args && TS.named_arg_count(args) == 1 && (arg = TS.first_named_arg(args))
+          value = argument_expression(arg)
+          return :receiver if value && request_receiver?(value, source, outer)
+        end
+        return :unrelated
+      end
+      name = TS.node_type?(callee, "navigation_expression") ? last_navigation_segment(callee, source) : call_function_name(parent, source)
+      receiver = TS.first_named_arg(callee) if TS.node_type?(callee, "navigation_expression")
+      if name.in?("run", "apply", "runCatching")
+        return :capture unless receiver
+        return request_receiver?(receiver, source, outer) ? :receiver : :unrelated
+      end
       if name.in?("let", "also", "takeIf", "takeUnless")
-        receiver = Noir::TreeSitter.first_named_arg(callee)
         return :request if receiver && request_receiver?(receiver, source, outer)
       end
       :other
     end
 
-    private def request_receiver?(node : LibTreeSitter::TSNode, source : String, requests : Set(String)?) : Bool
+    private def request_receiver?(node : Node, source : String, requests : Bindings) : Bool
       receiver = unwrapped(node)
-      return false unless TS.kotlin_node_type(receiver) == "simple_identifier"
-      requests.nil? || requests.includes?(Noir::TreeSitter.node_text(receiver, source))
+      case TS.kotlin_node_type(receiver)
+      when "simple_identifier"
+        requests.empty? || requests[TS.node_text(receiver, source)]? == :request
+      when "this_expression"
+        requests.receiver == :request && TS.node_text(receiver, source) == "this"
+      else
+        false
+      end
     end
 
     # ---- shape helpers ----------------------------------------------
@@ -761,12 +772,13 @@ module Noir
       upcased if HTTP_VERBS.includes?(upcased)
     end
 
-    # Return the receiver-method name for a `call_expression` whose
-    # callee is a `navigation_expression` (`req.query` shape).
-    # Returns "" when the callee is anything else (`Response(...)`,
-    # `routes(...)`, etc.).
-    private def navigation_method_name(callee : LibTreeSitter::TSNode?, source : String, requests : Set(String)?) : String
+    # Recognize both req.query(...) and query(...) in a request scope.
+    private def navigation_method_name(callee : LibTreeSitter::TSNode?, source : String, requests : Bindings) : String
       return "" unless callee
+      if requests.receiver == :request && TS.node_type?(callee, "simple_identifier")
+        name = TS.node_text(callee, source)
+        return requests.has_key?(name) ? "" : name
+      end
       return "" unless TS.kotlin_node_type(callee) == "navigation_expression"
       receiver = Noir::TreeSitter.first_named_arg(callee)
       return "" unless receiver && request_receiver?(receiver, source, requests)
@@ -789,13 +801,14 @@ module Noir
       nil
     end
 
-    private def first_string_argument(call : LibTreeSitter::TSNode, source : String) : String?
+    private def first_string_argument(call : Node, source : String, requests : Bindings) : String?
       args = call_value_arguments(call)
       # Two-argument overloads write a query, header or form value.
       return unless args && Noir::TreeSitter.named_arg_count(args) == 1
       Noir::TreeSitter.each_named_child(args) do |arg|
         next unless TS.kotlin_node_type(arg) == "value_argument"
-        return request_argument_key(arg, source)
+        value = argument_expression(arg) || return
+        return handler_key(value, source, requests)
       end
       nil
     end
