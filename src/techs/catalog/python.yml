@@ -92,6 +92,17 @@ python_connexion:
     websocket: false
   context: {callee: true}
 
+python_dash:
+  framework: "Plotly Dash"
+  language: "Python"
+  similar: ["dash", "plotly-dash", "plotly_dash", "python-dash", "python_dash"]
+  supported:
+    endpoint: true
+    method: true
+    params: {query: false, path: true, body: true, header: false, cookie: false}
+    static_path: false
+    websocket: false
+
 python_django:
   framework: "Django"
   language: "Python"

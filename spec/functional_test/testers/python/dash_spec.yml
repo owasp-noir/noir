@@ -1,0 +1,20 @@
+fixture: fixtures/python/dash/
+counts: {techs: 1, endpoints: 8}
+endpoints:
+  - {url: /reports, method: GET}
+  - {url: /reports/_dash-layout, method: GET}
+  - {url: /reports/_dash-dependencies, method: GET}
+  - {url: /reports/_reload-hash, method: GET}
+  - {url: /reports/_favicon.ico, method: GET}
+  - {url: /reports/health, method: GET}
+  - url: "/reports/users/{user_id}"
+    method: GET
+    params: [{name: user_id, type: path}]
+  - url: /reports/_dash-update-component
+    method: POST
+    params:
+      - {name: output, type: json}
+      - {name: outputs, type: json}
+      - {name: inputs, type: json}
+      - {name: state, type: json}
+      - {name: changedPropIds, type: json}

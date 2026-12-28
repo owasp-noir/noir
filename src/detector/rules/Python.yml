@@ -146,6 +146,22 @@ Connexion:
       - {path: app.py, content: "import connexion_utils"}
       - {path: app.txt, content: "import connexion"}
 
+Dash:
+  key: python_dash
+  files: {extensions: [.py]}
+  match:
+    all:
+      - contains: dash
+      - regex: '(?m)^[ \t]*(?:from[ \t]+dash(?:\.\w+)*[ \t]+import\b|import[ \t]+(?:[\w.]+\s*,\s*)*dash\b)'
+  examples:
+    match:
+      - {path: app.py, content: "import dash as lib"}
+      - {path: main.py, content: "from dash import Dash"}
+    no_match:
+      - {path: helper.py, content: "# import dash"}
+      - {path: unrelated.py, content: "import dash_extras"}
+      - {path: app.txt, content: "import dash"}
+
 Django:
   key: python_django
   files: {extensions: [.py]}
