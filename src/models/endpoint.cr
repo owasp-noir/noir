@@ -105,12 +105,11 @@ struct Endpoint
   end
 
   # True for endpoints whose URL is not an HTTP path and must be preserved
-  # verbatim — mobile deep-link schemes, CLI command surfaces, MCP tools and
-  # realtime `ws://` event surfaces. The optimizer skips URL normalization
-  # for these, and the HTTP output builders / active deliverers skip them
-  # entirely.
+  # verbatim — mobile deep links, CLI commands, MCP tools, WebSocket
+  # events, message consumers and Dubbo RPC methods. The optimizer skips
+  # URL normalization and HTTP-specific output builders skip these entries.
   def non_http? : Bool
-    mobile? || cli? || mcp? || realtime? || message_consumer?
+    mobile? || cli? || mcp? || realtime? || message_consumer? || @protocol == "dubbo"
   end
 
   # True when the URL is a regular expression rather than a path: a regex
