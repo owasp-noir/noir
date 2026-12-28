@@ -34,6 +34,11 @@ module Noir::PythonMethodGuard
   end
 
   private class Specializer
+    # Only local names assigned on the selected path enter this table.
+    # Collections are safe until a potential mutation stops specialization.
+    private alias Binding = String | Bool | Array(String)
+    @bindings : Hash(String, Binding)?
+
     def initialize(@source : String, @method : String, @lines : Array(String))
     end
 
@@ -87,7 +92,20 @@ module Noir::PythonMethodGuard
         return false unless TS.node_type(target) == "identifier" && TS.node_text(target, @source) != "request"
         return false if TS.field(expr, "type")
         value = TS.field(expr, "right") || return false
+        name = TS.node_text(target, @source)
+        known = binding(TS.unwrap_expression(value))
+        unless known.nil?
+          # A resolved Boolean can contain an unevaluated request read.
+          row = TS.node_start_row(value)
+          if known.is_a?(Bool) && row == TS.node_end_row(value) && !@lines[row].includes?(';')
+            replace_inline(value, known ? "True" : "False")
+          end
+          (@bindings ||= {} of String => Binding)[name] = known
+          return true
+        end
+        # Evaluate the right side before replacing an existing local.
         specialize_value(value)
+        @bindings.try &.delete(name)
         # Continue through plain mapping aliases and literal assignments only.
         TS.node_text(value, @source).matches?(/\A(?:request\.(?:args|form|headers|cookies|GET|POST|query_params)|["']\w+["'])\z/)
       else
@@ -166,10 +184,51 @@ module Noir::PythonMethodGuard
       result
     end
 
+    private def binding(node) : Binding?
+      case TS.node_type(node)
+      when "identifier"
+        lookup(node)
+      when "string"
+        literal(TS.node_text(node, @source))
+      when "list", "tuple", "set"
+        verbs(node)
+      when "comparison_operator", "not_operator", "boolean_operator"
+        test(node)
+      when "attribute", "call"
+        receiver(node)
+      end
+    end
+
+    private def lookup(node) : Binding?
+      @bindings.try &.[TS.node_text(node, @source)]?
+    end
+
     private def receiver(node) : String?
-      case TS.node_text(TS.unwrap_expression(node), @source)
+      node = TS.unwrap_expression(node)
+      text = TS.node_text(node, @source)
+      case text
       when "request.method", "request.method.upper()" then @method
       when "request.method.lower()"                   then @method.downcase
+      else
+        case TS.node_type(node)
+        when "identifier"
+          lookup(node).as?(String)
+        when "call"
+          match = text.match(/\A(\w+)\.(upper|lower)\(\)\z/) || return
+          value = @bindings.try(&.[match[1]]?).as?(String) || return
+          match[2] == "lower" ? value.downcase : value.upcase
+        end
+      end
+    end
+
+    private def verbs(node) : Array(String)?
+      case TS.node_type(node)
+      when "identifier"
+        lookup(node).as?(Array(String))
+      when "list", "tuple", "set"
+        parts(node).map do |arg|
+          literal(TS.node_text(arg, @source)) || receiver(arg) || return
+        end
       end
     end
 
@@ -181,6 +240,8 @@ module Noir::PythonMethodGuard
       return if depth > 24
       node = TS.unwrap_expression(expr)
       case TS.node_type(node)
+      when "identifier"
+        lookup(node).as?(Bool)
       when "comparison_operator"
         compare(node)
       when "not_operator"
@@ -188,12 +249,14 @@ module Noir::PythonMethodGuard
         !value unless value.nil?
       when "boolean_operator"
         left = test(TS.field(node, "left") || return, depth + 1)
-        right = test(TS.field(node, "right") || return, depth + 1)
-        return if left.nil? || right.nil?
+        return if left.nil?
+        # Python does not evaluate the right operand on a short circuit.
         case TS.node_text(TS.field(node, "operator") || return, @source)
-        when "and" then left && right
-        when "or"  then left || right
+        when "and" then return false unless left
+        when "or"  then return true if left
+        else            return
         end
+        test(TS.field(node, "right") || return, depth + 1)
       end
     end
 
@@ -205,14 +268,57 @@ module Noir::PythonMethodGuard
       when "==", "!="
         args.reverse! unless receiver(args.first)
         method = receiver(args.first) || return
-        verb = literal(TS.node_text(args.last, @source)) || return
+        verb = literal(TS.node_text(args.last, @source)) || receiver(args.last) || return
         (method == verb) == (op == "==")
       when "in", "not in"
         method = receiver(args.first) || return
-        return unless TS.node_type(args.last).in?("list", "tuple", "set")
-        verbs = parts(args.last).map { |arg| literal(TS.node_text(arg, @source)) || return }
-        verbs.includes?(method) == (op == "in")
+        group = verbs(args.last) || return
+        group.includes?(method) == (op == "in")
       end
+    end
+
+    private def select_value(node, depth) : Node?
+      return if depth > 24
+      arms = parts(node)
+      return unless arms.size == 3
+      choice = test(arms[1])
+      return if choice.nil?
+      selected = choice ? arms.first : arms.last
+      inner = TS.unwrap_expression(selected)
+      return selected unless TS.node_type(inner) == "conditional_expression"
+      select_value(inner, depth + 1) || selected
+    end
+
+    private def replace_inline(node, text)
+      start = LibTreeSitter.ts_node_start_point(node)
+      finish = LibTreeSitter.ts_node_end_point(node)
+      line = @lines[start.row]
+      @lines[start.row] = line.byte_slice(0, start.column) + text + line.byte_slice(finish.column..)
+    end
+
+    private def retain_value(node, selected)
+      start = LibTreeSitter.ts_node_start_point(node)
+      finish = LibTreeSitter.ts_node_end_point(node)
+      if start.row == finish.row
+        replace_inline(node, TS.node_text(selected, @source))
+        return
+      end
+      prefix = @lines[start.row].byte_slice(0, start.column)
+      suffix = @lines[finish.row].byte_slice(finish.column..)
+
+      # Surrounding parentheses keep the continuation valid across blank
+      # rows. Leave the selected expression and closing delimiter in place.
+      parent = TS.parent(node) || return
+      return unless TS.node_type(parent).in?("parenthesized_expression", "argument_list", "subscript", "tuple", "list")
+      first = LibTreeSitter.ts_node_start_point(selected)
+      last = LibTreeSitter.ts_node_end_point(selected)
+      @lines.fill("", start.row.to_i, first.row.to_i - start.row.to_i)
+      @lines.fill("", last.row.to_i + 1, finish.row.to_i - last.row.to_i)
+      @lines[last.row] = @lines[last.row].byte_slice(0, last.column)
+      indent = first.row == start.row ? "" : @lines[first.row][/^\s*/]
+      @lines[first.row] = indent + @lines[first.row].byte_slice(first.column..)
+      @lines[start.row] = prefix + @lines[start.row]
+      @lines[finish.row] += suffix
     end
 
     # A ternary may select a key, a whole mapping or the read itself.
@@ -220,16 +326,8 @@ module Noir::PythonMethodGuard
       return if depth > 24
       case TS.node_type(node)
       when "conditional_expression"
-        start = LibTreeSitter.ts_node_start_point(node)
-        finish = LibTreeSitter.ts_node_end_point(node)
-        return unless start.row == finish.row
-        arms = parts(node)
-        return unless arms.size == 3
-        choice = test(arms[1])
-        return if choice.nil?
-        line = @lines[start.row]
-        text = TS.node_text(choice ? arms.first : arms.last, @source)
-        @lines[start.row] = line.byte_slice(0, start.column) + text + line.byte_slice(finish.column..)
+        selected = select_value(node, depth) || return
+        retain_value(node, selected)
       when "return_statement", "raise_statement", "parenthesized_expression", "call", "argument_list", "keyword_argument", "subscript", "tuple"
         # Only walk past inert operands. An earlier call or assignment can
         # change the method before Python evaluates a later argument.

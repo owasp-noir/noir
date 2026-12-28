@@ -57,7 +57,7 @@ describe Noir::PythonMethodGuard do
     "'GET' in request.method",
     "request.method == 'GET' == other",
     "request.method == 'GET' and enabled()",
-    "request.method == 'GET' or request.args['override']",
+    "request.method == 'POST' or request.args['override']",
     "request.method == f'{verb}'",
     "other.request.method == 'GET'",
     "request.method.casefold() == 'get'",
@@ -184,5 +184,119 @@ describe Noir::PythonMethodGuard do
       source = "def f():\n    return #{value}"
       specialize_method(source).should eq(source)
     end
+  end
+
+  {
+    "verb = request.method\n    if verb == 'GET'"                                      => true,
+    "verb = request.method\n    if 'POST' == verb"                                     => false,
+    "verb = request.method.lower()\n    if verb.upper() == 'GET'"                      => true,
+    "verb = request.method\n    if verb.lower() == 'get'"                              => true,
+    "verb = request.method\n    if verb == 'get'"                                      => false,
+    "verb = request.method\n    alias = verb\n    verb = 'POST'\n    if alias == verb" => false,
+    "write = request.method == 'POST'\n    if write"                                   => false,
+    "write = request.method == 'POST'\n    if not write"                               => true,
+    "write = request.method == 'POST'\n    can = not write\n    if can"                => true,
+    "verbs = ['POST', 'PUT']\n    if request.method in verbs"                          => false,
+    "read = 'GET'\n    verbs = (read, 'HEAD')\n    if request.method in verbs"         => true,
+    "verbs = {'GET'}\n    if request.method not in verbs"                              => false,
+    "if request.method == 'POST' and enabled()"                                        => false,
+    "if request.method == 'GET' or request.args['override']"                           => true,
+  }.each do |code, expected|
+    it "selects the reachable return for #{code.lines.last}" do
+      result = specialize_method("def f():\n    #{code}: return first()\n    return second()")
+      result.should contain(expected ? "first()" : "second()")
+      result.should_not contain(expected ? "second()" : "first()")
+    end
+  end
+
+  [
+    "verb = request.args",
+    "verb = unknown",
+    "verb = user.method",
+    "verb = request.method.strip()",
+    "verb = get_method()",
+    "verb, other = 'GET', 'POST'",
+    "verb += 'X'",
+    "del verb",
+    "if enabled(): verb = 'POST'",
+    "request.method = 'PUT'",
+    "mutate(request)",
+  ].each do |change|
+    it "does not reuse the old binding after #{change}" do
+      source = "def f():\n    verb = request.method\n    #{change}\n    if verb == 'GET': return first()\n    return second()"
+      specialize_method(source).should eq(source)
+    end
+  end
+
+  ["['GET', other]", "('GET', *other)", "['POST']\n    verbs.append('GET')", "['GET']\n    verbs[0] = 'POST'"].each do |group|
+    it "keeps dynamic or changed groups intact for #{group}" do
+      source = "def f():\n    verbs = #{group}\n    if request.method in verbs: return first()\n    return second()"
+      specialize_method(source).should eq(source)
+    end
+  end
+
+  it "does not carry assignments from a skipped suite" do
+    source = <<-PY
+      def f():
+          verb = request.method
+          if verb == "POST":
+              read = verb == "GET"
+          if read:
+              return first()
+          return second()
+      PY
+    result = specialize_method(source)
+    result.should contain("if read:")
+    result.should contain("second()")
+  end
+
+  it "preserves a right operand when it can be evaluated" do
+    source = "def f():\n    verb = request.method\n    if verb == 'POST' or request.args['force']: return first()\n    return second()"
+    specialize_method(source).should eq(source)
+  end
+
+  it "does not discard an unknown left operand even with a decisive right side" do
+    source = "def f():\n    if request.args['force'] or request.method == 'GET': return first()\n    return second()"
+    specialize_method(source).should eq(source)
+  end
+
+  it "retains an unresolved inner choice when the outer test is known" do
+    source = "def f():\n    return a if request.method == 'POST' else b if enabled() else c"
+    specialize_method(source).should contain("return b if enabled() else c")
+  end
+
+  it "keeps the selected multiline argument and the default on their original rows" do
+    source = <<-PY
+      def f():
+          verb = request.method
+          return request.args.get(
+              "query" if verb == "GET"
+              else "save", "default")
+      PY
+    get = specialize_method(source)
+    get.lines[3].should contain("query")
+    get.lines[4].should contain("default")
+    get.should_not contain("save")
+    post = specialize_method(source, "POST")
+    post.should_not contain("query")
+    post.lines[4].should contain("save")
+    post.lines[4].should contain("default")
+  end
+
+  it "supports a method alias in a DRF action" do
+    source = "def f(self, request):\n    verb = request.method\n    if verb == 'GET': return first()\n    return second()"
+    specialize_method(source, request_argument: true).should_not contain("second()")
+    specialize_method(source).should eq(source)
+  end
+
+  it "reads the previous binding on the right side of a reassignment" do
+    source = "def f():\n    verb = request.method\n    verb = 'read' if verb == 'GET' else 'write'\n    return request.args[verb]"
+    specialize_method(source).should contain("verb = 'read'\n")
+  end
+
+  it "removes a skipped request read inside a resolved flag" do
+    source = "def f():\n    read = request.method == 'GET' or request.args['force']\n    if read: return first()\n    return second()"
+    specialize_method(source).should_not contain("force")
+    specialize_method(source, "POST").should eq(source)
   end
 end

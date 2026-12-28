@@ -1280,3 +1280,145 @@ group passed 2,236 examples with none pending. The three groups total
 and the focused parser run passed 43. Seven scorer tests, format, lint
 and a smoke scan of 136 Crystal endpoints passed. The rebuilt CLI
 reproduced the method scores and all fixture comparisons.
+
+## Local method bindings and conditional reads (rounds 423–472)
+
+Base `2a29c626649bd14eebe4ff896c30b268cdba4c5b` from `origin/main`.
+Each round checks one behavior or validation step. Related checks share
+test runs. Compare (method, path, field name, location) tuples separately
+from (method, path) pairs. Keep the previous method examples as controls.
+
+| Round | Behavior or check | Evidence |
+| --- | --- | --- |
+| 423 | Rescore the previous fixtures. | 46 fully labeled fixtures cover 283 operations and 369 fields. |
+| 424 | Repeat the direct predicate matrix. | All 120 operations and fields match the base. |
+| 425 | Collect independent labels. | Flask returns one sentinel per method on 15 new handlers. |
+| 426 | Compare the base with the new fixture. | 28 extra and 10 missing fields. |
+| 427 | Cross 12 local bindings with four forms and three methods. | 144 operations, 108 extra and 36 missing fields on the base. |
+| 428 | Record every query getter with the runtime override on and off. | 16 extra fields on the base across 16 operations. |
+| 429 | Track a local method. | GET and POST on `/alias` read different locations. |
+| 430 | Copy a method binding. | The query key on `/copy` depends on the copy. |
+| 431 | Normalize before assignment. | `/normalized` compares a lowercase method. |
+| 432 | Normalize the local. | The generated membership case calls `verb.lower()`. |
+| 433 | Apply uppercase to a lowercase alias. | Only POST takes the positive arm. |
+| 434 | Preserve case without conversion. | GET does not equal lowercase get. |
+| 435 | Read the old binding in a reassignment. | `/remapped` updates the same name. |
+| 436 | Preserve copied values across rebinding. | `/rebound` compares the copy with a reassigned constant. |
+| 437 | Use a constant on the right. | `/literal` separates published and draft reads. |
+| 438 | Reverse the operands. | The matrix compares a literal with a local. |
+| 439 | Resolve a local set. | `/group` routes POST and PUT to one header. |
+| 440 | Resolve a local list. | The matrix checks negative membership. |
+| 441 | Resolve a tuple of local and literal verbs. | A local GET and a literal HEAD are both known. |
+| 442 | Track a false flag. | The parser distinguishes false from an unknown value. |
+| 443 | Use a flag to select a mapping. | `/flag` reads the same key from different locations. |
+| 444 | Negate a flag. | `/negated` separates GET from POST and PATCH. |
+| 445 | Combine flags. | `/combine` selects DELETE separately. |
+| 446 | Resolve a match subject. | `/cases` selects three different input locations. |
+| 447 | Carry a selected branch assignment into the tail. | POST and PUT diverge on `/branch`. |
+| 448 | Exclude a skipped binding. | The later unbound predicate stays unresolved. |
+| 449 | Check helper scope. | `/helper` passes the query mapping into a helper. |
+| 450 | Check request ownership. | Respect both the DRF action signature and Flask proxy shadowing. |
+| 451 | Evaluate the first nested choice. | GET reads find on `/nested`. |
+| 452 | Evaluate the second choice and fallback. | POST reads add and PUT reads edit. |
+| 453 | Preserve an unknown inner choice. | Both runtime alternatives remain in the selected arm. |
+| 454 | Keep a multiline key assignment valid. | Both methods select their own key on `/multiline`. |
+| 455 | Retain multiline getter boundaries. | Preserve the selected argument's row and the default. |
+| 456 | Use the prior alias on the right side of a conditional assignment. | The assignment selects the read key before overwriting its target. |
+| 457 | Skip an unreachable AND operand. | A false method test skips the query override. |
+| 458 | Skip an unreachable OR operand. | A true method test skips the query override. |
+| 459 | Drop dead reads in a resolved single-line flag. | A substituted Boolean contains no query getter. |
+| 460 | Keep a reachable override. | An unresolved right operand leaves both paths available. |
+| 461 | Preserve a runtime left operand. | The later method check cannot suppress an earlier read. |
+| 462 | Invalidate a mapping overwrite. | A previous verb is no longer used as a string. |
+| 463 | Reject unsupported producers. | Unknown names, other objects and arbitrary calls keep both arms. |
+| 464 | Stop after complex assignments. | Cover destructuring, augmented assignment and deletion. |
+| 465 | Stop after possible request mutation. | Cover method assignment and calls receiving the request. |
+| 466 | Reject dynamic collections. | Preserve unknown and unpacked elements. |
+| 467 | Stop after collection changes. | Cover append and subscript assignment. |
+| 468 | Rescore the fixtures and generated families. | Compare field scores below. |
+| 469 | Check external controls. | Repeat both Airflow roots and httpbin. |
+| 470 | Measure the generated method matrix. | Compare elapsed time, CPU and peak RSS. |
+| 471 | Measure unrelated traffic. | Repeat httpbin and the 1,000-route Flask workload. |
+| 472 | Review and validate the patch. | Run the repository checks and focused tests. |
+
+### Runtime comparison
+
+Use the checker and environment from rounds 373–422. Run the current
+checker against each binary. The base exits with status 1 on differences.
+
+```sh
+python3 scripts/check_python_method_inputs.py "$BASE"
+python3 scripts/check_python_method_inputs.py bin/noir
+python3 scripts/evaluate_python_inputs.py "$BASE"
+python3 scripts/evaluate_python_inputs.py bin/noir
+```
+
+The new matrix generates four forms for each local assignment and
+predicate pair. The mixed cases combine AND or OR, direct or assigned
+conditions and direct or copied methods. They use GET and POST with
+an empty and a nonempty override. A request storage subclass records
+every query getter during execution. The union of both runs per method
+includes the condition itself whenever Python evaluates it. Only the
+checker runs the local examples. The analyzer works on source alone.
+
+| Typed fields | Reference | Base TP / extra / missing | Branch TP / extra / missing |
+| --- | ---: | ---: | ---: |
+| 46 existing fixtures | 369 | 369 / 0 / 0 | 369 / 0 / 0 |
+| Previous direct predicate matrix | 120 | 120 / 0 / 0 | 120 / 0 / 0 |
+| Local binding fixture | 37 | 27 / 28 / 10 | 37 / 0 / 0 |
+| Generated binding matrix | 144 | 108 / 108 / 36 | 144 / 0 / 0 |
+| Mixed conditions | 32 | 32 / 16 / 0 | 32 / 0 / 0 |
+
+The previous 35 method examples are included in the 46 existing fixtures.
+All 197 new operation identities matched on both revisions. The three
+new groups cover related patterns. Their scores describe these examples
+and do not estimate precision or recall on unrelated projects.
+
+Repeat the external comparisons from rounds 373–422. The full httpbin
+field set was unchanged, with all 81 operations and 21 selected query
+positives present. Both Airflow reports matched the base exactly. They
+include 99 public operations and 73 reads outside the contract. The
+API-only scan still missed 30 fields. Including the model files recovered
+all 335 contract fields.
+
+The parser only retains local bindings on the path it can prove. An
+unknown call, mutation or control flow can end specialization. Dynamic
+collections, module constants and arbitrary helper return values can
+still leave extra or missing fields. Multiline choices require a
+surrounding continuation such as parentheses or a call argument list.
+
+### Cost of local method tracking
+
+Use identical debug builds in alternating order, one fresh process per
+scan on CPU 2. Compare every generated method and httpbin output with the
+initial output for that binary. For the 1,000-route control use
+`scripts/benchmark_python_cli.py` with 12 pairs. The other two workloads
+use 24 pairs. The table reports medians.
+
+| Workload | Base wall ms | Branch wall ms | Base CPU ms | Branch CPU ms | Base peak KiB | Branch peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Method aliases | 482.68 | 435.71 | 461.08 | 434.00 | 51116 | 52448 |
+| httpbin | 574.43 | 541.40 | 545.22 | 525.94 | 56082 | 57876 |
+| 1,000 Flask decorators | 780.98 | 769.40 | 777.10 | 766.73 | 73440 | 74470 |
+
+Median wall time for the method matrix fell by 9.7% and median CPU time
+fell by 5.9%. Peak RSS rose by 1,332 KiB on the matrix, 1,794 KiB on
+httpbin and 1,030 KiB on the generated decorators. Timing and memory
+numbers include CLI startup and can vary across runs.
+
+As a separate diagnostic, sample `/proc/<pid>/status` every 4 ms for
+12 alternating pairs per workload. At each process's highest observed
+RSS, median anonymous memory changed by +14 KiB on the matrix, +30 KiB
+on httpbin and −22 KiB on the Flask decorators. File-backed memory
+changed by −980, −502 and −1,184 KiB respectively. The sampled totals
+decreased in this run. Sampling can miss short peaks, so keep the
+process peak figures above. The measurements do not establish a
+consistent reduction in memory use.
+
+### Local validation for rounds 423–472
+
+The serial `just test-compact` run passed 45,832 runner, 2,245 component
+and 12,557 core examples (60,634 total) with no failures, errors or
+pending examples. The Python functional filter passed 506 examples.
+The focused parser suite passed 80 examples. Seven scorer tests, CLI
+build, format, lint and a smoke scan of 136 Crystal endpoints passed.
