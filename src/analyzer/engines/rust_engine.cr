@@ -625,6 +625,11 @@ module Analyzer::Rust
       rust_handler(function, source, path)
     end
 
+    # Route and metadata passes must use the same byte coordinates.
+    protected def rust_source(file : String) : String
+      read_file_content(file)
+    end
+
     STRUCT_DECL_RE = /\bstruct\s+([A-Za-z_]\w*)/
 
     record RustTypeAliases, names : Set(String), targets : Hash(String, String)
@@ -777,6 +782,7 @@ module Analyzer::Rust
       Fn
       Struct
       TypeAlias
+      DeclaredType
       Const
     end
 
@@ -785,6 +791,10 @@ module Analyzer::Rust
       found = resolve_rust_item(ref, from_path, RustItemKind::Fn) || return
       file, leaf = found
       {file, leaf, rust_imports(file).fns[leaf].line}
+    end
+
+    protected def resolve_rust_type(ref : String, from_path : String) : Tuple(String, String)?
+      resolve_rust_item(ref, from_path, RustItemKind::DeclaredType)
     end
 
     # The imports pass already located this unambiguous top-level item.
@@ -814,7 +824,7 @@ module Analyzer::Rust
     private def struct_shape(file : String, name : String) : Noir::RustStructFields::Shape?
       cached = @struct_index_mutex.synchronize { @struct_fields_by_file[file]? }
       return cached[name]? if cached
-      source = read_file_content(file)
+      source = rust_source(file)
       # A glob re-export can probe many files for one type. A miss for
       # this name says nothing about other types, so do not cache it.
       return unless source.includes?(name)
@@ -832,7 +842,7 @@ module Analyzer::Rust
       names = Set(String).new
       targets = {} of String => String
       ambiguous = Set(String).new
-      source = read_file_content(file)
+      source = rust_source(file)
       unless source.includes?("type")
         return @struct_index_mutex.synchronize { @rust_type_aliases_by_file[file] ||= RustTypeAliases.new(names, targets) }
       end
@@ -882,10 +892,11 @@ module Analyzer::Rust
 
     private def rust_defines?(kind : RustItemKind, file : String, leaf : String) : Bool
       case kind
-      in .fn?         then rust_imports(file).fns.has_key?(leaf)
-      in .const?      then rust_imports(file).consts.has_key?(leaf)
-      in .struct?     then !struct_shape(file, leaf).nil?
-      in .type_alias? then rust_type_aliases_of_file(file).names.includes?(leaf)
+      in .declared_type? then rust_imports(file).declared_types.includes?(leaf)
+      in .fn?            then rust_imports(file).fns.has_key?(leaf)
+      in .const?         then rust_imports(file).consts.has_key?(leaf)
+      in .struct?        then !struct_shape(file, leaf).nil?
+      in .type_alias?    then rust_type_aliases_of_file(file).names.includes?(leaf)
       end
     end
 
@@ -983,7 +994,7 @@ module Analyzer::Rust
     protected def rust_imports(file : String, source : String? = nil) : Noir::RustUseImports::Imports
       cached = @rust_resolve_mutex.synchronize { @rust_imports_by_file[file]? }
       return cached if cached
-      imports = Noir::RustUseImports.parse(source || read_file_content(file))
+      imports = Noir::RustUseImports.parse(source || rust_source(file))
       @rust_resolve_mutex.synchronize { @rust_imports_by_file[file] ||= imports }
     end
 

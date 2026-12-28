@@ -32,6 +32,8 @@ module Noir::RustUseImports
     getter pub_globs = [] of String
     # Unambiguous top-level `fn` name => declaration span and 1-based name line.
     getter fns = {} of String => FunctionSpan
+    # Include unit and tuple types, which have no named wire fields.
+    getter declared_types = Set(String).new
     getter ambiguous_fns = Set(String).new
     # Declared `mod name;` / `mod name { }` names.
     getter mods = Set(String).new
@@ -82,6 +84,10 @@ module Noir::RustUseImports
         arg = Noir::TreeSitter.field(item, "argument") || next
         pub = Noir::TreeSitter.node_text(item, source).starts_with?("pub")
         collect(arg, "", pub, source, imports, 0)
+      when "struct_item", "enum_item"
+        if name = Noir::TreeSitter.field(item, "name")
+          imports.declared_types << Noir::TreeSitter.node_text(name, source).lchop("r#")
+        end
       when "function_item"
         if name = Noir::TreeSitter.field(item, "name")
           key = Noir::TreeSitter.node_text(name, source).lchop("r#")

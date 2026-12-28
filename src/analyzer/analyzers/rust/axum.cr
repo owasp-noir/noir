@@ -24,10 +24,12 @@ module Analyzer::Rust
 
     alias UtoipaScopedKey = Tuple(String, String, String)
     alias UtoipaNestEdge = Tuple(UtoipaScopedKey, String)
+    private record UtoipaRoute, leaf : String, mod : String?, prefix : String
     alias NestScopedKey = Tuple(String, String, String)
     alias NestEdge = Tuple(NestScopedKey, String)
     alias HandlerContext = NamedTuple(params: Array(Param), callees: Array(Noir::RustCalleeExtractor::Entry), handler: Handler?)
     alias ByteRange = Tuple(Int32, Int32)
+    private alias NestRanges = Array(Tuple(ByteRange, Array(String)))
 
     # Accept whitespace and comments before arguments, even across files.
     CROSS_NEST_EVIDENCE_RE = /\b(?:nest(?:_api_service)?|merge)\s*[(\/]/
@@ -65,6 +67,25 @@ module Analyzer::Rust
     @external_handler_miss_cache = Set(String).new
     @external_handler_context_cache_mutex = Mutex.new
 
+    # Large handler files can contain several megabytes of unit tests.
+    # Prepare only files selected for parsing and share them across passes.
+    LARGE_SOURCE_BYTES = 512 * 1024
+    @large_sources = {} of String => String
+    @large_sources_mutex = Mutex.new
+
+    protected def rust_source(file : String) : String
+      production_source(file, super)
+    end
+
+    private def production_source(file : String, source : String) : String
+      return source if source.bytesize < LARGE_SOURCE_BYTES
+      cached = @large_sources_mutex.synchronize { @large_sources[file]? }
+      return cached if cached
+      return source unless source.includes?("#[cfg(test)]")
+      reduced = Noir::RustCfg.without_test_modules(source)
+      @large_sources_mutex.synchronize { @large_sources[file] ||= reduced }
+    end
+
     def analyze
       @utoipa_prefix, @cross_nest_prefix = build_cross_file_prefix_indexes
       @external_handler_context_cache_mutex.synchronize do
@@ -72,6 +93,8 @@ module Analyzer::Rust
         @external_handler_miss_cache.clear
       end
       super
+    ensure
+      @large_sources.clear
     end
 
     ROUTE_EVIDENCE_RE = /(?:\b(?:route|api_route(?:_with)?|route_service|nest_service|fallback(?:_service)?)\s*[(\/]|RouteBuilder|RouterBuilder|utoipa::path)/
@@ -88,6 +111,7 @@ module Analyzer::Rust
       # Cross-file mounts have already been indexed. Only these registration
       # forms can emit locally, regardless of trivia before their arguments.
       return endpoints unless source.matches?(ROUTE_EVIDENCE_RE)
+      source = production_source(path, source)
       include_callee = callees_needed?
 
       # `#[cfg(test)] mod tests { ... let app = Router::new().route(...); }`
@@ -359,7 +383,7 @@ module Analyzer::Rust
         next if node_inside_byte_ranges?(node, skip_ranges)
 
         if prefix.empty? && Noir::TreeSitter.node_type(node) == "function_item"
-          if name = function_name(node, source)
+          if name = router_function_name(node, source)
             next if mounted_router_names.includes?(name)
           end
         end
@@ -544,7 +568,7 @@ module Analyzer::Rust
         next if node_inside_byte_ranges?(node, skip_ranges)
 
         if Noir::TreeSitter.node_type(node) == "function_item"
-          if name = function_name(node, source)
+          if name = router_function_name(node, source)
             next if skip_function_names.includes?(name)
           end
         end
@@ -1103,7 +1127,7 @@ module Analyzer::Rust
       walk(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "function_item"
         next if RustEngine.inside_test_region?(node, test_regions)
-        name = function_name(node, source) || next
+        name = router_function_name(node, source) || next
         ambiguous.add(name) unless seen.add?(name)
         body_node = Noir::TreeSitter.field(node, "body")
         next unless body_node
@@ -1114,6 +1138,20 @@ module Analyzer::Rust
         end
       end
       {index, ambiguous}
+    end
+
+    # Distinguish inherent factories such as Users::new and Tags::new
+    # from each other and from free functions with the same leaf name.
+    private def router_function_name(function : LibTreeSitter::TSNode, source : String) : String?
+      name = function_name(function, source) || return
+      parent = Noir::TreeSitter.parent(function) || return name
+      return name unless Noir::TreeSitter.node_type(parent) == "declaration_list"
+      owner = Noir::TreeSitter.parent(parent) || return name
+      return name unless Noir::TreeSitter.node_type(owner) == "impl_item"
+      return name if Noir::TreeSitter.field(owner, "trait")
+      type = Noir::TreeSitter.field(owner, "type") || return name
+      return name unless Noir::TreeSitter.node_type(type) == "type_identifier"
+      "#{Noir::TreeSitter.node_text(type, source).lchop("r#")}::#{name}"
     end
 
     private def function_name(function : LibTreeSitter::TSNode, source : String) : String?
@@ -1316,7 +1354,7 @@ module Analyzer::Rust
           context = item
         end
       else
-        source = read_file_content(candidate)
+        source = rust_source(candidate)
         test_regions = RustEngine.collect_cfg_test_regions(source)
         Noir::TreeSitter.parse_rust(source) do |root|
           if function = build_function_index(root, source, test_regions)[function_name]?
@@ -1445,23 +1483,26 @@ module Analyzer::Rust
       cross_edges = Hash(NestScopedKey, Array(NestEdge)).new
       utoipa_nest_edges = Hash(UtoipaScopedKey, Array(UtoipaNestEdge)).new
       utoipa_nested_set = Set(UtoipaScopedKey).new
-      utoipa_fn_routes = Hash(UtoipaScopedKey, Array(Tuple(String, String?))).new
+      utoipa_fn_routes = Hash(UtoipaScopedKey, Array(UtoipaRoute)).new
 
       accepted_rust_files.each do |fpath|
         src = read_file_content(fpath)
         cross_nest_evidence = src.matches?(CROSS_NEST_EVIDENCE_RE)
         utoipa_evidence = src.matches?(UTOIPA_INDEX_EVIDENCE_RE)
         next unless cross_nest_evidence || utoipa_evidence
+        src = production_source(fpath, src)
 
         base = crate_scope_for(fpath)
         file_mod = primary_module(fpath)
         begin
           test_regions = RustEngine.collect_cfg_test_regions(src)
           Noir::TreeSitter.parse_rust(src) do |root|
+            ranges = NestRanges.new
             if cross_nest_evidence
               begin
                 bindings = Noir::RustBindings.new(src, test_regions)
-                collect_cross_router_edges(root, src, base, file_mod, fpath, test_regions, bindings, cross_edges)
+                ranges = inline_nest_ranges(root, src, fpath, test_regions, bindings)
+                collect_cross_router_edges(root, src, base, file_mod, fpath, test_regions, bindings, ranges, cross_edges)
               rescue e
                 logger.debug "axum cross-nest index error #{fpath}: #{e}"
               end
@@ -1469,7 +1510,7 @@ module Analyzer::Rust
 
             if utoipa_evidence
               begin
-                collect_utoipa_fns(root, src, base, file_mod, fpath, test_regions, utoipa_nest_edges, utoipa_nested_set, utoipa_fn_routes)
+                collect_utoipa_fns(root, src, base, file_mod, fpath, test_regions, ranges, utoipa_nest_edges, utoipa_nested_set, utoipa_fn_routes)
               rescue e
                 logger.debug "axum utoipa index scan error #{fpath}: #{e}"
               end
@@ -1478,7 +1519,7 @@ module Analyzer::Rust
             # Keep owned import spans for large routers while this tree is
             # live. Resolving a handler from another file later would have
             # to hold both large trees at once. Small files stay lazy.
-            rust_imports(fpath, src) if src.bytesize >= 512 * 1024
+            rust_imports(fpath, src) if src.bytesize >= LARGE_SOURCE_BYTES
           end
         rescue e
           logger.debug "axum prefix-index parse error #{fpath}: #{e}"
@@ -1509,17 +1550,15 @@ module Analyzer::Rust
                                            fpath : String,
                                            test_regions : Array(Tuple(Int32, Int32)),
                                            bindings : Noir::RustBindings,
+                                           inline_ranges : NestRanges,
                                            edges : Hash(NestScopedKey, Array(NestEdge)))
-      inline_ranges = inline_nest_ranges(root, source, fpath, test_regions, bindings)
       walk(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "function_item"
         next if RustEngine.inside_test_region?(node, test_regions)
 
-        name_node = Noir::TreeSitter.field(node, "name")
-        body = Noir::TreeSitter.field(node, "body")
-        next unless name_node && body
-
-        parent = {base, file_mod, Noir::TreeSitter.node_text(name_node, source)}
+        name = router_function_name(node, source) || next
+        body = Noir::TreeSitter.field(node, "body") || next
+        parent = {base, name.includes?("::") ? fpath : file_mod, name}
         walk(body) do |call|
           next unless Noir::TreeSitter.node_type(call) == "call_expression"
           next if RustEngine.inside_test_region?(call, test_regions)
@@ -1557,7 +1596,7 @@ module Analyzer::Rust
     # `let api = Router::new()..`. Mounts inside that chain sit under `/p`.
     private def inline_nest_ranges(root : LibTreeSitter::TSNode, source : String, path : String,
                                    test_regions : Array(Tuple(Int32, Int32)),
-                                   bindings : Noir::RustBindings) : Array(Tuple(ByteRange, Array(String)))
+                                   bindings : Noir::RustBindings) : NestRanges
       ranges = {} of ByteRange => Array(String)
       walk(root) do |call|
         next unless Noir::TreeSitter.node_type(call) == "call_expression"
@@ -1585,7 +1624,7 @@ module Analyzer::Rust
 
     # Every prefix the inline nests enclosing `call` compose to, outermost
     # first; `[""]` outside any. A chain nested under two prefixes yields two.
-    private def enclosing_nest_prefixes(call : LibTreeSitter::TSNode, ranges : Array(Tuple(ByteRange, Array(String)))) : Array(String)
+    private def enclosing_nest_prefixes(call : LibTreeSitter::TSNode, ranges : NestRanges) : Array(String)
       result = [""]
       return result if ranges.empty?
       start_byte = LibTreeSitter.ts_node_start_byte(call).to_i
@@ -1609,6 +1648,9 @@ module Analyzer::Rust
         # A fn defined in this file is left to the per-file mount machinery.
         return if Noir::PathScope.expand(file) == Noir::PathScope.expand(fpath)
         child = {crate_scope_for(file), primary_module(file), leaf}
+      elsif target = associated_router_fn(child_call, source, fpath)
+        file, name = target
+        child = {crate_scope_for(file), file, name}
       else
         mod, leaf = scoped_module_leaf(child_call, source)
         return unless mod && leaf
@@ -1618,6 +1660,18 @@ module Analyzer::Rust
       edge = {child, prefix}
       bucket = (edges[parent] ||= [] of NestEdge)
       bucket << edge unless bucket.includes?(edge)
+    end
+
+    # Resolve the owner through imports and re-exports. The receiving
+    # file's function index still has to contain this exact inherent method.
+    private def associated_router_fn(call : LibTreeSitter::TSNode, source : String, fpath : String) : Tuple(String, String)?
+      base = innermost_router_call(call, source) || return
+      fn = Noir::TreeSitter.field(base, "function") || return
+      fn = unwrap_generic_function(fn)
+      return unless Noir::TreeSitter.node_type(fn) == "scoped_identifier"
+      owner, _, method = Noir::TreeSitter.node_text(fn, source).rpartition("::")
+      file, type = resolve_rust_type(owner, fpath) || return
+      {file, "#{type}::#{method}"}
     end
 
     # `{file, leaf}` of the fn a router-builder call names, followed through
@@ -1663,7 +1717,8 @@ module Analyzer::Rust
     end
 
     # Cross-nest prefixes for fns DEFINED in `path` (keyed by leaf name),
-    # resolved from the project-wide index by this file's base + module.
+    # Use the defining file for inherent methods: multiple controllers
+    # can live in separate modules with the same file name.
     private def file_cross_nest_prefixes(path : String) : Hash(String, Array(String))
       result = Hash(String, Array(String)).new
       idx = @cross_nest_prefix
@@ -1672,7 +1727,7 @@ module Analyzer::Rust
       mod = primary_module(path)
       idx.each do |key, prefixes|
         kbase, kmod, kleaf = key
-        result[kleaf] = prefixes if kbase == base && kmod == mod
+        result[kleaf] = prefixes if kbase == base && kmod == (kleaf.includes?("::") ? path : mod)
       end
       result
     end
@@ -1752,17 +1807,20 @@ module Analyzer::Rust
     # `.nest()` inside collectors).
     private def finalize_utoipa_prefix_index(nest_edges : Hash(UtoipaScopedKey, Array(UtoipaNestEdge)),
                                              nested_set : Set(UtoipaScopedKey),
-                                             fn_routes : Hash(UtoipaScopedKey, Array(Tuple(String, String?)))) : Hash(UtoipaScopedKey, Array(String))
+                                             fn_routes : Hash(UtoipaScopedKey, Array(UtoipaRoute))) : Hash(UtoipaScopedKey, Array(String))
       ext = Hash(UtoipaScopedKey, Array(String)).new
       nested_set.each { |f| resolve_nest_external(f, nest_edges, nested_set, ext, Set(UtoipaScopedKey).new) }
 
       index = Hash(UtoipaScopedKey, Array(String)).new
       fn_routes.each do |fnkey, leaves|
         prefixes = ext[fnkey]? || [""]
-        leaves.each do |leaf, ref_mod|
-          key = {fnkey[0], ref_mod || fnkey[1], leaf}
+        leaves.each do |route|
+          key = {fnkey[0], route.mod || fnkey[1], route.leaf}
           bucket = (index[key] ||= [] of String)
-          prefixes.each { |p| bucket << p unless bucket.includes?(p) }
+          prefixes.each do |outer|
+            path = route.prefix.empty? ? outer : Noir::URLPath.join(outer, route.prefix, :trim_seam)
+            bucket << path unless bucket.includes?(path)
+          end
         end
       end
       index
@@ -1770,9 +1828,10 @@ module Analyzer::Rust
 
     private def collect_utoipa_fns(root : LibTreeSitter::TSNode, source : String, base : String, file_mod : String, fpath : String,
                                    test_regions : Array(Tuple(Int32, Int32)),
+                                   ranges : NestRanges,
                                    nest_edges : Hash(UtoipaScopedKey, Array(UtoipaNestEdge)),
                                    nested_set : Set(UtoipaScopedKey),
-                                   fn_routes : Hash(UtoipaScopedKey, Array(Tuple(String, String?))))
+                                   fn_routes : Hash(UtoipaScopedKey, Array(UtoipaRoute)))
       walk(root) do |n|
         next unless Noir::TreeSitter.node_type(n) == "function_item"
         next if RustEngine.inside_test_region?(n, test_regions)
@@ -1783,7 +1842,11 @@ module Analyzer::Rust
         walk(body) do |c|
           case Noir::TreeSitter.node_type(c)
           when "macro_invocation"
-            collect_utoipa_routes_leaves(c, source, fn_key, fn_routes)
+            next if RustEngine.inside_test_region?(c, test_regions)
+            # Each routes! collector can belong to a different local router.
+            enclosing_nest_prefixes(c, ranges).each do |prefix|
+              collect_utoipa_routes_leaves(c, source, prefix, fn_key, fn_routes)
+            end
           when "call_expression"
             fnf = Noir::TreeSitter.field(c, "function")
             next unless fnf && Noir::TreeSitter.node_type(fnf) == "field_expression"
@@ -1822,8 +1885,8 @@ module Analyzer::Rust
       end
     end
 
-    private def collect_utoipa_routes_leaves(macro_node : LibTreeSitter::TSNode, source : String,
-                                             fn_key : UtoipaScopedKey, fn_routes : Hash(UtoipaScopedKey, Array(Tuple(String, String?))))
+    private def collect_utoipa_routes_leaves(macro_node : LibTreeSitter::TSNode, source : String, prefix : String,
+                                             fn_key : UtoipaScopedKey, fn_routes : Hash(UtoipaScopedKey, Array(UtoipaRoute)))
       mname = Noir::TreeSitter.field(macro_node, "macro")
       return unless mname && Noir::TreeSitter.node_text(mname, source).split("::").last == "routes"
       tt = nil.as(LibTreeSitter::TSNode?)
@@ -1834,12 +1897,12 @@ module Analyzer::Rust
       inner = inner[1..] if inner.starts_with?('(') || inner.starts_with?('[')
       inner = inner[0...-1] if inner.ends_with?(')') || inner.ends_with?(']')
       inner = inner.gsub(/\/\/[^\n]*/, " ").gsub(%r{/\*.*?\*/}m, " ")
-      bucket = (fn_routes[fn_key] ||= [] of Tuple(String, String?))
+      bucket = (fn_routes[fn_key] ||= [] of UtoipaRoute)
       inner.split(',').each do |raw|
         m = raw.match(/([A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*)/)
         next unless m
         segs = m[1].split("::").map(&.strip)
-        bucket << {segs[-1], segs.size >= 2 ? segs[-2] : nil}
+        bucket << UtoipaRoute.new(segs[-1], segs.size >= 2 ? segs[-2] : nil, prefix)
       end
     end
 
