@@ -502,10 +502,17 @@ module Noir::TreeSitter
     end
   end
 
+  private JAVA_NODE_TYPES   = node_types(LibTreeSitter.tree_sitter_java)
   private KOTLIN_NODE_TYPES = node_types(LibTreeSitter.tree_sitter_kotlin)
   private PYTHON_NODE_TYPES = node_types(LibTreeSitter.tree_sitter_python)
   private RUBY_NODE_TYPES   = node_types(LibTreeSitter.tree_sitter_ruby)
   private GO_NODE_TYPES     = node_types(LibTreeSitter.tree_sitter_go)
+
+  # Java parse trees only. Error symbols fall outside the grammar table.
+  @[AlwaysInline]
+  def self.java_node_type(node : LibTreeSitter::TSNode) : String
+    JAVA_NODE_TYPES[LibTreeSitter.ts_node_symbol(node).to_i]? || node_type(node)
+  end
 
   # Go-only walks. Fall back for error symbols outside the grammar table.
   @[AlwaysInline]
