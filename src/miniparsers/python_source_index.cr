@@ -159,6 +159,8 @@ module Noir
     getter assignments = [] of Assignment
     getter imports = [] of Import
     @invalidations : Array(Invalidation)?
+    # A literal += still invalidates the binding for non-string consumers.
+    getter string_appends : Hash(Int32, String)?
     @local_names : Hash(Int32, Set(String))?
     @external_names : Hash(Int32, Set(String))?
     @assignment_evaluation_scopes : Hash(Int32, Int32)?
@@ -319,6 +321,54 @@ module Noir
         end
       end
       names.uniq! unless names.empty?
+    end
+
+    def module_binds?(name : String) : Bool
+      each_binding(nil, name) { return true }
+      !!@invalidations.try(&.any? { |entry| !entry.scope && entry.names.includes?(name) })
+    end
+
+    # Read module writes in execution order. A later unconditional assignment
+    # can replace an import. Never keep a value across an uncertain write.
+    def request_key_strings(module_name : String? = nil) : Hash(String, String)
+      values = {} of String => String
+      values["__name__"] = module_name if module_name
+      lookup = PythonRequestKeys::Lookup.new { |name| values[name]? }
+      @events.each do |event|
+        case event.kind
+        when .assignment?
+          write = @assignments[event.index]
+          next if write.scope
+          write.targets.each { |name| values.delete(name) }
+          next unless write.targets.empty? && write.name.matches?(/\A\w+\z/)
+          value = nil
+          if !write.conditional && write.branch.always?
+            value = write.literal
+            if !value && PythonRequestKeys.expression?(write.kind) && (write.kind != "call" || write.value.includes?(".join"))
+              value = PythonRequestKeys.resolve(write.value, lookup)
+            end
+          end
+          if value && value.bytesize <= PythonRequestKeys::MAX_SIZE
+            values[write.name] = value
+          else
+            values.delete(write.name)
+          end
+        when .invalidate?
+          change = invalidations[event.index]
+          next if change.scope
+          suffix = @string_appends.try(&.[event.index]?)
+          change.names.each do |name|
+            previous = values.delete(name)
+            if previous && suffix && previous.bytesize + suffix.bytesize <= PythonRequestKeys::MAX_SIZE
+              values[name] = previous + suffix
+            end
+          end
+        when .definition?
+          decl = scope_declaration(event.index)
+          values.delete(decl.name) if decl && !decl.scope
+        end
+      end
+      values
     end
 
     # A handler can run long after module initialization. Only trust a
@@ -921,7 +971,12 @@ module Noir
         if kind == "with_item"
           invalidate(invalidated_names, scope, node, false, branch, temporary: conditional, context: context)
         else
-          invalidate(invalidated_names, scope, node, conditional, branch)
+          id = invalidate(invalidated_names, scope, node, conditional, branch)
+          if id && kind == "augmented_assignment" && !conditional && branch.always? &&
+             AST.field_text(node, "operator", source) == "+=" && (rhs = TS.field(node, FIELD_RIGHT)) &&
+             (suffix = TreeSitterPythonRouteExtractor.string_literal(rhs, source))
+            (@string_appends ||= {} of Int32 => String)[id] = suffix
+          end
         end
       end
       kind.in?("return_statement", "raise_statement")

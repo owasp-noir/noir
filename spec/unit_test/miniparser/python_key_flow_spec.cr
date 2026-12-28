@@ -497,3 +497,80 @@ describe Noir::PythonRequestKeys do
     end
   end
 end
+
+describe "Python key updates" do
+  [
+    "key = 'old'; key += runtime",
+    "key = 'old'; key *= 3",
+    "key = 'old'\nif flag: key += 'more'",
+    "key = 'old'\nif flag: key = 'other'",
+    "key = 'old'; del key",
+    "key = 'old'; key, other = values",
+    "key = 'old'; from other import key",
+    "key = 'old'; key = build()",
+    "key = 'old'\ndef key(): return 'other'",
+    "key = f'{__name__}_entry'",
+    "key = 'old'; key += b'bytes'",
+  ].each do |source|
+    it "drops an uncertain module key in #{source}" do
+      Noir::PythonSourceIndex.parse(source).request_key_strings.has_key?("key").should be_false
+    end
+  end
+
+  it "distinguishes module initialization from later local writes" do
+    index = Noir::PythonSourceIndex.parse("key = 'outer'\ndef f():\n    key = 'inner'\n    key += '_value'")
+    index.request_key_strings["key"].should eq("outer")
+  end
+
+  it "resolves each import separately without modifying the cached index" do
+    index = Noir::PythonSourceIndex.parse("key = f'{__name__}_entry'")
+    index.request_key_strings("api.filters")["key"].should eq("api.filters_entry")
+    index.request_key_strings("filters")["key"].should eq("filters_entry")
+    index.request_key_strings.should be_empty
+  end
+
+  it "does not expand an oversized join" do
+    key = "'#{"x" * 1500}'.join(['a','b','c','d'])"
+    key_flow("request.args[#{key}]").should be_empty
+  end
+
+  [
+    "request.args['-'.join([dynamic, 'end'])]",
+    "request.args['-'.join({'unordered', 'set'})]",
+    "request.args['-'.join(['a'], ['b'])]",
+    "request.args[obj.join(['a', 'b'])]",
+    "request.args['-'.join(['a', *rest])]",
+    "request.args['-'.join(['a', b'b'])]",
+    "key = 'old'; key += runtime; request.args[key]",
+    "type = factory; obj = type('T', (), {'KEY': 'old'}); request.args[obj.KEY]",
+    "def f(type): obj = type('T', (), {'KEY': 'old'}); return request.args[obj.KEY]",
+    "obj = type('T', (Base,), {'KEY': 'old'}); request.args[obj.KEY]",
+    "obj = type('T', (), {'KEY': dynamic}); request.args[obj.KEY]",
+    "obj = type('T', (), {'KEY': 'old', **config}); request.args[obj.KEY]",
+    "obj = type('T', (), {'KEY': 'old'}); obj = other; request.args[obj.KEY]",
+    "obj = type('T', (), {'KEY': 'old'}); del obj.KEY; request.args[obj.KEY]",
+    "obj = type('T', (), {'KEY': 'old'}); alias = obj; alias.KEY = dynamic; request.args[obj.KEY]",
+  ].each do |source|
+    it "skips unresolved local keys in #{source}" do
+      key_flow(source).should be_empty
+    end
+  end
+
+  it "respects a module binding of type" do
+    index = Noir::PythonSourceIndex.parse("obj = type('T', (), {'KEY': 'old'}); request.args[obj.KEY]")
+    Noir::PythonRequestFields.extract(index, "request", {"args" => "query"}, builtin_type: false).should be_empty
+  end
+
+  [
+    "def wrap(fn): return fn",
+    "def wrap(fn): return lambda part: 'wrong'",
+    "def wrap(fn): return lambda: fn()",
+    "def wrap(fn): return lambda: dynamic",
+    "def wrap(fn): return lambda: b'bytes'",
+    "def wrap(fn, other): return lambda: 'wrong'",
+  ].each do |source|
+    it "rejects the unsupported replacement #{source}" do
+      Noir::PythonRequestKeys.helper(source, {} of String => String, replacement: true).should be_nil
+    end
+  end
+end
