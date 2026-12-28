@@ -2,6 +2,15 @@ require "../../spec_helper"
 require "../../../src/analyzer/engines/rust_engine"
 
 describe Analyzer::Rust::RustEngine do
+  it "checks the route attribute name even on qualified paths" do
+    pattern = Analyzer::Rust::RustEngine::ROUTE_ATTRIBUTE
+    "#[tokio::test] #[rocket::async_test] #[tracing::instrument()]".matches?(pattern).should be_false
+    %(#[::actix_web::get("/live")]).matches?(pattern).should be_true
+    "#[r#mod :: web :: POST { }]".matches?(pattern).should be_true
+    "#[rocket:: /* comment */ get()]".matches?(pattern).should be_true
+    "#[rocket /* comment */ ::get()]".matches?(pattern).should be_true
+  end
+
   describe ".test_path?" do
     it "skips Cargo test modules named tests.rs" do
       Analyzer::Rust::RustEngine.test_path?("src/apps/todo/tests.rs").should be_true

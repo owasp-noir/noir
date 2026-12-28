@@ -61,7 +61,7 @@ module Analyzer::Rust
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
       source = read_file_content(path)
-      manual = source.includes?("mount") && source.includes?("Route") && source.matches?(/::\s*(?:new|ranked)\b/)
+      manual = source.includes?("Route") && mount_candidate?(source) && source.matches?(/::\s*(?:new|ranked)\b/)
       attributes = route_attribute_candidate?(source)
       return endpoints unless attributes || manual
       include_callee = callees_needed?
@@ -150,6 +150,10 @@ module Analyzer::Rust
 
     # ── cross-file `.mount()` prefix index ───────────────────────────
 
+    private def mount_candidate?(source : String) : Bool
+      source.includes?("mount") && source.matches?(MOUNT_INDEX_EVIDENCE_RE)
+    end
+
     # Keep owned keys in the project index. Tree nodes and local bindings
     # are borrowed only for the lifetime of a single parse.
     private def build_mount_index : Hash(ScopedRouteKey, Array(String))
@@ -158,7 +162,7 @@ module Analyzer::Rust
       unvisited = nil.as(Set(String)?)
       accepted_rust_files.each do |path|
         src = read_file_content(path)
-        next unless src.includes?("mount") && src.matches?(MOUNT_INDEX_EVIDENCE_RE)
+        next unless mount_candidate?(src)
         with_route_file(path, src) do |root, regions, bindings, maps, imports|
           has_calls = false
           each_mount(root, src, path, regions, bindings) do |prefix, arg|
