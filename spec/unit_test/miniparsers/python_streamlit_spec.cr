@@ -1,0 +1,56 @@
+require "spec"
+require "../../../src/miniparsers/python_streamlit"
+
+private def streamlit_app(source : String)
+  Noir::PythonStreamlit.new(Noir::PythonSourceIndex.parse(source))
+end
+
+describe Noir::PythonStreamlit do
+  it "uses navigation order, resolves sections and skips unregistered pages and external links" do
+    app = streamlit_app(<<-PY)
+      from streamlit import Page as P, navigation as nav
+      unused = P("draft.py")
+      sales = P("2_Sales Report.py")
+      home = P("welcome.py", url_path="home")
+      sections = {"Start": [home, sales], "Links": [P("https://example.org"), P("logs.py", url_path="/history/")]}
+      nav(sections).run()
+      PY
+    app.pages.map(&.path).should eq ["", "Sales_Report", "history"]
+  end
+
+  it "respects an explicit default and scopes query reads to the registered callable" do
+    app = streamlit_app(<<-PY)
+      import streamlit as st
+      def search():
+          st.write(st.query_params.get("q"), st.query_params.get_all("tag"))
+      st.navigation([st.Page(search), st.Page("index.py", default=True)]).run()
+      PY
+    pages = app.pages
+    pages.map(&.path).should eq ["search", ""]
+    app.query_keys.should be_empty
+    app.query_keys(pages.first.scope).should eq ["q", "tag"]
+  end
+
+  it "excludes writes, inactive code, shadowed names and unrelated callbacks" do
+    app = streamlit_app(<<-PY)
+      import streamlit as st
+      st.query_params["write"] = "x"
+      st.query_params.lang = "en"
+      if False:
+          st.write(st.query_params["dead"])
+      st.title(st.query_params["name"])
+      st.write(st.query_params.region)
+      st = Other()
+      st.navigation(["other.py"])
+      st.write(st.query_params.get("other"))
+      PY
+    app.navigation.should be_nil
+    app.query_keys.should eq ["name", "region"]
+  end
+
+  it "normalizes legacy filenames" do
+    Noir::PythonStreamlit.script_name("02_📊_Sales  Report.py").should eq "Sales_Report"
+    Noir::PythonStreamlit.script_name("42.py").should eq "42"
+    Noir::PythonStreamlit.script_name(".hidden.py").should be_nil
+  end
+end
