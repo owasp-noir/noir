@@ -38,7 +38,8 @@ module Noir::GoRequestParamExtractor
     Param.new(value, "", kind == "form_value" ? form_value_param_type(method) : kind)
   end
 
-  private def request_key(node, source, ctx, depth = 0) : String?
+  # Shared by request accessors and decoded JSON map indexes.
+  def request_key(node, source, ctx, depth = 0) : String?
     return if depth > 16
     case Noir::TreeSitter.node_type(node)
     when "interpreted_string_literal", "raw_string_literal"
