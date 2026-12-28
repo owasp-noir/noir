@@ -158,12 +158,14 @@ module Noir::RustCfg
   end
 
   private class Parser
-    MAX_DEPTH = 128
-    CFG       = "cfg".to_slice
-    ALL       = "all".to_slice
-    ANY       = "any".to_slice
-    NOT       = "not".to_slice
-    TEST      = "test".to_slice
+    MAX_DEPTH     = 128
+    CFG           = "cfg".to_slice
+    ALL           = "all".to_slice
+    ANY           = "any".to_slice
+    NOT           = "not".to_slice
+    TEST          = "test".to_slice
+    TRUE_LITERAL  = "true".to_slice
+    FALSE_LITERAL = "false".to_slice
 
     def initialize(source : String)
       @bytes = source.to_slice
@@ -197,6 +199,7 @@ module Noir::RustCfg
     private def parse_expression(depth : Int32) : Possibility?
       return if depth >= MAX_DEPTH
       skip_space
+      raw = peek == 'r'.ord && @bytes[@index + 1]? == '#'.ord
       name = read_identifier || return
       skip_space
       if consume('(')
@@ -236,8 +239,10 @@ module Noir::RustCfg
         return unless peek.in?('"'.ord, 'r'.ord)
         @index = RustCodeView.string_literal_end(@bytes, @index) || return
         unknown
-      elsif name == TEST
+      elsif name == TEST || (!raw && name == FALSE_LITERAL)
         {can_be_true: false, can_be_false: true}
+      elsif !raw && name == TRUE_LITERAL
+        {can_be_true: true, can_be_false: false}
       else
         unknown
       end
