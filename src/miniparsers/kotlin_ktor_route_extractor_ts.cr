@@ -810,7 +810,8 @@ module Noir
                                     full_path : String,
                                     routes : Array(Route),
                                     include_callees : Bool,
-                                    resource_query_params : Array(String) = [] of String)
+                                    resource_query_params : Array(String),
+                                    keys : HandlerKeys)
       line = Noir::TreeSitter.node_start_row(node)
       receive_type : BodyType? = nil
       has_body = false
@@ -821,7 +822,7 @@ module Noir
       callees = [] of Tuple(String, Int32)
 
       if body = handler_lambda(node)
-        receive_type, has_body = scan_handler_body(body, source, query_params, header_params, form_params, cookie_params)
+        receive_type, has_body = scan_handler_body(body, source, keys, query_params, header_params, form_params, cookie_params)
         if include_callees
           Noir::KotlinCalleeExtractor.callees_in_lambda(body, source, "").each do |entry|
             name, _path, line_no = entry
@@ -894,7 +895,7 @@ module Noir
             # its @Resource-composed path; if it can't be resolved, skip
             # rather than emit the bare routing prefix (a misleading "/").
             if rp = resources.try(&.lookup(type_name))
-              emit_resource_route(node, source, HTTP_VERB_NAMES[name], route_scope_join(prefix, rp.path), routes, include_callees, rp.query_params)
+              emit_resource_route(node, source, HTTP_VERB_NAMES[name], route_scope_join(prefix, rp.path), routes, include_callees, rp.query_params, HandlerKeys.new(string_constants, local_string_constants))
             end
             return
           end
@@ -902,7 +903,7 @@ module Noir
           # plain `post("/path") { }` form both land here — the `<Type>`,
           # when present alongside a path, names the request body, not a
           # resource. Pass it through as the body type so the param surfaces.
-          emit_route(node, source, name, prefix, routes, path_arg, include_callees, type_name, resource_query_params)
+          emit_route(node, source, name, prefix, routes, path_arg, include_callees, type_name, resource_query_params, HandlerKeys.new(string_constants, local_string_constants))
           return
         when active && name == "route"
           return unless route_receiver?(callee, source)
@@ -940,7 +941,7 @@ module Noir
         when active && name == "handle"
           return unless route_receiver?(callee, source)
           if call_has_lambda?(node) || call_has_value_arguments?(node)
-            emit_method_route(node, call_lambda(node), source, method_constraint || "ANY", prefix, routes, include_callees, resource_query_params, resources)
+            emit_method_route(node, call_lambda(node), source, method_constraint || "ANY", prefix, routes, include_callees, resource_query_params, resources, HandlerKeys.new(string_constants, local_string_constants))
           end
           return
         when active && (name == "staticResources" || name == "staticFiles")
@@ -988,7 +989,7 @@ module Noir
           else
             wrapper.handlers.each do |handler|
               next if method_constraint && method_constraint != handler.verb
-              emit_method_route(node, body, source, handler.verb, mounted, routes, include_callees, resource_query_params, resources, handler)
+              emit_method_route(node, body, source, handler.verb, mounted, routes, include_callees, resource_query_params, resources, HandlerKeys.new(string_constants, local_string_constants), handler)
             end
           end
           return
@@ -1009,7 +1010,8 @@ module Noir
                            path_arg : String?,
                            include_callees : Bool,
                            body_type : String? = nil,
-                           resource_query_params : Array(String) = [] of String)
+                           resource_query_params : Array(String) = [] of String,
+                           keys : HandlerKeys = HandlerKeys.new)
       return if path_arg.nil? && call_has_value_arguments?(node)
       return unless call_has_lambda?(node) || ((args = call_arguments(node)) && argument_value(args, source, "body", 1))
 
@@ -1032,7 +1034,7 @@ module Noir
       callees = [] of Tuple(String, Int32)
 
       if body = handler_lambda(node)
-        detected_type, reads_body = scan_handler_body(body, source, query_params, header_params, form_params, cookie_params)
+        detected_type, reads_body = scan_handler_body(body, source, keys, query_params, header_params, form_params, cookie_params)
         receive_type = detected_type if detected_type
         has_body ||= reads_body
         # KotlinCalleeExtractor uses `(name, file_path, line)` so it can
@@ -1064,6 +1066,7 @@ module Noir
                                   include_callees : Bool,
                                   resource_query_params : Array(String),
                                   resources : ResourceScope?,
+                                  keys : HandlerKeys,
                                   handler : Route? = nil)
       line = Noir::TreeSitter.node_start_row(node)
       query_params = resource_query_params.dup
@@ -1080,7 +1083,7 @@ module Noir
         # route handler. Preserve its conventional `call` argument rather
         # than treating it as an unrelated outer-handler parameter.
         scan_body = handler ? (lambda_statements(body) || body) : body
-        receive_type, has_body = scan_handler_body(scan_body, source, query_params, header_params, form_params, cookie_params)
+        receive_type, has_body = scan_handler_body(scan_body, source, keys, query_params, header_params, form_params, cookie_params)
       end
       if handler
         query_params.concat(handler.query_params)
@@ -1505,6 +1508,7 @@ module Noir
     # record carries the four output arrays without allocating a sink hash.
     private def scan_handler_body(node : LibTreeSitter::TSNode,
                                   source : String,
+                                  keys : HandlerKeys,
                                   query_params : Array(String),
                                   header_params : Array(String),
                                   form_params : Array(String),
@@ -1512,7 +1516,7 @@ module Noir
       receive_type : BodyType? = nil
       has_body = false
       sinks = HandlerInputs.new(query_params, header_params, form_params, cookie_params)
-      walk_handler(node, source, sinks, Hash(String, Symbol).new, 0) do |type|
+      walk_handler(node, source, sinks, Bindings.new(keys), 0) do |type|
         has_body = true
         receive_type ||= type
       end
@@ -1542,18 +1546,18 @@ module Noir
       key == "Parameters" || key == "io.ktor.http.Parameters"
     end
 
-    private def input_kind(node : LibTreeSitter::TSNode, source : String, aliases : Hash(String, Symbol), depth : Int32 = 0) : Symbol?
+    private def input_kind(node : LibTreeSitter::TSNode, source : String, aliases : Bindings, depth : Int32 = 0) : Symbol?
       return if depth > JvmTsHelpers::KOTLIN_EXPRESSION_DEPTH
       case Noir::TreeSitter.kotlin_node_type(node)
       when "simple_identifier"
         name = Noir::TreeSitter.node_text(node, source)
-        if kind = aliases[name]?
-          return kind
+        if value = aliases.lookup(name)
+          return value.as?(Symbol)
         end
         return :call if name == "call"
-        member_input_kind(aliases[""]?, name)
+        member_input_kind(aliases.receiver, name)
       when "this_expression"
-        aliases[""]? if Noir::TreeSitter.node_text(node, source) == "this"
+        aliases.receiver if Noir::TreeSitter.node_text(node, source) == "this"
       when "parenthesized_expression"
         if child = Noir::TreeSitter.first_named_arg(node)
           input_kind(child, source, aliases, depth + 1)
@@ -1568,7 +1572,7 @@ module Noir
       end
     end
 
-    private def input_call(node : LibTreeSitter::TSNode, source : String, aliases : Hash(String, Symbol), depth : Int32 = 0) : Tuple(Symbol?, String)
+    private def input_call(node : LibTreeSitter::TSNode, source : String, aliases : Bindings, depth : Int32 = 0) : Tuple(Symbol?, String)
       return {nil, ""} if depth > JvmTsHelpers::KOTLIN_EXPRESSION_DEPTH
       callee = Noir::TreeSitter.first_named_child(node) || return {nil, ""}
       case Noir::TreeSitter.kotlin_node_type(callee)
@@ -1576,7 +1580,7 @@ module Noir
         receiver = Noir::TreeSitter.first_named_child(callee) || return {nil, ""}
         {input_kind(receiver, source, aliases, depth + 1), last_navigation_segment(callee, source)}
       when "simple_identifier"
-        {aliases[""]?, Noir::TreeSitter.node_text(callee, source)}
+        {aliases.receiver, Noir::TreeSitter.node_text(callee, source)}
       else
         {nil, ""}
       end
@@ -1585,19 +1589,30 @@ module Noir
     private def walk_handler(node : LibTreeSitter::TSNode,
                              source : String,
                              sinks : HandlerInputs,
-                             aliases : Hash(String, Symbol),
+                             aliases : Bindings,
                              depth : Int32,
                              &block : BodyType? ->)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
       ty = Noir::TreeSitter.kotlin_node_type(node)
-      binding : Tuple(String, Symbol?)? = nil
       case ty
+      when "property_declaration", "assignment"
+        scan_handler_binding(node, ty, source, aliases) do |value|
+          origin = input_kind(value, source, aliases)
+          # A recognized collection alias is a pure reference. A form can
+          # originate in a receive call whose arguments still need a walk.
+          walk_handler(value, source, sinks, aliases, depth + 1, &block) if !origin || origin == :form
+          origin
+        end
+        return
       when "function_declaration"
-        return unless local_declaration_referenced?(node, source)
+        scope = local_function_scope(node, source, aliases) { |arg| input_kind(arg, source, aliases) }
+        return unless scope
+        aliases = scope
       when "class_declaration", "object_declaration"
         return unless local_declaration_referenced?(node, source)
         aliases = aliases.dup
-      when "user_type", "type_arguments"
+        aliases.receiver = nil
+      when "user_type", "type_arguments", "simple_identifier", "lambda_parameters"
         return
       when "string_literal"
         # Template expressions execute; literal text and short identifier
@@ -1624,6 +1639,7 @@ module Noir
         each_scope_binding(node, source) { |name| aliases[name] = :shadowed }
       when "object_literal"
         aliases = aliases.dup
+        aliases.receiver = nil
       when "statements", "control_structure_body"
         parent = Noir::TreeSitter.parent(node)
         parent_type = parent ? Noir::TreeSitter.kotlin_node_type(parent) : ""
@@ -1632,13 +1648,21 @@ module Noir
           aliases = aliases.dup
         end
       when "lambda_literal"
+        return if depth > 0 && unused_handler_lambda?(node, source)
         aliases = aliases.dup unless depth == 0
         bind_lambda_inputs(node, source, aliases, depth == 0)
-      when "property_declaration", "assignment"
-        if name = binding_name(node, ty, source)
-          value = nil
-          Noir::TreeSitter.each_named_arg(node) { |child| value = child }
-          binding = {name, value ? input_kind(value, source, aliases) : nil}
+      when "check_expression"
+        # Kotlin lowers both key in values and key !in values to contains.
+        left = right = nil
+        Noir::TreeSitter.each_named_arg(node) do |child|
+          left ||= child
+          right = child
+        end
+        if left && right && (kind = input_kind(right, source, aliases)) && kind.in?(:query, :header, :form)
+          if key = handler_key(left, source, aliases)
+            sinks[kind]?.try(&.push(key))
+            return
+          end
         end
       when "call_expression"
         kind, method = input_call(node, source, aliases)
@@ -1653,16 +1677,16 @@ module Noir
         else
           sink = if kind == :request && method == "header"
                    sinks.header
-                 elsif kind && (destination = sinks[kind]?) && PARAMETER_READ_METHODS.includes?(method)
-                   destination
+                 elsif kind && (destination = sinks[kind]?)
+                   destination if PARAMETER_READ_METHODS.includes?(method) || (method == "contains" && kind != :cookie)
                  end
-          if sink && (args = call_arguments(node)) && (key = request_key_argument(args, source))
+          if sink && (args = call_arguments(node)) && (key = request_key_argument(args, source, aliases))
             sink << key
             return if Noir::TreeSitter.named_arg_count(args) == 1
           end
         end
       when "indexing_expression"
-        if (target = Noir::TreeSitter.first_named_child(node)) && (kind = input_kind(target, source, aliases)) && (sink = sinks[kind]?) && (name = indexing_string_key(node, source))
+        if (target = Noir::TreeSitter.first_named_child(node)) && (kind = input_kind(target, source, aliases)) && (sink = sinks[kind]?) && (name = indexing_string_key(node, source, aliases))
           sink << name
           return
         end
@@ -1671,14 +1695,9 @@ module Noir
       Noir::TreeSitter.each_named_child(node) do |child|
         walk_handler(child, source, sinks, aliases, depth + 1, &block)
       end
-      # Even an unrelated local can shadow an implicit receiver property.
-      if pending = binding
-        name, kind = pending
-        aliases[name] = kind || :shadowed
-      end
     end
 
-    private def bind_lambda_inputs(node : LibTreeSitter::TSNode, source : String, aliases : Hash(String, Symbol), root : Bool)
+    private def bind_lambda_inputs(node : LibTreeSitter::TSNode, source : String, aliases : Bindings, root : Bool)
       params = Noir::TreeSitter.first_named_arg(node)
       if root
         if params && Noir::TreeSitter.node_type?(params, "lambda_parameters")
@@ -1701,10 +1720,10 @@ module Noir
       elsif binding == :argument
         aliases["it"] = kind || :shadowed
       end
-      aliases[""] = kind || :shadowed if binding == :receiver
+      aliases.receiver = kind if binding == :receiver
     end
 
-    private def lambda_input_binding(node : LibTreeSitter::TSNode, source : String, aliases : Hash(String, Symbol)) : Tuple(Symbol?, Symbol)
+    private def lambda_input_binding(node : LibTreeSitter::TSNode, source : String, aliases : Bindings) : Tuple(Symbol?, Symbol)
       parent = Noir::TreeSitter.parent(node)
       while parent && Noir::TreeSitter.kotlin_node_type(parent).in?("annotated_lambda", "call_suffix")
         parent = Noir::TreeSitter.parent(parent)
@@ -1719,16 +1738,16 @@ module Noir
       if name.in?("run", "apply", "runCatching")
         return receiver ? {input_kind(receiver, source, aliases), :receiver} : {nil, :capture}
       end
-      if name == "with" && (args = call_arguments(parent))
+      if name == "with" && callee && Noir::TreeSitter.node_text(callee, source).in?("with", "kotlin.with") && (args = call_arguments(parent))
         value = argument_value(args, source, "receiver", 0)
         return {value ? input_kind(value, source, aliases) : nil, :receiver}
       end
       {nil, :argument}
     end
 
-    private def request_key_argument(args : LibTreeSitter::TSNode, source : String) : String?
+    private def request_key_argument(args : LibTreeSitter::TSNode, source : String, aliases : Bindings) : String?
       value = argument_value(args, source, "name", 0) || return
-      resolve_string_value(value, source)
+      handler_key(value, source, aliases)
     end
 
     # Keep the first identifier for the body fallback. Only a plain or
@@ -1769,12 +1788,12 @@ module Noir
       nil
     end
 
-    private def indexing_string_key(idx : LibTreeSitter::TSNode, source : String) : String?
+    private def indexing_string_key(idx : LibTreeSitter::TSNode, source : String, aliases : Bindings) : String?
       Noir::TreeSitter.each_named_child(idx) do |child|
         next unless Noir::TreeSitter.node_type?(child, "indexing_suffix")
         return unless Noir::TreeSitter.named_arg_count(child) == 1
         key = Noir::TreeSitter.first_named_arg(child) || return
-        return resolve_string_value(key, source)
+        return handler_key(key, source, aliases)
       end
       nil
     end
