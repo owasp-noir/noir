@@ -29,6 +29,18 @@ module Noir
         previous[name] = value unless previous.has_key?(name)
       end
 
+      # Inspect the surviving writes after the arm's lexical scopes have
+      # unwound. A missing key means unchanged, a nil value means cleared.
+      def changes(bindings : Hash(String, Symbol)) : Hash(String, Symbol?)?
+        changed = nil.as(Hash(String, Symbol?)?)
+        @previous.try &.each do |name, before|
+          value = bindings[name]?
+          next if value == before
+          (changed ||= {} of String => Symbol?)[name] = value
+        end
+        changed
+      end
+
       def restore(bindings : Hash(String, Symbol)) : Nil
         @previous.try &.each do |name, value|
           if value
@@ -132,6 +144,24 @@ module Noir
       nil
     end
 
+    private def bind_name(name, value, declaration) : Nil
+      if current = @scopes.last?
+        previous = @bindings[name]?
+        # A declaration must remember even an identical binding, because
+        # later assignments to that local must be undone on scope exit.
+        @scopes.each do |scope|
+          if (declaration && scope.same?(current)) || (scope.isolate_writes? && previous != value)
+            scope.remember(name, previous)
+          end
+        end
+      end
+      if value
+        @bindings[name] = value
+      else
+        @bindings.delete(name)
+      end
+    end
+
     # A nil value shadows any outer binding of the same name, including
     # parameters of callbacks nested inside the handler.
     private def bind(pattern, value, declaration = true) : Nil
@@ -143,22 +173,7 @@ module Noir
           branch(default) if default
           bind(inner, value, declaration) if inner
         when "identifier", "type_identifier", "shorthand_property_identifier_pattern"
-          name = text(pattern)
-          if current = @scopes.last?
-            previous = @bindings[name]?
-            # A declaration must remember even an identical binding, because
-            # later assignments to that local must be undone on scope exit.
-            @scopes.each do |scope|
-              if (declaration && scope.same?(current)) || (scope.isolate_writes? && previous != value)
-                scope.remember(name, previous)
-              end
-            end
-          end
-          if value
-            @bindings[name] = value
-          else
-            @bindings.delete(name)
-          end
+          bind_name(text(pattern), value, declaration)
         when "object_pattern"
           TS.each_named_arg(pattern) do |entry|
             if TS.node_type(entry) == "rest_pattern"
@@ -189,7 +204,7 @@ module Noir
       scope = BindingScope.new(!preserve_writes)
       @scopes << scope
       begin
-        yield
+        yield scope
       ensure
         scope.restore(@bindings)
         @scopes.pop
@@ -215,6 +230,53 @@ module Noir
       scoped { visit(node, kind: kind) }
     end
 
+    # Evaluate both arms from the same incoming state. Expression results
+    # and assignments need separate joins (e.g. a comma expression).
+    private def arm(node)
+      scoped do |scope|
+        kind = TS.node_type(node)
+        exits = false
+        value = nil.as(Symbol?)
+        if kind.in?("statement_block", "return_statement", "throw_statement")
+          exits = statement(node, kind)
+        else
+          value = visit(node, kind: kind)
+        end
+        {value, exits, scope.changes(@bindings)}
+      end
+    end
+
+    private def conditional(node) : Symbol?
+      TS.field(node, "condition").try { |condition| visit(condition) }
+      consequence = TS.field(node, "consequence") || return
+      alternative = TS.field(node, "alternative")
+      if alternative && TS.node_type(alternative) == "else_clause"
+        alternative = TS.first_named_arg(alternative)
+      end
+      unless alternative
+        branch(consequence)
+        return
+      end
+
+      left, left_exits, then_writes = arm(consequence)
+      right, right_exits, else_writes = arm(alternative)
+      if left_exits || right_exits
+        # A direct return or throw cannot reach the next statement.
+        unless left_exits && right_exits
+          writes = left_exits ? else_writes : then_writes
+          writes.try &.each { |name, value| bind_name(name, value, false) }
+        end
+      elsif then_writes && else_writes
+        # Keep possible incoming aliases for one-sided writes. When both
+        # paths replace an alias, its old kind is no longer possible.
+        then_writes.each do |name, value|
+          next unless else_writes.has_key?(name)
+          bind_name(name, value == else_writes[name] ? value : nil, false)
+        end
+      end
+      left if left == right
+    end
+
     private def for_loop(node) : Nil
       TS.field(node, "initializer").try { |init| visit(init) }
       TS.field(node, "condition").try { |condition| visit(condition) }
@@ -224,7 +286,7 @@ module Noir
       end
     end
 
-    private def block_body(node) : Nil
+    private def block_body(node) : Bool
       # Function and class names shadow outer bindings throughout the
       # block, including before a class leaves its temporal dead zone.
       # With no siblings there are no earlier or later reads to shadow.
@@ -235,16 +297,18 @@ module Noir
           end
         end
       end
-      TS.each_named_child(node) { |child| statement(child) }
+      exits = false
+      TS.each_named_child(node) { |child| exits = true if statement(child) }
+      exits
     end
 
     # Preserve assignments from blocks reached in sequence with their siblings.
-    private def statement(node) : Nil
-      kind = TS.node_type(node)
+    private def statement(node, kind = TS.node_type(node)) : Bool
       if kind == "statement_block"
-        descend { scoped(preserve_writes: true) { block_body(node) } }
+        !!descend { scoped(preserve_writes: true) { block_body(node) } }
       else
         visit(node, kind: kind)
+        kind.in?("return_statement", "throw_statement")
       end
     end
 
@@ -350,15 +414,8 @@ module Noir
         return assign(node)
       when "binary_expression"
         return binary(node)
-      when "if_statement"
-        TS.field(node, "condition").try { |condition| visit(condition) }
-        TS.field(node, "consequence").try { |arm| branch(arm) }
-        TS.field(node, "alternative").try { |arm| branch(arm) }
-      when "ternary_expression"
-        TS.field(node, "condition").try { |condition| visit(condition) }
-        consequence = TS.field(node, "consequence").try { |arm| branch(arm) }
-        alternative = TS.field(node, "alternative").try { |arm| branch(arm) }
-        return consequence if consequence == alternative
+      when "if_statement", "ternary_expression"
+        return conditional(node)
       when "await_expression"
         return TS.first_named_arg(node).try { |argument| visit(argument) }
       when "sequence_expression"
@@ -423,7 +480,7 @@ module Noir
         end
       when "statement_block"
         # A branch, loop or exception block may never execute. Keep its
-        # writes isolated until branch joins can represent every outcome.
+        # writes isolated when the caller has no matching alternative.
         scoped { block_body(node) }
       else
         TS.each_named_child(node) { |child| visit(child) }
