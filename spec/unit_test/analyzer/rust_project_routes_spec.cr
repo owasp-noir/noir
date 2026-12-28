@@ -455,6 +455,84 @@ describe "Rust project route composition", tags: "functional" do
     routes.map { |ep| {ep.method, ep.url} }.should eq([{"POST", "/api/items"}])
   end
 
+  it "keeps interleaved mutable Rocket lists separate across feature-gated additions" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      #[get("/me")] fn profile() {}
+      #[get("/login")] fn login() {}
+      #[post("/oauth")] fn oauth() {}
+      #[get("/signup")] fn signup() {}
+      fn setup() {
+          let mut auth = rocket::routes![profile];
+          let mut pages = routes![login];
+          #[cfg(feature = "oauth")]
+          auth.extend(rocket::routes![oauth]);
+          #[cfg(test)]
+          auth.clear();
+          pages.append(&mut routes![signup]);
+          #[cfg(false)]
+          pages.extend(routes![profile]);
+          rocket::build().mount("/api", auth).mount("/web", pages);
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/api/me", "/api/oauth", "/web/login", "/web/signup"])
+  end
+
+  it "distinguishes a mutable routes binding from other routes macros and comments" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      #[get("/x")] fn x() {}
+      #[get("/y")] fn y() {}
+      fn setup() {
+          let mut routes = routes![x];
+          // routes.clear();
+          log("routes.clear()");
+          routes.extend(/* more */ routes![y]);
+          rocket::build().mount("/other", routes![y]).mount("/api", routes);
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/api/x", "/api/y", "/other/y"])
+  end
+
+  it "drops a mutable Rocket prefix on destructive or unknown uses before the mount" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      #[get("/x")] fn x() {}
+      #[get("/y")] fn y() {}
+      fn setup() {
+          let mut a = routes![x];
+          a.extend(routes![y]);
+          a.clear();
+          let mut b = routes![x];
+          b = routes![y];
+          let mut c = routes![x];
+          change(&mut c);
+          let mut d = routes![x];
+          if disabled { d.pop(); }
+          let mut e = routes![x];
+          let mut r#stale = routes![x];
+          stale.clear();
+          let mut f = routes![x];
+          let f = routes![y];
+          rocket::build().manage({ e.clear(); state }).mount("/clear", a).mount("/replace", b)
+              .mount("/borrow", c).mount("/nested", d)
+              .mount("/inline", e).mount("/stale", r#stale)
+              .mount("/shadow", f).mount("/ok", routes![x, y]);
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/ok/x", "/ok/y", "/shadow/y"])
+  end
+
+  it "follows a Rocket collector through a forwarding file without route macros" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket,
+      <<-RUST, %(pub fn group() -> Vec<Route> { let unused = super::other(); super::entries() }))
+        mod users;
+        #[get("/x")] fn x() {}
+        #[get("/y")] fn y() {}
+        fn entries() -> Vec<Route> { routes![x] }
+        fn other() -> Vec<Route> { routes![y] }
+        fn setup() { rocket::build().mount("/api", users::group()).mount("/else", other()); }
+        RUST
+    routes.map(&.url).sort!.should eq(["/api/x", "/else/y"])
+  end
+
   it "composes a mapped Rocket list at each mount and retains its path parameters" do
     routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
       fn prepend(path: &str, item: Route) -> Route {
