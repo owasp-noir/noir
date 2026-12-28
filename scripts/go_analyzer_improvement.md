@@ -294,3 +294,21 @@ Each invocation copies both binaries, discards one warmup per build and input, t
 Peak RSS fell in 22 of 24 sibling pairs and all 24 local pairs, with median reductions of 4.1% and 3.5%. The other three median reductions were below 1%. The public examples took 0.4% longer overall and their wall time changed direction between batches. Local handlers used 3.5% more median CPU time in the final batch. The additional packages increased sampled anonymous RSS by 80 KiB. Small differences can vary across hosts and runs.
 
 Every scan matched on method, URL and sorted parameter names and types. Generated inputs also matched independently constructed expectations. Agreement with the baseline on public examples measures stability only.
+
+## Decoded JSON map keys in net/http handlers
+
+The [50 parser cases](../spec/unit_test/miniparser/go_json_map_reads_spec.cr) compare concrete top-level JSON key sets against manually specified expectations. Run the same spec on main `3342655339a06b1169259fc7d221ffe805929c0c` and the updated parser. A false positive is an extra key in one case. A false negative is a missing key. The unresolved body marker represents unknown keys and is checked separately in the [CLI fixture](../spec/functional_test/testers/go/http_json_map_reads_spec.yml).
+
+| Cases in spec order | Focus | Baseline cases passed | Extra keys | Missing keys | Updated cases passed |
+|---|---|---:|---:|---:|---:|
+| 1–7 | Parallel assignments, aliases and shadowing | 0/7 | 3 | 4 | 7/7 |
+| 8–14 | Index operands, writes and nested objects | 1/7 | 0 | 6 | 7/7 |
+| 15–20 | Method branches, returns and callbacks | 1/6 | 4 | 1 | 6/6 |
+| 21–27 | Go literals and string bindings | 1/7 | 0 | 7 | 7/7 |
+| 28–30 | Helper arguments and return values | 0/3 | 0 | 3 | 3/3 |
+| 31–36 | Batch rows and unrelated data | 3/6 | 1 | 2 | 6/6 |
+| 37–50 | Initializer scope, mutation and helper boundaries | 8/14 | 1 | 5 | 14/14 |
+
+The baseline passed 14 of 50 cases, with 9 extra and 28 missing keys. The updated parser passed all 50 with no extra or missing keys. This targeted regression set does not estimate error rates on unrelated Go projects.
+
+The map reader follows the same reachable syntax nodes as other request reads. It evaluates the right-hand side of an assignment before replacing any bindings, distinguishes an object from a batch, and resolves keys at their use site. It keeps nested fields under the root key. Dynamic names, arbitrary runtime control flow and helper results beyond the first return position remain outside this inference.
