@@ -45,11 +45,11 @@ module Noir::JavaCalleeExtractor
                         method_name : String,
                         target_line : Int32? = nil,
                         decl_index : Hash(String, Int32?)? = nil,
-                        method_index : MethodIndex? = nil) : Array(Tuple(String, String, Int32))
+                        method_index : MethodIndex? = nil, target_byte : UInt32? = nil) : Array(Tuple(String, String, Int32))
     sink = [] of Tuple(String, String, Int32)
     return sink if class_name.empty? || method_name.empty?
 
-    method_node = find_method(method_index || build_method_index(root, source, class_name), class_name, method_name, target_line)
+    method_node = find_method(method_index || build_method_index(root, source, class_name), class_name, method_name, target_line, target_byte)
     return sink unless method_node
     body = Noir::TreeSitter.field(method_node, "body")
     return sink unless body
@@ -85,11 +85,11 @@ module Noir::JavaCalleeExtractor
     def initialize(@root : LibTreeSitter::TSNode, @source : String, @file_path : String)
     end
 
-    def callees_in_method(class_name : String, method_name : String, target_line : Int32? = nil) : Array(Tuple(String, String, Int32))
+    def callees_in_method(class_name : String, method_name : String, target_line : Int32? = nil, target_byte : UInt32? = nil) : Array(Tuple(String, String, Int32))
       decl_index = @decl_index ||= JavaCalleeExtractor.build_method_decl_index(@root, @source)
       method_index = @method_index ||= JavaCalleeExtractor.build_method_index(@root, @source)
       JavaCalleeExtractor.callees_in_method(@root, @source, @file_path, class_name, method_name, target_line,
-        decl_index: decl_index, method_index: method_index)
+        decl_index: decl_index, method_index: method_index, target_byte: target_byte)
     end
   end
 
@@ -222,9 +222,12 @@ module Noir::JavaCalleeExtractor
   private def find_method(index : MethodIndex,
                           class_name : String,
                           method_name : String,
-                          target_line : Int32? = nil) : LibTreeSitter::TSNode?
+                          target_line : Int32? = nil, target_byte : UInt32? = nil) : LibTreeSitter::TSNode?
     candidates = index[{class_name, method_name}]?
     return unless candidates
+    if offset = target_byte
+      return candidates.find { |member| LibTreeSitter.ts_node_start_byte(member) == offset }
+    end
     if line = target_line
       matched = candidates.find do |member|
         line >= Noir::TreeSitter.node_start_row(member) && line <= Noir::TreeSitter.node_end_row(member)

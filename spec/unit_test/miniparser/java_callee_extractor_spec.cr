@@ -184,6 +184,15 @@ describe Noir::JavaCalleeExtractor do
       handle.not_nil![2].should eq(3)
     end
 
+    it "uses a declaration offset to distinguish handlers sharing a line" do
+      source = "class Api { public void run() { first(); } public void run(int key) { second(); } }"
+      offset = source.byte_index("public void run(int").not_nil!.to_u32
+      with_java_root(source) do |root|
+        calls = Noir::JavaCalleeExtractor::FileCallees.new(root, source, "Api.java")
+        calls.callees_in_method("Api", "run", 0, offset).map(&.[0]).should eq(["second"])
+      end
+    end
+
     it "uses target_line to pick the right overloaded handler body" do
       source = <<-JAVA
         package app;

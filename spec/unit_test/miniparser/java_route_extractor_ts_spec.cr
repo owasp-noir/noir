@@ -727,6 +727,42 @@ describe Noir::TreeSitterJavaRouteExtractor do
     ])
   end
 
+  it "preserves type parameters and parent arguments through unannotated contracts" do
+    source = <<-JAVA
+      interface Mid<K, V extends Model> extends api.Write<V, K>, Status {}
+      abstract class Bridge<A> implements Mid<Long, A> {}
+      @RestController class Books extends Bridge<Book> {}
+      JAVA
+
+    contracts = Hash(String, Noir::TreeSitterJavaRouteExtractor::Contract).new
+    Noir::TreeSitter.parse_java(source) do |root|
+      Noir::TreeSitterJavaRouteExtractor.extract_interface_routes_from(root, source, contracts: contracts)
+      contracts["Mid"].parameters.should eq(["K", "V"])
+      contracts["Mid"].parents.map(&.name).should eq(["api.Write", "Status"])
+      contracts["Mid"].parents.first.arguments.should eq(["V", "K"])
+      contracts["Bridge"].parents.first.arguments.should eq(["Long", "A"])
+      impl = Noir::TreeSitterJavaRouteExtractor.extract_controller_interface_implementations_from(root, source).first
+      impl.parents.first.name.should eq("Bridge")
+      impl.parents.first.arguments.should eq(["Book"])
+    end
+  end
+
+  it "substitutes whole variables in containers without rewriting qualified names" do
+    bindings = {"T" => "Book"}
+    Noir::TreeSitterJavaRouteExtractor.specialize("List<T[]>", bindings).should eq("List<Book[]>")
+    Noir::TreeSitterJavaRouteExtractor.specialize("Map<Tag, example.T>", bindings).should eq("Map<Tag, example.T>")
+    Noir::TreeSitterJavaRouteExtractor.specialize("T", bindings).should eq("Book")
+  end
+
+  it "compares erased parameter lists without collapsing explicitly qualified types" do
+    types = Noir::TreeSitterJavaRouteExtractor.erased_types(["List<Book>", "T[]"], {"T" => "Long"})
+    types.should eq(["List", "Long[]"])
+    Noir::TreeSitterJavaRouteExtractor.same_signature?(types, ["java.util.List", "Long[]"]).should be_true
+    Noir::TreeSitterJavaRouteExtractor.same_signature?(types, ["List", "Long"]).should be_false
+    Noir::TreeSitterJavaRouteExtractor.same_signature?(types, ["List"]).should be_false
+    Noir::TreeSitterJavaRouteExtractor.same_signature?(["java.util.Date"], ["java.sql.Date"]).should be_false
+  end
+
   it "walks `interface_declaration` bodies for @FeignClient" do
     # Spring Cloud Feign interfaces are routes too; tree-sitter
     # emits `interface_declaration` for `public interface Foo { ... }`
