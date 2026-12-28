@@ -1,4 +1,5 @@
 require "../../../miniparsers/python_dependency_factory"
+require "../../../miniparsers/python_sqlalchemy_column"
 
 module Analyzer::Python
   class FastAPI < PythonEngine
@@ -19,6 +20,7 @@ module Analyzer::Python
       return [] of Param unless caller.import_target(invocation.marker, nil, row).in?(
                                   "fastapi.Depends", "fastapi.Security", "fastapi.params.Depends", "fastapi.params.Security")
 
+      caller_path, caller_source = path, source
       head, _, member = invocation.target.partition('.')
       binding = caller.visible_binding(head, nil, row)
       index = caller
@@ -48,7 +50,13 @@ module Analyzer::Python
       end
       return [] of Param unless index.function_rows.has_key?(binding.row)
 
-      bound = Noir::PythonDependencyFactory.bind(index, binding, invocation, caller, row) || return [] of Param
+      column = ->(reference : ::String) do
+        resolver = Noir::PythonSQLAlchemyColumn::Resolver.new do |origin, code, symbol|
+          route_definition(base_path, origin, code, symbol)
+        end
+        Noir::PythonSQLAlchemyColumn.resolve(reference, caller, row, caller_path, caller_source, resolver)
+      end
+      bound = Noir::PythonDependencyFactory.bind(index, binding, invocation, caller, row, column) || return [] of Param
       params = bound.params.map { |p| FunctionParameter.new(p.name, p.type, p.default) }
       imports = find_fastapi_imported_modules(base_path, path, source)
       extract_fastapi_handler_params(dependency_lines(path, source), bound.row, route_path, source, imports, path,
