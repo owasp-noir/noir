@@ -213,54 +213,64 @@ module Noir
     # Fold a Kotlin `call_expression` into name / receiver / value
     # arguments / trailing lambda. nil when the callee is not a plain or
     # `receiver.name` call.
-    private def lambda_dsl_call(node : LibTreeSitter::TSNode, source : String) : LambdaDslCall?
-      callee = Noir::TreeSitter.first_named_child(node)
+    private def lambda_dsl_call(node : LibTreeSitter::TSNode, source : String, depth = 0) : LambdaDslCall?
+      return if depth > MAX_ANNOTATION_VALUE_DEPTH
+      callee = Noir::TreeSitter.first_named_arg(node)
       return unless callee
 
-      args = [] of LibTreeSitter::TSNode
+      args = nil.as(Array(LibTreeSitter::TSNode)?)
       lambda : LibTreeSitter::TSNode? = nil
       type_args : LibTreeSitter::TSNode? = nil
-      has_value_args = false
       Noir::TreeSitter.each_named_child(node) do |suffix|
-        next unless Noir::TreeSitter.node_type(suffix) == "call_suffix"
+        next unless Noir::TreeSitter.kotlin_node_type(suffix) == "call_suffix"
         Noir::TreeSitter.each_named_child(suffix) do |part|
-          case Noir::TreeSitter.node_type(part)
+          case Noir::TreeSitter.kotlin_node_type(part)
           when "type_arguments" then type_args = part
           when "annotated_lambda"
-            lambda = Noir::TreeSitter.first_named_child(part)
+            lambda = Noir::TreeSitter.first_named_arg(part)
           when "value_arguments"
-            has_value_args = true
+            args = Array(LibTreeSitter::TSNode).new(LibTreeSitter.ts_node_named_child_count(part).to_i)
             Noir::TreeSitter.each_named_child(part) do |arg|
-              next unless Noir::TreeSitter.node_type(arg) == "value_argument"
+              next unless Noir::TreeSitter.kotlin_node_type(arg) == "value_argument"
               # `name = value` keeps the value, the argument's last child.
               value : LibTreeSitter::TSNode? = nil
-              Noir::TreeSitter.each_named_child(arg) { |child| value = child }
-              value.try { |v| args << v }
+              label = nil
+              Noir::TreeSitter.each_named_arg(arg) do |child|
+                label = value
+                value = child
+              end
+              next unless value
+              # Kotlin permits a named Spring path after its handler.
+              if label && Noir::TreeSitter.node_text(label, source) == "pattern"
+                args.unshift(value)
+              else
+                args << value
+              end
             end
           end
         end
       end
 
-      case Noir::TreeSitter.node_type(callee)
+      case Noir::TreeSitter.kotlin_node_type(callee)
       when "simple_identifier"
-        LambdaDslCall.new(Noir::TreeSitter.node_text(callee, source), nil, args, lambda, type_args)
+        LambdaDslCall.new(Noir::TreeSitter.node_text(callee, source), nil, args || [] of LibTreeSitter::TSNode, lambda, type_args)
       when "navigation_expression"
         name = ""
         receiver : LibTreeSitter::TSNode? = nil
-        Noir::TreeSitter.each_named_child(callee) do |part|
-          if Noir::TreeSitter.node_type(part) == "navigation_suffix"
+        Noir::TreeSitter.each_named_arg(callee) do |part|
+          if Noir::TreeSitter.kotlin_node_type(part) == "navigation_suffix"
             Noir::TreeSitter.each_named_child(part) do |id|
-              name = Noir::TreeSitter.node_text(id, source) if Noir::TreeSitter.node_type(id) == "simple_identifier"
+              name = Noir::TreeSitter.node_text(id, source) if Noir::TreeSitter.kotlin_node_type(id) == "simple_identifier"
             end
           else
             receiver = part
           end
         end
-        LambdaDslCall.new(name, receiver, args, lambda, type_args) unless name.empty?
+        LambdaDslCall.new(name, receiver, args || [] of LibTreeSitter::TSNode, lambda, type_args) unless name.empty?
       when "call_expression"
         # `get("/x") { ... }`: the trailing lambda wraps the inner call.
-        return if has_value_args || lambda.nil?
-        inner = lambda_dsl_call(callee, source)
+        return if args || lambda.nil?
+        inner = lambda_dsl_call(callee, source, depth + 1)
         return unless inner && inner.lambda.nil?
         LambdaDslCall.new(inner.name, inner.receiver, inner.args, lambda, inner.type_args || type_args)
       end

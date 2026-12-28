@@ -106,14 +106,22 @@ module Noir::KotlinCalleeExtractor
     sink
   end
 
+  # Spring keeps the source file on the route. Fill the route's array
+  # directly instead of allocating an intermediate array of triples.
+  def append_inline_callees(body : LibTreeSitter::TSNode, source : String,
+                            sink : Array(NamedTuple(name: String, line: Int32)))
+    walk_callees(body, source, "", sink, skip_routing: false)
+  end
+
   # ---- private helpers ----------------------------------------------
 
   private def walk_callees(node : LibTreeSitter::TSNode,
                            source : String,
                            file_path : String,
-                           sink : Array(Tuple(String, String, Int32)),
+                           sink,
                            skip_routing : Bool)
-    if Noir::TreeSitter.node_type(node) == "call_expression"
+    case Noir::TreeSitter.kotlin_node_type(node)
+    when "call_expression"
       # Detect nested routing DSL BEFORE emitting/descending — for
       # the `get("/x") { ... }` shape the outermost call_expression
       # wraps an inner call_expression carrying the verb name.
@@ -123,13 +131,15 @@ module Noir::KotlinCalleeExtractor
       end
 
       name = callee_text(node, source)
-      unless name.empty?
-        sink << {name, file_path, Noir::TreeSitter.node_start_row(node) + 1}
-      end
-    elsif Noir::TreeSitter.node_type(node) == "navigation_expression"
+    when "navigation_expression"
       name = enum_entries_property_text(node, source)
-      unless name.empty?
-        sink << {name, file_path, Noir::TreeSitter.node_start_row(node) + 1}
+    end
+    if name && !name.empty?
+      line = Noir::TreeSitter.node_start_row(node) + 1
+      if sink.is_a?(Array(Tuple(String, String, Int32)))
+        sink << {name, file_path, line}
+      else
+        sink << {name: name, line: line}
       end
     end
 
@@ -146,7 +156,7 @@ module Noir::KotlinCalleeExtractor
     callable = Noir::TreeSitter.first_named_child(call)
     return "" unless callable
 
-    case Noir::TreeSitter.node_type(callable)
+    case Noir::TreeSitter.kotlin_node_type(callable)
     when "simple_identifier"
       Noir::TreeSitter.node_text(callable, source)
     when "navigation_expression"
@@ -166,8 +176,8 @@ module Noir::KotlinCalleeExtractor
   # non-identifier shape.
   private def navigation_text(node : LibTreeSitter::TSNode, source : String) : String
     parts = [] of String
-    Noir::TreeSitter.each_named_child(node) do |child|
-      case Noir::TreeSitter.node_type(child)
+    Noir::TreeSitter.each_named_arg(node) do |child|
+      case Noir::TreeSitter.kotlin_node_type(child)
       when "simple_identifier", "type_identifier"
         parts << Noir::TreeSitter.node_text(child, source)
       when "this_expression"
@@ -190,23 +200,17 @@ module Noir::KotlinCalleeExtractor
   end
 
   private def enum_entries_property_text(node : LibTreeSitter::TSNode, source : String) : String
+    # Only EnumName.entries qualifies. Most navigation nodes have just
+    # been processed as callees and need no second reconstruction.
+    finish = LibTreeSitter.ts_node_end_byte(node).to_i
+    return "" if finish < 7 || source.byte_slice?(finish - 7, 7) != "entries"
     name = navigation_text(node, source)
-    return "" if name.empty?
-
-    parts = name.split('.')
-    return "" unless parts.size == 2
-
-    receiver = parts.first
-    leaf = parts.last
-    return "" unless leaf == "entries"
-    return "" unless receiver.matches?(/^[A-Z][A-Za-z0-9_]*$/)
-
-    name
+    name.matches?(/\A[A-Z][A-Za-z0-9_]*\.entries\z/) ? name : ""
   end
 
   private def navigation_suffix_text(suffix : LibTreeSitter::TSNode, source : String) : String
     Noir::TreeSitter.each_named_child(suffix) do |child|
-      if Noir::TreeSitter.node_type(child) == "simple_identifier"
+      if Noir::TreeSitter.kotlin_node_type(child) == "simple_identifier"
         return Noir::TreeSitter.node_text(child, source)
       end
     end
@@ -219,7 +223,7 @@ module Noir::KotlinCalleeExtractor
   private def call_root_name(call : LibTreeSitter::TSNode, source : String) : String
     callable = Noir::TreeSitter.first_named_child(call)
     return "" unless callable
-    case Noir::TreeSitter.node_type(callable)
+    case Noir::TreeSitter.kotlin_node_type(callable)
     when "simple_identifier"
       Noir::TreeSitter.node_text(callable, source)
     when "call_expression"
@@ -239,7 +243,7 @@ module Noir::KotlinCalleeExtractor
       next unless body
       class_name = type_identifier_text(decl, source)
       Noir::TreeSitter.each_named_child(body) do |member|
-        next unless Noir::TreeSitter.node_type(member) == "function_declaration"
+        next unless Noir::TreeSitter.kotlin_node_type(member) == "function_declaration"
         (index[{class_name, function_name(member, source)}] ||= [] of LibTreeSitter::TSNode) << member
       end
     end
@@ -261,7 +265,7 @@ module Noir::KotlinCalleeExtractor
   end
 
   private def walk_class_containers(node : LibTreeSitter::TSNode, &block : LibTreeSitter::TSNode ->)
-    ty = Noir::TreeSitter.node_type(node)
+    ty = Noir::TreeSitter.kotlin_node_type(node)
     if ty == "class_declaration" || ty == "object_declaration" || ty == "interface_declaration"
       block.call(node)
     end
@@ -272,7 +276,7 @@ module Noir::KotlinCalleeExtractor
 
   private def type_identifier_text(decl : LibTreeSitter::TSNode, source : String) : String
     Noir::TreeSitter.each_named_child(decl) do |child|
-      if Noir::TreeSitter.node_type(child) == "type_identifier"
+      if Noir::TreeSitter.kotlin_node_type(child) == "type_identifier"
         return Noir::TreeSitter.node_text(child, source)
       end
     end
@@ -281,14 +285,14 @@ module Noir::KotlinCalleeExtractor
 
   private def class_body_of(decl : LibTreeSitter::TSNode) : LibTreeSitter::TSNode?
     Noir::TreeSitter.each_named_child(decl) do |child|
-      return child if Noir::TreeSitter.node_type(child) == "class_body"
+      return child if Noir::TreeSitter.kotlin_node_type(child) == "class_body"
     end
     nil
   end
 
   private def function_name(func : LibTreeSitter::TSNode, source : String) : String
     Noir::TreeSitter.each_named_child(func) do |child|
-      if Noir::TreeSitter.node_type(child) == "simple_identifier"
+      if Noir::TreeSitter.kotlin_node_type(child) == "simple_identifier"
         return Noir::TreeSitter.node_text(child, source)
       end
     end
@@ -300,7 +304,7 @@ module Noir::KotlinCalleeExtractor
   # Walking it from `walk_callees` works for both shapes.
   private def function_body_node(func : LibTreeSitter::TSNode) : LibTreeSitter::TSNode?
     Noir::TreeSitter.each_named_child(func) do |child|
-      return child if Noir::TreeSitter.node_type(child) == "function_body"
+      return child if Noir::TreeSitter.kotlin_node_type(child) == "function_body"
     end
     nil
   end

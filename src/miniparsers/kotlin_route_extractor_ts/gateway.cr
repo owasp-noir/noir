@@ -12,6 +12,7 @@ module Noir
     private def collect_gateway_routes(source : String,
                                        string_constants : Hash(String, String),
                                        routes : Array(Route))
+      return unless source.includes?("PredicateSpec.")
       visible_source = visible_kotlin_code(source)
       helpers = gateway_predicate_helpers(source, visible_source, string_constants)
       return if helpers.empty?
