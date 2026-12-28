@@ -66,10 +66,9 @@ module Noir
     # callables conservatively, including callable references and constructors.
     # Unknown operator dispatch and exhausted lookup budgets keep the previous
     # body scan instead of hiding a possible input.
-    private def local_declaration_referenced?(decl : LibTreeSitter::TSNode, source : String) : Bool
+    private def local_declaration_referenced?(decl : LibTreeSitter::TSNode, source : String, name : String? = nil) : Bool
       root = LibTreeSitter.ts_tree_root_node(decl.tree.as(LibTreeSitter::TSTree))
       recovered = LibTreeSitter.ts_node_has_error(root)
-      name = nil
       Noir::TreeSitter.each_named_arg(decl) do |child|
         case Noir::TreeSitter.kotlin_node_type(child)
         when "simple_identifier", "type_identifier"
