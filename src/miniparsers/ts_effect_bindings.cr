@@ -4,8 +4,10 @@ module Noir::TSContractExtractor
   # the conventional global names used by snippets and local barrels.
   private class EffectBindings
     ROOTS   = {"@effect/platform", "effect/unstable/httpapi", "effect/http-api"}
-    MODULES = {"HttpApiEndpoint", "HttpApiSchema"}
-    @names = {"HttpApiEndpoint" => "HttpApiEndpoint", "HttpApiSchema" => "HttpApiSchema"}
+    MODULES = {"HttpApiEndpoint", "HttpApiSchema", "HttpApiGroup", "HttpApi", "Schema"}
+    @names : Hash(String, String) = MODULES.to_h { |name| {name, name} }
+    getter verbs = {} of String => String
+    getter members = {} of String => Tuple(String, LibTreeSitter::TSNode)
 
     def initialize(@source : String)
     end
@@ -27,7 +29,7 @@ module Noir::TSContractExtractor
       end
     end
 
-    def destructure(pattern, platform)
+    def destructure(pattern, from, value)
       TreeSitter.each_named_arg(pattern) do |part|
         case TreeSitter.node_type(part)
         when "shorthand_property_identifier_pattern"
@@ -38,12 +40,17 @@ module Noir::TSContractExtractor
         else
           next
         end
-        bind(TreeSitter.node_text(local, @source), TreeSitter.node_text(key, @source), platform)
+        name = TreeSitter.node_text(local, @source)
+        exported = TreeSitter.node_text(key, @source)
+        bind(name, exported, ROOTS.includes?(from) || (from == "effect" && exported == "Schema"))
+        if value && EFFECT_VERBS.has_key?(exported)
+          @members[name] = {exported, value}
+        end
       end
     end
 
     def includes?(name : String)
-      @names.has_key?(name)
+      name == "require" || @names.has_key?(name) || @verbs.has_key?(name) || @members.has_key?(name)
     end
 
     def [](name : String)
@@ -57,8 +64,12 @@ module Noir::TSContractExtractor
           name = TreeSitter.field(spec, "name") || next
           local = TreeSitter.node_text(TreeSitter.field(spec, "alias") || name, @source)
           exported = TreeSitter.node_text(name, @source)
-          allowed = ROOTS.includes?(from) || from.starts_with?('.')
-          bind(local, exported, !type_only && !type_keyword?(spec) && allowed)
+          value = !type_only && !type_keyword?(spec)
+          allowed = ROOTS.includes?(from) || from.starts_with?('.') || (from == "effect" && exported == "Schema")
+          bind(local, exported, value && allowed)
+          if value && EFFECT_VERBS.has_key?(exported) && ROOTS.any? { |root| from == "#{root}/HttpApiEndpoint" }
+            @verbs[local] = EFFECT_VERBS[exported]
+          end
         end
       when "namespace_import", "identifier"
         local = TreeSitter.node_type(part) == "identifier" ? part : TreeSitter.first_named_arg(part)
@@ -66,6 +77,8 @@ module Noir::TSContractExtractor
         name = TreeSitter.node_text(local, @source)
         mod = if ROOTS.includes?(from)
                 "*"
+              elsif from == "effect/Schema"
+                "Schema"
               elsif ROOTS.includes?(from.rpartition('/')[0])
                 from.rpartition('/')[2]
               elsif from.starts_with?('.')
@@ -78,7 +91,7 @@ module Noir::TSContractExtractor
     private def bind(local, exported, allowed)
       if allowed && (MODULES.includes?(exported) || exported == "*")
         @names[local] = exported
-      elsif MODULES.includes?(local)
+      elsif MODULES.includes?(local) || local == "require"
         @names[local] = ""
       end
     end
