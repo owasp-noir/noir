@@ -1,5 +1,5 @@
 fixture: fixtures/go/gin_context_reads/
-counts: {techs: 1, endpoints: 4}
+counts: {techs: 1, endpoints: 6}
 endpoints:
   - url: "/inline"
     method: "GET"
@@ -32,3 +32,14 @@ endpoints:
     method: "GET"
     params:
       - {name: "own", type: "query"}
+  - url: "/lookup"
+    method: "GET"
+    params:
+      - {name: term, type: query}
+  - url: "/aliases"
+    method: "POST"
+    params:
+      - {name: X-Trace, type: header}
+      - {name: sort_by, type: query}
+      - {name: visible, type: query}
+      - {name: title, type: json}

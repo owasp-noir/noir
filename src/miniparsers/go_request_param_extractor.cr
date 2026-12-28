@@ -6,6 +6,7 @@ require "./go_json_map_reads"
 require "./go_named_handler"
 require "./go_request_reads"
 require "./go_context_reads"
+require "./go_context_accessors"
 require "../utils/go_string_literal"
 
 module Noir::GoRequestParamExtractor
@@ -1118,11 +1119,11 @@ module Noir::GoRequestParamExtractor
              "json"
            when fiber_kind && args.size == 1 && fiber_binding?(recv, call, source, ctx)
              fiber_kind
-           when framework == "gin" && !package && (m = name.match(GIN_BIND)) && context_receiver?(recv, call, source, ctx)
+           when framework == "gin" && !package && (m = name.match(GIN_BIND)) && context_receiver?(function, source, ctx)
              suffix = m[1]?
              suffix = args[1]?.try(&.split('.').last) if {"With", "BodyWith"}.includes?(suffix)
              m[1]? ? GIN_KINDS.fetch(suffix || "", "opaque") : "gin"
-           when framework == "echo" && ECHO_KINDS.has_key?(name) && (package.try(&.starts_with?("github.com/labstack/echo")) || context_receiver?(recv, call, source, ctx))
+           when framework == "echo" && ECHO_KINDS.has_key?(name) && ((package && echo_package?(package)) || context_receiver?(function, source, ctx))
              target = args.last
              ECHO_KINDS[name]
            else
@@ -1131,15 +1132,10 @@ module Noir::GoRequestParamExtractor
     {kind, target}
   end
 
-  private def context_receiver?(name, call, source, ctx) : Bool
-    return false unless name.matches?(GoBinding::IDENT)
-    local = GoBinding.local(name, call, source) || return true
-    type = local.type.lchop('*')
-    # A context may be embedded in a project-defined handler context.
-    return true if type.ends_with?(".Context")
-    file = ctx.file || return false
-    fields = ctx.resolver.try(&.structs.declaration(type, file))
-    !!fields.try(&.last.any? { |field| field.embedded && field.type.ends_with?(".Context") })
+  private def context_receiver?(function, source, ctx) : Bool
+    operand = TS.field(function, "operand") || return false
+    framework = ctx.resolver.try(&.framework) == "gin" ? :gin : :echo
+    context_origin(operand, source, ctx, framework) == :context
   end
 
   private def json_package?(name, ctx) : Bool

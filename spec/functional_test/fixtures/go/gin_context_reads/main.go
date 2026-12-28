@@ -30,6 +30,12 @@ c.Request.Header.Get("X-Ghost")`
 	r.GET("/local", local)
 	unused := func(c *gin.Context) { _ = c.Query("ghost") }
 	_ = unused
+	r.POST("/aliases", aliases)
+	r.GET("/lookup", func(c *gin.Context) {
+		get := c.Query
+		_ = get("term")
+		_ = store.Query("internal")
+	})
 	return r
 }
 

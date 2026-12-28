@@ -111,21 +111,21 @@ module Noir::GoRequestParamExtractor
 
   # Index bindings once per body. Only a single declaration with no other
   # write or shadow can use the fast path, and only inside its lexical scope.
-  private def read_scope(body, source, requests) : ReadScope
+  private def read_scope(body, source, requests, index_parameters = false) : ReadScope
     stable = requests.try(&.dup)
     closures = Set(String).new
     bindings = Set(String).new
     locals = Hash(String, ReadLocal).new
     scope = ReadScope.new(stable, closures, bindings, locals)
-    return scope unless source.includes?('=') || source.includes?('&') || source.includes?("var") || source.includes?("const") || nested_function?(source)
+    return scope unless index_parameters || source.includes?('=') || source.includes?('&') || source.includes?("var") || source.includes?("const") || nested_function?(source)
     counts = Hash(String, Int32).new(0)
     add = ->(name : String, local : GoBinding::Local?) do
       counts[name] += 1
       bindings << name
       stable.try &.delete(name)
-      if local && (value = local.value) && (owner = binding_scope(local.declaration))
+      if local && (local.value || local.parameter) && (owner = binding_scope(local.declaration))
         locals[name] = ReadLocal.new(local, owner)
-        closures << name if Noir::TreeSitter.node_type(Noir::TreeSitter.unwrap_expression(value)) == "func_literal"
+        closures << name if (value = local.value) && Noir::TreeSitter.node_type(Noir::TreeSitter.unwrap_expression(value)) == "func_literal"
       end
     end
     Noir::TreeSitter.walk(body) do |node|
@@ -149,9 +149,12 @@ module Noir::GoRequestParamExtractor
         end
       elsif {"parameter_declaration", "range_clause", "receive_statement"}.includes?(type)
         left = type == "parameter_declaration" ? node : Noir::TreeSitter.field(node, "left")
+        parameter = if index_parameters && type == "parameter_declaration"
+                      GoBinding::Local.new(GoBinding.node_field(node, "type", source), nil, node, parameter: true)
+                    end
         left.try do |list|
           Noir::TreeSitter.each_named_arg(list) do |id|
-            add.call(Noir::TreeSitter.node_text(id, source), nil) if Noir::TreeSitter.node_type(id) == "identifier"
+            add.call(Noir::TreeSitter.node_text(id, source), parameter) if Noir::TreeSitter.node_type(id) == "identifier"
           end
         end
       elsif type == "type_switch_statement"
@@ -331,6 +334,9 @@ module Noir::GoRequestParamExtractor
 
   private def request_index_write?(node) : Bool
     parent = Noir::TreeSitter.parent(node) || return false
+    while Noir::TreeSitter.node_type?(parent, "parenthesized_expression")
+      parent = Noir::TreeSitter.parent(parent) || return false
+    end
     return false unless Noir::TreeSitter.node_type(parent) == "expression_list"
     assignment = Noir::TreeSitter.parent(parent) || return false
     return false unless Noir::TreeSitter.node_type(assignment) == "assignment_statement"

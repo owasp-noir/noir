@@ -35,12 +35,16 @@ module Noir::GoContextReads
     return if endpoints.empty? || lines.none?(&.matches?(GATE))
     text = lines.size == 1 ? lines.first : lines.join("\n")
     each_read(text, framework) do |name, kind|
-      endpoints.each do |ep|
-        next if ep.method.empty? || ep.url.empty?
-        next if kind == "path" && (framework == :echo || middleware) && !path_slot?(ep.url, name, framework)
-        type = kind == "form_value" ? ({"POST", "PUT", "PATCH"}.includes?(ep.method) ? "form" : "query") : kind
-        ep.push_param(Param.new(name, "", type))
-      end
+      add(endpoints, framework, middleware, name, kind)
+    end
+  end
+
+  def self.add(endpoints, framework, middleware, name, kind)
+    endpoints.each do |ep|
+      next if ep.method.empty? || ep.url.empty?
+      next if kind == "path" && (framework == :echo || middleware) && !path_slot?(ep.url, name, framework)
+      type = kind == "form_value" ? ({"POST", "PUT", "PATCH"}.includes?(ep.method) ? "form" : "query") : kind
+      ep.push_param(Param.new(name, "", type))
     end
   end
 
