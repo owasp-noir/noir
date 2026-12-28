@@ -15,33 +15,43 @@ module Noir
     getter cookie_params = [] of String
     getter? has_body = false
 
+    # Track possible sources without allocating a set per binding. None
+    # represents a known local object, while nil means an unknown value.
+    @[Flags]
+    private enum Origin : UInt8
+      Request
+      Query
+      Header
+      Cookie
+    end
+
     # Record only changed bindings. Most nested blocks do not declare an
     # alias, so they need no hash allocation or copy of the outer bindings.
     private class BindingScope
       getter? isolate_writes : Bool
-      @previous : Hash(String, Symbol?)?
+      @previous : Hash(String, Origin?)?
 
       def initialize(@isolate_writes : Bool)
       end
 
-      def remember(name : String, value : Symbol?) : Nil
-        previous = @previous ||= {} of String => Symbol?
+      def remember(name : String, value : Origin?) : Nil
+        previous = @previous ||= {} of String => Origin?
         previous[name] = value unless previous.has_key?(name)
       end
 
       # Inspect the surviving writes after the arm's lexical scopes have
       # unwound. A missing key means unchanged, a nil value means cleared.
-      def changes(bindings : Hash(String, Symbol)) : Hash(String, Symbol?)?
-        changed = nil.as(Hash(String, Symbol?)?)
+      def changes(bindings : Hash(String, Origin)) : Hash(String, Origin?)?
+        changed = nil.as(Hash(String, Origin?)?)
         @previous.try &.each do |name, before|
           value = bindings[name]?
           next if value == before
-          (changed ||= {} of String => Symbol?)[name] = value
+          (changed ||= {} of String => Origin?)[name] = value
         end
         changed
       end
 
-      def restore(bindings : Hash(String, Symbol)) : Nil
+      def restore(bindings : Hash(String, Origin)) : Nil
         @previous.try &.each do |name, value|
           if value
             bindings[name] = value
@@ -67,12 +77,12 @@ module Noir
       TS.descend { yield }
     end
 
-    @bindings = {} of String => Symbol
+    @bindings = {} of String => Origin
     @scopes = [] of BindingScope
 
     def initialize(@source : String, @groups : Hash(String, Symbol), handler : Node?)
       return unless handler
-      function(handler, :request)
+      function(handler, Origin::Request)
       @query_params.uniq!
       @header_params.uniq!
       @cookie_params.uniq!
@@ -130,16 +140,20 @@ module Noir
       end
     end
 
-    private def member(receiver, key) : Symbol?
+    private def member(receiver, key) : Origin?
       return unless receiver && key
-      case receiver
-      when :request
-        kind = @groups[key]?
-        return kind unless kind == :body
-        @has_body = true
-      when :query  then @query_params << key
-      when :header then @header_params << key
-      when :cookie then @cookie_params << key
+      @query_params << key if receiver.query?
+      @header_params << key if receiver.header?
+      @cookie_params << key if receiver.cookie?
+
+      # A field read ends the chain. Only the whole request alternative
+      # can still resolve to a container at the next level.
+      return unless receiver.request?
+      case @groups[key]?
+      when :query  then return Origin::Query
+      when :header then return Origin::Header
+      when :cookie then return Origin::Cookie
+      when :body   then @has_body = true
       end
       nil
     end
@@ -179,7 +193,7 @@ module Noir
             if TS.node_type(entry) == "rest_pattern"
               # A copied field container still has input keys. A whole
               # request rest object needs excluded-group tracking first.
-              rest = value.in?(:query, :header, :cookie) ? value : nil
+              rest = value.try { |origin| origin & ~Origin::Request }
               TS.each_named_arg(entry) { |item| bind(item, rest, declaration) }
               next
             end
@@ -211,7 +225,7 @@ module Noir
       end
     end
 
-    private def visit(node : Node, skip_key = false, kind = TS.node_type(node)) : Symbol?
+    private def visit(node : Node, skip_key = false, kind = TS.node_type(node)) : Origin?
       descend do
         case kind
         when "parenthesized_expression", "as_expression", "satisfies_expression", "non_null_expression", "type_assertion"
@@ -224,7 +238,7 @@ module Noir
 
     # A skipped branch must leave its incoming aliases available to siblings.
     # A braced branch already restores them in the statement_block visitor.
-    private def branch(node) : Symbol?
+    private def branch(node) : Origin?
       kind = TS.node_type(node)
       return visit(node, kind: kind) if kind == "statement_block"
       scoped { visit(node, kind: kind) }
@@ -236,7 +250,7 @@ module Noir
       scoped do |scope|
         kind = TS.node_type(node)
         exits = false
-        value = nil.as(Symbol?)
+        value = nil.as(Origin?)
         if kind.in?("statement_block", "if_statement", "return_statement", "throw_statement")
           exits = statement(node, kind)
         else
@@ -246,34 +260,58 @@ module Noir
       end
     end
 
-    private def conditional(node) : NamedTuple(value: Symbol?, exits: Bool)
-      TS.field(node, "condition").try { |condition| visit(condition) }
+    # A one-sided write can leave the incoming container in place.
+    # If both arms wrote the binding, only their final values survive.
+    private def join_writes(left, right) : Nil
+      left.try &.each do |name, value|
+        if right && right.has_key?(name)
+          other = right[name]
+          bind_name(name, value && other ? value | other : nil, false)
+        else
+          join_incoming(name, value)
+        end
+      end
+      right.try &.each do |name, value|
+        join_incoming(name, value) unless left.try &.has_key?(name)
+      end
+    end
+
+    private def join_incoming(name, value) : Nil
+      if value && (incoming = @bindings[name]?)
+        bind_name(name, incoming | value, false)
+      end
+    end
+
+    private def conditional(node) : NamedTuple(value: Origin?, exits: Bool)
+      condition = TS.field(node, "condition")
       consequence = TS.field(node, "consequence") || return {value: nil, exits: false}
       alternative = TS.field(node, "alternative")
       if alternative && TS.node_type(alternative) == "else_clause"
         alternative = TS.first_named_arg(alternative)
       end
-      unless alternative
-        branch(consequence)
-        return {value: nil, exits: false}
+      if condition
+        condition = TS.unwrap_expression(condition)
+        kind = TS.node_type(condition)
+        if kind.in?("true", "false")
+          selected = kind == "true" ? consequence : alternative
+          return {value: nil, exits: false} unless selected
+          return {value: nil, exits: statement(selected)} if TS.node_type(node) == "if_statement"
+          return {value: visit(selected), exits: false}
+        end
+        visit(condition, kind: kind)
       end
 
       left, left_exits, then_writes = arm(consequence)
-      right, right_exits, else_writes = arm(alternative)
+      right, right_exits, else_writes = alternative ? arm(alternative) : {nil, false, nil}
       return {value: nil, exits: true} if left_exits && right_exits
       if left_exits || right_exits
         # A direct return or throw cannot reach the next statement.
         writes = left_exits ? else_writes : then_writes
         writes.try &.each { |name, value| bind_name(name, value, false) }
-      elsif then_writes && else_writes
-        # Keep possible incoming aliases for one-sided writes. When both
-        # paths replace an alias, its old kind is no longer possible.
-        then_writes.each do |name, value|
-          next unless else_writes.has_key?(name)
-          bind_name(name, value == else_writes[name] ? value : nil, false)
-        end
+      else
+        join_writes(then_writes, else_writes)
       end
-      {value: left == right ? left : nil, exits: false}
+      {value: left && right ? left | right : nil, exits: false}
     end
 
     private def for_loop(node) : Nil
@@ -283,6 +321,48 @@ module Noir
         TS.field(node, "body").try { |body| statement(body) }
         TS.field(node, "increment").try { |increment| visit(increment) }
       end
+    end
+
+    # Adjacent assignments under the same unchanged flag run together.
+    # Restrict grouping to simple reads: calls, updates and assignments
+    # to the flag itself can change the result of the next check.
+    private def guarded_assignment(node) : {String, Node}?
+      return if TS.field(node, "alternative")
+      condition = TS.field(node, "condition") || return
+      condition = TS.unwrap_expression(condition)
+      return unless TS.node_type(condition) == "identifier"
+      body = TS.field(node, "consequence") || return
+      if TS.node_type(body) == "statement_block"
+        return unless TS.named_arg_count(body) == 1
+        body = TS.first_named_arg(body) || return
+      end
+      return unless TS.node_type(body) == "expression_statement"
+      expr = TS.first_named_arg(body) || return
+      return unless TS.node_type(expr) == "assignment_expression"
+      target = TS.field(expr, "left") || return
+      return unless TS.node_type(target) == "identifier"
+      flag = text(condition)
+      return if text(target) == flag
+      rhs = TS.field(expr, "right") || return
+      case TS.node_type(rhs)
+      when "member_expression"
+        base = TS.field(rhs, "object") || return
+        return unless TS.node_type(base) == "identifier"
+      when "object"
+        return unless TS.named_arg_count(rhs) == 0
+      when "identifier"
+      else
+        return
+      end
+      {flag, body}
+    end
+
+    private def apply_guarded(bodies) : Nil
+      changes = scoped do |scope|
+        bodies.each { |body| statement(body) }
+        scope.changes(@bindings)
+      end
+      join_writes(changes, nil)
     end
 
     private def block_body(node) : Bool
@@ -297,12 +377,25 @@ module Noir
         end
       end
       exits = false
-      TS.each_named_child(node) do |child|
+      guard = nil.as(String?)
+      pending = nil.as(Array(Node)?)
+      TS.each_named_arg(node) do |child|
         kind = TS.node_type(child)
         # Function declarations remain callable from before the exit.
         next if exits && !kind.in?("function_declaration", "generator_function_declaration")
-        exits = true if statement(child, kind)
+        match = kind == "if_statement" ? guarded_assignment(child) : nil
+        if pending && guard != match.try(&.[0])
+          apply_guarded(pending)
+          pending = nil
+        end
+        if match
+          guard, body = match
+          (pending ||= [] of Node) << body
+        else
+          exits = true if statement(child, kind)
+        end
       end
+      pending.try { |bodies| apply_guarded(bodies) }
       exits
     end
 
@@ -329,7 +422,7 @@ module Noir
       end
     end
 
-    private def assign(node) : Symbol?
+    private def assign(node) : Origin?
       target = TS.field(node, "left") || return
       target = TS.unwrap_expression(target)
       # Resolve a property reference before the RHS can reassign its base.
@@ -340,7 +433,7 @@ module Noir
       value
     end
 
-    private def binary(node) : Symbol?
+    private def binary(node) : Origin?
       lhs = TS.field(node, "left") || return
       left = visit(lhs)
       operator = TS.field(node, "operator").try { |op| text(op) }
@@ -358,7 +451,7 @@ module Noir
       nil
     end
 
-    private def compound(node) : Symbol?
+    private def compound(node) : Origin?
       target = TS.field(node, "left") || return
       target = TS.unwrap_expression(target)
       value = visit(target)
@@ -379,10 +472,10 @@ module Noir
       value
     end
 
-    private def object_copy(node) : Symbol?
+    private def object_copy(node) : Origin?
       # Only a single spread preserves the entire set of input keys.
       # With additional entries a local value might override a key.
-      copied = nil.as(Symbol?)
+      copied = nil.as(Origin?)
       count = 0
       TS.each_named_arg(node) do |entry|
         count += 1
@@ -392,10 +485,10 @@ module Noir
           visit(entry)
         end
       end
-      copied if count == 1 && copied.in?(:query, :header, :cookie)
+      count == 1 && copied ? copied & ~Origin::Request : Origin::None
     end
 
-    private def read(node, kind, skip_key) : Symbol?
+    private def read(node, kind, skip_key) : Origin?
       case kind
       when "type_alias_declaration", "interface_declaration", "type_annotation", "type_arguments", "type_parameters", "type_query"
         # TypeScript type queries describe types; they do not evaluate
@@ -426,7 +519,7 @@ module Noir
       when "await_expression"
         return TS.first_named_arg(node).try { |argument| visit(argument) }
       when "sequence_expression"
-        value = nil.as(Symbol?)
+        value = nil.as(Origin?)
         TS.each_named_arg(node) { |argument| value = visit(argument) }
         return value
       when "augmented_assignment_expression"
