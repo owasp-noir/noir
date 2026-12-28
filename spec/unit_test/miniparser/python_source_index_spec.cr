@@ -2,6 +2,25 @@ require "spec"
 require "../../../src/miniparsers/python_source_index"
 
 describe Noir::PythonSourceIndex do
+  it "indexes declarations in source order without matching quoted definitions" do
+    syntax = Noir::PythonSourceIndex.new(<<-PYTHON)
+      example = """
+      def handle(fake): pass
+      """
+      async def handle(real): pass
+      def handle(other): pass
+      PYTHON
+    syntax.first_function_row("handle").should eq(3)
+    syntax.first_function_row("missing").should be_nil
+    syntax.functions.first.same?(syntax.function_rows[3]).should be_true
+  end
+
+  it "shares class methods across the row and scope indexes" do
+    syntax = Noir::PythonSourceIndex.new("class C:\n    def handle(self): pass")
+    syntax.methods_by_scope[0].first.same?(syntax.function_rows[1]).should be_true
+    syntax.classes.first.same?(syntax.class_rows[0]).should be_true
+  end
+
   it "links stacked decorators to their definition and separates same-line calls" do
     syntax = Noir::PythonSourceIndex.parse(<<-PYTHON)
       @api.route("/a", methods=["put", # methods=["FAKE"]

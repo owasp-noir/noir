@@ -62,8 +62,19 @@ module Noir
     record Parameter, name : String, type : String, default : String
     record Read, receiver : String, key : String, scope : Int32?, row : Int32
     record Attribute, receiver : String, name : String, scope : Int32?, row : Int32, invoked : Bool
-    record Declaration, name : String, row : Int32, end_row : Int32, scope : Int32?,
-      bases : Array(String), params : Array(Parameter), body : String, body_row : Int32, return_type : String
+
+    # Functions and classes appear in the declaration arrays, scope lists
+    # and row lookup tables. Keep a single declaration across these indexes.
+    class Declaration
+      getter name : String, row : Int32, end_row : Int32, scope : Int32?
+      getter bases : Array(String), params : Array(Parameter), body : String, body_row : Int32, return_type : String
+
+      def initialize(@name, @row, @end_row, @scope, @bases, @params, @body, @body_row, @return_type)
+      end
+
+      def_equals_and_hash @name, @row, @end_row, @scope, @bases, @params, @body, @body_row, @return_type
+    end
+
     # A write can be definite within its selected arm but conditional for
     # consumers resolving a route across the whole function.
     record Assignment, name : String, row : Int32, scope : Int32?, kind : String, value : String, targets : Array(String), receiver : String, literal : String?, strings : Array(String)?, conditional : Bool = false, choices : Tuple(String, String)? = nil, branch : Branch = Branch::Always, start_byte : Int32 = 0, conditional_in_arm : Bool = false
@@ -99,7 +110,7 @@ module Noir
     record Event, kind : EventKind, index : Int32
     getter events = [] of Event
     # Top-level handlers can reuse the module's event stream. Keep the
-    # offsets separate from Declaration, which is copied into several tables.
+    # offsets separate so declarations without events need no extra storage.
     @function_events : Hash(Int32, Tuple(Int32, Int32))?
 
     def function_events(row : Int32) : Array(Event)?
@@ -169,6 +180,22 @@ module Noir
 
     def invalidations : Array(Invalidation)
       @invalidations ||= [] of Invalidation
+    end
+
+    # Programmatic route registration can look up hundreds of handlers in
+    # the same module. Preserve the first declaration in source order and
+    # ignore definition-like text inside comments and strings.
+    @first_function_rows : Hash(String, Int32)?
+
+    def first_function_row(name : String) : Int32?
+      rows = @first_function_rows || @@mutex.synchronize do
+        @first_function_rows ||= begin
+          table = Hash(String, Int32).new(initial_capacity: @functions.size)
+          @functions.each { |fn| table[fn.name] ||= fn.row }
+          table
+        end
+      end
+      rows[name]?
     end
 
     def scope_declaration(scope : Int32?) : Declaration?
@@ -487,7 +514,7 @@ module Noir
       when "lambda"
         special_children = true
         scopes = @lexical_scopes ||= {} of Int32 => Declaration
-        decl = declaration(node, source, scope).copy_with(name: "<lambda>", row: -scopes.size - 1)
+        decl = declaration(node, source, scope, -scopes.size - 1)
         scopes[decl.row] = decl
         scope = decl.row
       when "decorator"
@@ -1368,7 +1395,7 @@ module Noir
       AST.field_text(parent, "left", source)
     end
 
-    private def declaration(node : Node, source : String, scope : Int32?) : Declaration
+    private def declaration(node : Node, source : String, scope : Int32?, lambda_id : Int32? = nil) : Declaration
       bases = [] of String
       parameters = [] of Parameter
       if supers = TS.field(node, "superclasses")
@@ -1386,7 +1413,8 @@ module Noir
         end
       end
       body = TS.field(node, FIELD_BODY) || node
-      Declaration.new(AST.field_text(node, "name", source), TS.node_start_row(node), TS.node_end_row(node),
+      name = lambda_id ? "<lambda>" : AST.field_text(node, "name", source)
+      Declaration.new(name, lambda_id || TS.node_start_row(node), TS.node_end_row(node),
         scope, bases, parameters, TS.node_text(body, source), TS.node_start_row(body), AST.field_text(node, "return_type", source))
     end
 
