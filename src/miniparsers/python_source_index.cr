@@ -57,6 +57,9 @@ module Noir
       end
     end
 
+    record WithCall, start_byte : Int32, name : String?, scope : Int32?, row : Int32, end_row : Int32
+    getter with_calls : Array(WithCall) { Array(WithCall).new }
+
     record Field, name : String, type : String, default : String, scope : Int32?, row : Int32
     record Pair, key : String, value : String, scope : Int32?, row : Int32
     record Parameter, name : String, type : String, default : String
@@ -517,7 +520,14 @@ module Noir
         end
       when "with_item"
         if value = TS.field(node, FIELD_VALUE)
-          if alias_node = TS.field(value, "alias")
+          alias_node = TS.field(value, "alias")
+          manager_node = alias_node ? TS.first_named_arg(value) : value
+          if manager_node && TS.python_node_type(manager_node) == "call" && !branch.inactive? &&
+             outer && (statement = TS.parent(outer))
+            name = alias_node.try { |part| TS.node_text(part, source) }
+            with_calls << WithCall.new(LibTreeSitter.ts_node_start_byte(manager_node).to_i, name, scope, TS.node_start_row(manager_node), TS.node_end_row(statement))
+          end
+          if alias_node
             invalidated_names = binding_names(alias_node, source)
             if TS.first_named_arg(alias_node).try { |arg| TS.python_node_type(arg) == "identifier" } &&
                (manager = TS.first_named_arg(value))
