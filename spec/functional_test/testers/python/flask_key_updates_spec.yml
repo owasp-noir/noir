@@ -1,0 +1,71 @@
+fixture: fixtures/python/flask_key_updates/
+counts: {techs: 1, endpoints: 17}
+endpoints:
+  - url: "/alias"
+    method: GET
+    params:
+      - {name: "key_labels_tag", type: query}
+  - url: "/module"
+    method: GET
+    params:
+      - {name: "key_labels_tag", type: cookie}
+  - url: "/sort"
+    method: GET
+    params:
+      - {name: "sort-order", type: query}
+  - url: "/before"
+    method: GET
+    params:
+      - {name: "item", type: query}
+  - url: "/after"
+    method: GET
+    params:
+      - {name: "item_count_max", type: query}
+  - url: "/page"
+    method: GET
+    params:
+      - {name: "page_size", type: query}
+  - url: "/session"
+    method: GET
+    params:
+      - {name: "session", type: cookie}
+  - url: "/qualified"
+    method: GET
+    params:
+      - {name: "session", type: cookie}
+  - url: "/namespace"
+    method: GET
+    params:
+      - {name: "X-Id", type: header}
+  - url: "/local"
+    method: POST
+    params:
+      - {name: "order_id", type: form}
+  - url: "/tuple"
+    method: POST
+    params:
+      - {name: "file.name", type: form}
+  - url: "/parts"
+    method: GET
+    params:
+      - {name: "X-Server", type: header}
+  - url: "/forward"
+    method: GET
+    params:
+      - {name: "item_type", type: query}
+  - url: "/bound"
+    method: GET
+    params:
+      - {name: "X-Order", type: header}
+  - url: "/shared"
+    method: GET
+    params:
+      - {name: "filter", type: query}
+  - url: "/shared"
+    method: POST
+    params:
+      - {name: "update", type: form}
+  - url: "/replaced"
+    method: GET
+    params:
+      - {name: "current", type: query}

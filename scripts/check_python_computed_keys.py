@@ -45,7 +45,7 @@ def case_{i}():
 
 
 def dynamic_examples(directory):
-    """Exercise known limits separately, including stale names from module scope."""
+    """Retain the original five reproductions with their original names."""
     (directory / "symbols.py").write_text('''NAME = "previous"
 DYNAMIC = f"bad_{__name__}"
 
@@ -124,15 +124,17 @@ def runtime_inputs(directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, nargs="?", default=Path("bin/noir"))
-    parser.add_argument("--dynamic", action="store_true", help="also score unresolved dynamic cases and fail on gaps")
+    parser.add_argument("--dynamic", action="store_true", help="also check the original five dynamic reproductions")
     args = parser.parse_args()
     binary = args.binary.resolve()
-    fixture = ROOT / "fixtures/python/flask_computed_keys"
-    labels = ROOT / "testers/python/flask_computed_keys_spec.yml"
-    expected = runtime_inputs(fixture)
-    if expected != yaml.safe_load(labels.read_text(encoding="utf-8"))["endpoints"]:
-        raise ValueError("Flask key labels differ from the handler results")
-    passed = check(binary, fixture, expected)
+    passed = True
+    for name in ("flask_computed_keys", "flask_key_updates"):
+        fixture = ROOT / "fixtures/python" / name
+        labels = ROOT / "testers/python" / f"{name}_spec.yml"
+        expected = runtime_inputs(fixture)
+        if expected != yaml.safe_load(labels.read_text(encoding="utf-8"))["endpoints"]:
+            raise ValueError(f"{name} labels differ from the handler results")
+        passed &= check(binary, fixture, expected)
     with tempfile.TemporaryDirectory() as tmp:
         matrix = Path(tmp) / "computed"
         matrix.mkdir()
