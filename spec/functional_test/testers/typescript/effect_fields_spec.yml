@@ -1,0 +1,45 @@
+fixture: fixtures/typescript/effect_fields/
+counts: {techs: 1, endpoints: 7}
+endpoints:
+  - url: "/orders"
+    method: "POST"
+    params:
+      - {name: "customer_id", type: "json"}
+      - {name: "name", type: "json"}
+      - {name: "quantity", type: "json"}
+      - {name: "_tag", type: "json"}
+      - {name: "x-tenant", type: "header"}
+  - url: "/orders/lookup"
+    method: "POST"
+    params:
+      - {name: "customer_id", type: "json"}
+  - url: "/orders/preview"
+    method: "POST"
+    params:
+      - {name: "id", type: "json"}
+      - {name: "name", type: "json"}
+      - {name: "sort", type: "query"}
+  - url: "/events/submit"
+    method: "POST"
+    params:
+      - {name: "owner", type: "form"}
+      - {name: "title", type: "form"}
+  - url: "/events"
+    method: "POST"
+    params:
+      - {name: "owner_id", type: "json"}
+      - {name: "title", type: "json"}
+      - {name: "x-auth", type: "header"}
+  - url: "/events/plan"
+    method: "POST"
+    params:
+      - {name: "_tag", type: "json"}
+      - {name: "owner", type: "json"}
+      - {name: "title", type: "json"}
+      - {name: "date", type: "json"}
+      - {name: "p", type: "query"}
+  - url: "/events/update"
+    method: "POST"
+    params:
+      - {name: "title", type: "json"}
+      - {name: "note", type: "json"}

@@ -166,6 +166,12 @@ module Noir
         false
       end
 
+      def visit_schema?(depth, limit = 32)
+        return true if depth <= limit && (@schema_visits += 1) <= MAX_RESOLVES
+        @schema_cutoffs += 1
+        false
+      end
+
       def scope?(type)
         FUNCTION_SCOPES.includes?(type) || CLASS_SCOPES.includes?(type) || type.in?("statement_block", "switch_body", "catch_clause", "for_statement", "for_in_statement")
       end
@@ -638,11 +644,16 @@ module Noir
         property = TreeSitter.field(node, ctx.grammar.property_id) || return false
         return false unless text(property, ctx) == expected
         object = TreeSitter.field(node, ctx.grammar.object_id) || return false
-        effect_module?(ctx.grammar.unwrap(object), "*", ctx, depth + 1)
+        # The effect namespace exports Schema and Struct, but does
+        # not own the endpoint and group constructors.
+        root = expected.in?("Schema", "Struct") ? "effect" : "*"
+        effect_module?(ctx.grammar.unwrap(object), root, ctx, depth + 1)
       when "call_expression"
         from = effect_require_source(node, ctx) || return false
         return EffectBindings::ROOTS.includes?(from) if expected == "*"
-        return true if expected == "Schema" && from == "effect/Schema"
+        return from.in?("effect", "@effect/schema") if expected == "effect"
+        return from.in?("effect/Schema", "@effect/schema/Schema") if expected == "Schema"
+        return from == "effect/Struct" if expected == "Struct"
         root, _, mod = from.rpartition('/')
         EffectBindings::ROOTS.includes?(root) && mod == expected
       else
@@ -883,10 +894,7 @@ module Noir
       # A shape can reference other schemas and return to a spread.
       # Share one work budget across both kinds of edges.
       ctx.schema_visits = 0 if depth == 0
-      if depth > 32 || (ctx.schema_visits += 1) > MAX_RESOLVES
-        ctx.schema_cutoffs += 1
-        return [] of String
-      end
+      return [] of String unless ctx.visit_schema?(depth)
       node = ctx.grammar.unwrap(node)
       unless ctx.grammar.type(node).in?("identifier", "shorthand_property_identifier")
         return read_schema_fields(node, ctx, depth)
@@ -935,6 +943,9 @@ module Noir
       fields = [] of String
       case TreeSitter.node_type(node)
       when "object"
+        if ctx.effect_bindings.try(&.from_key?)
+          return effect_shape(node, ctx, depth).try(&.values.compact) || fields
+        end
         each_property(node, ctx, keys_only: true) do |key, value|
           if key
             fields << key
@@ -948,6 +959,9 @@ module Noir
           end
         end
       when "member_expression"
+        if ctx.effect_bindings
+          return effect_shape(node, ctx, depth).try(&.values.compact) || fields
+        end
         # Only the shape of an object schema contributes fields. An
         # arbitrary object with a property named shape is not a schema.
         if (prop = TreeSitter.field(node, "property")) && text(prop, ctx) == "shape" &&
@@ -960,6 +974,15 @@ module Noir
         property = call_property(node, ctx)
         arg = first_arg(node, ctx)
         function = TreeSitter.field(node, "function")
+        if ctx.effect_bindings
+          if property.in?("Struct", "Union")
+            return fields unless schema_call?(node, ctx)
+          elsif shape = effect_shape(node, ctx, depth)
+            return shape.values.compact
+          elsif property == "extend" || (function && SCHEMA_CLASS_CALLS.includes?(call_property(function, ctx)))
+            return fields
+          end
+        end
         if property && SCHEMA_OBJECT_CALLS.includes?(property)
           fields = schema_fields(arg, ctx, depth + 1) if arg
         elsif function && (curried = call_property(function, ctx)) && SCHEMA_CLASS_CALLS.includes?(curried)
@@ -1239,3 +1262,4 @@ require "./hono_openapi"
 require "./ts_effect_bindings"
 require "./ts_effect_literals"
 require "./ts_effect_inputs"
+require "./ts_effect_fields"

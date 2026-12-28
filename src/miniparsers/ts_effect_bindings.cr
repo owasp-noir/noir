@@ -4,12 +4,16 @@ module Noir::TSContractExtractor
   # the conventional global names used by snippets and local barrels.
   private class EffectBindings
     ROOTS   = {"@effect/platform", "effect/unstable/httpapi", "effect/http-api"}
-    MODULES = {"HttpApiEndpoint", "HttpApiSchema", "HttpApiGroup", "HttpApi", "Schema"}
+    MODULES = {"HttpApiEndpoint", "HttpApiSchema", "HttpApiGroup", "HttpApi", "Schema", "Struct"}
     @names : Hash(String, String) = MODULES.to_h { |name| {name, name} }
     getter verbs = {} of String => String
     getter members = {} of String => Tuple(String, LibTreeSitter::TSNode)
 
+    getter shapes = {} of Pointer(Void) => EffectShape
+    getter? from_key : Bool
+
     def initialize(@source : String)
+      @from_key = @source.includes?("fromKey")
     end
 
     def record(stmt)
@@ -42,7 +46,7 @@ module Noir::TSContractExtractor
         end
         name = TreeSitter.node_text(local, @source)
         exported = TreeSitter.node_text(key, @source)
-        bind(name, exported, ROOTS.includes?(from) || (from == "effect" && exported == "Schema"))
+        bind(name, exported, ROOTS.includes?(from) || (from.in?("effect", "@effect/schema") && exported.in?("Schema", "Struct")))
         if value && EFFECT_VERBS.has_key?(exported)
           @members[name] = {exported, value}
         end
@@ -65,7 +69,7 @@ module Noir::TSContractExtractor
           local = TreeSitter.node_text(TreeSitter.field(spec, "alias") || name, @source)
           exported = TreeSitter.node_text(name, @source)
           value = !type_only && !type_keyword?(spec)
-          allowed = ROOTS.includes?(from) || from.starts_with?('.') || (from == "effect" && exported == "Schema")
+          allowed = ROOTS.includes?(from) || from.starts_with?('.') || (from.in?("effect", "@effect/schema") && exported.in?("Schema", "Struct"))
           bind(local, exported, value && allowed)
           if value && EFFECT_VERBS.has_key?(exported) && ROOTS.any? { |root| from == "#{root}/HttpApiEndpoint" }
             @verbs[local] = EFFECT_VERBS[exported]
@@ -77,8 +81,12 @@ module Noir::TSContractExtractor
         name = TreeSitter.node_text(local, @source)
         mod = if ROOTS.includes?(from)
                 "*"
-              elsif from == "effect/Schema"
+              elsif from.in?("effect", "@effect/schema")
+                "effect"
+              elsif from.in?("effect/Schema", "@effect/schema/Schema")
                 "Schema"
+              elsif from == "effect/Struct"
+                "Struct"
               elsif ROOTS.includes?(from.rpartition('/')[0])
                 from.rpartition('/')[2]
               elsif from.starts_with?('.')
@@ -89,7 +97,7 @@ module Noir::TSContractExtractor
     end
 
     private def bind(local, exported, allowed)
-      if allowed && (MODULES.includes?(exported) || exported == "*")
+      if allowed && (MODULES.includes?(exported) || exported.in?("*", "effect"))
         @names[local] = exported
       elsif MODULES.includes?(local) || local == "require"
         @names[local] = ""
