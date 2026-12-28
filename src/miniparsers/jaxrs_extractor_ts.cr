@@ -737,34 +737,12 @@ module Noir
     private def resolve_path_value(node : LibTreeSitter::TSNode,
                                    source : String,
                                    constants : Hash(String, String),
-                                   current_class : String = "",
-                                   depth = 0) : String?
-      return if depth > 16
-
-      case Noir::TreeSitter.node_type(node)
-      when "string_literal"
-        Noir::TreeSitter.decode_string_literal(node, source)
-      when "identifier"
-        text = Noir::TreeSitter.node_text(node, source)
-        constants["#{current_class}.#{text}"]? || constants[text]?
-      when "field_access", "scoped_identifier"
-        text = Noir::TreeSitter.node_text(node, source)
-        # JAX-RS/Guava/Spring `HttpHeaders.USER_AGENT` -> `User-Agent`.
-        constants[text]? || (TreeSitterJavaParameterExtractor.normalise_http_header_constant(text) if text.starts_with?("HttpHeaders."))
-      when "binary_expression"
-        return unless Noir::TreeSitter.node_text(node, source).includes?("+")
-        left = Noir::TreeSitter.field(node, "left")
-        right = Noir::TreeSitter.field(node, "right")
-        return unless left && right
-        left_value = resolve_path_value(left, source, constants, current_class, depth + 1)
-        right_value = resolve_path_value(right, source, constants, current_class, depth + 1)
-        return unless left_value && right_value
-        "#{left_value}#{right_value}"
-      when "parenthesized_expression"
-        Noir::TreeSitter.each_named_child(node) do |child|
-          if value = resolve_path_value(child, source, constants, current_class, depth + 1)
-            return value
-          end
+                                   current_class : String = "") : String?
+      JavaStringLiteral.resolve(node, source) do |text|
+        if text.includes?('.')
+          constants[text]? || (TreeSitterJavaParameterExtractor.normalise_http_header_constant(text) if text.starts_with?("HttpHeaders."))
+        else
+          constants["#{current_class}.#{text}"]? || constants[text]?
         end
       end
     end
@@ -1069,9 +1047,7 @@ module Noir
       return unless args
       Noir::TreeSitter.each_named_child(args) do |child|
         case Noir::TreeSitter.node_type(child)
-        when "string_literal"
-          return Noir::TreeSitter.decode_string_literal(child, source)
-        when "identifier", "field_access", "scoped_identifier", "binary_expression", "parenthesized_expression"
+        when "string_literal", "identifier", "field_access", "scoped_identifier", "binary_expression", "parenthesized_expression"
           if value = resolve_path_value(child, source, constants, current_class)
             return value
           end

@@ -493,31 +493,8 @@ module Noir
     private def resolve_string_value(node : LibTreeSitter::TSNode,
                                      source : String,
                                      constants : Hash(String, String),
-                                     current_class : String = "",
-                                     depth = 0) : String?
-      return if depth > 16
-
-      case Noir::TreeSitter.node_type(node)
-      when "string_literal"
-        Noir::TreeSitter.decode_string_literal(node, source)
-      when "identifier", "field_access", "scoped_identifier"
-        resolve_constant_reference(Noir::TreeSitter.node_text(node, source), constants, current_class)
-      when "binary_expression"
-        return unless Noir::TreeSitter.node_text(node, source).includes?("+")
-        left = Noir::TreeSitter.field(node, "left")
-        right = Noir::TreeSitter.field(node, "right")
-        return unless left && right
-        left_value = resolve_string_value(left, source, constants, current_class, depth + 1)
-        right_value = resolve_string_value(right, source, constants, current_class, depth + 1)
-        return unless left_value && right_value
-        "#{left_value}#{right_value}"
-      when "parenthesized_expression"
-        Noir::TreeSitter.each_named_child(node) do |child|
-          if value = resolve_string_value(child, source, constants, current_class, depth + 1)
-            return value
-          end
-        end
-      end
+                                     current_class : String = "") : String?
+      JavaStringLiteral.resolve(node, source) { |name| resolve_constant_reference(name, constants, current_class) }
     end
 
     private def resolve_constant_reference(name : String,

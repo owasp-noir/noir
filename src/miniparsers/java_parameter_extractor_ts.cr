@@ -27,7 +27,6 @@ module Noir
   # concern out of here keeps the extractor source-scoped and testable.
   module TreeSitterJavaParameterExtractor
     extend self
-    extend JvmTsHelpers::JavaStringLiterals
     extend JvmTsHelpers::Modifiers
 
     # Primitive / stdlib types whose name we emit directly as a
@@ -241,10 +240,10 @@ module Noir
       names = Set(String).new
       case Noir::TreeSitter.node_type(args)
       when "string_literal"
-        names << decode_string_literal(args, source)
+        names << JavaStringLiteral.decode(args, source)
       when "element_value_array_initializer"
         Noir::TreeSitter.each_named_child(args) do |node|
-          names << decode_string_literal(node, source) if Noir::TreeSitter.node_type(node) == "string_literal"
+          names << JavaStringLiteral.decode(node, source) if Noir::TreeSitter.node_type(node) == "string_literal"
         end
       end
       names
@@ -419,7 +418,7 @@ module Noir
           val = Noir::TreeSitter.field(arg, "value")
           next unless key && val
           return if key == "enabled" && Noir::TreeSitter.node_text(val, source) == "false"
-          literal = decode_string_literal(val, source) if Noir::TreeSitter.node_type(val) == "string_literal"
+          literal = JavaStringLiteral.decode(val, source) if Noir::TreeSitter.node_type(val) == "string_literal"
           prefix = literal if key == "prefix"
           suffix = literal if key == "suffix"
         end
@@ -879,14 +878,14 @@ module Noir
       Noir::TreeSitter.each_named_child(args) do |arg|
         case Noir::TreeSitter.node_type(arg)
         when "string_literal"
-          return decode_string_literal(arg, source)
+          return JavaStringLiteral.decode(arg, source)
         when "element_value_pair"
           key = Noir::TreeSitter.field(arg, "key")
           val = Noir::TreeSitter.field(arg, "value")
           next unless key && val
           next unless Noir::TreeSitter.node_text(key, source) == "value" ||
                       Noir::TreeSitter.node_text(key, source) == "name"
-          return decode_string_literal(val, source) if Noir::TreeSitter.node_type(val) == "string_literal"
+          return JavaStringLiteral.decode(val, source) if Noir::TreeSitter.node_type(val) == "string_literal"
         end
       end
       nil
@@ -1611,39 +1610,15 @@ module Noir
     private def resolve_annotation_string_value(node : LibTreeSitter::TSNode,
                                                 source : String,
                                                 constants : Hash(String, String)? = nil,
-                                                current_class : String = "",
-                                                depth = 0) : String?
-      return if depth > 16
-
-      case Noir::TreeSitter.node_type(node)
-      when "string_literal"
-        decode_string_literal(node, source)
-      when "identifier", "field_access", "scoped_identifier"
-        return unless constants
-        text = Noir::TreeSitter.node_text(node, source)
+                                                current_class : String = "") : String?
+      JavaStringLiteral.resolve(node, source) do |text|
+        next unless constants
         if text.starts_with?("org.springframework.http.HttpHeaders.")
-          return normalise_http_header_constant(text.lchop("org.springframework.http."))
-        end
-        return normalise_http_header_constant(text) if text.starts_with?("HttpHeaders.")
-
-        resolve_constant_reference(text, constants, current_class)
-      when "binary_expression"
-        operator = Noir::TreeSitter.field(node, "operator") || return
-        return unless Noir::TreeSitter.node_text(operator, source) == "+"
-        left = Noir::TreeSitter.field(node, "left")
-        right = Noir::TreeSitter.field(node, "right")
-        return unless left && right
-
-        left_value = resolve_annotation_string_value(left, source, constants, current_class, depth + 1)
-        right_value = resolve_annotation_string_value(right, source, constants, current_class, depth + 1)
-        return unless left_value && right_value
-
-        "#{left_value}#{right_value}"
-      when "parenthesized_expression"
-        Noir::TreeSitter.each_named_child(node) do |child|
-          if value = resolve_annotation_string_value(child, source, constants, current_class, depth + 1)
-            return value
-          end
+          normalise_http_header_constant(text.lchop("org.springframework.http."))
+        elsif text.starts_with?("HttpHeaders.")
+          normalise_http_header_constant(text)
+        else
+          resolve_constant_reference(text, constants, current_class)
         end
       end
     end

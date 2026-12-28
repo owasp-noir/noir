@@ -1,6 +1,7 @@
 require "../ext/tree_sitter/tree_sitter"
 require "../utils/c_comments"
 require "../utils/kotlin_string_literal"
+require "../utils/java_string_literal"
 
 module Noir
   # Private tree-sitter helpers that several JVM extractors used to carry
@@ -86,24 +87,6 @@ module Noir
       keys
     end
 
-    # Java route and parameter literals. Unlike TreeSitter.decode_string_literal,
-    # an empty decoded buffer stays empty; there is no raw-source fallback.
-    module JavaStringLiterals
-      private def decode_string_literal(node : LibTreeSitter::TSNode, source : String) : String
-        buf = String.build do |io|
-          Noir::TreeSitter.each_named_child(node) do |child|
-            case Noir::TreeSitter.node_type(child)
-            when "string_fragment"
-              io << Noir::TreeSitter.node_text(child, source)
-            when "escape_sequence"
-              io << Noir::TreeSitter.unescape(Noir::TreeSitter.node_text(child, source))
-            end
-          end
-        end
-        buf
-      end
-    end
-
     # Java call/argument plumbing: Helidon SE and the lambda-DSL extractor
     # (Javalin, Spark, Vert.x Web, ...).
     module JavaCalls
@@ -164,31 +147,8 @@ module Noir
 
       private def resolve_string_value(node : LibTreeSitter::TSNode,
                                        source : String,
-                                       constants : Hash(String, String),
-                                       depth = 0) : String?
-        return if depth > 16
-
-        case Noir::TreeSitter.node_type(node)
-        when "string_literal"
-          Noir::TreeSitter.decode_string_literal(node, source)
-        when "identifier", "field_access", "scoped_identifier"
-          resolve_constant_reference(Noir::TreeSitter.node_text(node, source), constants)
-        when "binary_expression"
-          return unless Noir::TreeSitter.node_text(node, source).includes?("+")
-          left = Noir::TreeSitter.field(node, "left")
-          right = Noir::TreeSitter.field(node, "right")
-          return unless left && right
-          left_value = resolve_string_value(left, source, constants, depth + 1)
-          right_value = resolve_string_value(right, source, constants, depth + 1)
-          return unless left_value && right_value
-          "#{left_value}#{right_value}"
-        when "parenthesized_expression"
-          Noir::TreeSitter.each_named_child(node) do |child|
-            if value = resolve_string_value(child, source, constants, depth + 1)
-              return value
-            end
-          end
-        end
+                                       constants : Hash(String, String)) : String?
+        JavaStringLiteral.resolve(node, source) { |name| resolve_constant_reference(name, constants) }
       end
 
       private def resolve_constant_reference(name : String, constants : Hash(String, String)) : String?

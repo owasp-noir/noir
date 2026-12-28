@@ -39,7 +39,6 @@ module Noir
   # of this once the Spring port is validated.
   module TreeSitterJavaRouteExtractor
     extend self
-    extend JvmTsHelpers::JavaStringLiterals
     extend JvmTsHelpers::JavaSupertypes
     extend JvmTsHelpers::Modifiers
 
@@ -295,7 +294,7 @@ module Noir
         imported = seed_static_imports(source, project_constants, constants)
         seed_inherited_constants(root, source, project_constants, constants)
       end
-      collect_string_constants(root, source, package_name(root, source), [] of String, constants, imported)
+      collect_string_constants(root, source, package_name(root, source), "", constants, imported)
       constants
     end
 
@@ -1151,7 +1150,7 @@ module Noir
         saw_method_pair = true
         case Noir::TreeSitter.node_type(val)
         when "string_literal"
-          method = decode_string_literal(val, source).upcase
+          method = JavaStringLiteral.decode(val, source).upcase
           methods << method if VERB_IDENTIFIERS.includes?(method)
         when "field_access"
           if f = Noir::TreeSitter.field(val, "field")
@@ -1208,51 +1207,51 @@ module Noir
     private def collect_string_constants(node : LibTreeSitter::TSNode,
                                          source : String,
                                          package_name : String,
-                                         class_stack : Array(String),
+                                         class_name : String,
                                          constants : Hash(String, String),
                                          imported : Set(String)? = nil,
                                          depth : Int32 = 0)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
 
-      ty = Noir::TreeSitter.node_type(node)
-      if ty == "class_declaration" || ty == "interface_declaration" || ty == "enum_declaration" ||
-         ty == "record_declaration" || ty == "annotation_type_declaration"
+      ty = Noir::TreeSitter.java_node_type(node)
+      # Only named member types own file-visible constants. Avoid entering
+      # executable code, anonymous class bodies and field initializers.
+      case ty
+      when "class_declaration", "interface_declaration", "enum_declaration", "record_declaration", "annotation_type_declaration"
         name = class_simple_name(node, source)
-        next_stack = name.empty? ? class_stack : class_stack + [name]
+        class_name = class_name.empty? ? name : "#{class_name}.#{name}" unless name.empty?
+      when "program", "ERROR", "class_body", "interface_body", "enum_body", "enum_body_declarations", "annotation_type_body"
+        # Containers of member declarations.
+      when "field_declaration", "constant_declaration"
+        # Interface fields are implicitly public static final.
+        return unless string_field?(node, source)
         Noir::TreeSitter.each_named_child(node) do |child|
-          collect_string_constants(child, source, package_name, next_stack, constants, imported, depth + 1)
-        end
-        return
-      end
-
-      # Interface fields (`interface Routes { String BASE = "/v3"; }`) are
-      # `constant_declaration` nodes — implicitly `public static final`.
-      if (ty == "field_declaration" || ty == "constant_declaration") && string_field?(node, source)
-        Noir::TreeSitter.each_named_child(node) do |child|
-          next unless Noir::TreeSitter.node_type(child) == "variable_declarator"
+          next unless Noir::TreeSitter.java_node_type(child) == "variable_declarator"
           name = Noir::TreeSitter.field(child, "name")
           value = Noir::TreeSitter.field(child, "value")
           next unless name && value
           const_name = Noir::TreeSitter.node_text(name, source)
-          next unless resolved = resolve_string_value(value, source, constants, class_stack.join("."))
+          next unless resolved = resolve_string_value(value, source, constants, class_name)
 
           if imported && imported.delete(const_name)
             constants[const_name] = resolved
           else
             constants[const_name] ||= resolved
           end
-          unless class_stack.empty?
-            class_name = class_stack.join(".")
+          unless class_name.empty?
             # `=`, not `||=`: a qualified key is unique within one file, so
             # this only ever replaces a project-wide seed of the same name.
             constants["#{class_name}.#{const_name}"] = resolved
             constants["#{package_name}.#{class_name}.#{const_name}"] = resolved unless package_name.empty?
           end
         end
+        return
+      else
+        return
       end
 
       Noir::TreeSitter.each_named_child(node) do |child|
-        collect_string_constants(child, source, package_name, class_stack, constants, imported, depth + 1)
+        collect_string_constants(child, source, package_name, class_name, constants, imported, depth + 1)
       end
     end
 
@@ -1263,7 +1262,7 @@ module Noir
       end
 
       Noir::TreeSitter.each_named_child(field_decl) do |child|
-        next unless Noir::TreeSitter.node_type(child) == "type_identifier" || Noir::TreeSitter.node_type(child) == "scoped_type_identifier"
+        next unless Noir::TreeSitter.java_node_type(child) == "type_identifier" || Noir::TreeSitter.java_node_type(child) == "scoped_type_identifier"
         type_text = Noir::TreeSitter.node_text(child, source)
         return true if type_text == "String" || type_text == "java.lang.String"
       end
@@ -1275,7 +1274,7 @@ module Noir
                                       constants : Hash(String, String),
                                       sink : Array(String),
                                       current_class : String = "")
-      case Noir::TreeSitter.node_type(node)
+      case Noir::TreeSitter.java_node_type(node)
       when "element_value_array_initializer", "ERROR"
         Noir::TreeSitter.each_named_child(node) do |child|
           collect_string_values(child, source, constants, sink, current_class)
@@ -1290,30 +1289,9 @@ module Noir
     private def resolve_string_value(node : LibTreeSitter::TSNode,
                                      source : String,
                                      constants : Hash(String, String),
-                                     current_class : String = "",
-                                     depth = 0) : String?
-      return if depth > 16
-
-      case Noir::TreeSitter.node_type(node)
-      when "string_literal"
-        decode_string_literal(node, source)
-      when "identifier", "field_access"
-        resolve_constant_reference(Noir::TreeSitter.node_text(node, source), constants, current_class)
-      when "binary_expression"
-        left = Noir::TreeSitter.field(node, "left")
-        right = Noir::TreeSitter.field(node, "right")
-        return unless left && right
-        return unless Noir::TreeSitter.node_text(node, source).includes?("+")
-        left_value = resolve_string_value(left, source, constants, current_class, depth + 1)
-        right_value = resolve_string_value(right, source, constants, current_class, depth + 1)
-        return unless left_value && right_value
-        "#{left_value}#{right_value}"
-      when "parenthesized_expression"
-        Noir::TreeSitter.each_named_child(node) do |child|
-          if value = resolve_string_value(child, source, constants, current_class, depth + 1)
-            return value
-          end
-        end
+                                     current_class : String = "") : String?
+      JavaStringLiteral.resolve(node, source) do |name|
+        resolve_constant_reference(name, constants, current_class)
       end
     end
 
