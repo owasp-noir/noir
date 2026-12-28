@@ -117,9 +117,15 @@ class Noir::GoNamedHandler
   # never collide.
   alias Key = Tuple(String, Int32)
 
-  @rows = Hash(Int32, Key).new
+  # A top-level declaration occupies a contiguous range. Keep one entry
+  # per body, even when the file contains thousands of unrelated lines.
+  private record LocalBody, first : Int32, last : Int32, order : Int32, referenced : Bool
+  @local_bodies = [] of LocalBody
+  getter? local_reads = false
   @refs = Hash(String, Array(Key)).new
-  @lines = Hash(Key, Array(String)).new
+  # External bodies already have source text. Split only the body being
+  # visited, after the route has actually been bound to an endpoint.
+  @lines = Hash(Key, Array(String) | String).new
   @targets = Hash(Key, Array(Endpoint)).new
   # Plain-reference handler text -> the body it names (no one-hop calls).
   @handlers = Hash(String, Key).new
@@ -169,8 +175,8 @@ class Noir::GoNamedHandler
     end
   end
 
-  @source_lines : Array(String)? = nil
-  @binding_index : Tuple(Array(Int32), Hash(String, Array(Int32)))? = nil
+  private record BindingLine, row : Int32, text : String
+  @binding_index : Tuple(Array(Int32), Hash(String, Array(BindingLine)))? = nil
 
   # `handler_first`: the handler is the first argument after the path and
   # middleware follows it (Echo's `GET(path, h, m...)`), not the last.
@@ -199,8 +205,7 @@ class Noir::GoNamedHandler
       end
     end
 
-    functions = Noir::GoCalleeExtractor.collect_function_bodies(content, path)
-    methods = Noir::GoCalleeExtractor.collect_method_bodies(content, path)
+    functions, methods = Noir::GoCalleeExtractor.collect_top_level_bodies(content, path)
     route_rows = routes.map(&.line).sort!
     aliases = Hash(String, String).new
     aliases_read = false
@@ -280,8 +285,11 @@ class Noir::GoNamedHandler
         first = route_rows.bsearch { |row| row >= span.begin }
         !!(first && first <= span.end)
       else
-        lines = @lines[{fb.file_path, fb.start_row}] ||= Noir::CComments.strip(fb.source, raw_quotes: "`", leak_unterminated_tail: true).lines
-        lines.any?(&.matches?(ROUTE_CALL_RE))
+        text = @lines[{fb.file_path, fb.start_row}] ||= Noir::CComments.strip(fb.source, raw_quotes: "`", leak_unterminated_tail: true)
+        text = text.as(String)
+        # The whole-body check avoids allocating lines for ordinary handlers.
+        # Keep the per-line check because a match may span a newline.
+        text.matches?(ROUTE_CALL_RE) && text.each_line.any?(&.matches?(ROUTE_CALL_RE))
       end
     end
     # A plain function name in this file or, given a scope, its package.
@@ -419,13 +427,14 @@ class Noir::GoNamedHandler
       end
       @direct_refs[handler] = ((@refs[handler]? || [] of Key) + [key]).uniq
       # One hop further: the functions the handler body calls.
-      calls = body.source.scan(CALL_RE).map(&.[1]).uniq!
-      keys = (@refs[handler]? || [] of Key).concat([key]).concat(keys_for.call(calls, File.dirname(body.file_path), key))
+      calls = Set(String).new
+      body.source.scan(CALL_RE) { |match| calls << match[1] }
+      keys = (@refs[handler]? || [] of Key).concat([key]).concat(keys_for.call(calls.to_a, File.dirname(body.file_path), key))
       # ... and the methods it calls on its own receiver (`a.doReset(c)` in
       # `func (a *App) ResetPage(c)`), matched by receiver type.
       if (recv = body.source.match(RECEIVER_RE)) && (recv_name = recv[1]?)
         table = scope.try(&.bodies.methods_for(File.dirname(body.file_path))) || (body.file_path == path ? methods : nil)
-        body.source.scan(RECEIVER_CALL_RE).each do |m|
+        body.source.scan(RECEIVER_CALL_RE) do |m|
           next unless m[1] == recv_name && (candidates = table.try(&.[m[2]]?))
           found = candidates.select { |fb| fb.source.match(RECEIVER_RE).try(&.[2]) == recv[2] }
           next unless found.size == 1
@@ -436,12 +445,20 @@ class Noir::GoNamedHandler
       @refs[handler] = keys.uniq
     end
 
-    # Every route-free body in this file is claimed, bound or not.
+    # Every route-free body must still suppress the legacy line reader.
+    # Only referenced bodies can receive a target in bind.
+    referenced = Set(Int32).new
+    @refs.each_value do |keys|
+      keys.each { |file, row| referenced << row if file == path }
+    end
     functions.each_value.chain(methods.each_value.flat_map(&.itself)).each do |fb|
       next if registers_routes.call(fb)
-      key = {path, fb.start_row}
-      span_of.call(fb).each { |row| @rows[row] = key }
+      span = span_of.call(fb)
+      keep = referenced.includes?(span.begin)
+      @local_reads ||= keep
+      @local_bodies << LocalBody.new(span.begin, span.end, @local_bodies.size, keep)
     end
+    @local_bodies.sort_by! { |body| {body.last, body.first} }
     mark_middleware_keys(routes)
   end
 
@@ -509,9 +526,8 @@ class Noir::GoNamedHandler
   # Nil for a closure (see `local_closure_row`) or a statement that does not
   # end on its line.
   private def local_binding_expr(name : String, row : Int32) : String?
-    lines = @source_lines ||= @content.lines
-    binding_rows(name, row) do |idx|
-      code = lines[idx].strip
+    binding_rows(name, row) do |binding|
+      code = binding.text.strip
       # `var h http.Handler = http.HandlerFunc(admin)`.
       code = code.lchop("var").lstrip.sub(/\A(#{Regex.escape(name)})\s+[\w.*\[\]]+\s*=/, "\\1 =") if code.starts_with?("var ")
       next unless code.starts_with?(name)
@@ -711,11 +727,19 @@ class Noir::GoNamedHandler
     declared[name]? || Set(String).new
   end
 
-  # True when `line` (0-based `index`) is inside the body of a function a
-  # route names; the line is held for `each_attribution`.
+  # Top-level bodies can share a line at a semicolon. Preserve the old
+  # last-writer priority on that boundary, including methods after functions.
   def claim?(index : Int32, line : String) : Bool
-    return false unless key = @rows[index]?
-    (@lines[key] ||= [] of String) << line
+    i = @local_bodies.bsearch_index { |span| span.last >= index } || return false
+    body = @local_bodies[i]
+    return false if body.first > index
+    while body.last == index && (other = @local_bodies[i + 1]?) && other.first <= index
+      body = other if other.order > body.order
+      i += 1
+    end
+    if body.referenced
+      (@lines[{@path, body.first}] ||= [] of String).as(Array(String)) << line
+    end
     true
   end
 
@@ -782,12 +806,11 @@ class Noir::GoNamedHandler
   # searched back to the head of the top-level function that holds `row`.
   # The nearest preceding binding is selected by line, including bindings in nested blocks.
   private def local_closure_row(name : String, row : Int32) : Int32?
-    lines = @source_lines ||= @content.lines
-    binding_rows(name, row) do |idx|
-      code = lines[idx].lstrip
+    binding_rows(name, row) do |binding|
+      code = binding.text.lstrip
       next unless code.starts_with?(name)
       rest = code[name.size..].lstrip.lchop(':')
-      return idx if rest.starts_with?('=') && rest[1..].matches?(CLOSURE_HANDLER)
+      return binding.row if rest.starts_with?('=') && rest[1..].matches?(CLOSURE_HANDLER)
     end
   end
 
@@ -800,26 +823,27 @@ class Noir::GoNamedHandler
   private def binding_rows(name : String, row : Int32, &)
     heads, by_name = @binding_index ||= begin
       starts = [] of Int32
-      rows = Hash(String, Array(Int32)).new
-      (@source_lines ||= @content.lines).each_with_index do |line, idx|
+      rows = Hash(String, Array(BindingLine)).new
+      @content.each_line.with_index do |line, idx|
         starts << idx if line.starts_with?("func ") || line.starts_with?("func(")
+        next unless line.includes?('=')
         code = line.lstrip
         ident = code[/\A[A-Za-z_]\w*/]? || next
         if ident == "var"
           inner = code.lchop("var").lstrip[/\A[A-Za-z_]\w*/]?
-          (rows[inner] ||= [] of Int32) << idx if inner
+          (rows[inner] ||= [] of BindingLine) << BindingLine.new(idx, line) if inner
         end
         rest = code[ident.size..].lstrip
-        (rows[ident] ||= [] of Int32) << idx if rest.starts_with?(':') || rest.starts_with?('=')
+        (rows[ident] ||= [] of BindingLine) << BindingLine.new(idx, line) if rest.starts_with?(':') || rest.starts_with?('=')
       end
       {starts, rows}
     end
     candidates = by_name[name]? || return
     above = heads.bsearch_index { |h| h >= row } || heads.size
     head = above > 0 ? heads[above - 1] : -1
-    upto = candidates.bsearch_index { |r| r >= row } || candidates.size
+    upto = candidates.bsearch_index { |binding| binding.row >= row } || candidates.size
     (upto - 1).downto(0) do |i|
-      break if candidates[i] <= head
+      break if candidates[i].row <= head
       yield candidates[i]
     end
   end
@@ -836,10 +860,11 @@ class Noir::GoNamedHandler
 
   def bind(route : Noir::TreeSitterGoRouteExtractor::Route, endpoint : Endpoint)
     return if @refs.empty?
-    handler_args(route).flat_map { |h| @direct_refs[h.strip]? || @refs[h.strip]? || [] of Key }.uniq!.each do |key|
+    args = handler_args(route)
+    args.flat_map { |h| @direct_refs[h.strip]? || @refs[h.strip]? || [] of Key }.uniq!.each do |key|
       (@direct_targets[key] ||= [] of Endpoint) << endpoint
     end
-    handler_args(route).flat_map { |handler| @refs[handler.strip]? || [] of Key }.uniq!.each do |key|
+    args.flat_map { |handler| @refs[handler.strip]? || [] of Key }.uniq!.each do |key|
       (@targets[key] ||= [] of Endpoint) << endpoint
     end
   end
@@ -906,8 +931,9 @@ class Noir::GoNamedHandler
   # Body-aware readers can check path slots after decoding a key. Keep
   # middleware shared here, including reads that span multiple lines.
   def each_target_body(direct_only : Bool = false, & : String, Array(String), Array(Endpoint), Bool ->)
-    @lines.each do |key, lines|
+    @lines.each do |key, body|
       eps = (direct_only ? @direct_targets : @targets)[key]? || next
+      lines = body.is_a?(String) ? body.lines : body
       yield key[0], lines, eps, @middleware_keys.includes?(key)
     end
   end

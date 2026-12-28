@@ -32,7 +32,6 @@ module Analyzer::Go
       framework_dirs = framework_package_dirs(file_contents, IMPORT_MARKER)
       named_scope = named_handler_scope(file_contents, infer_module: true)
       resolver = Noir::GoRequestParamExtractor::Resolver.new(named_scope.bodies, file_contents, named_scope.import_dirs, "echo", named_scope.structs)
-      package_paths = file_contents.keys.group_by { |file| File.dirname(file) }
       router_fields = package_router_fields(file_contents, ROUTER_TYPES, named_scope.import_dirs, package_groups)
       each_framework_route_file(file_contents, framework_dirs, ["Add", "Match", "Static", "File"]) do |path, content, dir|
         receivers, cross_file_groups = file_router_receivers(router_fields, path, content, ts_groups_for_directory(package_groups, dir))
@@ -46,7 +45,7 @@ module Analyzer::Go
           router_fields: receivers,
           static_methods: STATIC_METHODS,
           # The package's other files, so a mount's receiver is checked against their bindings.
-          package_sources: package_paths[File.dirname(path)].compact_map { |other| file_contents[other] unless other == path },
+          package_sources: resolver.sibling_sources(dir, path),
           # `e.Match(writeMethods, ...)` with a package-level `[]string` of verbs.
           methods_vars: true
         )

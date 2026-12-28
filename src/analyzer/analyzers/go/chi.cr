@@ -901,7 +901,7 @@ module Analyzer::Go
     private def import_path_for_dir(dir : String, modules : Array(Tuple(String, String))) : String?
       expanded_dir = Noir::PathScope.expand(dir)
       modules.each do |module_path, module_dir|
-        next unless expanded_dir == module_dir || expanded_dir.starts_with?("#{module_dir}/")
+        next unless Noir::PathScope.under_normalized_root?(expanded_dir, module_dir)
         rel = expanded_dir[module_dir.size..].lstrip("/")
         return rel.empty? ? module_path : "#{module_path}/#{rel}"
       end

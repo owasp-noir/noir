@@ -131,7 +131,9 @@ module Analyzer::Go
     # Named bodies still need their source lines. Inline reads belong only
     # to the registered arguments, never to the code between registrations.
     private def each_context_registration(content, routes, named, suppress_ranges, &)
-      GoEngine.strip_comments(content).each_line.each_with_index { |line, row| named.claim?(row, line) }
+      if named.local_reads?
+        GoEngine.strip_comments(content).each_line.each_with_index { |line, row| named.claim?(row, line) }
+      end
       routes.group_by { |route| {route.offset, route.handler_args} }.each_value do |group|
         first = group.first
         next if suppress_ranges.any?(&.includes?(first.line))
@@ -1454,10 +1456,10 @@ module Analyzer::Go
     end
 
     def each_framework_route_file(file_contents, framework_dirs, methods, &block : String, String, String ->)
-      parallel_analyze(get_files_by_extension(".go")) do |path|
-        next if go_test_path?(path)
-        content = file_contents[path]?
-        next unless content
+      # All callers pass the filtered sources from collect_package_groups_ts.
+      # Avoid resolving module boundaries a second time for every path.
+      parallel_analyze(file_contents.keys) do |path|
+        content = file_contents[path]
         dir = File.dirname(path)
         next unless framework_route_source_candidate?(content, dir, framework_dirs, methods)
         Noir::TreeSitter.with_go_tree(content) { block.call(path, content, dir) }
@@ -2091,7 +2093,7 @@ module Analyzer::Go
         else
           import_path = nil.as(String?)
           modules.each do |module_path, module_dir|
-            next unless expanded_dir == module_dir || expanded_dir.starts_with?("#{module_dir}/")
+            next unless Noir::PathScope.under_normalized_root?(expanded_dir, module_dir)
 
             rel = expanded_dir[module_dir.size..].lstrip("/")
             import_path = rel.empty? ? module_path : "#{module_path}/#{rel}"
