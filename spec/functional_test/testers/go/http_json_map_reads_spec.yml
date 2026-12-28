@@ -1,0 +1,23 @@
+fixture: fixtures/go/http_json_map_reads/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: /entries
+    method: POST
+    params:
+      - {name: body, type: json}
+      - {name: entry_name, type: json}
+      - {name: tenant, type: json}
+      - {name: source, type: json}
+  - url: /entries
+    method: PUT
+    params:
+      - {name: body, type: json}
+      - {name: entry_id, type: json}
+      - {name: tenant, type: json}
+      - {name: source, type: json}
+  - url: /batch
+    method: POST
+    params:
+      - {name: body, type: json}
+      - {name: first, type: json}
+      - {name: amount, type: json}

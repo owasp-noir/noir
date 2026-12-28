@@ -1,0 +1,20 @@
+fixture: fixtures/javascript/gatsby_functions/
+counts: {techs: 1, endpoints: 4}
+options: {include_callee: true}
+endpoints:
+  - url: /api
+    method: ANY
+    params: [{name: lang, type: query}]
+  - url: /api/users
+    method: ANY
+    params: [{name: search, type: query}]
+    callees: [{name: listUsers}]
+  - url: "/api/users/{id}"
+    method: POST
+    params:
+      - {name: id, type: path}
+      - {name: title, type: json}
+      - {name: x-gatsby-trace, type: header}
+  - url: "/api/files/{splat}"
+    method: ANY
+    params: [{name: splat, type: path}]

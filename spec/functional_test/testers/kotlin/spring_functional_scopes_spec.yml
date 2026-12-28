@@ -1,0 +1,13 @@
+fixture: fixtures/kotlin/spring_functional_scopes/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/events"
+    method: "GET"
+    params:
+      - {name: "X-Id", type: "header"}
+      - {name: "before", type: "query"}
+  - url: "/events"
+    method: "POST"
+    params:
+      - {name: "session", type: "cookie"}
+      - {name: "title", type: "json"}

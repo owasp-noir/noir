@@ -1,0 +1,143 @@
+fixture: fixtures/python/flask_method_inputs/
+counts: {techs: 1, endpoints: 35}
+endpoints:
+  - url: "/membership"
+    method: GET
+    params:
+      - {name: "page", type: query}
+  - url: "/membership"
+    method: POST
+    params:
+      - {name: "Write", type: header}
+  - url: "/membership"
+    method: PUT
+    params:
+      - {name: "Write", type: header}
+  - url: "/excluded"
+    method: DELETE
+    params:
+      - {name: "change", type: query}
+  - url: "/excluded"
+    method: GET
+    params:
+      - {name: "locale", type: cookie}
+  - url: "/excluded"
+    method: POST
+    params:
+      - {name: "change", type: query}
+  - url: "/reversed"
+    method: GET
+    params:
+      - {name: "Read", type: header}
+  - url: "/reversed"
+    method: POST
+    params:
+      - {name: "title", type: form}
+  - url: "/inline"
+    method: GET
+    params:
+      - {name: "item", type: query}
+  - url: "/inline"
+    method: PATCH
+    params:
+      - {name: "edit", type: cookie}
+  - url: "/inline"
+    method: POST
+    params:
+      - {name: "Create", type: header}
+  - url: "/normalized"
+    method: GET
+    params:
+      - {name: "query", type: query}
+  - url: "/normalized"
+    method: POST
+    params:
+      - {name: "Save", type: header}
+  - url: "/sequential"
+    method: DELETE
+    params:
+      - {name: "delete", type: cookie}
+  - url: "/sequential"
+    method: GET
+    params:
+      - {name: "get", type: query}
+  - url: "/sequential"
+    method: POST
+    params:
+      - {name: "Post", type: header}
+  - url: "/shared"
+    method: GET
+    params:
+      - {name: "preview", type: query}
+  - url: "/shared"
+    method: POST
+    params:
+      - {name: "confirm", type: query}
+  - url: "/key"
+    method: GET
+    params:
+      - {name: "find", type: query}
+  - url: "/key"
+    method: POST
+    params:
+      - {name: "save", type: query}
+  - url: "/mapping"
+    method: GET
+    params:
+      - {name: "source", type: query}
+  - url: "/mapping"
+    method: POST
+    params:
+      - {name: "source", type: cookie}
+  - url: "/expression"
+    method: GET
+    params:
+      - {name: "list", type: query}
+  - url: "/expression"
+    method: POST
+    params:
+      - {name: "Add", type: header}
+  - url: "/nested"
+    method: DELETE
+    params:
+      - {name: "remove", type: cookie}
+  - url: "/nested"
+    method: GET
+    params:
+      - {name: "list", type: query}
+  - url: "/nested"
+    method: POST
+    params:
+      - {name: "Insert", type: header}
+  - url: "/pattern"
+    method: DELETE
+    params:
+      - {name: "erase", type: cookie}
+  - url: "/pattern"
+    method: GET
+    params:
+      - {name: "pattern", type: query}
+  - url: "/pattern"
+    method: PATCH
+    params:
+      - {name: "Modify", type: header}
+  - url: "/pattern"
+    method: POST
+    params:
+      - {name: "Modify", type: header}
+  - url: "/helper"
+    method: GET
+    params:
+      - {name: "show", type: query}
+  - url: "/helper"
+    method: POST
+    params:
+      - {name: "update", type: query}
+  - url: "/argument"
+    method: GET
+    params:
+      - {name: "index", type: query}
+  - url: "/argument"
+    method: POST
+    params:
+      - {name: "write", type: query}

@@ -144,6 +144,62 @@ describe Noir::PhpJsonBody do
       PHP
   end
 
+  it "recognizes presence checks on a decoded root and its aliases" do
+    php_body_keys(<<-PHP).should eq(%w[id name email 상태])
+      $raw = file_get_contents('php://input');
+      $data = json_decode($raw, true);
+      $copy = $data;
+      array_key_exists('id', $data);
+      \\KEY_EXISTS(array: $copy, key: 'name');
+      property_exists(property: 'email', object_or_class: json_decode($raw));
+      array_key_exists(/* 키 */ '상태', (array) json_decode($raw));
+      PHP
+  end
+
+  it "skips dynamic keys, nested checks and unrelated functions" do
+    php_body_keys(<<-PHP).should eq(["parent"])
+      $data = json_decode(file_get_contents('php://input'), true);
+      key_exists('child', $data['parent']);
+      array_key_exists("field_$id", $data);
+      array_key_exists('prefix' . $id, $data);
+      $service->array_key_exists('method', $data);
+      Demo::key_exists('static', $data);
+      Demo\\key_exists('namespaced', $data);
+      $key_exists('variable', $data);
+      function other($data) { return key_exists('local', $data); }
+      $data = [];
+      key_exists('stale', $data);
+      PHP
+  end
+
+  it "ignores deletion targets while keeping nested reads and subsequent bindings" do
+    php_body_keys(<<-PHP).should eq(%w[index saved fresh])
+      $data = json_decode(file_get_contents('php://input'), true);
+      unset($data['tmp'], $data['cache'][$data['index']]);
+      $copy = $data;
+      unset($local, $data);
+      echo $data['stale'], $copy['saved'];
+      $data = json_decode(file_get_contents('php://input'));
+      unset($data->old);
+      echo $data->fresh;
+      PHP
+  end
+
+  it "distinguishes nested writes from comparisons and read-modify-write operations" do
+    php_body_keys(<<-PHP).should eq(%w[index value count tag flag code meta])
+      $data = json_decode(file_get_contents('php://input'), true);
+      $data['local'][$data['index']] = $data['value'];
+      $data['cache'][] = 1;
+      $data['count']['n'] += 2;
+      $data['tag']['name'] ??= 'default';
+      echo $data['flag']['ok'] === true;
+      $map = [$data['code']['id'] => true];
+      $obj = json_decode(file_get_contents('php://input'));
+      $obj->logs[] = 'entry';
+      $obj->meta->{'generated'} = true;
+      PHP
+  end
+
   it "rejects comments, markup and embedded examples before building a call index" do
     lexer = Noir::PhpLexer.new(<<-PHP)
       <p>php://input</p>

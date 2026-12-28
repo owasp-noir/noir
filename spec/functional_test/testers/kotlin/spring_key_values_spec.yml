@@ -1,0 +1,14 @@
+fixture: fixtures/kotlin/spring_key_values/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/items"
+    method: "GET"
+    params:
+      - {name: "userId", type: "query"}
+      - {name: "X-Org", type: "header"}
+  - url: "/paging"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+      - {name: "offset", type: "query"}
+      - {name: "pageSize", type: "query"}

@@ -306,6 +306,155 @@ describe "Rust project route composition", tags: "functional" do
     routes.map(&.url).sort!.should eq(["/api/list", "/list"])
   end
 
+  it "drops a private unreferenced route in a Rocket binary without hiding dynamic or public handlers" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      #[cfg(test)] mod tests;
+      #[get("/live")] fn live() {}
+      #[get("/unused")] fn unused() {}
+      #[get("/dynamic")] fn dynamic() {}
+      #[get("/exported")] pub fn exported() {}
+      fn main() {
+          // .mount("/", routes![unused])
+          let example = r#"routes![unused]"#;
+          rocket::build()
+              .mount("/api", routes![live])
+              .mount(config(), routes![dynamic]);
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/api/live", "/dynamic", "/exported"])
+  end
+
+  it "keeps a private route that could be registered by a child module" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST, "pub fn extra() { register!(super::child); }")
+      mod users;
+      #[get("/live")] fn live() {}
+      #[get("/child")] fn child() {}
+      #[launch] fn app() -> _ { rocket::build().mount("/", routes![live]) }
+      RUST
+    routes.map(&.url).sort!.should eq(["/child", "/live"])
+  end
+
+  it "resolves mount constants and local bindings through Rust route-list trivia" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      const API: &str = "/api";
+      #[get("/user")] fn r#match() {}
+      #[get("/posts")] fn posts() {}
+      fn main() {
+          let base = API;
+          let v2 = [base, "v2"].join("/").to_owned();
+          let base = "/other";
+          rocket::build()
+              .mount(v2, rocket::routes![/* nested /* x */ // */ r#match, posts])
+              .mount(base, routes!{posts});
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/api/v2/posts", "/api/v2/user", "/other/posts"])
+  end
+
+  it "keeps registered methodless Rocket routes separate from custom or unresolved methods" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      #[route("/<path..>")] fn redirect() {}
+      #[route("/skip", method = PROPFIND)] fn dav() {}
+      #[route("/other", method = "INVALID")] fn invalid() {}
+      #[route("/trace", method = "TRACE")] fn trace() {}
+      #[route(uri = "/uri", method = GET)] fn named() {}
+      #[route(CONNECT, uri = "/connect")] fn connect() {}
+      #[route("/unknown")] fn unknown() {}
+      fn app() { rocket::build().mount("/api", routes![redirect, dav, invalid, trace, connect, named]); }
+      RUST
+    routes.select { |ep| ep.url == "/api/{*path}" }.map(&.method).sort!.should eq(ANY_ROUTE_HTTP_METHODS.sort)
+    routes.reject { |ep| ep.url == "/api/{*path}" }.map { |ep| {ep.method, ep.url} }.sort!.should eq([
+      {"CONNECT", "/api/connect"}, {"GET", "/api/uri"}, {"TRACE", "/api/trace"},
+    ])
+  end
+
+  it "extracts only mounted manual routes with their handler lines and parameters" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST, callees: true)
+      use rocket::Route;
+      use rocket::http::Method::{Get, Post};
+      fn read() { fetch(); }
+      fn write() {}
+      fn main() {
+          let unused = Route::new(Get, "/unused", read);
+          let entry = Route::ranked(2, Get, "/<id>?<lang>", read);
+          let routes = vec![entry.clone(), Route::new(Post, "/", write)];
+          rocket::build().mount("/one", routes).mount("/two", vec![entry]);
+      }
+      RUST
+    routes.map { |ep| {ep.method, ep.url} }.sort!.should eq([
+      {"GET", "/one/{id}"}, {"GET", "/two/{id}"}, {"POST", "/one"},
+    ])
+    route = routes.find! { |ep| ep.url == "/one/{id}" }
+    route.params.map { |p| {p.name, p.param_type} }.should eq([{"id", "path"}, {"lang", "query"}])
+    route.handler.try(&.line).should eq(3)
+    route.callees.map(&.name).should eq(["fetch"])
+  end
+
+  it "requires the correct constructor import and the matching collector owner" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      use other::Route;
+      use rocket::http::Method;
+      impl Api {
+          fn routes() -> Vec<rocket::Route> {
+              let unused = vec![rocket::Route::new(Method::Get, "/unused", h)];
+              vec![rocket::Route::new(Method::Get, "/ok", h)]
+          }
+      }
+      fn app() {
+          let wrong = Route::new(Method::Get, "/foreign", h);
+          rocket::build().mount("/", vec![wrong])
+              .mount("/wrong", Other::routes())
+              .mount("/right", Api::routes());
+      }
+      RUST
+    routes.map(&.url).should eq(["/right/ok"])
+  end
+
+  it "ignores disabled declarations, manual mounts and prefix bindings" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      use rocket::{Route, http::Method};
+      #[cfg(false)] #[get("/disabled")] fn disabled() {}
+      #[cfg(any(true, test))] #[get("/live")] fn live() {}
+      #[cfg(not(true))] fn setup() {
+          rocket::build().mount("/", vec![Route::new(Method::Get, "/skip", h)]);
+      }
+      fn app() {
+          let base = "/api";
+          #[cfg(false)] let base = "/disabled";
+          rocket::build().mount(base, routes![live]);
+      }
+      RUST
+    routes.map(&.url).should eq(["/api/live"])
+  end
+
+  it "does not report stale Rocket prefixes or mutable route vectors" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      use rocket::Route;
+      use rocket::http::Method;
+      #[get("/live")] fn live() {}
+      fn app() {
+          let mut base = "/wrong";
+          base = config();
+          let mut list = vec![Route::new(Method::Get, "/old", h)];
+          list.clear();
+          rocket::build().mount(base, routes![live]).mount("/", list);
+      }
+      RUST
+    routes.map(&.url).should eq(["/live"])
+  end
+
+  it "follows imported Rocket constructors and empty join segments" do
+    routes = rust_project_routes(Analyzer::Rust::Rocket, <<-RUST)
+      use rocket::Route as Entry;
+      use rocket::http::Method::*;
+      fn app() {
+          let root = ["", "api"].join("/");
+          rocket::build().mount(root, std::vec![Entry::new(Post, "/items", save)]);
+      }
+      RUST
+    routes.map { |ep| {ep.method, ep.url} }.should eq([{"POST", "/api/items"}])
+  end
+
   it "keeps Rocket mounts in files without route attributes" do
     routes = rust_project_routes(Analyzer::Rust::Rocket,
       %(mod users; fn app() { rocket::build().mount("/api", routes![users::show]); }),

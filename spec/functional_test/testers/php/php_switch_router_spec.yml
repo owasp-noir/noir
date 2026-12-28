@@ -1,5 +1,5 @@
 fixture: fixtures/php/php_switch_router/
-counts: {techs: 1, endpoints: 48}
+counts: {techs: 1, endpoints: 50}
 endpoints:
   # php-javascript/index.php routes with `switch ($requestUri)`. Its case
   # labels are the routes, reported as written with no directory prefix, and
@@ -192,3 +192,11 @@ endpoints:
     method: "DELETE"
     params:
       - {name: "reason", type: "json"}
+  - url: "/preferences"
+    method: "PUT"
+    params:
+      - {name: "theme", type: "json"}
+  - url: "/preferences"
+    method: "PATCH"
+    params:
+      - {name: "language", type: "json"}

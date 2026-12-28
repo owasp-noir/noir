@@ -13,8 +13,11 @@ including static fallbacks, excluding implied HEAD, generated static files
 and duplicate ranks. Parameter spelling and trailing slashes are ignored.
 Metrics use one warmup followed by alternating paired runs. GC bytes exclude
 native allocations. Peak RSS covers each child process, including startup.
-Each rust_routes.txt row runs independently. The final library scan measures
-performance only. No Rust code is built or executed.
+Each rust_routes.txt row runs independently. Pass --precision to use the
+additional Rocket cases in rust_routes_precision.txt. Each integration test
+is scanned as an independent source, outside the Cargo test-directory gate.
+Only the Rocket checkout is needed for --precision. The default suite ends
+with an unscored library scan. No Rust code is built or executed.
 """
 
 import argparse
@@ -37,13 +40,16 @@ REVISIONS = {
 ANY = "GET,POST,PUT,PATCH,DELETE,OPTIONS,HEAD"
 
 
-def cases(root):
+def cases(root, *, precision=False):
     for name, (repo, sha) in REVISIONS.items():
+        if precision and name != "rocket":
+            continue
         git = ["git", "-C", root / name]
         head = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
         if head != sha or subprocess.check_output(git + ["status", "--porcelain"]):
             raise ValueError(f"Expected a clean checkout of {repo} at {sha} in {root / name}")
-    for line in Path(__file__).with_suffix(".txt").read_text().splitlines():
+    labels = "rust_routes_precision.txt" if precision else "rust_routes.txt"
+    for line in Path(__file__).with_name(labels).read_text().splitlines():
         if not line or line.startswith("#"):
             continue
         path, *pairs = line.split()
@@ -121,10 +127,12 @@ if __name__ == "__main__":
     parser.add_argument("before")
     parser.add_argument("after")
     parser.add_argument("--repeats", default=10, type=int)
+    parser.add_argument("--precision", action="store_true", help="Use the additional Rocket registrations")
     opts = parser.parse_args()
     if opts.repeats < 1:
         parser.error("At least one sample is required")
     base = opts.root.resolve()
     executables = {"before": opts.before, "after": opts.after}
-    compare(executables, base, list(cases(base)), opts.repeats)
-    compare(executables, base, [("axum", "axum/axum/src", set())], opts.repeats, score=False)
+    compare(executables, base, list(cases(base, precision=opts.precision)), opts.repeats)
+    if not opts.precision:
+        compare(executables, base, [("axum", "axum/axum/src", set())], opts.repeats, score=False)

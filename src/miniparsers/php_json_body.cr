@@ -29,7 +29,7 @@ class Noir::PhpJsonBody
 
   # The first four captures match PhpInput's JSON access pattern. A closing
   # parenthesis instead of a variable can be an inline json_decode(...)[key].
-  EVENT = /(?:(?<!\$)\$(\w+)|\))\s*(?:#{JSON_ACCESS}|(=(?![=>])\s*))|(?i:\bunset)\s*\(\s*\$(\w+)\s*\)/
+  EVENT = /(?:(?<!\$)\$(\w+)|\))\s*(?:#{JSON_ACCESS}|(=(?![=>])\s*))|(?<!\$)\b(?i:(unset|array_key_exists|key_exists|property_exists))\s*\(/
 
   getter positions = [] of Int32
   @calls = {} of Int32 => Call
@@ -70,20 +70,34 @@ class Noir::PhpJsonBody
     return [] of String if positions.empty? || @decodes.empty?
     locals = shared ? @shared : History.new
     names = Set(String).new
-    offsets = Noir::CharOffsets.new(code) unless code.bytesize == code.size
-    code.scan(EVENT) do |match|
-      pos = offset + (offsets ? offsets.begin(match) : match.byte_begin(0))
+    deleted = nil
+    input_matches(code, EVENT, offset) do |match, pos, stop|
       next if @masked[pos].whitespace?
       next if member_access?(@masked, pos)
-      variable = match[1]? || match[6]?
-      if match[5]? || match[6]?
-        next unless variable
-        start = offset + (offsets ? offsets.end(match) : match.byte_end(0))
-        rhs = match[5]? ? @parser.assignment_value(start) : (start...start)
-        assign(variable, rhs, locals, pos)
+      if function = match[6]?
+        if function.compare("unset", case_insensitive: true) == 0
+          targets = deleted ||= Set(Int32).new
+          @parser.array_entries(stop - 1).try &.each do |entry|
+            target = entry.value
+            if variable = @parser.simple_variable(target)
+              assign(variable, target.end...target.end, locals, target.begin)
+            else
+              targets << target.begin
+            end
+          end
+        elsif name = checked_key(pos, locals)
+          names << name
+        end
+      elsif match[5]?
+        if variable = match[1]?
+          assign(variable, @parser.assignment_value(stop), locals, pos)
+        end
       else
-        if variable
+        if variable = match[1]?
           next unless lookup(variable, locals, pos).decoded?
+          next if deleted.try(&.includes?(pos))
+          after = skip_input_space(@masked, stop)
+          next if @masked[after]? == '[' && !subscript_read_end(@parser, after)
         else
           input = @decodes[pos + 1]? || next
           next unless resolve(input, locals, pos).raw?
@@ -94,6 +108,22 @@ class Noir::PhpJsonBody
       end
     end
     names.to_a
+  end
+
+  # A presence check also consumes a field. Only a complete decoded root
+  # qualifies: key_exists('child', $data['parent']) reads just 'parent'.
+  private def checked_key(pos : Int32, locals : History) : String?
+    call = @parser.calls.bsearch { |candidate| candidate.start >= pos }
+    return unless call && call.start == pos && @parser.function_start(call)
+    if call.name.compare("property_exists", case_insensitive: true) == 0
+      root = call.argument(0, "object_or_class")
+      key = call.argument(1, "property")
+    else
+      root = call.argument(1, "array")
+      key = call.argument(0, "key")
+    end
+    return unless root && resolve(root, locals, pos).decoded?
+    input_literal(@parser, key)
   end
 
   private def assign(variable : String, rhs : Span, locals : History, pos : Int32)

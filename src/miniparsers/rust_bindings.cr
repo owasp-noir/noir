@@ -10,7 +10,7 @@ class Noir::RustBindings
 
   @blocks = {} of Int32 => Scope
 
-  def initialize(@source : String, @test_regions : Array(Tuple(Int32, Int32)))
+  def initialize(@source : String, @test_regions : Array(Tuple(Int32, Int32)), *, @immutable_only = false)
   end
 
   def lookup(identifier : LibTreeSitter::TSNode) : Binding?
@@ -69,6 +69,13 @@ class Noir::RustBindings
       next if RustCfg.region_contains_byte?(start, @test_regions)
       pattern = TreeSitter.field(statement, "pattern") || next
       value = TreeSitter.field(statement, "value") if TreeSitter.node_type(pattern) == "identifier"
+      # A reassignment can replace the initializer. Keep the shadow even
+      # when a consumer cannot safely use that initial value.
+      if @immutable_only && value
+        TreeSitter.each_named_child(statement) do |child|
+          value = nil if TreeSitter.node_type(child) == "mutable_specifier"
+        end
+      end
       entry = Binding.new(start, LibTreeSitter.ts_node_end_byte(statement).to_i, value)
       # Destructuring hides an outer name without giving it the entire RHS.
       each_binding(pattern) { |name| (scope[name] ||= [] of Binding) << entry }

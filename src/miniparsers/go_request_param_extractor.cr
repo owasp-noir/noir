@@ -661,13 +661,12 @@ module Noir::GoRequestParamExtractor
     seen = sink.map { |param| {param.name, param.param_type} }.to_set
     helpers = ctx.resolver.try(&.binding_helpers)
     if (map_resolver = ctx.resolver) && (map_file = ctx.file) && (requests = ctx.requests) &&
-       ctx.lines.any? { |line| line.includes?("range ") || line.includes?("map[") }
-      flow = JSONMapReads.new(map_resolver, map_file, http_method)
-      flow.analyze(body, source, requests.to_h { |name| {name, :request} })
-      flow.names.each { |name| push_param(sink, Param.new(name, "", "json"), seen) }
+       ctx.lines.any? { |line| line.includes?("range ") || line.includes?('[') }
+      flow = JSONMapReads.new(map_resolver, map_file, http_method, ctx)
     end
     decoded_reads = consumed_byte_reads(body, source, ctx)
     reachable_nodes(body, source, http_method, ctx.scope.try(&.requests) || ctx.requests, ctx.route_path) do |node|
+      flow.try &.mark_reachable(node)
       type = Noir::TreeSitter.node_type(node)
       # `items := r.Form["i"]` reads the form outside any call.
       if type == "index_expression" && !ctx.resolver.try(&.framework)
@@ -750,6 +749,10 @@ module Noir::GoRequestParamExtractor
         append_function_params(fn, http_method, external_functions, external_methods, cache, visiting, sink, depth + 1,
           ctx.resolver, helper_bindings(fn, node, source, ctx), destination_arguments(fn, node, source, ctx), consumed, ctx.route_path)
       end
+    end
+    if flow && requests
+      flow.analyze(body, source, requests.to_h { |name| {name, :request} })
+      flow.names.each { |name| push_param(sink, Param.new(name, "", "json"), seen) }
     end
   end
 

@@ -99,11 +99,7 @@ module Noir::PhpInput
       pos = skip_input_space(masked, stop)
       if masked[pos]? == '['
         tree = parser ||= Noir::PhpBlockParser.new(lexer)
-        while masked[pos]? == '[' && (close = tree.close_of(pos))
-          stop = close + 1
-          pos = skip_input_space(masked, stop)
-        end
-        next if masked[pos]? == '=' && !masked[pos + 1]?.in?('=', '>')
+        stop = subscript_read_end(tree, pos) || next
       end
       next if deleted.try(&.[start]?) == stop
       # Slice the key once, without allocating the enclosing quoted token.
@@ -121,6 +117,19 @@ module Noir::PhpInput
         yield m[1]? || m[4], name
       end
     end
+  end
+
+  # Called at the first nested bracket. A simple array write can create
+  # its parent, whereas assigning through -> needs the parent object.
+  private def subscript_read_end(tree : Noir::PhpBlockParser, pos : Int32) : Int32?
+    masked = tree.lexer.masked
+    stop = pos
+    while masked[pos]? == '[' && (close = tree.close_of(pos))
+      stop = close + 1
+      pos = skip_input_space(masked, stop)
+    end
+    return if masked[pos]? == '=' && !masked[pos + 1]?.in?('=', '>')
+    stop
   end
 
   private def skip_input_space(masked : Array(Char), pos : Int32) : Int32

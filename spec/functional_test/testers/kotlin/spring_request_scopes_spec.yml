@@ -1,0 +1,15 @@
+fixture: fixtures/kotlin/spring_request_scopes/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/report"
+    method: "GET"
+    params:
+      - {name: "format", type: "query"}
+      - {name: "X-Trace", type: "header"}
+      - {name: "fields", type: "query"}
+  - url: "/audit"
+    method: "GET"
+    params:
+      - {name: "X-Depth", type: "header"}
+      - {name: "X-Team", type: "header"}
+      - {name: "after", type: "query"}
