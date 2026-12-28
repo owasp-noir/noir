@@ -4,16 +4,17 @@ module Noir::TSContractExtractor
   # sequence of independent groups and string constants. A single unknown
   # token invalidates the result, including any groups already read.
   private class EffectLiterals
-    # Common metadata, schema and middleware links can occur at the very
+    # Unsupported middleware and schema links can occur at the very
     # end of a long group. Prefer the AST up front in those files. This
     # hint can only disable the shortcut, never authorize a match.
-    COMPLEX_LINK = /\.(?:add[A-Z]|set[A-Z]|annotate|middleware|pipe)/
+    COMPLEX_LINK = /\.(?:middleware|pipe|addError|annotateContext|setPath)/
 
     @offset = 0
     @line = 1
     @newline = false
     @routes = [] of Route
     @constants = {} of String => String
+    @schemas = {} of String => Array(String)
     @declared = Set(String).new
 
     def initialize(@source : String)
@@ -22,29 +23,39 @@ module Noir::TSContractExtractor
     def read : Array(Route)?
       return if @source.matches?(COMPLEX_LINK)
       space
-      if take("import")
-        return unless take("{")
-        loop do
-          return unless name.in?("HttpApiGroup", "HttpApiEndpoint", "HttpApi", "HttpApiSchema")
-          break unless take(",")
-        end
-        return unless take("}") && take("from") && EffectBindings::ROOTS.includes?(quoted) && boundary?
+      while take("import")
+        return unless simple_import?
       end
       until @offset == @source.bytesize
         keyword = name
         keyword = name if keyword == "export"
         return unless keyword == "const"
         key = name || return
-        return if key.in?("HttpApiGroup", "HttpApiEndpoint") || !@declared.add?(key)
+        return if key.in?("HttpApiGroup", "HttpApiEndpoint", "Schema") || !@declared.add?(key)
         return unless take("=")
         if value = quoted
           @constants[key] = value
+        elsif take("Schema")
+          return unless take(".") && take("Struct")
+          @schemas[key] = struct_fields(0) || return
         else
           return unless group?
         end
         return unless boundary?
       end
       @routes
+    end
+
+    private def simple_import?
+      return false unless take("{")
+      if take("Schema")
+        return take("}") && take("from") && quoted == "effect" && boundary?
+      end
+      loop do
+        return false unless name.in?("HttpApiGroup", "HttpApiEndpoint", "HttpApi", "HttpApiSchema")
+        break unless take(",")
+      end
+      take("}") && take("from") && EffectBindings::ROOTS.includes?(quoted) && boundary?
     end
 
     private def group?
@@ -66,6 +77,8 @@ module Noir::TSContractExtractor
             route = @routes[i]
             route.path = URLPath.join(prefix, route.path)
           end
+        elsif take("annotate")
+          return false unless annotation?
         else
           return false
         end
@@ -81,8 +94,75 @@ module Noir::TSContractExtractor
       return false unless take("(") && quoted && take(",")
       path = quoted || template || return false
       return false unless take(")")
-      @routes << Route.new(method, path, line)
+      unless take(".")
+        @routes << Route.new(method, path, line)
+        return true
+      end
+      route = EffectRoute.new(method, path, line)
+      loop do
+        link = name || return false
+        if kind = EFFECT_FIELDS[link]?
+          return false unless take("(")
+          key = name || return false
+          if key == "Schema"
+            return false unless take(".") && take("Struct")
+            fields = struct_fields(0) || return false
+          else
+            fields = @schemas[key]? || return false
+          end
+          return false unless take(")")
+          route.set_input(kind, fields)
+        elsif link == "addSuccess"
+          return false unless take("(") && field_value?(0) && take(")")
+        elsif link == "annotate"
+          return false unless annotation?
+        else
+          return false
+        end
+        break unless take(".")
+      end
+      @routes << route
       true
+    end
+
+    private def annotation?
+      return false unless take("(") && name
+      return false if take(".") && !name
+      take(",") && quoted && take(")")
+    end
+
+    # Read a complete Schema.Struct argument. Nested types must also
+    # match the grammar, but only the outer field names become inputs.
+    private def struct_fields(depth : Int32) : Array(String)?
+      return unless depth <= MAX_ALIAS_DEPTH && take("(") && take("{")
+      fields = [] of String
+      unless take("}")
+        loop do
+          key = quoted || name || return
+          return unless take(":") && field_value?(depth + 1)
+          fields << key
+          break if take("}")
+          return unless take(",")
+          break if take("}")
+        end
+      end
+      fields if take(")")
+    end
+
+    private def field_value?(depth : Int32) : Bool
+      return false if depth > MAX_ALIAS_DEPTH
+      mod = name || return false
+      return true unless take(".")
+      prop = name || return false
+      return true unless mod == "Schema"
+      case prop
+      when "Struct"
+        !struct_fields(depth).nil?
+      when "Array", "optional", "NullOr"
+        take("(") && field_value?(depth + 1) && take(")")
+      else
+        true
+      end
     end
 
     # Accept one leading reference to a previously declared literal.

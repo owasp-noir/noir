@@ -38,11 +38,21 @@ module Noir
 
       def add_fields(names : Array(String), type : String)
         return if names.empty?
+        path_names = path_param_names if type.in?("query", "json") && (@path.includes?(':') || @path.includes?('{'))
+        # Avoid a temporary hash table for the small field sets typical
+        # of headers and URL parameters. Bound both sides of the scan.
+        if names.size <= 4 && @params.size <= 8
+          names.each do |name|
+            next if path_names && path_names.includes?(name)
+            param = {name, type}
+            @params << param unless @params.includes?(param)
+          end
+          return
+        end
         # Compare names only within the incoming location. Pre-size the
         # index for wide schemas instead of growing one tuple per field.
         seen = Set(String).new(names.size)
         @params.each { |name, location| seen << name if location == type }
-        path_names = path_param_names if type.in?("query", "json") && (@path.includes?(':') || @path.includes?('{'))
         names.each do |name|
           next if path_names && path_names.includes?(name)
           @params << {name, type} if seen.add?(name)
@@ -455,10 +465,10 @@ module Noir
 
     def effect(source : String, path : String = "") : Array(Route)
       return [] of Route unless source.includes?("HttpApiEndpoint")
-      if source.includes?("HttpApiGroup") && (routes = EffectLiterals.new(source).read)
-        return routes
-      end
-      extract(source, path, effect: true) { |node, ctx| effect_routes(node, ctx) }
+      routes = EffectLiterals.new(source).read if source.includes?("HttpApiGroup")
+      routes ||= extract(source, path, effect: true) { |node, ctx| effect_routes(node, ctx) }
+      routes.each { |route| route.finish if route.is_a?(EffectRoute) }
+      routes
     end
 
     # `.prefix(p)` applies to the endpoints already added to its receiver,
@@ -479,7 +489,14 @@ module Noir
       # HttpApiEndpoint.get("remove")`/users/${idParam}`
       if args && ctx.grammar.type(args) == "template_string" && (endpoint = effect_endpoint(function, ctx))
         path = template_path(args, ctx) || return [] of Route
-        return [Route.new(endpoint[0], path, endpoint[1])]
+        return [EffectRoute.new(endpoint[0], path, endpoint[1])] of Route
+      end
+
+      # HttpApiEndpoint.make("POST")("save", "/items") has a call as
+      # its function and therefore no member chain of its own.
+      if ctx.grammar.type(function) == "call_expression" && (endpoint = effect_endpoint(node, ctx))
+        route = effect_route(node, endpoint, ctx) || return [] of Route
+        return [route] of Route
       end
 
       links = chain_links(node, ctx)
@@ -492,8 +509,7 @@ module Noir
         # Group links such as `.add` cannot be endpoint verbs. Their
         # receivers include the preceding chain, so skip that inspection.
         if EFFECT_VERBS.has_key?(property) && (endpoint = effect_endpoint(call, ctx))
-          path = second_arg(call, ctx).try { |arg| string_value(arg, ctx) }
-          routes << Route.new(endpoint[0], path, endpoint[1]) if path
+          effect_route(call, endpoint, ctx).try { |route| routes << route }
           next
         end
 
@@ -506,10 +522,7 @@ module Noir
           routes.each { |route| route.path = URLPath.join(prefix, route.path) }
         elsif !routes.empty? && (type = EFFECT_FIELDS[property]?) && (schema = first_arg(call, ctx))
           fields = schema_fields(schema, ctx)
-          routes.each do |route|
-            location = type == "payload" ? (QUERY_METHODS.includes?(route.method) ? "query" : "json") : type
-            route.add_fields(fields, location)
-          end
+          routes.each { |route| route.as(EffectRoute).set_input(type, fields) }
         else
           each_arg(call, ctx) { |arg| routes.concat(effect_routes(arg, ctx)) }
         end
@@ -521,10 +534,7 @@ module Noir
     # without constructing a chain, a one-element array and a copy.
     private def append_effect_operand(routes, arg, ctx)
       if endpoint = effect_endpoint(arg, ctx)
-        method, line = endpoint
-        if path = second_arg(arg, ctx).try { |node| string_value(node, ctx) }
-          routes << Route.new(method, path, line)
-        end
+        effect_route(arg, endpoint, ctx).try { |route| routes << route }
       else
         routes.concat(effect_operand(arg, ctx))
       end
@@ -581,8 +591,16 @@ module Noir
     private def effect_endpoint(call : LibTreeSitter::TSNode, ctx : Context) : Tuple(String, Int32)?
       return unless ctx.grammar.type(call) == "call_expression"
       function = TreeSitter.field(call, ctx.grammar.function_id) || return
-      property = TreeSitter.field(function, ctx.grammar.property_id) || return
-      method = EFFECT_VERBS[text(property, ctx)]? || return
+      if ctx.grammar.type(function) == "call_expression"
+        return unless call_property(function, ctx) == "make"
+        method = first_arg(function, ctx).try { |arg| string_value(arg, ctx) } || return
+        return unless EFFECT_VERBS.has_value?(method) || method.in?("QUERY", "TRACE")
+        function = TreeSitter.field(function, ctx.grammar.function_id) || return
+        property = TreeSitter.field(function, ctx.grammar.property_id) || return
+      else
+        property = TreeSitter.field(function, ctx.grammar.property_id) || return
+        method = EFFECT_VERBS[text(property, ctx)]? || return
+      end
       object = TreeSitter.field(function, ctx.grammar.object_id).try { |node| ctx.grammar.unwrap(node) }
       # Type first: every link of a long chain has the whole chain before
       # it as its receiver, and copying that text per link went quadratic.
@@ -753,7 +771,11 @@ module Noir
 
       # Cache shared declarations, not every inline schema and reference.
       # Copies keep a caller's merge/pick from changing another route.
-      decl = ctx.visible_decl(node, text(node, ctx)) || return [] of String
+      name = text(node, ctx)
+      decl = ctx.visible_decl(node, name) || return [] of String
+      if ctx.effect_bindings && !ctx.constants.includes?(name) && !ctx.grammar.type(decl).in?("class_declaration", "abstract_class_declaration")
+        return [] of String
+      end
       if cached = ctx.schema_cache[decl.id]?
         return cached.dup
       end
@@ -820,6 +842,10 @@ module Noir
           if alternatives && TreeSitter.node_type(alternatives) == "array"
             TreeSitter.each_named_arg(alternatives) { |item| fields.concat(schema_fields(item, ctx, depth + 1)) }
           end
+        elsif property == "Union" && ctx.effect_bindings && arg && (members = static_value(arg, ctx)) && ctx.grammar.type(members) == "array"
+          # Effect 4 takes a tuple and optional metadata. Effect 3 takes
+          # variadic members, handled below.
+          TreeSitter.each_named_arg(members) { |item| fields.concat(schema_fields(item, ctx, depth + 1)) }
         elsif property.in?("intersection", "Union")
           each_arg(node, ctx) { |item| fields.concat(schema_fields(item, ctx, depth + 1)) }
         elsif property
@@ -1084,3 +1110,4 @@ end
 require "./hono_openapi"
 require "./ts_effect_bindings"
 require "./ts_effect_literals"
+require "./ts_effect_inputs"

@@ -14,24 +14,40 @@ IMPORTS = "import { HttpApiGroup, HttpApiEndpoint } from '@effect/platform'\n"
 private def workload(name, size)
   String.build do |io|
     io << IMPORTS
+    if name == "shared"
+      io << "import { Schema } from 'effect'\n"
+      io << "const Input = Schema.Struct({ name: Schema.String, count: Schema.Number })\n"
+      io << "const Headers = Schema.Struct({ 'x-id': Schema.String })\n"
+    end
     io << "const base = '/v1'\n" if name == "templates"
     io << "export const routes = HttpApiGroup.make('items')\n"
     size.times do |i|
       verb = VERBS[i % VERBS.size]
       path = name == "templates" ? "`${base}/items/#{i}`" : "'/items/#{i}'"
       io << "  .add(HttpApiEndpoint." << verb << "('r" << i << "', " << path << ")"
-      io << ".setHeaders(Schema.Struct({ token: Schema.String }))" if name == "schemas"
+      case name
+      when "schemas"
+        io << ".setHeaders(Schema.Struct({ token: Schema.String }))"
+      when "general"
+        # Computed keys require full AST extraction.
+        io << ".setHeaders(Schema.Struct({ ['to' + 'ken']: Schema.String }))"
+      when "shared"
+        io << ".setPayload(Input).setHeaders(Headers).addSuccess(Schema.Void)"
+      when "nested"
+        io << ".setPayload(Schema.Struct({ user: Schema.Struct({ id: Schema.Number }) }))"
+      end
       io << ")\n"
     end
     unless name == "templates"
       io << "  .prefix('/v1')\n"
-      # A final wrapper forces the general parser after a long literal run.
+      # Metadata only appears after the last addition.
       io << "  .annotate(Title, 'Items')\n" if name == "wrapped"
     end
   end
 end
 
 private def measure(name, source, size, iterations)
+  first_line = {"templates" => 4, "shared" => 6}[name]? || 3
   times = [] of Float64
   allocations = [] of UInt64
   cpu = [] of Float64
@@ -54,8 +70,15 @@ private def measure(name, source, size, iterations)
     routes.each_with_index do |route, i|
       raise "wrong method" unless route.method == METHODS[i % METHODS.size]
       raise "wrong path" unless route.path == "/v1/items/#{i}"
-      raise "wrong line" unless route.line == i + (name == "templates" ? 4 : 3)
-      if name == "schemas"
+      raise "wrong line" unless route.line == i + first_line
+      case name
+      when "shared"
+        location = route.method == "GET" ? "query" : "json"
+        raise "wrong shared fields" unless route.params == [{"name", location}, {"count", location}, {"x-id", "header"}]
+      when "nested"
+        location = route.method == "GET" ? "query" : "json"
+        raise "wrong nested fields" unless route.params == [{"user", location}]
+      when "schemas", "general"
         raise "wrong headers" unless route.params == [{"token", "header"}]
       else
         raise "unexpected params" unless route.params.empty?
@@ -66,7 +89,9 @@ private def measure(name, source, size, iterations)
   puts({scenario: name, size: size, median_ms: times.sort[mid], median_cpu_ms: cpu.sort[mid], median_bytes: allocations.sort[mid]}.to_json)
 end
 
-{"parse", "literal", "templates", "schemas", "wrapped"}.each do |name|
+scenarios = {"parse", "literal", "templates", "schemas", "wrapped", "shared", "nested", "general"}
+abort "unknown scenario" if ARGV[2]? && !scenarios.includes?(ARGV[2])
+scenarios.each do |name|
   next if ARGV[2]? && ARGV[2] != name
   measure(name, workload(name, size), size, iterations)
 end
