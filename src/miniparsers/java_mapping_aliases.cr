@@ -2,30 +2,33 @@ module Noir::TreeSitterJavaRouteExtractor
   # Meta mappings may outlive their source tree. Keep only resolved values
   # and the names needed to interpret arguments in the controller file.
   private def with_mapping_aliases(mapping : ClassMapping, decl : LibTreeSitter::TSNode,
-                                   source : String, constants : Hash(String, String), owner : String) : ClassMapping
-    body = Noir::TreeSitter.field(decl, "body") || return mapping
+                                   source : String, constants : Hash(String, String), owner : String,
+                                   parent : String, parent_aliases : Hash(String, String)?, distance : Int32) : ClassMapping
+    body = Noir::TreeSitter.field(decl, "body")
     aliases = Hash(String, String).new
-    Noir::TreeSitter.each_named_child(body) do |member|
-      next unless Noir::TreeSitter.node_type?(member, "annotation_type_element_declaration")
-      field = Noir::TreeSitter.field(member, "name") || next
-      name = Noir::TreeSitter.node_text(field, source)
-      each_annotation(member, source) do |ann_name, args, _, qualified|
-        next unless ann_name == "AliasFor" && args
-        next unless qualified.in?("AliasFor", "org.springframework.core.annotation.AliasFor")
-        target = mapping_alias_target(args, name, source, constants, owner) || next
-        aliases[name] = target
-        if default = Noir::TreeSitter.field(member, "value")
-          mapping = override_mapping(mapping, target, default, source, constants, owner)
+    if body
+      Noir::TreeSitter.each_named_child(body) do |member|
+        next unless Noir::TreeSitter.node_type?(member, "annotation_type_element_declaration")
+        field = Noir::TreeSitter.field(member, "name") || next
+        name = Noir::TreeSitter.node_text(field, source)
+        each_annotation(member, source) do |ann_name, args, _, qualified|
+          next unless ann_name == "AliasFor" && args
+          next unless qualified.in?("AliasFor", "org.springframework.core.annotation.AliasFor")
+          target = mapping_alias_target(args, name, source, constants, owner, parent, parent_aliases) || next
+          aliases[name] = target
+          if default = Noir::TreeSitter.field(member, "value")
+            mapping = override_mapping(mapping, target, default, source, constants, owner)
+          end
         end
       end
     end
-    return mapping if aliases.empty?
-    ClassMapping.new(mapping.paths, mapping.verbs, mapping.params, mapping.prefix_unresolved?, aliases)
+    ClassMapping.new(mapping.paths, mapping.verbs, mapping.params, mapping.prefix_unresolved?, aliases.empty? ? nil : aliases, distance)
   end
 
   private def mapping_alias_target(args : LibTreeSitter::TSNode, name : String, source : String,
-                                   constants : Hash(String, String), owner : String) : String?
-    request_mapping = false
+                                   constants : Hash(String, String), owner : String, parent : String,
+                                   parent_aliases : Hash(String, String)?) : String?
+    annotation_type = nil
     target = name
     Noir::TreeSitter.each_named_arg(args) do |pair|
       key = Noir::TreeSitter.field(pair, "key") || next
@@ -34,13 +37,15 @@ module Noir::TreeSitterJavaRouteExtractor
       when "annotation"
         next unless Noir::TreeSitter.node_type?(value, "class_literal")
         type = Noir::TreeSitter.first_named_arg(value) || next
-        request_mapping = Noir::TreeSitter.node_text(type, source).in?("RequestMapping", "org.springframework.web.bind.annotation.RequestMapping")
+        annotation_type = Noir::TreeSitter.node_text(type, source)
       when "attribute", "value"
         target = resolve_string_value(value, source, constants, owner) || return
       end
     end
-    return unless request_mapping
-    target
+    return target if annotation_type.in?("RequestMapping", "org.springframework.web.bind.annotation.RequestMapping")
+    # Follow only aliases actually exposed by the immediate parent.
+    return unless annotation_type == parent && parent_aliases
+    parent_aliases[target]?
   end
 
   private def apply_mapping_aliases(mapping : ClassMapping, aliases : Hash(String, String), args : LibTreeSitter::TSNode,

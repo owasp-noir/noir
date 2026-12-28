@@ -76,17 +76,17 @@ module Noir
       getter? prefix_unresolved : Bool
 
       getter aliases : Hash(String, String)?
+      # Number of meta-annotation hops to the underlying Spring mapping.
+      getter distance : Int32
 
-      def initialize(@paths, @verbs, @params = [] of Param, @prefix_unresolved = false, @aliases = nil)
+      def initialize(@paths, @verbs, @params = [] of Param, @prefix_unresolved = false, @aliases = nil, @distance = 0)
       end
     end
 
     struct ControllerInterfaceImplementation
       getter class_name : String
       getter interface_names : Array(String)
-      getter paths : Array(String)
-      getter verbs : Array(String)
-      getter params : Array(Param)
+      getter mapping : ClassMapping?
       getter line : Int32
       # Method names on the concrete controller that already carry a
       # direct Spring mapping annotation (@GetMapping / @RequestMapping /
@@ -95,10 +95,12 @@ module Noir
       # concrete override once it supplies its own mapping.
       getter annotated_method_names : Set(String)
 
-      getter? prefix_unresolved : Bool
+      def initialize(@class_name, @interface_names, @mapping, @line, @annotated_method_names = Set(String).new)
+      end
 
-      def initialize(@class_name, @interface_names, @paths, @verbs, @params, @line,
-                     @annotated_method_names = Set(String).new, @prefix_unresolved = false)
+      def paths : Array(String)
+        paths = @mapping.try(&.paths)
+        paths && !paths.empty? ? paths : [""]
       end
     end
 
@@ -220,33 +222,40 @@ module Noir
                             source : String,
                             external_meta_mappings = Hash(String, ClassMapping).new,
                             constants : Hash(String, String)? = nil,
-                            inert_annotations : Set(String)? = nil) : Array(Route)
+                            inert_annotations : Set(String)? = nil,
+                            inherited : Hash(String, ClassMapping)? = nil) : Array(Route)
       routes = [] of Route
       constants ||= extract_string_constants_from(root, source)
       meta_mappings = external_meta_mappings.dup
       collect_meta_mappings(root, source, constants, meta_mappings)
-      walk_classes(root, source, [""], [] of String, [] of Param, routes, constants, meta_mappings, inert_annotations)
+      walk_classes(root, source, [""], [] of String, [] of Param, routes, constants, meta_mappings, inert_annotations, inherited)
       collect_gateway_routes(source, constants, routes)
       routes
     end
 
     def extract_meta_mappings_from(root : LibTreeSitter::TSNode,
                                    source : String,
-                                   constants : Hash(String, String)? = nil) : Hash(String, ClassMapping)
-      mappings = Hash(String, ClassMapping).new
-      collect_meta_mappings(root, source, constants || extract_string_constants_from(root, source), mappings)
-      mappings
+                                   constants : Hash(String, String)? = nil,
+                                   external = Hash(String, ClassMapping).new,
+                                   pending : Set(String)? = nil) : Hash(String, ClassMapping)
+      mappings = external.dup
+      declarations = collect_meta_mappings(root, source, constants || extract_string_constants_from(root, source), mappings, pending)
+      return Hash(String, ClassMapping).new unless declarations
+      mappings.select { |name, _| declarations.includes?(name) }
     end
 
+    # For a controller index, defer the type-level mapping until the
+    # implementation is known. Standalone callers get fully joined routes.
     def extract_interface_routes_from(root : LibTreeSitter::TSNode,
                                       source : String,
                                       external_meta_mappings = Hash(String, ClassMapping).new,
-                                      constants : Hash(String, String)? = nil) : Hash(String, Array(Route))
+                                      constants : Hash(String, String)? = nil,
+                                      type_mappings : Hash(String, ClassMapping)? = nil) : Hash(String, Array(Route))
       constants ||= extract_string_constants_from(root, source)
       meta_mappings = external_meta_mappings.dup
       collect_meta_mappings(root, source, constants, meta_mappings)
       routes = Hash(String, Array(Route)).new { |hash, key| hash[key] = [] of Route }
-      walk_interface_routes(root, source, routes, constants, meta_mappings)
+      walk_interface_routes(root, source, routes, constants, meta_mappings, type_mappings)
       routes
     end
 
@@ -432,6 +441,7 @@ module Noir
                              constants : Hash(String, String),
                              meta_mappings : Hash(String, ClassMapping),
                              inert_annotations : Set(String)?,
+                             inherited : Hash(String, ClassMapping)?,
                              outer_unresolved : Bool = false)
       ty = Noir::TreeSitter.node_type(node)
       if ty == "class_declaration" || ty == "interface_declaration" || ty == "record_declaration"
@@ -453,6 +463,8 @@ module Noir
 
         class_name = class_simple_name(node, source)
         mapping = class_mapping(node, source, constants, class_name, meta_mappings)
+        mapping ||= inherited.try(&.[class_name]?)
+        mapping ||= ClassMapping.new([] of String, [] of String)
         unresolved = outer_unresolved || mapping.prefix_unresolved?
         class_prefixes = mapping.paths
         class_prefixes = [""] if class_prefixes.empty?
@@ -471,7 +483,7 @@ module Noir
             when "method_declaration"
               collect_method_routes(member, source, class_name, prefixes, verbs, params, routes, constants, meta_mappings, unresolved) unless skip_methods
             when "class_declaration", "interface_declaration", "record_declaration"
-              walk_classes(member, source, prefixes, verbs, params, routes, constants, meta_mappings, inert_annotations, unresolved)
+              walk_classes(member, source, prefixes, verbs, params, routes, constants, meta_mappings, inert_annotations, inherited, unresolved)
             end
           end
         end
@@ -479,7 +491,7 @@ module Noir
       end
 
       Noir::TreeSitter.each_named_child(node) do |child|
-        walk_classes(child, source, outer_prefixes, outer_verbs, outer_params, routes, constants, meta_mappings, inert_annotations, outer_unresolved)
+        walk_classes(child, source, outer_prefixes, outer_verbs, outer_params, routes, constants, meta_mappings, inert_annotations, inherited, outer_unresolved)
       end
     end
 
@@ -488,6 +500,7 @@ module Noir
                                       routes : Hash(String, Array(Route)),
                                       constants : Hash(String, String),
                                       meta_mappings : Hash(String, ClassMapping),
+                                      type_mappings : Hash(String, ClassMapping)?,
                                       depth : Int32 = 0)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
 
@@ -499,6 +512,11 @@ module Noir
       if indexable
         type_name = class_simple_name(node, source)
         mapping = class_mapping(node, source, constants, type_name, meta_mappings)
+        if type_mappings && mapping
+          type_mappings[type_name] = mapping
+          mapping = nil
+        end
+        mapping ||= ClassMapping.new([] of String, [] of String)
         prefixes = mapping.paths
         prefixes = [""] if prefixes.empty?
 
@@ -514,7 +532,7 @@ module Noir
       end
 
       Noir::TreeSitter.each_named_child(node) do |child|
-        walk_interface_routes(child, source, routes, constants, meta_mappings, depth + 1)
+        walk_interface_routes(child, source, routes, constants, meta_mappings, type_mappings, depth + 1)
       end
     end
 
@@ -538,12 +556,9 @@ module Noir
         if !interface_names.empty? && spring_controller_class?(node, source)
           class_name = class_simple_name(node, source)
           mapping = class_mapping(node, source, constants, class_name, meta_mappings)
-          paths = mapping.paths
-          paths = [""] if paths.empty?
           implementations << ControllerInterfaceImplementation.new(
-            class_name, interface_names, paths, mapping.verbs, mapping.params,
-            Noir::TreeSitter.node_start_row(node),
-            spring_mapping_method_names(node, source, meta_mappings), mapping.prefix_unresolved?
+            class_name, interface_names, mapping, Noir::TreeSitter.node_start_row(node),
+            spring_mapping_method_names(node, source, meta_mappings)
           )
         end
       end
@@ -678,12 +693,32 @@ module Noir
                               source : String,
                               constants : Hash(String, String),
                               class_name : String,
-                              meta_mappings : Hash(String, ClassMapping)) : ClassMapping
-      each_annotation(class_decl, source) do |name, args_node|
-        mapping = mapping_from_annotation(name, args_node, source, constants, class_name, meta_mappings)
-        return mapping if mapping
+                              meta_mappings : Hash(String, ClassMapping)) : ClassMapping?
+      selected = closest_mapping(class_decl, source, meta_mappings) || return
+      name, args = selected
+      mapping_from_annotation(name, args, source, constants, class_name, meta_mappings)
+    end
+
+    # Spring visits merged annotations breadth-first. A direct mapping
+    # beats a deeper composed mapping even if it occurs later in source.
+    # Declaration order breaks ties at the same distance.
+    private def closest_mapping(decl : LibTreeSitter::TSNode, source : String, mappings : Hash(String, ClassMapping))
+      best = nil
+      shortest = Int32::MAX
+      each_annotation(decl, source) do |name, args, line|
+        distance = if ANNOTATION_VERBS.has_key?(name)
+                     ANNOTATION_VERBS[name] ? 1 : 0
+                   elsif parent = mappings[name]?
+                     parent.distance
+                   else
+                     next
+                   end
+        next if distance >= shortest
+        best = {name, args, line, distance}
+        shortest = distance
+        break if distance == 0
       end
-      ClassMapping.new([] of String, [] of String)
+      best
     end
 
     private def collect_method_routes(method : LibTreeSitter::TSNode,
@@ -703,9 +738,9 @@ module Noir
         signature_line = Noir::TreeSitter.node_start_row(name_node)
       end
 
-      each_annotation(method, source) do |ann_name, args_node, ann_line|
-        mapping = mapping_from_annotation(ann_name, args_node, source, constants, class_name, meta_mappings)
-        next unless mapping
+      if selected = closest_mapping(method, source, meta_mappings)
+        ann_name, args_node, ann_line = selected
+        mapping = mapping_from_annotation(ann_name, args_node, source, constants, class_name, meta_mappings) || return
         # Keep the partial route for dynamic expressions (e.g. ternaries),
         # but never turn an unknown path constant into a bare class route.
         if mapping.paths.empty? && mapping.prefix_unresolved?
@@ -730,42 +765,58 @@ module Noir
             end
           end
         end
-        # Spring registers only the first mapping annotation on a method.
-        break
       end
     end
+
+    # Bound work on pathological graphs independently of AST nesting.
+    MAX_MAPPING_DISTANCE = 16
 
     private def collect_meta_mappings(root : LibTreeSitter::TSNode,
                                       source : String,
-                                      constants : Hash(String, String)) : Hash(String, ClassMapping)
-      mappings = Hash(String, ClassMapping).new
-      collect_meta_mappings(root, source, constants, mappings)
-      mappings
-    end
-
-    private def collect_meta_mappings(node : LibTreeSitter::TSNode,
-                                      source : String,
                                       constants : Hash(String, String),
                                       mappings : Hash(String, ClassMapping),
-                                      depth : Int32 = 0)
-      return if depth > Noir::TreeSitter::MAX_AST_DEPTH
-
-      if Noir::TreeSitter.node_type(node) == "annotation_type_declaration"
+                                      pending : Set(String)? = nil)
+      return unless source.includes?("interface")
+      names = Set(String).new
+      declarations = Hash(String, LibTreeSitter::TSNode).new
+      Noir::TreeSitter.walk(root) do |node|
+        next unless Noir::TreeSitter.node_type?(node, "annotation_type_declaration")
         name = class_simple_name(node, source)
-        unless name.empty? || non_runtime_mapping?(node, source)
-          each_annotation(node, source) do |ann_name, args_node|
-            next unless ANNOTATION_VERBS.has_key?(ann_name)
-            mapping = direct_mapping_from_annotation(ann_name, args_node, source, constants, name)
-            mapping = with_mapping_aliases(mapping, node, source, constants, name) if ann_name == "RequestMapping"
-            mappings[name] = mapping
-            break
+        next if name.empty?
+        mappings.delete(name)
+        next if non_runtime_mapping?(node, source)
+        declarations[name] = node
+      end
+
+      return names if declarations.empty?
+
+      # Resolve local parents before their children regardless of source
+      # order. A cycle with no Spring mapping never seeds the table.
+      MAX_MAPPING_DISTANCE.times do
+        changed = false
+        declarations.each do |name, node|
+          selected = closest_mapping(node, source, mappings) || next
+          parent, args, _, distance = selected
+          next if distance >= MAX_MAPPING_DISTANCE
+          next if (known = mappings[name]?) && known.distance <= distance + 1
+          base = mapping_from_annotation(parent, args, source, constants, name, mappings) || next
+          aliases = mappings[parent]?.try(&.aliases)
+          mappings[name] = with_mapping_aliases(base, node, source, constants, name, parent, aliases, distance + 1)
+          names << name
+          changed = true
+        end
+        break unless changed
+      end
+      if pending
+        declarations.each do |name, node|
+          next if names.includes?(name)
+          each_annotation(node, source) do |parent, _|
+            next if parent.in?("Retention", "Target", "Documented", "Inherited", "Repeatable", "Deprecated")
+            pending << parent unless declarations.has_key?(parent)
           end
         end
       end
-
-      Noir::TreeSitter.each_named_child(node) do |child|
-        collect_meta_mappings(child, source, constants, mappings, depth + 1)
-      end
+      names
     end
 
     # Suppress explicit non-runtime retention. Partial source snippets

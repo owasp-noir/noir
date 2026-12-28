@@ -558,6 +558,107 @@ describe Noir::TreeSitterJavaRouteExtractor do
     Noir::TreeSitterJavaRouteExtractor.extract_routes(source).map(&.path).should eq(["/default"])
   end
 
+  it "resolves reverse-declared composed mappings and successive aliases" do
+    source = <<-JAVA
+      @Layer @interface Top {
+          @AliasFor(annotation=Layer.class, attribute="uri") String[] value() default "/default";
+      }
+      @Base @interface Layer {
+          @AliasFor(annotation=Base.class, attribute="route") String[] uri() default {};
+      }
+      @RequestMapping(method=GET, headers="X-App") @interface Base {
+          @AliasFor(annotation=RequestMapping.class, attribute="path") String[] route() default {};
+      }
+      @RequestMapping("/api") class Api {
+          @Top({"/first", "/second"}) void list() {}
+          @Top void index() {}
+      }
+      JAVA
+
+    routes = Noir::TreeSitterJavaRouteExtractor.extract_routes(source)
+    routes.map(&.path).should eq(["/api/first", "/api/second", "/api/default"])
+    routes.each do |route|
+      route.verb.should eq("GET")
+      route.params.map(&.name).should eq(["X-App"])
+    end
+  end
+
+  it "does not share fixed arguments or alias names between sibling declarations" do
+    source = <<-JAVA
+      @RequestMapping(method=POST) @interface Action {
+          @AliasFor(annotation=RequestMapping.class, attribute="path") String[] route() default {};
+      }
+      @Action(route="/start") @interface Start {}
+      @Action(route="/end") @interface End {}
+      class Api {
+          @Start void start() {}
+          @End void end() {}
+          @Action(route="/other") void other() {}
+      }
+      JAVA
+
+    Noir::TreeSitterJavaRouteExtractor.extract_routes(source).map(&.path).should eq(["/start", "/end", "/other"])
+  end
+
+  it "prefers the nearest mapping and keeps declaration order for equal distances" do
+    source = <<-JAVA
+      @RequestMapping(path="/deep", method=DELETE) @interface Base {}
+      @Base @interface Layer {}
+      @Layer @RequestMapping("/api") class Api {
+          @Layer @GetMapping("/near") void a() {}
+          @PostMapping("/first") @GetMapping("/second") void b() {}
+          @GetMapping("/shortcut") @RequestMapping(path="/direct", method=PUT) void c() {}
+      }
+      JAVA
+
+    routes = Noir::TreeSitterJavaRouteExtractor.extract_routes(source)
+    routes.map { |r| {r.verb, r.path} }.should eq([{"GET", "/api/near"}, {"POST", "/api/first"}, {"PUT", "/api/direct"}])
+  end
+
+  it "does not follow cycles or compose a non-runtime ancestor" do
+    source = <<-JAVA
+      @B @interface A {}
+      @A @interface B {}
+      @Retention(RetentionPolicy.CLASS) @RequestMapping("/bad") @interface Hidden {}
+      @Hidden @interface Alias {}
+      class Api {
+          @A void cyclic() {}
+          @Alias void hidden() {}
+          @GetMapping("/keep") void good() {}
+      }
+      JAVA
+
+    Noir::TreeSitterJavaRouteExtractor.extract_routes(source).map(&.path).should eq(["/keep"])
+  end
+
+  it "keeps only local declarations when resolving an external parent" do
+    parent = <<-JAVA
+      @RequestMapping(method=POST) @interface Action {
+          @AliasFor(annotation=RequestMapping.class, attribute="params") String[] needs() default {};
+      }
+      JAVA
+    child = <<-JAVA
+      @Action @interface Submit {
+          @AliasFor(annotation=Action.class, attribute="needs") String[] checks() default "mode=live";
+      }
+      JAVA
+
+    pending = Set(String).new
+    mappings = Hash(String, Noir::TreeSitterJavaRouteExtractor::ClassMapping).new
+    Noir::TreeSitter.parse_java(child) do |root|
+      Noir::TreeSitterJavaRouteExtractor.extract_meta_mappings_from(root, child, pending: pending).should be_empty
+    end
+    pending.should eq(Set{"Action"})
+    Noir::TreeSitter.parse_java(parent) do |root|
+      mappings = Noir::TreeSitterJavaRouteExtractor.extract_meta_mappings_from(root, parent)
+    end
+    Noir::TreeSitter.parse_java(child) do |root|
+      local = Noir::TreeSitterJavaRouteExtractor.extract_meta_mappings_from(root, child, external: mappings)
+      local.keys.should eq(["Submit"])
+      local["Submit"].params.map { |p| {p.name, p.value} }.should eq([{"mode", "live"}])
+    end
+  end
+
   it "extracts Spring Cloud Gateway Java route predicates" do
     source = <<-JAVA
       package com.example;
