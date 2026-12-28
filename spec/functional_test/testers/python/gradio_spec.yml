@@ -1,0 +1,23 @@
+fixture: fixtures/python/gradio/
+counts: {techs: 1, endpoints: 6}
+options: {include_callee: true}
+endpoints:
+  - url: /ui/gradio_api/call/greet
+    method: POST
+    callees: [{name: normalize, line: 5}]
+    params: [{name: data, type: json}]
+  - url: "/ui/gradio_api/call/greet/{event_id}"
+    method: GET
+    params: [{name: event_id, type: path}]
+  - url: /demo/gradio_api/call/summary
+    method: POST
+    params: [{name: data, type: json}]
+  - url: "/demo/gradio_api/call/summary/{event_id}"
+    method: GET
+    params: [{name: event_id, type: path}]
+  - url: /demo/gradio_api/call/echo
+    method: POST
+    params: [{name: data, type: json}]
+  - url: "/demo/gradio_api/call/echo/{event_id}"
+    method: GET
+    params: [{name: event_id, type: path}]

@@ -369,6 +369,22 @@ GoogleFunctionsFramework:
       - {path: 'api.py', content: '# import functions_framework'}
       - {path: 'main.py', content: 'import functions_framework_helpers'}
 
+Gradio:
+  key: python_gradio
+  files: {extensions: [.py]}
+  match:
+    all:
+      - contains: gradio
+      - regex: '(?m)^[ \t]*(?:from[ \t]+gradio(?:\.[\w.]+)?[ \t]+import\b|import[ \t]+(?:[\w.]+\s*,\s*)*gradio\b)'
+  examples:
+    match:
+      - {path: app.py, content: "import gradio as gr"}
+      - {path: demo.py, content: "from gradio import Interface"}
+    no_match:
+      - {path: client.py, content: "from gradio_client import Client"}
+      - {path: data.py, content: "# import gradio as gr"}
+      - {path: app.txt, content: "import gradio"}
+
 Graphene:
   key: python_graphene
   files: {extensions: [.py]}
