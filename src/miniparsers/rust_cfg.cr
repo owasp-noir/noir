@@ -80,6 +80,38 @@ module Noir::RustCfg
     regions
   end
 
+  # Only complete modules with outer attributes can be removed. An inner
+  # #![cfg(test)] region would consume the enclosing item's closing brace.
+  private TEST_MODULE = /\G(?:\#\s*\[[^\[\]]*+\]\s*)+mod\s+(?:r#)?\w+\s*[{;]/
+
+  def self.without_test_modules(source : String) : String
+    code = RustCodeView.byte_view(source)
+    bytes = code.to_slice
+    limit = bytes.size
+    bodies = [] of Tuple(Int32, Int32)
+    test_regions(source, code).reverse_each do |start, finish|
+      header = TEST_MODULE.match_at_byte_index(code, start) || next
+      if bytes[finish...limit].all? { |byte| byte <= ' '.ord }
+        limit = start
+      elsif finish - header.byte_end > 4096
+        bodies << {header.byte_end, finish - 1}
+      end
+    end
+    return limit == bytes.size ? source : source.byte_slice(0, limit) if bodies.empty?
+
+    # Interior modules keep both braces and every byte and line offset.
+    String.new(limit) do |buffer|
+      output = Slice.new(buffer, limit)
+      source.to_slice[0, limit].copy_to(output)
+      bodies.each do |first, last|
+        (first...last).each do |i|
+          output[i] = ' '.ord.to_u8 unless bytes[i].in?('\n'.ord, '\r'.ord)
+        end
+      end
+      {limit, 0}
+    end
+  end
+
   # A later cfg gates the entire item, including route attributes before it.
   # Do not look behind a completed region: even malformed attribute chains
   # then cost at most one backwards pass over each gap between regions.

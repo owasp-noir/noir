@@ -2,6 +2,40 @@ require "spec"
 require "../../../src/miniparsers/rust_cfg"
 
 describe "Rust cfg test regions" do
+  it "drops only complete trailing test modules with their attributes" do
+    production = "fn live() { let _ = \"#[cfg(test)] mod fake {}\"; }\r\n"
+    source = production + <<-RUST
+      #[cfg(feature = "shard")] #[cfg(test)] mod first { /* } */ }
+      // more tests
+      #[cfg(test)] mod second;
+      RUST
+    Noir::RustCfg.without_test_modules(source).should eq(production)
+  end
+
+  it "preserves byte and line offsets after interior test modules" do
+    source = "fn start() {}\r\n#[cfg(test)] mod hidden {\r\n" +
+             ("fn helper() { let _ = \"사용자}\"; }\r\n" * 200) +
+             "}\r\nfn live() {}\r\n#[cfg(test)] mod tail {}"
+    result = Noir::RustCfg.without_test_modules(source)
+    result.should_not contain("helper")
+    result.should_not contain("tail")
+    result.byte_index("fn live").should eq(source.byte_index("fn live"))
+    result.count('\n').should eq(source.count('\n'))
+    result.count('\r').should eq(source.count('\r'))
+    result.should end_with("}\r\nfn live() {}\r\n")
+  end
+
+  it "keeps code after a test module and does not cut an enclosing item" do
+    [
+      "#[cfg(test)] mod hidden {} fn live() {}",
+      "mod nested { #![cfg(test)] fn helper() {} }",
+      "#[cfg(test)] mod incomplete {",
+      "#[cfg(any(test, feature = \"live\"))] mod live {}",
+    ].each do |source|
+      Noir::RustCfg.without_test_modules(source).should be(source)
+    end
+  end
+
   it "keeps commented raw cfg attributes and ignores cfg bindings" do
     source = %q(#[r#cfg /* gate */ (test)] fn hidden() {} fn live(cfg: Config) {})
     regions = Noir::RustCfg.test_regions(source)

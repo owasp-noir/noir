@@ -41,6 +41,70 @@ describe "Rust project route composition", tags: "functional" do
     CodeLocator.instance.clear_all
   end
 
+  it "resolves imported Axum factories without relocating other constructors" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, <<-USERS)
+      mod users;
+      use users::Controller as Accounts;
+      fn app() {
+          Router::new()
+              .nest("/users", Accounts::new())
+              .nest("/staff", users::Staff::new())
+              .nest("/missing", users::Missing::new());
+      }
+      RUST
+      pub struct Controller;
+      pub struct Staff;
+      impl Controller {
+          pub fn new() -> Router { Router::new().route("/me", get(me)) }
+      }
+      impl Staff {
+          pub fn new() -> Router { Router::new().route("/list", get(list)) }
+      }
+      fn new() -> Router { Router::new().route("/free", get(free)) }
+      USERS
+    routes.map(&.url).sort!.should eq(["/free", "/staff/list", "/users/me"])
+  end
+
+  it "composes local utoipa collectors with the outer Axum mount" do
+    routes = rust_project_routes(Analyzer::Rust::Axum,
+      %(mod users; fn app() { OpenApiRouter::new().nest("/api", users::router()); }),
+      <<-RUST)
+        #[utoipa::path(get, path = "")] fn list() {}
+        #[utoipa::path(post, path = "/login")] fn login() {}
+        #[utoipa::path(get, path = "/health")] fn health() {}
+        #[utoipa::path(get, path = "/disabled")] fn disabled() {}
+        pub fn router() -> OpenApiRouter {
+            let accounts = OpenApiRouter::new().routes(routes!(list));
+            let auth = OpenApiRouter::new().routes(routes!(login));
+            #[cfg(test)] let unused = OpenApiRouter::new().routes(routes!(disabled));
+            OpenApiRouter::new().routes(routes!(health))
+                .nest("/users", accounts)
+                .nest("/auth", auth)
+        }
+        RUST
+    routes.map { |ep| {ep.method, ep.url} }.sort!.should eq([
+      {"GET", "/api/health"}, {"GET", "/api/users"}, {"POST", "/api/auth/login"},
+    ])
+  end
+
+  it "keeps original Axum handler offsets before a large test suffix" do
+    handlers = <<-RUST
+      // 사용자
+      pub fn me(agent: TypedHeader<UserAgent>) { lookup(); }
+      #[cfg(test)] mod tests {
+          fn test() { Router::new().route("/test", get(me)); }
+          // #{"x" * (512 * 1024)}
+      }
+      RUST
+    routes = rust_project_routes(Analyzer::Rust::Axum,
+      %(mod users; fn app() { Router::new().route("/me", get(users::me)); }),
+      handlers, callees: true)
+    routes.map(&.url).should eq(["/me"])
+    routes.first.handler.try(&.line).should eq(2)
+    routes.first.params.map(&.name).should eq(["User-Agent"])
+    routes.first.callees.map { |call| {call.name, call.line} }.should eq([{"lookup", 2}])
+  end
+
   it "uses the requested Axum function when handlers share a line" do
     routes = rust_project_routes(Analyzer::Rust::Axum,
       %(mod users; fn app() { Router::new().route("/me", get(users::me)); }),
