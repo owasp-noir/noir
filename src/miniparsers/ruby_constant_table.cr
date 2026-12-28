@@ -1,4 +1,4 @@
-require "./ruby_source_index"
+require "./ruby_string_expression"
 
 module Noir
   # What Ruby constants are worth, across files. A conditional, changed or
@@ -14,9 +14,9 @@ module Noir
     MAX_LENGTH = 1024
     MAX_STEPS  = 1000 # per evaluation; ends cyclic and doubling definitions
 
-    # `text` has placeholders unless `certain`. `name`: the constant read, `items`: a list's value.
-    record Value, text : String, certain : Bool, name : String? = nil, items : Array(String)? = nil, null : Bool = false
-    record Definition, source : String?, nesting : Array(String), path : String
+    # `text` has placeholders unless `certain`. `name`: the constant read, `items`: a list's value, `string`: whether a view sees a string in what has no value.
+    record Value, text : String, certain : Bool, name : String? = nil, items : Array(String)? = nil, null : Bool = false, string : Bool = false
+    record Definition, source : String?, nesting : Array(String), path : String, code : String = "0" # `code`: what it is if it runs
 
     @definitions = Hash(String, Array(Definition)).new { |hash, key| hash[key] = [] of Definition }
     @ancestors = Hash(String, Array(Definition)).new { |hash, key| hash[key] = [] of Definition } # `source` names one
@@ -58,11 +58,12 @@ module Noir
       code.scan(/((?:[A-Z]\w*::)*)([A-Z]\w*)/).flat_map { |found| found[1].scan(/\w+::\z/).map(&.[0]) << found[2] }
     end
 
-    # Names that what is known of `names` leans on: definitions and ancestors.
-    def dependencies(names : Set(String)) : Set(String)
+    # Names that what is known of `names` leans on: definitions and ancestors,
+    # but for the `framework`'s own.
+    def dependencies(names : Set(String), framework : String = "Grape") : Set(String)
       {@definitions, @ancestors}.flat_map do |known|
         known.select { |key, _| names.includes?(key.split("::").last) || names.includes?("#{key.split("::").last}::") }.values.flatten.map(&.source.to_s)
-      end.reject(&.lchop("::").starts_with?("Grape::")).flat_map { |source| RubyConstantTable.search_names(source) }.to_set
+      end.reject(&.lchop("::").starts_with?("#{framework}::")).flat_map { |source| RubyConstantTable.search_names(source) }.to_set
     end
 
     def evaluate(source : String, nesting : Array(String), path : String, steps = [0]) : Value
@@ -120,6 +121,18 @@ module Noir
       values = definitions.map { |known| evaluate(known.source || return, known.nesting, known.path, steps).copy_with(name: key.split("::").last) }.uniq!
       value = values.first
       value.items ? value.copy_with(text: "{#{value.name}}") : value if values.size == 1 && (value.certain || value.items)
+    end
+
+    # Tells the constants that hold a string, as seen from `nesting`: one of the
+    # definitions it may have does, with a value or not.
+    private def strings(nesting : Array(String), path : String, steps = [0]) : Proc(String, Bool)
+      ->(name : String) do
+        keys = (0..nesting.size).compact_map { |depth| locate(name, nesting[depth..]) }.uniq!
+        definitions = keys.flat_map { |key| @definitions[key]? || [] of Definition }
+        own = definitions.select { |known| known.path == path && @definitions[keys.first]?.try(&.includes?(known)) }
+        definitions = own unless own.empty?
+        (steps[0] += 1) <= 100 && definitions.any? { |known| RubyStringExpression.string?(known.code, strings(known.nesting, known.path, steps)) }
+      end
     end
 
     private def changed?(key : String, seen = Set(String).new) : Bool
@@ -185,7 +198,8 @@ module Noir
       # Which `Paths` a nested `Paths::X = ...` writes to is not settled here.
       @definitions[name] << Definition.new(nil, nesting, path) if name.includes?("::") && !nesting.empty?
       key = nesting.empty? ? name : "#{nesting.first}::#{name}"
-      @definitions[key] << Definition.new((TS.node_text(right, source) if right && certain), nesting, path)
+      code = right ? TS.node_text(right, source) : "0"
+      @definitions[key] << Definition.new((code if right && certain), nesting, path, code)
       change(right, source, path, nesting, key)
     end
 
@@ -218,7 +232,10 @@ module Noir
     # The table as one file sees it: reads an expression in one of `scopes`.
     def view(path : String, scopes : Array(RubySourceIndex::Scope)) : View
       values = {} of {String, Int32?} => Value
-      ->(text : String, scope : Int32?) { values[{text, scope}] ||= evaluate(text, scope ? scopes[scope].nesting : [] of String, path) }
+      ->(text : String, scope : Int32?) do
+        nesting = scope ? scopes[scope].nesting : [] of String
+        values[{text, scope}] ||= evaluate(text, nesting, path).try { |value| value.certain && !value.null ? value : value.copy_with(string: RubyStringExpression.string?(text, strings(nesting, path))) }
+      end
     end
   end
 end

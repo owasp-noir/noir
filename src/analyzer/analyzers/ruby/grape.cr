@@ -160,7 +160,7 @@ module Analyzer::Ruby
     # from those that define what their paths read.
     private def collect_constants(classes : Set(String)) : Array(String)
       sources = get_files_by_extension(".rb").reject { |path| ruby_non_production_path?(path) }
-      wanted, searched = Set(String).new, Set(String).new
+      wanted = Set(String).new
       files = sources.select do |path|
         content = read_file_content(path)
         next unless content.matches?(/\b(?:mount|included)\b/) || content.scan(/\bclass\s+([\w:]+)/).any? { |found| classes.includes?(grape_simple_class_name(found[1])) }
@@ -170,18 +170,7 @@ module Analyzer::Ruby
         @constants.add(path, content, syntax)
         wanted.concat(names).concat(@constants.dependencies(syntax.scopes.map { |scope| grape_simple_class_name(scope.name) }.to_set))
       end
-      10.times do
-        return files if wanted.empty?
-        # In slices, as a long regular expression does not compile.
-        patterns = wanted.reject(&.size.>(100)).each_slice(50).map { |names| Noir::RubyConstantTable.search_pattern(names) }.to_a
-        sources.each do |path|
-          content = read_file_content(path)
-          @constants.add(path, content, Index.parse(content)) if patterns.any? { |pattern| content.matches?(pattern) }
-        end
-        wanted = @constants.dependencies(searched.concat(wanted)) - searched
-      end
-      # Still open: a definition may be missing, so no constant is certain.
-      @constants = Noir::RubyConstantTable.new
+      @constants = close_constants(@constants, sources, wanted, "Grape")
       files
     end
 

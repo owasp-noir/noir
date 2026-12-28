@@ -183,6 +183,24 @@ module Analyzer::Ruby
       scan_files(get_files_by_extensions(RUBY_SOURCE_EXTENSIONS), &block)
     end
 
+    # Adds to `constants` the files of `sources` that define what `wanted` names,
+    # then what those definitions read in turn, but for the `framework`'s own.
+    protected def close_constants(constants : Noir::RubyConstantTable, sources : Array(String), wanted : Set(String), framework : String) : Noir::RubyConstantTable
+      searched = Set(String).new
+      10.times do
+        return constants if wanted.empty?
+        # In slices, as a long regular expression does not compile.
+        patterns = wanted.reject(&.size.>(100)).each_slice(50).map { |names| Noir::RubyConstantTable.search_pattern(names) }.to_a
+        sources.each do |path|
+          content = read_file_content(path)
+          constants.add(path, content, Noir::RubySourceIndex.parse(content)) if patterns.any? { |pattern| content.matches?(pattern) }
+        end
+        wanted = constants.dependencies(searched.concat(wanted), framework) - searched
+      end
+      # Still open: a definition may be missing, so no constant is certain.
+      Noir::RubyConstantTable.new
+    end
+
     EVAL_CALL_RE          = /(?:\b|_)eval\b/
     RUBY_NON_CODE_HINT_RE = /^=begin|^__END__|<<[~-]?["'`]?[A-Za-z_]/m
 
