@@ -1,3 +1,4 @@
+require "string_pool"
 require "./entry_point_syntax"
 require "./python_route_extractor_ts"
 require "./python_request_keys"
@@ -117,9 +118,14 @@ module Noir
     # offsets separate so declarations without events need no extra storage.
     @function_events : Hash(Int32, Tuple(Int32, Int32))?
 
-    def function_events(row : Int32) : Array(Event)?
+    def event_slice : Slice(Event)
+      Slice.new(@events.to_unsafe, @events.size, read_only: true)
+    end
+
+    def function_events(row : Int32) : Slice(Event)?
       start, count = @function_events.try(&.[row]?) || return
-      @events[start, count]
+      # Completed indexes never grow. Keep the shared event storage read-only.
+      event_slice[start, count]
     end
 
     getter write_groups : Array(Array(Int32))?
@@ -161,7 +167,10 @@ module Noir
     @invalidations : Array(Invalidation)?
     # A literal += still invalidates the binding for non-string consumers.
     getter string_appends : Hash(Int32, String)?
-    @local_names : Hash(Int32, Set(String))?
+    # Most small handlers bind just one local. Allocate a set only when
+    # a second distinct name needs to be tracked in the same scope.
+    private alias Locals = Tuple(String) | Set(String)
+    @local_names : Hash(Int32, Locals)?
     @external_names : Hash(Int32, Set(String))?
     @assignment_evaluation_scopes : Hash(Int32, Int32)?
 
@@ -222,13 +231,13 @@ module Noir
 
     # Build once, only for consumers doing lexical data flow. A future write
     # makes a name local throughout a function, except global/nonlocal names.
-    def local_names(scope : Int32) : Set(String)?
+    def local_names(scope : Int32) : Locals?
       names = @local_names || @@mutex.synchronize { @local_names ||= build_local_names }
       names[scope]?
     end
 
-    private def build_local_names : Hash(Int32, Set(String))
-      table = {} of Int32 => Set(String)
+    private def build_local_names : Hash(Int32, Locals)
+      table = {} of Int32 => Locals
       {@assignments, @imports, @functions, @classes}.each do |records|
         records.each do |record|
           owner = record.scope || next
@@ -253,7 +262,14 @@ module Noir
 
     private def add_local_name(table, scope, name) : Nil
       return if name.includes?('.') || name.includes?('[') || @external_names.try(&.[scope]?).try(&.includes?(name))
-      (table[scope] ||= Set(String).new) << name
+      case names = table[scope]?
+      when Set
+        names << name
+      when Tuple
+        table[scope] = Set{names.first, name} unless names.first == name
+      else
+        table[scope] = {name}
+      end
     end
 
     # A signed row identifies a runtime test and which arm led to
@@ -540,8 +556,22 @@ module Noir
       pairs
     end
 
+    # Share short, repeated call and receiver names while indexing a large
+    # module. Discard the pool before publishing the immutable index.
+    @names : StringPool?
+
     def initialize(source : String)
+      @names = StringPool.new if source.bytesize >= 4096
       TS.parse_python(source) { |root| visit(root, source, nil, nil, false) }
+      @names = nil
+    end
+
+    private def name_text(node : Node, source : String) : String
+      pool = @names || return TS.node_text(node, source)
+      start = LibTreeSitter.ts_node_start_byte(node).to_i
+      length = LibTreeSitter.ts_node_end_byte(node).to_i - start
+      return source.byte_slice(start, length) if length > 64 || pool.size >= 2048
+      pool.get(source.to_slice[start, length])
     end
 
     # A guard around a function controls whether it is defined, but its
@@ -660,7 +690,7 @@ module Noir
             call = @calls[parent]
             @attributes << Attribute.new(call.receiver, call.name, scope, TS.node_start_row(node), true)
           else
-            @attributes << Attribute.new(receiver_text(object, source), TS.field(node, FIELD_ATTRIBUTE).try { |part| TS.node_text(part, source) }.to_s, scope, TS.node_start_row(node), !!invoked)
+            @attributes << Attribute.new(receiver_text(object, source), TS.field(node, FIELD_ATTRIBUTE).try { |part| name_text(part, source) }.to_s, scope, TS.node_start_row(node), !!invoked)
           end
           if !branch.inactive? && read_context?(node, outer, outer_kind)
             @events << Event.new(EventKind::Attribute, @attributes.size - 1)
@@ -741,7 +771,7 @@ module Noir
             end
             strings = literals
           end
-          text = TS.node_text(value, source)
+          text = name_text(value, source)
           literal = TreeSitterPythonRouteExtractor.string_literal(value, source) if value_kind.in?("string", "concatenated_string")
           if value_kind == "conditional_expression"
             parts = [] of Node
@@ -760,8 +790,8 @@ module Noir
         end
       when "call"
         if function = TS.field(node, FIELD_FUNCTION)
-          callee = TS.node_text(function, source)
-          name = TS.field(function, FIELD_ATTRIBUTE).try { |part| TS.node_text(part, source) } || callee
+          callee = name_text(function, source)
+          name = TS.field(function, FIELD_ATTRIBUTE).try { |part| name_text(part, source) } || callee
           arguments = TS.field(node, FIELD_ARGUMENTS)
           capacity = arguments ? LibTreeSitter.ts_node_named_child_count(arguments).to_i : 0
           args = Array(Argument).new(capacity)
@@ -1434,7 +1464,7 @@ module Noir
           end
         end
       end
-      value = text || TS.node_text(expr, source)
+      value = text || name_text(expr, source)
       if depth < 32 && kind == "attribute" && (value.includes?('(') || value.includes?(' ') || value.includes?('\n') || value.includes?('\t'))
         if (owner = TS.field(expr, FIELD_OBJECT)) && (member = TS.field(expr, FIELD_ATTRIBUTE))
           # Canonicalize one link at a time, including calls in a chain

@@ -821,6 +821,22 @@ module Analyzer::Python
       end
     end
 
+    # Werkzeug properties with a single, well-defined header source.
+    HEADER_PROPERTIES = {
+      "authorization" => "Authorization", "user_agent" => "User-Agent",
+      "accept_mimetypes" => "Accept", "accept_languages" => "Accept-Language",
+      "accept_encodings" => "Accept-Encoding", "accept_charsets" => "Accept-Charset",
+      "cache_control" => "Cache-Control", "pragma" => "Pragma",
+      "if_match" => "If-Match", "if_none_match" => "If-None-Match",
+      "if_modified_since" => "If-Modified-Since", "if_unmodified_since" => "If-Unmodified-Since",
+      "if_range" => "If-Range", "range" => "Range", "referrer" => "Referer",
+      "content_type" => "Content-Type", "mimetype" => "Content-Type", "mimetype_params" => "Content-Type",
+      "content_encoding" => "Content-Encoding", "content_md5" => "Content-MD5",
+      "date" => "Date", "max_forwards" => "Max-Forwards", "origin" => "Origin",
+      "access_control_request_headers" => "Access-Control-Request-Headers",
+      "access_control_request_method" => "Access-Control-Request-Method",
+    }
+
     # Reuse the module's event slice. A method guard, nested definition,
     # constructor, form or parser needs the full handler pipeline instead.
     private def direct_request_fields(syntax : Noir::PythonSourceIndex, row : Int32, lines : Array(::String), path : ::String)
@@ -844,11 +860,12 @@ module Analyzer::Python
         end
       end
       unless computed || sites
-        return Noir::PythonRequestFields.extract(syntax, "request", REQUEST_ATTRIBUTES, events: events)
+        return Noir::PythonRequestFields.extract(syntax, "request", REQUEST_ATTRIBUTES, events: events, root_scope: row, header_properties: HEADER_PROPERTIES)
       end
       calls = Noir::PythonRequestFields::HelperCalls.new if sites
       fields = Noir::PythonRequestFields.extract(syntax, "request", REQUEST_ATTRIBUTES,
         events: events, root_scope: row, helper_calls: calls, helper_sites: sites,
+        header_properties: HEADER_PROPERTIES, mapping_returns: mapping_returns(syntax, path, sites),
         constants: key_constants(path), key_functions: ->(name : ::String) { key_helper(path, name) })
       reached = calls || return fields
       return fields if reached.empty?
@@ -869,17 +886,18 @@ module Analyzer::Python
           line_index, path, route_path = router_info.line, router_info.path, router_info.url
           extra_params = router_info.methods
           lines = fetch_file_lines(path)
-          expect_params, _ = extract_params_from_decorator(path, lines, line_index)
           class_def_index = router_info.definition
+          # With the definition on the very next line there is no room
+          # for an intervening @api.expect decorator.
+          class_params = extract_params_from_decorator(path, lines, line_index).first if class_def_index > line_index + 1
           syntax = python_syntax(lines)
           api_instances = state.path_api_instances[path]
-          namespace_prefix = state.namespace_prefixes[{path, router_name}]? ||
-                             imported_declaration(path, router_name).try { |declaration| state.namespace_prefixes[declaration]? }
           prefixes = nil
           if api_instances.has_key?(router_name)
             prefix = api_instances[router_name]
             prefixes = route_prefixes(state.register_blueprint, path, router_name, prefix)
-          elsif namespace_prefix
+          elsif namespace_prefix = state.namespace_prefixes[{path, router_name}]? ||
+                                   imported_declaration(path, router_name).try { |declaration| state.namespace_prefixes[declaration]? }
             # flask-restx namespace whose `add_namespace(...)` (with the
             # blueprint url_prefix) was resolved in a different file.
             prefix = namespace_prefix
@@ -898,8 +916,9 @@ module Analyzer::Python
                     end
           members.each do |member|
             _class_def_index = member.row
-            _function_name = member.name
-            http_verb = HTTP_METHODS.find { |http_method| _function_name.downcase == http_method.downcase }
+            function_name = member.name.downcase
+            http_verb = HTTP_METHODS.includes?(function_name) ? function_name : nil
+            expect_params = class_params
 
             if is_class_router
               # A class router is a flask-restx `Resource` / Flask
@@ -944,7 +963,7 @@ module Analyzer::Python
               ) if codeblock
 
               # Add expect params as endpoint params
-              unless expect_params.empty?
+              if expect_params
                 expect_params.each do |param|
                   # Change the param type to form if the endpoint method is POST
                   if endpoint.method == "GET"
@@ -1960,7 +1979,7 @@ module Analyzer::Python
                                    owner : FabClassDecl?, bindings = nil, depth : Int32 = 0) : Array(Param)
       forwarded = Noir::PythonRequestFields::Forwarded.new if depth < 2
       fields = Noir::PythonRequestFields.extract(syntax, "request", REQUEST_ATTRIBUTES,
-        bindings: bindings, forwarded: forwarded).map { |key, type| Param.new(key, "", type) }
+        bindings: bindings, forwarded: forwarded, header_properties: HEADER_PROPERTIES).map { |key, type| Param.new(key, "", type) }
       return fields unless forwarded && (function = syntax.functions.first?)
       syntax.calls.each_with_index do |call, index|
         scope = syntax.non_comprehension_scope(call.scope)
@@ -2130,31 +2149,65 @@ module Analyzer::Python
 
     # A constructor name alone says nothing about its mapping semantics.
     # Check the module binding, then the actual class in the project.
-    private def mapping_constructors(syntax : Noir::PythonSourceIndex, path : ::String) : Set(::String)?
-      constructions = syntax.constructions || return
+    private def mapping_constructors(syntax : Noir::PythonSourceIndex, path : ::String, returned : ::String? = nil) : Set(::String)?
+      constructions = syntax.constructions
+      return unless constructions || returned
       allowed = Set(::String).new
-      constructions.each_value do |construction|
+      allowed << returned if returned && mapping_constructor?(path, returned)
+      constructions.try &.each_value do |construction|
         name = construction.constructor || next
-        next if allowed.includes?(name)
-        source = python_syntax(fetch_file_lines(path))
-        binding = source.visible_binding(name, nil, Int32::MAX)
-        if name == "dict"
-          allowed << name unless binding
-          next
-        end
-        if binding.is_a?(Noir::PythonSourceIndex::Import)
-          file, target = imported_declaration(path, name) || next
-          source = python_syntax(fetch_file_lines(file))
-          binding = source.visible_binding(target, nil, Int32::MAX)
-        end
-        next unless binding.is_a?(Noir::PythonSourceIndex::Declaration)
-        row = binding.row
-        next unless source.class_rows.has_key?(row) && binding.bases == ["dict"]
-        next if source.visible_binding("dict", nil, row) || source.decorators.has_key?(row)
-        next if source.local_names(row).try { |names| names.includes?("__init__") || names.includes?("__new__") }
-        allowed << name
+        allowed << name if !allowed.includes?(name) && mapping_constructor?(path, name)
       end
       allowed
+    end
+
+    private def mapping_constructor?(path, name) : Bool
+      source = python_syntax(fetch_file_lines(path))
+      binding = source.visible_binding(name, nil, Int32::MAX)
+      if name == "dict"
+        return binding.nil?
+      end
+      if binding.is_a?(Noir::PythonSourceIndex::Import)
+        file, target = imported_declaration(path, name) || return false
+        source = python_syntax(fetch_file_lines(file))
+        binding = source.visible_binding(target, nil, Int32::MAX)
+      end
+      return false unless binding.is_a?(Noir::PythonSourceIndex::Declaration)
+      row = binding.row
+      return false unless source.class_rows.has_key?(row) && binding.bases == ["dict"]
+      return false if source.visible_binding("dict", nil, row) || source.decorators.has_key?(row)
+      return false if source.local_names(row).try { |names| names.includes?("__init__") || names.includes?("__new__") }
+      true
+    end
+
+    # Only cache direct, argument-free calls to a unique project function.
+    # Calls with arguments still participate in normal helper traversal.
+    @mapping_returns = Hash(::String, Noir::PythonRequestFields::Inputs).new
+
+    private def mapping_returns(syntax, path, sites)
+      return unless sites
+      sites.each do |i|
+        call = syntax.calls[i]
+        next unless call.binding && call.args.empty?
+        cache = @mapping_returns[path] ||= Noir::PythonRequestFields::Inputs.new
+        cache[call.callee] = returned_mapping(path, call.callee) unless cache.has_key?(call.callee)
+      end
+      @mapping_returns[path]?
+    end
+
+    private def returned_mapping(path, name)
+      file, index, binding = key_declaration(path, name) || return
+      return unless binding.is_a?(Noir::PythonSourceIndex::Declaration)
+      row = binding.row
+      return if index.decorators.has_key?(row) || binding.body.includes?("yield")
+      return unless index.function_rows.has_key?(row) && fetch_file_lines(file)[row].starts_with?("def ")
+      return unless binding.params.all? { |param| !param.default.empty? || param.name.starts_with?('*') }
+      return if binding.params.any?(&.name.==("request"))
+      call = index.returned_call(row)
+      return if call && (!call.receiver.empty? || call.args.size != 1)
+      return unless call || index.returned_values.has_key?(row)
+      constructors = mapping_constructors(index, file, call.try(&.name)) || Set(::String).new
+      Noir::PythonRequestFields.returned_mapping(index, row, "request", REQUEST_ATTRIBUTES, constructors)
     end
 
     private alias KeyHelper = Noir::PythonRequestKeys::Helper
@@ -2265,6 +2318,7 @@ module Analyzer::Python
       builtin_type = !syntax.calls.any? { |call| call.callee == "type" } || !python_syntax(fetch_file_lines(path)).module_binds?("type")
       fields = Noir::PythonRequestFields.extract(syntax, "request", REQUEST_ATTRIBUTES,
         bindings: bindings, helper_calls: calls, helper_sites: sites, constants: constants, key_functions: functions,
+        header_properties: HEADER_PROPERTIES, mapping_returns: mapping_returns(syntax, path, sites),
         json_helpers: json_helpers, builtin_type: builtin_type, constructors: mapping_constructors(syntax, path))
       result = {fields, calls}
       Noir::ExtractionResultCache.store_capped(@unbound_fields, key, result, 128) if key

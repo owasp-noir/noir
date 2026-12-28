@@ -316,10 +316,14 @@ module Analyzer::Python
 
       params.each do |param|
         support_methods = REQUEST_PARAM_TYPES.fetch(param.param_type, nil)
-        next unless support_methods.nil? || support_methods.any? { |support_method| upper_method == support_method.upcase }
-        next if filtered_params.any? { |filtered| filtered.name == param.name && filtered.param_type == param.param_type }
-
-        filtered_params << param
+        next unless support_methods.nil? || support_methods.includes?(upper_method)
+        # Header names are case-insensitive. Preserve the spelling of the
+        # first read, including when a helper reads the same header.
+        duplicate = filtered_params.any? do |filtered|
+          next false unless filtered.param_type == param.param_type
+          filtered.name == param.name || (param.param_type == "header" && filtered.name.compare(param.name, case_insensitive: true) == 0)
+        end
+        filtered_params << param unless duplicate
       end
 
       filtered_params
