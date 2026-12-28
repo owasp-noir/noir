@@ -1,0 +1,14 @@
+fixture: fixtures/kotlin/ktor_handler_keys/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/items"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+      - {name: "X-id", type: "header"}
+      - {name: "sid", type: "cookie"}
+  - url: "/filter"
+    method: "POST"
+    params:
+      - {name: "search-term", type: "form"}
+      - {name: "page", type: "form"}

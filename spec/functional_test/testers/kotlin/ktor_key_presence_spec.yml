@@ -1,0 +1,13 @@
+fixture: fixtures/kotlin/ktor_key_presence/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/reports"
+    method: "GET"
+    params:
+      - {name: "preview", type: "query"}
+      - {name: "X-Trace", type: "header"}
+  - url: "/feedback"
+    method: "POST"
+    params:
+      - {name: "note", type: "form"}
+      - {name: "X-Org", type: "header"}

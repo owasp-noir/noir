@@ -1,0 +1,13 @@
+fixture: fixtures/kotlin/http4k_handler_keys/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/items"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+      - {name: "X-id", type: "header"}
+  - url: "/lookup"
+    method: "POST"
+    params:
+      - {name: "userId", type: "form"}
+      - {name: "sid", type: "cookie"}

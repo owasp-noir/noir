@@ -1,0 +1,12 @@
+fixture: fixtures/kotlin/http4k_local_arguments/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/send"
+    method: "POST"
+    params:
+      - {name: "X-Token", type: "header"}
+  - url: "/lookup"
+    method: "GET"
+    params:
+      - {name: "lookup", type: "query"}
+      - {name: "X-Tag", type: "header"}

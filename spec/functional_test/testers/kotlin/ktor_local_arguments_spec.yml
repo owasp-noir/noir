@@ -1,0 +1,12 @@
+fixture: fixtures/kotlin/ktor_local_arguments/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/account"
+    method: "GET"
+    params:
+      - {name: "user", type: "query"}
+  - url: "/activity"
+    method: "GET"
+    params:
+      - {name: "X-Action", type: "header"}
+      - {name: "activity", type: "query"}
