@@ -25,28 +25,30 @@ module Noir
       Cookie
     end
 
+    private alias Writes = Hash(String, Origin?)
+
     # Record only changed bindings. Most nested blocks do not declare an
     # alias, so they need no hash allocation or copy of the outer bindings.
     private class BindingScope
       getter? isolate_writes : Bool
-      @previous : Hash(String, Origin?)?
+      @previous : Writes?
 
       def initialize(@isolate_writes : Bool)
       end
 
       def remember(name : String, value : Origin?) : Nil
-        previous = @previous ||= {} of String => Origin?
+        previous = @previous ||= Writes.new
         previous[name] = value unless previous.has_key?(name)
       end
 
       # Inspect the surviving writes after the arm's lexical scopes have
       # unwound. A missing key means unchanged, a nil value means cleared.
-      def changes(bindings : Hash(String, Origin)) : Hash(String, Origin?)?
-        changed = nil.as(Hash(String, Origin?)?)
+      def changes(bindings : Hash(String, Origin)) : Writes?
+        changed = nil.as(Writes?)
         @previous.try &.each do |name, before|
           value = bindings[name]?
           next if value == before
-          (changed ||= {} of String => Origin?)[name] = value
+          (changed ||= Writes.new)[name] = value
         end
         changed
       end
@@ -244,10 +246,11 @@ module Noir
       scoped { visit(node, kind: kind) }
     end
 
-    # Evaluate both arms from the same incoming state. Expression results
-    # and assignments need separate joins (e.g. a comma expression).
-    private def arm(node)
+    # Apply preceding writes for this path inside the isolated scope.
+    # Join expression results separately from assignments (e.g. a comma expression).
+    private def arm(node, initial = nil)
       scoped do |scope|
+        initial.try &.each { |name, value| bind_name(name, value, false) }
         kind = TS.node_type(node)
         exits = false
         value = nil.as(Origin?)
@@ -282,7 +285,7 @@ module Noir
       end
     end
 
-    private def conditional(node) : NamedTuple(value: Origin?, exits: Bool)
+    private def conditional(node, positive = nil, negative = nil) : NamedTuple(value: Origin?, exits: Bool)
       condition = TS.field(node, "condition")
       consequence = TS.field(node, "consequence") || return {value: nil, exits: false}
       alternative = TS.field(node, "alternative")
@@ -301,8 +304,8 @@ module Noir
         visit(condition, kind: kind)
       end
 
-      left, left_exits, then_writes = arm(consequence)
-      right, right_exits, else_writes = alternative ? arm(alternative) : {nil, false, nil}
+      left, left_exits, then_writes = arm(consequence, positive)
+      right, right_exits, else_writes = alternative ? arm(alternative, negative) : {nil, false, negative}
       return {value: nil, exits: true} if left_exits && right_exits
       if left_exits || right_exits
         # A direct return or throw cannot reach the next statement.
@@ -323,14 +326,32 @@ module Noir
       end
     end
 
-    # Adjacent assignments under the same unchanged flag run together.
-    # Restrict grouping to simple reads: calls, updates and assignments
-    # to the flag itself can change the result of the next check.
-    private def guarded_assignment(node) : {String, Node}?
-      return if TS.field(node, "alternative")
+    # Only bare flags and their negations are stable across adjacent
+    # assignments. A second call or a property lookup may differ.
+    private def guard_key(node) : {String, Bool}?
       condition = TS.field(node, "condition") || return
-      condition = TS.unwrap_expression(condition)
-      return unless TS.node_type(condition) == "identifier"
+      inverted = false
+      MAX_HANDLER_DEPTH.times do
+        condition = TS.unwrap_expression(condition)
+        case TS.node_type(condition)
+        when "identifier"
+          return {text(condition), inverted}
+        when "unary_expression"
+          op = TS.field(condition, "operator") || return
+          return unless text(op) == "!"
+          condition = TS.field(condition, "argument") || return
+          inverted = !inverted
+        else
+          return
+        end
+      end
+      nil
+    end
+
+    # Keep the final value per name on each path instead of buffering
+    # statements. Reads within a run see earlier writes on that path only.
+    private def guarded_assignment(node, flag, writes) : {String, Origin?}?
+      return if TS.field(node, "alternative")
       body = TS.field(node, "consequence") || return
       if TS.node_type(body) == "statement_block"
         return unless TS.named_arg_count(body) == 1
@@ -338,31 +359,37 @@ module Noir
       end
       return unless TS.node_type(body) == "expression_statement"
       expr = TS.first_named_arg(body) || return
+      expr = TS.unwrap_expression(expr)
       return unless TS.node_type(expr) == "assignment_expression"
       target = TS.field(expr, "left") || return
       return unless TS.node_type(target) == "identifier"
-      flag = text(condition)
-      return if text(target) == flag
+      name = text(target)
+      return if name == flag
       rhs = TS.field(expr, "right") || return
+      rhs = TS.unwrap_expression(rhs)
       case TS.node_type(rhs)
-      when "member_expression"
+      when "member_expression", "subscript_expression"
         base = TS.field(rhs, "object") || return
+        base = TS.unwrap_expression(base)
         return unless TS.node_type(base) == "identifier"
+        property = TS.field(rhs, "property") || TS.field(rhs, "index") || return
+        key = literal_key(property) || return
+        value = member(guarded_binding(base, writes), key)
       when "object"
         return unless TS.named_arg_count(rhs) == 0
+        value = Origin::None
       when "identifier"
+        value = guarded_binding(rhs, writes)
       else
         return
       end
-      {flag, body}
+      {name, value}
     end
 
-    private def apply_guarded(bodies) : Nil
-      changes = scoped do |scope|
-        bodies.each { |body| statement(body) }
-        scope.changes(@bindings)
-      end
-      join_writes(changes, nil)
+    private def guarded_binding(node, writes) : Origin?
+      name = text(node)
+      return writes[name] if writes && writes.has_key?(name)
+      @bindings[name]?
     end
 
     private def block_body(node) : Bool
@@ -378,24 +405,44 @@ module Noir
       end
       exits = false
       guard = nil.as(String?)
-      pending = nil.as(Array(Node)?)
+      positive = negative = nil.as(Writes?)
       TS.each_named_arg(node) do |child|
         kind = TS.node_type(child)
         # Function declarations remain callable from before the exit.
         next if exits && !kind.in?("function_declaration", "generator_function_declaration")
-        match = kind == "if_statement" ? guarded_assignment(child) : nil
-        if pending && guard != match.try(&.[0])
-          apply_guarded(pending)
-          pending = nil
+        test = if kind == "if_statement"
+                 child
+               elsif guard && kind == "return_statement"
+                 result = TS.first_named_arg(child).try { |arg| TS.unwrap_expression(arg) }
+                 result if result && TS.node_type(result) == "ternary_expression"
+               end
+        key = test.try { |expr| guard_key(expr) }
+        if guard && guard != key.try(&.[0])
+          join_writes(positive, negative)
+          guard = positive = negative = nil
         end
-        if match
-          guard, body = match
-          (pending ||= [] of Node) << body
-        else
-          exits = true if statement(child, kind)
+        if test && key
+          flag, inverted = key
+          yes, no = inverted ? {negative, positive} : {positive, negative}
+          if kind == "if_statement" && (write = guarded_assignment(test, flag, yes))
+            guard = flag
+            writes = inverted ? (negative ||= Writes.new) : (positive ||= Writes.new)
+            name, origin = write
+            writes[name] = origin
+            next
+          end
+          # A matching final test can read or exit with a different
+          # binding on each path. Join only after visiting its arms.
+          if guard
+            terminated = descend { conditional(test, yes, no)[:exits] }
+            exits = kind == "return_statement" || !!terminated
+            guard = positive = negative = nil
+            next
+          end
         end
+        exits = true if statement(child, kind)
       end
-      pending.try { |bodies| apply_guarded(bodies) }
+      join_writes(positive, negative) if guard
       exits
     end
 

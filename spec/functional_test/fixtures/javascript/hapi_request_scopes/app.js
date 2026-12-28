@@ -38,4 +38,18 @@ server.route([
     const fields = true ? req.state : req.headers;
     return fields.theme;
   } },
+  { method: 'GET', path: '/js-request-hardening/hapi/paired', handler(req) {
+    const preview = req.query.preview;
+    let fields;
+    if (preview) fields = req.headers;
+    if (!preview) fields = req.state;
+    return fields.theme;
+  } },
+  { method: 'GET', path: '/js-request-hardening/hapi/narrow', handler(req) {
+    const compact = req.query.compact;
+    let fields = req.query;
+    if (compact) fields = req.headers;
+    if (compact) return fields['x-limit'];
+    return fields.page;
+  } },
 ]);

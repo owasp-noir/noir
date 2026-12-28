@@ -687,4 +687,136 @@ describe Noir::JSHandlerRequestFields do
       b.next;
       JS
   end
+
+  it "joins complementary initializers without retaining a replaced source" do
+    expect_handler_fields(<<-JS, query: ["page", "locale"], headers: ["page", "locale"])
+      let fields = req.state, fresh;
+      if (flag) fields = req.query;
+      if (!flag) { fields = req.headers; }
+      fields.page;
+      if (!flag) fresh = req.headers;
+      if (flag) fresh = req.query;
+      fresh.locale;
+      JS
+  end
+
+  it "resolves dependent aliases against only the path that assigned them" do
+    expect_handler_fields(<<-JS, query: ["name"], headers: ["token"], cookies: ["name", "token"])
+      let a = req.query, left, right;
+      if (flag) a = req.headers;
+      if (!flag) left = a;
+      if (flag) left = req.state;
+      if (flag) right = a;
+      if (!flag) right = req.state;
+      left.name; right.token;
+      JS
+  end
+
+  it "keeps the original path for reads following a guarded return" do
+    expect_handler_fields(<<-JS, query: ["page"], headers: ["token"])
+      let a = req.query;
+      if (flag) a = req.headers;
+      if (flag) return a.token;
+      return a.page;
+      JS
+  end
+
+  it "passes the matching writes to the correct arm and preserves further writes" do
+    expect_handler_fields(<<-JS, query: ["prior", "page"], headers: ["token"], cookies: ["page"])
+      let a = req.query;
+      if (!flag) a = req.headers;
+      if (flag) { log(a.prior); } else { log(a.token); a = req.state; }
+      a.page;
+      JS
+  end
+
+  it "uses the complementary path on a negated throw and avoids dead reads" do
+    expect_handler_fields(<<-JS, query: ["reason"], cookies: ["sid"])
+      let fields = req.query;
+      if (flag) fields = req.state;
+      if (!flag) throw new Error(fields.reason);
+      else return fields.sid;
+      fields.dead;
+      JS
+  end
+
+  it "narrows a returned ternary through parentheses and type annotations" do
+    expect_handler_fields(<<-JS, query: ["page"], headers: ["x-tag"])
+      let data = req.query;
+      if (!(flag as boolean)) { data = req["headers"]!; }
+      return (flag ? data.page : data["x-tag"]) as string;
+      JS
+  end
+
+  it "handles repeated negations and comments without dropping earlier reads" do
+    expect_handler_fields(<<-JS, query: ["mode", "key"], headers: ["key"])
+      let fields = req.state, temp;
+      if (!flag) temp = req.query;
+      if (!flag) temp = temp.mode;
+      if (!!flag) fields = req.headers;
+      /* between */ if (!flag) fields = req.query;
+      fields.key;
+      JS
+  end
+
+  it "distinguishes a cleared alias from an untouched alias in one arm" do
+    expect_handler_fields(<<-JS, query: ["page"], headers: ["real"])
+      let fields = req.query;
+      if (flag) fields = other;
+      if (flag) return [fields.fake, req.headers.real];
+      return fields.page;
+      JS
+  end
+
+  it "stops correlating guards at different conditions, mutations, and calls" do
+    expect_handler_fields(<<-JS, query: ["a", "b", "c"], headers: ["a", "b", "c"], cookies: ["a", "b", "c"])
+      let a = req.query, b = req.query, c = req.query;
+      if (flag) a = req.headers;
+      if (!other) a = req.state;
+      a.a;
+      if (flag) b = req.headers;
+      flag = replacement;
+      if (!flag) b = req.state;
+      b.b;
+      if (flag) c = req.headers;
+      update();
+      if (!flag) c = req.state;
+      c.c;
+      JS
+  end
+
+  it "evaluates dynamic selectors normally and does not reuse paths across callbacks" do
+    expect_handler_fields(<<-JS, query: ["key", "outer"], headers: ["inner"], cookies: ["inner"])
+      let fields = req.query;
+      if (flag) fields = req[req.query.key];
+      const run = () => {
+        if (flag) fields = req.headers;
+        if (!flag) fields = req.state;
+        return fields.inner;
+      };
+      fields.outer;
+      JS
+  end
+
+  it "does not correlate repeated calls or property tests" do
+    expect_handler_fields(<<-JS, query: ["first", "second"], headers: ["first", "second"], cookies: ["first", "second"])
+      let a = req.query, b = req.query;
+      if (test()) a = req.headers;
+      if (!test()) a = req.state;
+      a.first;
+      if (options.mode) b = req.headers;
+      if (!options.mode) b = req.state;
+      b.second;
+      JS
+  end
+
+  it "keeps an intervening assignment to the tested flag visible" do
+    expect_handler_fields(<<-JS, query: ["page"], headers: ["page"], cookies: ["page"])
+      let a = req.query;
+      if (flag) a = req.headers;
+      if (flag) flag = other;
+      if (flag) a = req.state;
+      a.page;
+      JS
+  end
 end
