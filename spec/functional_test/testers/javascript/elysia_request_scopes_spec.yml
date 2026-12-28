@@ -1,5 +1,5 @@
 fixture: fixtures/javascript/elysia_request_scopes/
-counts: {techs: 1, endpoints: 3}
+counts: {techs: 1, endpoints: 5}
 endpoints:
   - url: "/js-request-hardening/elysia/search"
     method: "GET"
@@ -15,3 +15,12 @@ endpoints:
     method: "GET"
     params:
       - {name: "x-id", type: "header"}
+  - url: "/js-request-hardening/elysia/choose"
+    method: "GET"
+    params:
+      - {name: "mode", type: "header"}
+      - {name: "page", type: "query"}
+  - url: "/js-request-hardening/elysia/clear"
+    method: "GET"
+    params:
+      - {name: "mode", type: "header"}

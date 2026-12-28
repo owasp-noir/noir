@@ -16,4 +16,16 @@ server.route([
     const read = function req() { return req.query.phantom; };
     return [q.local, req.query.real];
   } },
+  { method: 'GET', path: '/js-request-hardening/hapi/replace', handler(req) {
+    let fields = req.query;
+    if (fields.preview) fields = req.headers;
+    else { fields = { ...req.headers }; }
+    return fields['x-format'];
+  } },
+  { method: 'GET', path: '/js-request-hardening/hapi/guard', handler(req) {
+    let fields;
+    if (req.query.skip) return null;
+    else fields = req.state;
+    return fields.sid;
+  } },
 ]);

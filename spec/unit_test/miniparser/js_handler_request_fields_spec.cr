@@ -445,4 +445,127 @@ describe Noir::JSHandlerRequestFields do
       h.fake;
       JS
   end
+
+  it "follows a common alias across braced and unbraced branches" do
+    expect_handler_fields(<<-JS, query: ["mode"], headers: ["x-id"])
+      let data;
+      if (req.query.mode) data = req.headers;
+      else /* fallback */ { data = { ...req.headers }; }
+      data["x-id"];
+      JS
+  end
+
+  it "replaces the previous container and drops fields overwritten in both arms" do
+    expect_handler_fields(<<-JS, cookies: ["sid"])
+      let a = req.query, b = req.headers;
+      if (flag) { a = req.state; b = {}; }
+      else { ({state: a} = req); b = local; }
+      a.sid; b.generated;
+      JS
+  end
+
+  it "compares final writes after restoring arm locals and closures" do
+    expect_handler_fields(<<-JS, query: ["page"], headers: ["token"], cookies: ["sid"])
+      let q = req.query, h;
+      if (flag) {
+        let q = req.state; q.sid; h = q; h = req.headers;
+      } else {
+        const q = req.state; const later = () => { h = q; };
+        h = req.headers;
+      }
+      q.page; h.token;
+      JS
+  end
+
+  it "keeps sibling reads independent of writes and joins nested alternatives" do
+    expect_handler_fields(<<-JS, query: ["mode", "before"], headers: ["token"])
+      let a = req.query;
+      if (req.query.mode) a = req.headers;
+      else if (a.before) a = { ...req.headers };
+      else a = req.headers;
+      a.token;
+      JS
+  end
+
+  it "separates ternary side effects from the value of each arm" do
+    expect_handler_fields(<<-JS, query: ["mode"], headers: ["token"], cookies: ["sid"])
+      let data = req.query;
+      const other = req.query.mode ? (data = req.headers, req.state) : (data = req.headers, req.state);
+      data.token; other.sid;
+      JS
+  end
+
+  it "forgets stale aliases without guessing between two replacements" do
+    expect_handler_fields(<<-JS)
+      let a = req.query, b = req.headers;
+      if (flag) a = req.state; else a = req.headers;
+      flag ? (b = local) : (b = {});
+      a.ambiguous; b.generated;
+      JS
+  end
+
+  it "retains only writes from the arm that continues after a guard" do
+    expect_handler_fields(<<-JS, query: ["exit"], headers: ["token"], cookies: ["sid"])
+      let a = req.query, b;
+      if (flag) { a = req.headers; } else return req.query.exit;
+      if (other) { b = req.query; throw new Error(b.exit); /* done */ }
+      else b = req.state;
+      a.token; b.sid;
+      JS
+  end
+
+  it "keeps nested returns local to their function and optional branches" do
+    expect_handler_fields(<<-JS, query: ["page"])
+      let a = req.query, b;
+      if (flag) { const cb = () => { return; }; if (maybe) return; }
+      else { a = {}; b = req.headers; }
+      a.page; b.fake;
+      JS
+  end
+
+  it "restores joined aliases at loop, callback and lexical boundaries" do
+    expect_handler_fields(<<-JS, query: ["page"], headers: ["inner", "loop"], cookies: ["local"])
+      let data = req.query;
+      const later = () => {
+        if (flag) data = req.headers; else data = req.headers;
+        data.inner;
+      };
+      while (ready) {
+        flag ? (data = req.headers) : (data = req.headers);
+        data.loop;
+      }
+      { let data; if (flag) data = req.state; else data = req.state; data.local; }
+      data.page;
+      JS
+  end
+
+  it "bounds nested joins and restores the walk depth" do
+    choices = "flag ? other : " * 1000 + "last"
+    depth = Fiber.current.noir_ts_walk_depth
+    cutoffs = Fiber.current.noir_ts_walk_cutoffs
+    expect_handler_fields("#{choices}; req.query.after;", query: ["after"])
+    Fiber.current.noir_ts_walk_depth.should eq(depth)
+    Fiber.current.noir_ts_walk_cutoffs.should be > cutoffs
+  end
+
+  it "skips unreachable reads after both arms exit but keeps hoisted functions" do
+    expect_handler_fields(<<-JS, query: ["choice", "page"], headers: ["mode"], cookies: ["sid"])
+      let fields = req.query;
+      if (fields.choice) { return read(); }
+      else if (req.headers.mode) throw new Error(req.state.sid);
+      else return null;
+      fields.unreachable;
+      function read() { return fields.page; }
+      JS
+  end
+
+  it "limits early exits to their block and keeps the continuing path" do
+    expect_handler_fields(<<-JS, query: ["real"], headers: ["token"])
+      const read = () => { return req.query.real; req.query.dead; };
+      let fields;
+      if (flag) { if (other) return read(); else throw new Error(); }
+      else fields = req.headers;
+      fields.token;
+      JS
+  end
 end
