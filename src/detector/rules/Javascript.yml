@@ -670,6 +670,24 @@ Mcp:
       - {path: package.json, content: '{"dependencies":{"@modelcontextprotocol/client":"1"},"name":"@modelcontextprotocol/server"}'}
       - {path: notes.js, content: "// import { McpServer } from '@modelcontextprotocol/server';"}
 
+Meteor:
+  key: js_meteor
+  files: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .mts, .cts, .tsx]}
+  match:
+    any:
+      - javascript_import: meteor/meteor
+      - javascript_import: meteor/webapp
+      - regex: '(?m)^[ \t]*(?:Meteor\s*\.\s*(?:methods|publish)|WebApp\s*\.\s*(?:handlers|connectHandlers|rawConnectHandlers)\s*\.\s*\w+)\s*\('
+  examples:
+    match:
+      - {path: 'server.js', content: "import { Meteor as M } from 'meteor/meteor'"}
+      - {path: 'server.ts', content: "import { WebApp } from 'meteor/webapp'"}
+      - {path: 'app.js', content: "Meteor.methods({ ping() {} })"}
+    no_match:
+      - {path: 'demo.js', content: "// Meteor.methods({})"}
+      - {path: 'app.js', content: "import { Meteor } from 'unrelated'"}
+      - {path: 'notes.txt', content: "Meteor.publish('items', list)"}
+
 MiddyHttpRouter:
   key: js_middy_http_router
   files: {extensions: [.js, .mjs, .cjs, .jsx, .ts, .mts, .cts, .tsx]}
