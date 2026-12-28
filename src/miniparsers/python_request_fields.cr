@@ -117,21 +117,28 @@ module Noir::PythonRequestFields
               bindings : (Hash(String, String) | Inputs)? = nil, forwarded : Forwarded? = nil,
               helper_calls : HelperCalls? = nil, constants : PythonRequestKeys::Globals? = nil,
               helper_sites : Set(Int32)? = nil, builtin_type : Bool = true,
+              header_properties : Hash(String, String)? = nil, mapping_returns : Inputs? = nil,
+              exit_state : Inputs? = nil,
               key_functions : PythonRequestKeys::Functions? = nil,
-              events : Array(PythonSourceIndex::Event) = index.events,
+              events : Slice(PythonSourceIndex::Event)? = nil,
               root_scope : Int32? = index.functions.first?.try(&.row),
               constructors : Set(String)? = nil,
               alternate_accessor : String? = nil, body_methods : Hash(String, String)? = nil) : Array(Tuple(String, String))
     result = [] of Tuple(String, String)
     check_body = attrs["json_body"]? == "json"
-    return result if index.reads.empty? && !index.key_reads && getters.empty? && !check_body && !attribute_methods && !json_helpers && !forwarded && !helper_calls && !body_methods
+    return result if !exit_state && !header_properties && index.reads.empty? && !index.key_reads && getters.empty? && !check_body && !attribute_methods && !json_helpers && !forwarded && !helper_calls && !body_methods
     states = States.new
     saved = nil.as(Hash(Int32, State)?)
     arms = nil.as(Array(State)?)
     # A slice of module events may contain no computed reads even when
     # other handlers in the file use them. Resolve globals only on demand.
-    track_keys = helper_calls || (index.key_reads && (events.same?(index.events) || events.any?(&.kind.key_read?)))
-    if bindings && (function = index.functions.first?)
+    track_keys = helper_calls || (index.key_reads && (!events || events.any?(&.kind.key_read?)))
+    # A Flask path parameter can hide the request proxy. A helper may
+    # still receive the proxy explicitly through its caller's bindings.
+    if header_properties && !bindings && index.scope_declaration(root_scope).try(&.params.any?(&.name.==(accessor)))
+      state_for(index, root_scope, states, accessor)[accessor] = nil
+    end
+    if bindings && (function = index.scope_declaration(root_scope))
       state = state_for(index, function.row, states, accessor)
       bindings.each { |name, type| state[name] = type }
     end
@@ -139,7 +146,7 @@ module Noir::PythonRequestFields
     body_read = false
     saved_binding = nil.as(Binding)
     saved_group = nil.as(Array(Binding)?)
-    events.each do |event|
+    (events || index.event_slice).each do |event|
       case event.kind
       when .save_group?, .join_group?
         # Compact groups cannot nest. Reuse one buffer across sibling
@@ -220,6 +227,11 @@ module Noir::PythonRequestFields
           next
         end
         type = mapping_type(index, ~event.index, assignment.receiver, state, readers, attrs, constructors)
+        if !type && mapping_returns && assignment.kind == "call" &&
+           (match = assignment.value.match(/\A(\w+)\s*\(\s*\)\z/)) && !state.has_key?(match[1])
+          # Never share the mutable mapping identity across calls.
+          type = copy_mapping(mapping_returns[match[1]]?)
+        end
         if !type && track_keys
           if assignment.kind == "call" && assignment.value.starts_with?("type(") && builtin_type && !state.has_key?("type")
             if members = PythonRequestKeys.namespace(assignment.value)
@@ -290,10 +302,17 @@ module Noir::PythonRequestFields
         key = call.argument(0, "name").try(&.literal) || next
         result << {key, type}
       when .attribute?
-        next if !attribute_methods && (!check_body || body_read)
+        next if !header_properties && !attribute_methods && (!check_body || body_read)
         attr = index.attributes[event.index]
         next if bindings && index.non_comprehension_scope(attr.scope) != root_scope
         next if attr.invoked
+        if (header = header_properties.try(&.[attr.name]?)) && index.non_comprehension_scope(attr.scope) == root_scope
+          state = state_for(index, attr.scope, states, accessor)
+          if (attr.receiver == accessor || state.has_key?(attr.receiver)) &&
+             reader?(attr.receiver, state, readers) && !state.has_key?("#{attr.receiver}.#{attr.name}")
+            result << {header, "header"}
+          end
+        end
         if check_body && attr.name == "json_body"
           state = state_for(index, attr.scope, states, accessor)
           body_read ||= reader?(attr.receiver, state, readers)
@@ -350,8 +369,34 @@ module Noir::PythonRequestFields
         end
       end
     end
+    if exit_state
+      exit_state.merge!(state_for(index, root_scope, states, accessor))
+    end
     result << {"body", "json"} if body_read && result.none? { |_, type| type == "json" }
     result.uniq!
+  end
+
+  # The index records only a single unconditional return. Reuse the
+  # helper's final bindings, including exclusions from local writes.
+  def returned_mapping(index : PythonSourceIndex, row : Int32, accessor : String,
+                       attrs : Hash(String, String), constructors : Set(String)) : Binding
+    events = index.function_events(row) || return
+    call = index.returned_call(row)
+    if call
+      return unless call.receiver.empty? && constructors.includes?(call.name) && call.args.size == 1
+      arg = call.args.first
+      return if arg.keyword || arg.kind.in?("dictionary_splat", "list_splat")
+      receiver = arg.value
+    else
+      receiver = index.returned_values[row]? || return
+    end
+    state = State.new
+    extract(index, accessor, attrs, events: events, root_scope: row, bindings: Inputs.new,
+      constructors: constructors, exit_state: state)
+    return if call && state.has_key?(call.name)
+    source = binding_type(receiver, state, Readers.new(accessor, nil), attrs)
+    source = source.items if call && source.is_a?(Facts) && source.items
+    copy_mapping(source, plain_dict: !!call)
   end
 
   @[AlwaysInline]
