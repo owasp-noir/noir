@@ -633,7 +633,15 @@ module Noir
       return false if depth > MAX_ALIAS_DEPTH
       case ctx.grammar.type(node)
       when "identifier"
-        name = text(node, ctx)
+        # Reuse the canonical name on hot paths. Binding and shadow
+        # checks still run for every match, including negative imports.
+        start = LibTreeSitter.ts_node_start_byte(node).to_i
+        length = LibTreeSitter.ts_node_end_byte(node).to_i - start
+        name = if length == expected.bytesize && ctx.source.to_slice[start, length] == expected.to_slice
+                 expected
+               else
+                 ctx.source.byte_slice(start, length)
+               end
         if ctx.decls.has_key?(name)
           decl = ctx.static_decl(node) || return false
           return effect_module?(decl, expected, ctx, depth + 1)
@@ -744,21 +752,21 @@ module Noir
       return if depth > MAX_ALIAS_DEPTH
       case ctx.grammar.type(expr)
       when "identifier"
-        # Bare imported schema references have no local definition.
         name = text(expr, ctx)
-        return name unless ctx.decls.has_key?(name)
-        decl = ctx.static_decl(expr) || return
-        return effect_param(decl, ctx, index, depth + 1)
+        if ctx.decls.has_key?(name)
+          decl = ctx.static_decl(expr) || return
+          return effect_param(decl, ctx, index, depth + 1)
+        end
+        # Keep external parameter names unless the binding is a known
+        # Effect export. Primitive schemas use their position instead.
+        bindings = ctx.effect_bindings || return
+        return name unless bindings.operations.has_key?(name) || bindings.members.has_key?(name)
+        return index.to_s if EffectBindings::PATH_SCHEMAS.includes?(effect_member(expr, "Schema", ctx))
       when "member_expression"
-        property = TreeSitter.field(expr, ctx.grammar.property_id) || return
-        return unless text(property, ctx).in?("String", "NonEmptyString", "NumberFromString", "UUID", "ULID", "BooleanFromString", "BigInt", "Date")
-        mod = TreeSitter.field(expr, ctx.grammar.object_id) || return
-        return index.to_s if effect_module?(mod, "Schema", ctx)
+        return index.to_s if EffectBindings::PATH_SCHEMAS.includes?(effect_member(expr, "Schema", ctx))
       when "call_expression"
         return "#{index}?" if optional_effect_schema?(expr, ctx)
-        return unless call_property(expr, ctx) == "param"
-        object = receiver(expr, ctx) || return
-        return unless effect_module?(object, "HttpApiSchema", ctx)
+        return unless effect_operation(expr, "HttpApiSchema", ctx) == "param"
         name = first_arg(expr, ctx).try { |arg| string_value(arg, ctx) } || return
         schema = second_arg(expr, ctx) || return
         resolved = static_value(schema, ctx)
@@ -768,9 +776,7 @@ module Noir
     end
 
     private def optional_effect_schema?(node, ctx) : Bool
-      return false unless call_property(node, ctx) == "optional" && first_arg(node, ctx)
-      mod = receiver(node, ctx) || return false
-      effect_module?(mod, "Schema", ctx)
+      effect_operation(node, "Schema", ctx) == "optional" && !first_arg(node, ctx).nil?
     end
 
     # --- @hono/zod-openapi -------------------------------------------------
@@ -971,21 +977,18 @@ module Noir
       when "class_declaration", "abstract_class_declaration"
         superclass_value(node).try { |expr| fields = schema_fields(expr, ctx, depth + 1) }
       when "call_expression"
-        property = call_property(node, ctx)
+        property = ctx.effect_bindings ? effect_schema_property(node, ctx) : call_property(node, ctx)
         arg = first_arg(node, ctx)
         function = TreeSitter.field(node, "function")
-        if ctx.effect_bindings
-          if property.in?("Struct", "Union")
-            return fields unless schema_call?(node, ctx)
-          elsif shape = effect_shape(node, ctx, depth)
+        if ctx.effect_bindings && !property.in?("Struct", "Union")
+          if shape = effect_call_shape(node, ctx, depth, property)
             return shape.values.compact
-          elsif property == "extend" || (function && SCHEMA_CLASS_CALLS.includes?(call_property(function, ctx)))
-            return fields
           end
+          return fields if property == "extend"
         end
         if property && SCHEMA_OBJECT_CALLS.includes?(property)
           fields = schema_fields(arg, ctx, depth + 1) if arg
-        elsif function && (curried = call_property(function, ctx)) && SCHEMA_CLASS_CALLS.includes?(curried)
+        elsif !ctx.effect_bindings && function && (curried = call_property(function, ctx)) && SCHEMA_CLASS_CALLS.includes?(curried)
           fields = schema_fields(arg, ctx, depth + 1) if arg
         elsif property.in?("union", "discriminatedUnion")
           tuple = property == "discriminatedUnion" ? second_arg(node, ctx) : arg

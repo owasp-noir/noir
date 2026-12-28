@@ -1,0 +1,30 @@
+fixture: fixtures/typescript/effect_bindings/
+counts: {techs: 1, endpoints: 6}
+endpoints:
+  - url: "/contacts"
+    method: "POST"
+    params:
+      - {name: "contact_id", type: "json"}
+      - {name: "email", type: "json"}
+      - {name: "x-tenant", type: "header"}
+  - url: "/contacts/:id"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/search/:0"
+    method: "GET"
+    params:
+      - {name: "0", type: "path"}
+      - {name: "email", type: "query"}
+  - url: "/tickets"
+    method: "POST"
+    params:
+      - {name: "user_id", type: "json"}
+  - url: "/tickets/find"
+    method: "POST"
+    params:
+      - {name: "user_id", type: "query"}
+  - url: "/tickets/submit"
+    method: "POST"
+    params:
+      - {name: "subject", type: "form"}
