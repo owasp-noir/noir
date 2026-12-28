@@ -1,0 +1,151 @@
+fixture: fixtures/python/flask_method_aliases/
+counts: {techs: 1, endpoints: 37}
+endpoints:
+  - url: "/alias"
+    method: GET
+    params:
+      - {name: "page", type: query}
+  - url: "/alias"
+    method: POST
+    params:
+      - {name: "create", type: cookie}
+  - url: "/copy"
+    method: GET
+    params:
+      - {name: "read", type: query}
+  - url: "/copy"
+    method: POST
+    params:
+      - {name: "write", type: query}
+  - url: "/copy"
+    method: PUT
+    params:
+      - {name: "write", type: query}
+  - url: "/normalized"
+    method: GET
+    params:
+      - {name: "View", type: header}
+  - url: "/normalized"
+    method: POST
+    params:
+      - {name: "title", type: form}
+  - url: "/remapped"
+    method: GET
+    params:
+      - {name: "find", type: query}
+  - url: "/remapped"
+    method: POST
+    params:
+      - {name: "save", type: query}
+  - url: "/flag"
+    method: GET
+    params:
+      - {name: "lang", type: query}
+  - url: "/flag"
+    method: POST
+    params:
+      - {name: "lang", type: cookie}
+  - url: "/negated"
+    method: GET
+    params:
+      - {name: "list", type: query}
+  - url: "/negated"
+    method: PATCH
+    params:
+      - {name: "Version", type: header}
+  - url: "/negated"
+    method: POST
+    params:
+      - {name: "Version", type: header}
+  - url: "/group"
+    method: GET
+    params:
+      - {name: "limit", type: query}
+  - url: "/group"
+    method: POST
+    params:
+      - {name: "Update", type: header}
+  - url: "/group"
+    method: PUT
+    params:
+      - {name: "Update", type: header}
+  - url: "/literal"
+    method: GET
+    params:
+      - {name: "published", type: query}
+  - url: "/literal"
+    method: POST
+    params:
+      - {name: "draft", type: cookie}
+  - url: "/combine"
+    method: DELETE
+    params:
+      - {name: "Remove", type: header}
+  - url: "/combine"
+    method: GET
+    params:
+      - {name: "active", type: query}
+  - url: "/combine"
+    method: POST
+    params:
+      - {name: "active", type: query}
+  - url: "/cases"
+    method: DELETE
+    params:
+      - {name: "Confirm", type: header}
+  - url: "/cases"
+    method: GET
+    params:
+      - {name: "items", type: query}
+  - url: "/cases"
+    method: POST
+    params:
+      - {name: "draft", type: cookie}
+  - url: "/nested"
+    method: GET
+    params:
+      - {name: "find", type: query}
+  - url: "/nested"
+    method: POST
+    params:
+      - {name: "add", type: query}
+  - url: "/nested"
+    method: PUT
+    params:
+      - {name: "edit", type: query}
+  - url: "/multiline"
+    method: GET
+    params:
+      - {name: "query", type: query}
+  - url: "/multiline"
+    method: POST
+    params:
+      - {name: "submit", type: query}
+  - url: "/branch"
+    method: GET
+    params:
+      - {name: "term", type: query}
+  - url: "/branch"
+    method: POST
+    params:
+      - {name: "New", type: header}
+  - url: "/branch"
+    method: PUT
+    params:
+      - {name: "edit", type: cookie}
+  - url: "/helper"
+    method: GET
+    params:
+      - {name: "show", type: query}
+  - url: "/helper"
+    method: PATCH
+    params:
+      - {name: "modify", type: query}
+  - url: "/rebound"
+    method: GET
+    params:
+      - {name: "preview", type: query}
+  - url: "/rebound"
+    method: POST
+    params:
+      - {name: "created", type: cookie}

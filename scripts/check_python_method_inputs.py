@@ -1,4 +1,4 @@
-"""Check the fixed Flask method fixture and a generated matrix without starting a server."""
+"""Check Flask method fixtures and generated matrices without starting a server."""
 
 import argparse
 import ast
@@ -21,6 +21,20 @@ PREDICATES = (
     '(request.method == "GET" or request.method == "PUT")',
     'request.method != "GET" and request.method != "PUT"',
 )
+ALIAS_CASES = (
+    ("verb = request.method", 'verb == "GET"'),
+    ("verb = request.method", '"PUT" != verb'),
+    ("verb = request.method.lower()", 'verb == "get"'),
+    ("verb = request.method", 'verb.lower() in ("post", "put")'),
+    ("verb = request.method.lower()", 'verb.upper() == "POST"'),
+    ('writing = request.method in ["POST", "PUT"]', "writing"),
+    ('reading = request.method == "GET"', "not reading"),
+    ('read = "GET"', "request.method == read"),
+    ('writes = {"POST", "PUT"}', "request.method in writes"),
+    ('writes = ["POST", "PUT"]', "request.method not in writes"),
+    ('writes = ("POST", "PUT")', "request.method in writes"),
+    ("verb = request.method", 'verb == "GET" or verb == "PUT"'),
+)
 FORMS = (
     '''if {test}:
         return request.args["first"]
@@ -34,13 +48,17 @@ FORMS = (
 )
 
 
-def generate(directory):
+def generate(directory, *, aliases=False):
     code = ["from flask import Flask, request\napp = Flask(__name__)\n"]
-    for i, (predicate, form) in enumerate(itertools.product(PREDICATES, FORMS)):
+    cases = ALIAS_CASES if aliases else [("", predicate) for predicate in PREDICATES]
+    for i, ((setup, predicate), form) in enumerate(itertools.product(cases, FORMS)):
+        body = form.format(test=predicate)
+        if setup:
+            body = setup + "\n    " + body
         code.append(f'''
 @app.route("/data/{i}", methods=["GET", "POST", "PUT"])
 def case_{i}():
-    {form.format(test=predicate)}
+    {body}
 ''')
     (directory / "app.py").write_text("".join(code), encoding="utf-8")
 
@@ -69,6 +87,49 @@ def runtime_inputs(directory):
     return rows
 
 
+def mixed_inputs(directory):
+    """Run with both flag values and record every query getter that executes."""
+    from flask import Request
+    from werkzeug.datastructures import ImmutableMultiDict
+
+    code = ["from flask import Flask, request\napp = Flask(__name__)\n"]
+    for i, (op, assigned, use_alias) in enumerate(itertools.product(("and", "or"), (False, True), (False, True))):
+        method = "verb" if use_alias else "request.method"
+        predicate = f'{method} == "GET" {op} request.args.get("force")'
+        body = ["verb = request.method"] if use_alias else []
+        if assigned:
+            body.append(f"allowed = {predicate}")
+            predicate = "allowed"
+        body.extend([f"if {predicate}:", '    return request.args.get("first")', 'return request.args.get("second")'])
+        code.append(f'\n@app.route("/mixed/{i}", methods=["GET", "POST"])\ndef case_{i}():\n    ')
+        code.append("\n    ".join(body) + "\n")
+    path = directory / "app.py"
+    path.write_text("".join(code), encoding="utf-8")
+    app = runpy.run_path(str(path))["app"]
+
+    class QueryLog(ImmutableMultiDict):
+        def get(self, key, *args, **kwargs):
+            seen.add(key)
+            return super().get(key, *args, **kwargs)
+
+    class LoggedRequest(Request):
+        parameter_storage_class = QueryLog
+
+    app.request_class = LoggedRequest
+    rows = []
+    for rule in app.url_map.iter_rules():
+        if rule.endpoint == "static":
+            continue
+        for method in ("GET", "POST"):
+            seen = set()
+            for value in ("", "yes"):
+                with app.test_request_context(rule.rule, method=method, query_string={"force": value}):
+                    app.view_functions[rule.endpoint]()
+            rows.append({"url": rule.rule, "method": method,
+                         "params": [{"name": name, "type": "query"} for name in sorted(seen)]})
+    return rows
+
+
 def check(binary, directory, expected):
     output = subprocess.check_output([binary, "scan", directory, "--strict", "--no-log", "-f", "json"])
     report = json.loads(output)
@@ -85,18 +146,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, nargs="?", default=Path("bin/noir"))
     binary = parser.parse_args().binary.resolve()
-    fixture = ROOT / "fixtures/python/flask_method_inputs"
-    labels = ROOT / "testers/python/flask_method_inputs_spec.yml"
-    reference = runtime_inputs(fixture)
-    if reference != yaml.safe_load(labels.read_text(encoding="utf-8"))["endpoints"]:
-        raise ValueError("Fixture labels differ from the Flask responses")
-    fixture_ok = check(binary, fixture, reference)
+    passed = True
+    for name in ("flask_method_inputs", "flask_method_aliases"):
+        fixture = ROOT / "fixtures/python" / name
+        labels = ROOT / "testers/python" / f"{name}_spec.yml"
+        reference = runtime_inputs(fixture)
+        if reference != yaml.safe_load(labels.read_text(encoding="utf-8"))["endpoints"]:
+            raise ValueError(f"{name} labels differ from the Flask responses")
+        passed &= check(binary, fixture, reference)
     with tempfile.TemporaryDirectory() as tmp:
-        matrix = Path(tmp) / "matrix"
-        matrix.mkdir()
-        generate(matrix)
-        matrix_ok = check(binary, matrix, runtime_inputs(matrix))
-    return 0 if fixture_ok and matrix_ok else 1
+        for name in ("matrix", "aliases"):
+            matrix = Path(tmp) / name
+            matrix.mkdir()
+            generate(matrix, aliases=name == "aliases")
+            passed &= check(binary, matrix, runtime_inputs(matrix))
+        mixed = Path(tmp) / "mixed"
+        mixed.mkdir()
+        passed &= check(binary, mixed, mixed_inputs(mixed))
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":
