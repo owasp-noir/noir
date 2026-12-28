@@ -395,6 +395,7 @@ module Noir::Detection
     # every probe would otherwise be memoized as basename-only and lose
     # the path check entirely.
     return true if detector.path_sensitive?
+    return false if detector.is_a?(RuleDetector) && detector.basename_only?
 
     sample_suffixes = [
       ".java", ".js", ".ts", ".tsx", ".rb", ".py", ".go", ".json", ".yml",

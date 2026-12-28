@@ -171,3 +171,51 @@ describe "Framework range source boundaries" do
       GO
   end
 end
+
+describe "Framework multipart forms" do
+  %w[gin echo fiber].each do |framework|
+    it "reads files from #{framework} multipart results without file metadata" do
+      guarded_inputs(<<-GO, framework, "POST").should eq([{"files", "form"}])
+        form, err := c.MultipartForm()
+        if err != nil { return }
+        for _, file := range form.File["files"] {
+          _ = file.Header.Get("Content-Type")
+        }
+        GO
+    end
+
+    it "follows #{framework} multipart value aliases" do
+      guarded_inputs(<<-GO, framework).should eq([{"title", "form"}])
+        read := c.MultipartForm
+        form, _ := read()
+        fields := form.Value
+        key := "title"
+        _ = fields[key][0]
+        GO
+    end
+
+    it "ignores #{framework} multipart writes and unrelated maps" do
+      guarded_inputs(<<-GO, framework, "POST").should be_empty
+        form, _ := c.MultipartForm()
+        form.Value["internal"] = []string{"new"}
+        { form := other; _ = form.File["shadow"] }
+        local, _ := client.MultipartForm()
+        _ = local.File["local"]
+        GO
+    end
+  end
+
+  it "recognizes underlying request fields through Gin and Echo" do
+    guarded_inputs(%(_ = c.Request.MultipartForm.File["photo"])).should eq([{"photo", "form"}])
+    guarded_inputs(%(_ = c.Request().MultipartForm.Value["alt"]), "echo").should eq([{"alt", "form"}])
+  end
+
+  it "respects request method guards" do
+    guarded_inputs(<<-GO).should eq([{"page", "query"}])
+      if c.Request.Method == "POST" {
+        form, _ := c.MultipartForm()
+        _ = form.File["post"]
+      } else { c.Query("page") }
+      GO
+  end
+end

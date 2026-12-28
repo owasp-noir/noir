@@ -402,3 +402,80 @@ Use 100 sibling Gin handler files with GET and POST registrations per handler. E
 The parser measurement calls `apply_context_reads` 3,000 times on one handler and both endpoints with the same resolver. Each iteration checks both names and clears both parameter lists. After ten warmups and a collection, measure elapsed time and the change in `GC.stats.total_bytes`. This counts cumulative allocations, distinct from process peak RSS.
 
 Reusing Go node names and indexing field writes with local declarations reduced parser allocations by 37%. The CLI was faster in 19 of 40 pairs. The median paired difference was +10 ms, with the middle half spanning approximately −136 to +138 ms. Across the two sets of CLI runs the medians increased by 4.5% for wall time and 0.8% for peak RSS. The isolated improvement did not establish an end-to-end speedup.
+
+## Multipart inputs in framework examples
+
+Use the four revisions under [Framework examples](#framework-examples) above.
+Extract `.go`, `go.mod` and `go.sum` files outside vendor directories, retaining
+only `_examples` for Chi. From the Noir checkout run
+
+```sh
+python3 scripts/check_go_examples.py bin/noir \
+  --gin "$ROOT/examples" --echo "$ROOT/echox" \
+  --fiber "$ROOT/recipes" --chi "$ROOT/chi"
+```
+
+The script scans each application separately. The labels cover explicit
+registrations and input names and types read by handlers and middleware.
+An unmatched method and URL counts as a route error. Input errors are
+counted only on matched routes. This sample deliberately includes upload
+examples and does not estimate the error rate across all Go projects.
+
+| Framework | Applications | Routes | Inputs | Missing before | Missing after |
+|---|---:|---:|---:|---:|---:|
+| Gin | 11 | 25 | 22 | 1 | 0 |
+| Echo | 4 | 9 | 15 | 1 | 0 |
+| Fiber | 7 | 10 | 13 | 2 | 0 |
+| Chi | 3 | 11 | 10 | 0 | 0 |
+
+Both versions matched all 55 routes and returned no extra inputs. The
+four missing keys were `files` on Gin and Echo and `documents` on two Fiber
+handlers. Scanning the four full roots together yielded 424 endpoints.
+Only those four parameter lists changed. The other endpoints in this
+combined scan were checked for stability without independent labels.
+
+### Multipart regression rounds
+
+Each round scanned a separate application with one POST route. The cases
+use a named handler for odd rounds and an inline handler for even rounds.
+Gin, Echo and Fiber read the result of `c.MultipartForm()`. Chi reads
+`r.MultipartForm` on a standard HTTP request.
+
+| Gin | Echo | Fiber | Chi | Expected behavior | Before | After |
+|---:|---:|---:|---:|---|---|---|
+| 1 | 9 | 17 | 25 | Read a file key | Fail | Pass |
+| 2 | 10 | 18 | 26 | Read the first text value as a form input | Fail | Pass |
+| 3 | 11 | 19 | 27 | Range over files and ignore file headers | Fail | Pass |
+| 4 | 12 | 20 | 28 | Resolve an aliased map and local key | Fail | Pass |
+| 5 | 13 | 21 | 29 | Ignore a write to the value map | Pass | Pass |
+| 6 | 14 | 22 | 30 | Keep the read before a nested declaration shadows the form | Fail | Pass |
+| 7 | 15 | 23 | 31 | Stop following a reassigned form | Fail | Pass |
+| 8 | 16 | 24 | 32 | Skip a key supplied by the environment | Pass | Pass |
+
+All 32 rounds matched after the change. The existing 235 Go fixture
+directories retained their 1,825 method, URL and parameter records.
+The YAML comparison matched 945 endpoints across 131 testers, including
+the new multipart fixture.
+
+### CLI measurements
+
+Both executables used Linux, Crystal 1.22 and `just build-compact` on
+`a9341a529`, one with this patch. On an empty scan, 84 of 110 CPU samples
+included regex construction and 18 included built-in detector rule
+initialization. These groups overlap. The patch defers rule patterns until
+a predicate runs and skips directory probes for basename-only rule gates.
+
+Use the 200-route Gin switch workload above and the four source roots
+together. Run fresh CLI processes with `scan <roots...> -f json --no-log`
+using the sampling method in [go_scan_memory.py](go_scan_memory.py).
+Discard a warmup per binary per batch and alternate order within 32 pairs
+per workload. The four-root run used batches of 8 and 24 pairs. No build
+ran concurrently. The table shows medians.
+
+| Workload | Wall ms before / after | CPU ms before / after | Peak RSS KiB before / after | Faster pairs |
+|---|---:|---:|---:|---:|
+| Gin switch | 576.5 / 502 | 594 / 510.5 | 67430 / 66568 | 26/32 |
+| Four roots | 2476.5 / 2513 | 3036.5 / 3112.5 | 110294 / 109086 | 15/32 |
+
+Median paired wall-time changes were −55 ms and +11.5 ms respectively.
+The smaller scan improved. The four-root run showed no consistent speedup.

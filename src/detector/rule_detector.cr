@@ -1,4 +1,5 @@
 require "../models/detector"
+require "./rules/pattern"
 require "../utils/json"
 require "../minilexers/js_lexer"
 require "../miniparsers/clojure_scanner"
@@ -56,12 +57,6 @@ module Noir::DetectorRules
     end
   end
 
-  def self.strings(node : YAML::Any) : Array(String)
-    values = node.as_a?.try(&.map(&.as_s)) || [node.as_s]
-    raise ArgumentError.new("expected nonempty strings") if values.empty? || values.any?(&.empty?)
-    values
-  end
-
   private def self.parse(registry_name : String, node : YAML::Any) : Rule
     check_keys(node, %w[key gate files match fallback examples])
     key = node["key"].as_s
@@ -112,13 +107,12 @@ module Noir::DetectorRules
     when "files"
       gate = Gate.parse(value)
       ->(_d : Detector, p : String, _s : String) { gate.matches?(p) }
-    when "contains"
-      markers = Regex.union(strings(value))
-      ->(d : Detector, _p : String, s : String) { d.content_matches?(s, markers) }
+    when "contains", "regex"
+      pattern = Pattern.new(strings(value), literal: key.as_s == "contains")
+      ->(d : Detector, _p : String, s : String) { d.content_matches?(s, pattern.get) }
     when "clojure_code"
-      patterns = strings(value).map { |source| Regex.new(source) }
-      pattern = patterns.size == 1 ? patterns.first : Regex.union(patterns)
-      ->(d : Detector, _p : String, s : String) { d.content_matches?(Noir::ClojureScanner.mask_code(s), pattern) }
+      pattern = Pattern.new(strings(value))
+      ->(d : Detector, _p : String, s : String) { d.content_matches?(Noir::ClojureScanner.mask_code(s), pattern.get) }
     when "json_path"
       levels = value.as_a.map { |level| strings(level) }
       raise ArgumentError.new("empty JSON path") if levels.empty?
@@ -126,10 +120,6 @@ module Noir::DetectorRules
         root = json_any?(s)
         root ? json_path?(root, levels, 0) : false
       }
-    when "regex"
-      patterns = strings(value).map { |source| Regex.new(source) }
-      pattern = patterns.size == 1 ? patterns.first : Regex.union(patterns)
-      ->(d : Detector, _p : String, s : String) { d.content_matches?(s, pattern) }
     else
       dependency(key.as_s, value)
     end
@@ -261,6 +251,12 @@ class RuleDetector < Detector
 
   def applicable?(filename : String) : Bool
     @rule.gate.matches?(filename)
+  end
+
+  # A declarative gate with no directory terms can skip the probe sweep.
+  def basename_only? : Bool
+    self.class == RuleDetector && @rule.gate.path_segments.empty? &&
+      @rule.gate.extensions.none? { |ext| ext.includes?('/') || ext.includes?('\\') }
   end
 
   def requires_scan_files? : Bool

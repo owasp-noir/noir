@@ -277,12 +277,14 @@ module Noir::GoRequestParamExtractor
       origin = context_origin(receiver, source, ctx, framework, depth + 1)
       field = GoBinding.node_field(node, "field", source)
       return :request if origin == :context && framework == :gin && field == "Request"
+      return :multipart_fields if origin == :multipart && field.in?("File", "Value")
       return unless origin == :request
       case field
-      when "Header"   then :header
-      when "URL"      then :url
-      when "PostForm" then :form
-      when "Form"     then :form_value
+      when "MultipartForm" then :multipart
+      when "Header"        then :header
+      when "URL"           then :url
+      when "PostForm"      then :form
+      when "Form"          then :form_value
       end
     when "call_expression"
       function = TS.field(node, "function") || return
@@ -297,6 +299,7 @@ module Noir::GoRequestParamExtractor
       return unless TS.named_arg_count(args) == 0
       case origin
       when :context
+        return :multipart if method == "MultipartForm"
         return :context if framework == :gin && method == "Copy"
         if framework == :fiber
           return :query if method == "Queries"
@@ -341,11 +344,11 @@ module Noir::GoRequestParamExtractor
 
   private def collection_kind(origin) : String?
     case origin
-    when :path       then "path"
-    when :header     then "header"
-    when :query      then "query"
-    when :form       then "form"
-    when :form_value then "form_value"
+    when :path                    then "path"
+    when :header                  then "header"
+    when :query                   then "query"
+    when :form, :multipart_fields then "form"
+    when :form_value              then "form_value"
     end
   end
 
