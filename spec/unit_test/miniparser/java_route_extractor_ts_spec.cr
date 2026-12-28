@@ -418,6 +418,146 @@ describe Noir::TreeSitterJavaRouteExtractor do
     ])
   end
 
+  it "retains pathless conditions and uses only the first mapping on each element" do
+    source = <<-JAVA
+      @RequestMapping(params="x", headers="X-App") @Shadow
+      class Api {
+          @GetMapping(path={"/a", "/a"}, params="x") @PostMapping("/b")
+          void handle() {}
+      }
+      @RequestMapping("/ignored") @interface Shadow {}
+      JAVA
+
+    routes = Noir::TreeSitterJavaRouteExtractor.extract_routes(source)
+    routes.map { |r| {r.verb, r.path} }.should eq([{"GET", "/a"}])
+    routes.first.params.map { |p| {p.param_type, p.name} }.should eq([{"query", "x"}, {"header", "X-App"}])
+  end
+
+  it "distinguishes empty mapping arrays from unresolved paths" do
+    source = <<-JAVA
+      @RequestMapping("/api")
+      class Api {
+          @GetMapping(path={}) void list() {}
+          @PostMapping({/* empty */}) void submit() {}
+          @PutMapping(UNKNOWN) void update() {}
+      }
+      JAVA
+
+    routes = Noir::TreeSitterJavaRouteExtractor.extract_routes(source)
+    routes.map { |r| {r.verb, r.path, r.prefix_unresolved?} }.should eq([{"GET", "/api", false}, {"POST", "/api", false}])
+  end
+
+  it "ignores mappings explicitly retained only in source or class files" do
+    source = <<-JAVA
+      @Retention(RetentionPolicy.CLASS) @RequestMapping("/class") @interface Build {}
+      @java.lang.annotation.Retention(value=SOURCE) @RequestMapping("/source") @interface Local {}
+      @Retention(RetentionPolicy.RUNTIME) @RequestMapping("/runtime") @interface Live {}
+      class Api {
+          @Build void a() {}
+          @Local void b() {}
+          @Live void c() {}
+      }
+      JAVA
+
+    Noir::TreeSitterJavaRouteExtractor.extract_routes(source).map(&.path).should eq(["/runtime"])
+  end
+
+  it "combines class verbs with composed method verbs and replaces the declared method default" do
+    source = <<-JAVA
+      @RequestMapping(method=GET) @interface Action {
+          @AliasFor(annotation=RequestMapping.class, attribute="method")
+          RequestMethod[] verb() default POST;
+      }
+      @RequestMapping(path="/api", method=PUT)
+      class Api {
+          @Action void create() {}
+          @Action(verb={RequestMethod.DELETE, PUT}) void change() {}
+      }
+      JAVA
+
+    routes = Noir::TreeSitterJavaRouteExtractor.extract_routes(source)
+    routes.map { |r| {r.method_name, r.verb} }.sort!.should eq([
+      {"change", "DELETE"}, {"change", "PUT"}, {"create", "POST"}, {"create", "PUT"},
+    ])
+  end
+
+  it "resolves path defaults in the declaring file and explicit values in the controller" do
+    declaration = <<-JAVA
+      @RequestMapping(path="/ignored") @interface Api {
+          String ROOT = "/v1";
+          @org.springframework.core.annotation.AliasFor(annotation=org.springframework.web.bind.annotation.RequestMapping.class, value="value")
+          String[] route() default {Api.ROOT, "/v2"};
+      }
+      JAVA
+    source = <<-JAVA
+      @Api class Books {
+          static final String ROOT = "/books";
+          @Api(route=ROOT + "/list") void list() {}
+          @Api(route={}) void index() {}
+      }
+      JAVA
+
+    mappings = Hash(String, Noir::TreeSitterJavaRouteExtractor::ClassMapping).new
+    Noir::TreeSitter.parse_java(declaration) do |root|
+      mappings = Noir::TreeSitterJavaRouteExtractor.extract_meta_mappings_from(root, declaration)
+    end
+    Noir::TreeSitter.parse_java(source) do |root|
+      routes = Noir::TreeSitterJavaRouteExtractor.extract_routes_from(root, source, mappings)
+      routes.map(&.path).sort!.should eq(["/v1", "/v1/books/list", "/v2", "/v2/books/list"])
+    end
+  end
+
+  it "replaces only the aliased conditions and keeps absence constraints off the wire" do
+    source = <<-JAVA
+      @RequestMapping(path="/search", params="stale", headers="X-Api") @interface Search {
+          @AliasFor(annotation=RequestMapping.class, attribute="params")
+          String[] value() default {};
+      }
+      class Api {
+          @Search({"!internal", "token=a=b"}) void search() {}
+      }
+      JAVA
+
+    route = Noir::TreeSitterJavaRouteExtractor.extract_routes(source).first
+    route.path.should eq("/search")
+    route.params.map(&.name).sort!.should eq(["!internal", "X-Api", "token"])
+    params = Noir::TreeSitterJavaRouteExtractor.request_params(route.params)
+    params.map { |p| {p.param_type, p.name, p.value} }.sort!.should eq([{"header", "X-Api", ""}, {"query", "token", "a=b"}])
+  end
+
+  it "does not interpret a mapping name as a path or reuse overrides on later methods" do
+    source = <<-JAVA
+      @RequestMapping @interface Named {
+          @AliasFor(annotation=RequestMapping /* target */ .class, attribute="name") String value() default "";
+          @AliasFor(annotation=RequestMapping.class) String[] path() default "/default";
+          @AliasFor(annotation=RequestMapping.class, attribute="headers") String[] needs() default "X-App";
+      }
+      class Api {
+          @Named(path="/new", needs="X-Other") void a() {}
+          @Named("description") void b() {}
+      }
+      JAVA
+
+    routes = Noir::TreeSitterJavaRouteExtractor.extract_routes(source)
+    routes.map { |r| {r.path, r.params.map(&.name)} }.should eq([{"/new", ["X-Other"]}, {"/default", ["X-App"]}])
+  end
+
+  it "ignores unrelated aliases and avoids fallback paths for unresolved overrides" do
+    source = <<-JAVA
+      @RequestMapping("/fixed") @interface Lookup {
+          @AliasFor(annotation=RequestMapping.class, attribute="path") String[] route() default "/default";
+          @AliasFor(annotation=Other.class, attribute="path") String label() default "";
+          @other.AliasFor(annotation=RequestMapping.class, attribute="path") String note() default "";
+      }
+      class Api {
+          @Lookup(label="/label", note="/note") void a() {}
+          @Lookup(route=Missing.VALUE) void b() {}
+      }
+      JAVA
+
+    Noir::TreeSitterJavaRouteExtractor.extract_routes(source).map(&.path).should eq(["/default"])
+  end
+
   it "extracts Spring Cloud Gateway Java route predicates" do
     source = <<-JAVA
       package com.example;

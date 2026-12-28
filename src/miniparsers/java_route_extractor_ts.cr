@@ -6,6 +6,7 @@ require "../utils/c_comments"
 require "./extraction_result_cache"
 require "../models/endpoint"
 require "./jvm_ts_helpers"
+require "./java_mapping_aliases"
 
 module Noir
   # Tree-sitter-backed Java route extractor.
@@ -26,17 +27,9 @@ module Noir
   #   * Annotation value supplied positionally (`@GetMapping("/x")`)
   #     or as a keyword element (`value = "/x"` / `path = "/x"`),
   #     including arrays
-  #   * Same-file meta-annotations that compose Spring mapping
-  #     annotations of their own
+  #   * Same-file and externally indexed composed annotations, including
+  #     explicit @AliasFor overrides of @RequestMapping attributes
   #   * Multi-line annotations (the Java grammar eats whitespace for us)
-  #
-  # Deliberately not covered yet (handled by the legacy analyzer while
-  # this PoC stabilises):
-  #
-  #   * Cross-file meta-annotation resolution
-  #
-  # Other JVM frameworks (Armeria, Play, JSP, Vert.x) can layer on top
-  # of this once the Spring port is validated.
   module TreeSitterJavaRouteExtractor
     extend self
     extend JvmTsHelpers::JavaSupertypes
@@ -82,7 +75,9 @@ module Noir
 
       getter? prefix_unresolved : Bool
 
-      def initialize(@paths, @verbs, @params = [] of Param, @prefix_unresolved = false)
+      getter aliases : Hash(String, String)?
+
+      def initialize(@paths, @verbs, @params = [] of Param, @prefix_unresolved = false, @aliases = nil)
       end
     end
 
@@ -686,10 +681,7 @@ module Noir
                               meta_mappings : Hash(String, ClassMapping)) : ClassMapping
       each_annotation(class_decl, source) do |name, args_node|
         mapping = mapping_from_annotation(name, args_node, source, constants, class_name, meta_mappings)
-        next unless mapping
-
-        return mapping unless mapping.paths.empty?
-        return mapping if annotation_has_path_argument?(args_node, source) || !mapping.verbs.empty?
+        return mapping if mapping
       end
       ClassMapping.new([] of String, [] of String)
     end
@@ -712,35 +704,20 @@ module Noir
       end
 
       each_annotation(method, source) do |ann_name, args_node, ann_line|
-        direct_verb_default = ANNOTATION_VERBS[ann_name]?
-        direct_mapping = ANNOTATION_VERBS.has_key?(ann_name)
-        meta_mapping = meta_mappings[ann_name]?
-        next unless direct_mapping || meta_mapping
-
-        route_params = class_params + mapping_condition_params(args_node, source, constants, class_name)
-        route_params = route_params + meta_mapping.params if meta_mapping
-        paths = annotation_paths(args_node, source, constants, class_name)
-        unresolved = prefix_unresolved || (paths.empty? && annotation_has_path_argument?(args_node, source, for_resolution: true))
-        if paths.empty? && meta_mapping
-          unresolved ||= meta_mapping.prefix_unresolved?
-          paths = meta_mapping.paths
+        mapping = mapping_from_annotation(ann_name, args_node, source, constants, class_name, meta_mappings)
+        next unless mapping
+        # Keep the partial route for dynamic expressions (e.g. ternaries),
+        # but never turn an unknown path constant into a bare class route.
+        if mapping.paths.empty? && mapping.prefix_unresolved?
+          return if meta_mappings[ann_name]?.try(&.aliases) || annotation_has_path_argument?(args_node, source)
         end
-        next if paths.empty? && annotation_has_path_argument?(args_node, source)
-        paths = [""] if paths.empty?
 
-        verbs =
-          if direct_mapping && direct_verb_default
-            [direct_verb_default]
-          elsif direct_mapping
-            methods = annotation_methods(args_node, source)
-            methods.empty? ? (class_verbs.empty? ? ["ANY"] : class_verbs) : (class_verbs + methods).uniq
-          elsif meta_mapping && !meta_mapping.verbs.empty?
-            meta_mapping.verbs
-          else
-            class_verbs.empty? ? ["ANY"] : class_verbs
-          end
-
-        verbs = (class_verbs + verbs).uniq if direct_verb_default && !class_verbs.empty?
+        route_params = class_params + mapping.params
+        route_params.uniq! { |param| {param.name, param.param_type, param.value} } unless class_params.empty? || mapping.params.empty?
+        paths = mapping.paths.empty? ? [""] : mapping.paths
+        unresolved = prefix_unresolved || mapping.prefix_unresolved?
+        verbs = class_verbs.empty? ? mapping.verbs : (class_verbs + mapping.verbs).uniq!
+        verbs = ["ANY"] if verbs.empty?
 
         # Fan out into every (path × verb) combination. Spring's
         # `@RequestMapping({"/a", "/b"}, method = {GET, POST})` emits
@@ -753,6 +730,8 @@ module Noir
             end
           end
         end
+        # Spring registers only the first mapping annotation on a method.
+        break
       end
     end
 
@@ -773,10 +752,12 @@ module Noir
 
       if Noir::TreeSitter.node_type(node) == "annotation_type_declaration"
         name = class_simple_name(node, source)
-        unless name.empty?
+        unless name.empty? || non_runtime_mapping?(node, source)
           each_annotation(node, source) do |ann_name, args_node|
             next unless ANNOTATION_VERBS.has_key?(ann_name)
-            mappings[name] = direct_mapping_from_annotation(ann_name, args_node, source, constants, name)
+            mapping = direct_mapping_from_annotation(ann_name, args_node, source, constants, name)
+            mapping = with_mapping_aliases(mapping, node, source, constants, name) if ann_name == "RequestMapping"
+            mappings[name] = mapping
             break
           end
         end
@@ -785,6 +766,23 @@ module Noir
       Noir::TreeSitter.each_named_child(node) do |child|
         collect_meta_mappings(child, source, constants, mappings, depth + 1)
       end
+    end
+
+    # Suppress explicit non-runtime retention. Partial source snippets
+    # without a retention declaration keep the existing best-effort lookup.
+    private def non_runtime_mapping?(decl : LibTreeSitter::TSNode, source : String) : Bool
+      each_annotation(decl, source) do |name, args, _, qualified|
+        next unless name == "Retention" && args && qualified.in?("Retention", "java.lang.annotation.Retention")
+        value = Noir::TreeSitter.first_named_arg(args) || next
+        if Noir::TreeSitter.node_type?(value, "element_value_pair")
+          value = Noir::TreeSitter.field(value, "value") || next
+        end
+        if Noir::TreeSitter.node_type?(value, "field_access")
+          value = Noir::TreeSitter.field(value, "field") || next
+        end
+        return Noir::TreeSitter.node_text(value, source).in?("CLASS", "SOURCE")
+      end
+      false
     end
 
     private def mapping_from_annotation(name : String,
@@ -798,6 +796,10 @@ module Noir
       end
 
       return unless meta_mapping = meta_mappings[name]?
+      return meta_mapping unless args_node
+      if aliases = meta_mapping.aliases
+        return apply_mapping_aliases(meta_mapping, aliases, args_node, source, constants, class_name)
+      end
 
       usage_paths = annotation_paths(args_node, source, constants, class_name)
       paths = usage_paths.empty? ? meta_mapping.paths : usage_paths
@@ -1030,7 +1032,11 @@ module Noir
           collect_string_values(arg, source, constants, positional, current_class)
         end
       end
-      keyword.empty? ? positional : keyword
+      (keyword.empty? ? positional : keyword).uniq!
+    end
+
+    private def empty_path_array?(value : LibTreeSitter::TSNode) : Bool
+      Noir::TreeSitter.node_type?(value, "element_value_array_initializer") && !Noir::TreeSitter.first_named_arg(value)
     end
 
     private def annotation_has_path_argument?(args_node : LibTreeSitter::TSNode?, source : String, for_resolution : Bool = false) : Bool
@@ -1043,14 +1049,14 @@ module Noir
              "ERROR"
           return true
         when "element_value_array_initializer"
-          return true unless for_resolution && LibTreeSitter.ts_node_named_child_count(arg) == 0
+          return true if Noir::TreeSitter.first_named_arg(arg)
         when "element_value_pair"
           key = Noir::TreeSitter.field(arg, "key")
           next unless key
           k = Noir::TreeSitter.node_text(key, source)
           if k.in?("value", "path", "url")
             val = Noir::TreeSitter.field(arg, "value")
-            next if for_resolution && val && Noir::TreeSitter.node_type(val) == "element_value_array_initializer" && LibTreeSitter.ts_node_named_child_count(val) == 0
+            next if val && empty_path_array?(val)
             return true
           end
         when "ternary_expression", "cast_expression", "method_invocation", "array_access", "unary_expression"
@@ -1130,6 +1136,28 @@ module Noir
     # invalid `[...]` bracket syntax.
     VERB_IDENTIFIERS = {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE"}
 
+    private def collect_mapping_verbs(value : LibTreeSitter::TSNode, source : String, methods : Array(String))
+      if Noir::TreeSitter.node_type?(value, "element_value_array_initializer")
+        Noir::TreeSitter.each_named_arg(value) { |elem| collect_mapping_verb(elem, source, methods) }
+      else
+        collect_mapping_verb(value, source, methods)
+      end
+    end
+
+    private def collect_mapping_verb(value : LibTreeSitter::TSNode, source : String, methods : Array(String))
+      case Noir::TreeSitter.node_type(value)
+      when "string_literal"
+        method = JavaStringLiteral.decode(value, source).upcase
+        methods << method if VERB_IDENTIFIERS.includes?(method)
+      when "field_access"
+        if field = Noir::TreeSitter.field(value, "field")
+          methods << Noir::TreeSitter.node_text(field, source).upcase
+        end
+      when "identifier"
+        methods << Noir::TreeSitter.node_text(value, source).upcase
+      end
+    end
+
     # Extract verbs from an annotation's `method = ...` argument.
     # Supports the single form (`method = RequestMethod.GET`) and the
     # array form (`method = {RequestMethod.GET, RequestMethod.POST}`).
@@ -1148,28 +1176,7 @@ module Noir
         next unless key && val
         next unless Noir::TreeSitter.node_text(key, source) == "method"
         saw_method_pair = true
-        case Noir::TreeSitter.node_type(val)
-        when "string_literal"
-          method = JavaStringLiteral.decode(val, source).upcase
-          methods << method if VERB_IDENTIFIERS.includes?(method)
-        when "field_access"
-          if f = Noir::TreeSitter.field(val, "field")
-            methods << Noir::TreeSitter.node_text(f, source).upcase
-          end
-        when "identifier"
-          methods << Noir::TreeSitter.node_text(val, source).upcase
-        when "element_value_array_initializer"
-          Noir::TreeSitter.each_named_child(val) do |elem|
-            case Noir::TreeSitter.node_type(elem)
-            when "field_access"
-              if f = Noir::TreeSitter.field(elem, "field")
-                methods << Noir::TreeSitter.node_text(f, source).upcase
-              end
-            when "identifier"
-              methods << Noir::TreeSitter.node_text(elem, source).upcase
-            end
-          end
-        end
+        collect_mapping_verbs(val, source, methods)
       end
 
       # Recover `method = [RequestMethod.GET, RequestMethod.POST]` — the
