@@ -115,8 +115,8 @@ module Analyzer::Go
         end
         builder_bodies.each_value { |(ep, body_lines)| add_echo_body_params(body_lines, path, [ep], resolver) }
 
-        named.each_target_body do |_, body_lines, eps, middleware|
-          Noir::GoContextReads.apply(body_lines, eps, :echo, middleware)
+        named.each_target_body do |file, body_lines, eps, middleware|
+          Noir::GoRequestParamExtractor.apply_context_reads(body_lines, eps, file, resolver, middleware)
         end
         named.each_bound_body(direct_only: true) { |file, body_lines, eps| add_binding_params(body_lines, file, eps, resolver) }
       end
@@ -127,7 +127,7 @@ module Analyzer::Go
     end
 
     private def add_echo_body_params(lines, file, eps, resolver)
-      Noir::GoContextReads.apply(lines, eps, :echo)
+      Noir::GoRequestParamExtractor.apply_context_reads(lines, eps, file, resolver)
       add_binding_params(lines, file, eps, resolver)
     end
   end

@@ -36,6 +36,13 @@ c.Request().Header.Get("X-Ghost")`
 		return nil
 	}
 	_ = unused
+	r.POST("/aliases", aliases)
+	r.GET("/lookup", func(c echo.Context) error {
+		get := c.QueryParam
+		_ = get("term")
+		_ = store.QueryParam("internal")
+		return nil
+	})
 	return r
 }
 

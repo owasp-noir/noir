@@ -312,3 +312,34 @@ The [50 parser cases](../spec/unit_test/miniparser/go_json_map_reads_spec.cr) co
 The baseline passed 14 of 50 cases, with 9 extra and 28 missing keys. The updated parser passed all 50 with no extra or missing keys. This targeted regression set does not estimate error rates on unrelated Go projects.
 
 The map reader follows the same reachable syntax nodes as other request reads. It evaluates the right-hand side of an assignment before replacing any bindings, distinguishes an object from a batch, and resolves keys at their use site. It keeps nested fields under the root key. Dynamic names, arbitrary runtime control flow and helper results beyond the first return position remain outside this inference.
+
+## Gin and Echo request receivers
+
+Compared the [first 64 receiver cases](../spec/unit_test/miniparser/go_context_aliases_spec.cr) with main `2a29c626649bd14eebe4ff896c30b268cdba4c5b`. For the baseline, the test harness calls the original `GoContextReads.apply` entry point for accessors. Both revisions use `binding_params` for binders. The inputs and expected parameter sets are the same. Each extra or missing (name, type) pair counts once per case.
+
+| Cases in spec order | Behavior | Baseline passed | Extra pairs | Missing pairs | Updated passed |
+|---|---|---:|---:|---:|---:|
+| 1–14 | Receiver types, imports and embedded contexts | 4/14 | 11 | 1 | 14/14 |
+| 15–27 | Query, header and form aliases | 1/13 | 0 | 13 | 13/13 |
+| 28–35 | Reassignment and shadowing | 0/8 | 5 | 6 | 8/8 |
+| 36–48 | Key expressions and method values | 2/13 | 0 | 13 | 13/13 |
+| 49–64 | Binding targets and integration guards | 4/16 | 4 | 8 | 16/16 |
+
+The baseline passed 11 cases with 20 extra and 41 missing pairs. All 64 cases passed after the change. The cases deliberately exercise known ambiguities and cannot estimate the overall error rate on Go projects.
+
+The adapters follow the handler's own imports, local bindings and selector chains. A stored method captures its receiver when selected. Both frameworks have CLI fixtures covering an inline handler, a named handler in a sibling file and an unrelated store with a matching method name. Signature-free snippets such as synthetic middleware reads still use the literal scanner. Runtime dispatch and arbitrary context factories can remain unresolved.
+
+Four additional tests exercise the literal-call shortcut, including a fallback after an unrelated receiver and multiline raw strings. They are excluded from the comparison above.
+
+### Cost of receiver checks
+
+Run [the Linux comparison script](go_scan_memory.py) twice with `--pairs 12` and no example roots. Both builds used `just build-compact` with Crystal 1.22.0. The table pools the two runs of the final code (24 pairs per input). The generated endpoints and parameters matched in every pair.
+
+| Generated input | Baseline wall (ms) | Updated wall (ms) | Baseline peak RSS (KiB) | Updated peak RSS (KiB) |
+|---|---:|---:|---:|---:|
+| 200 sibling handlers | 1206.5 | 1242 | 66196 | 68908 |
+| Local handlers | 1143.5 | 1209 | 89528 | 89836 |
+| Additional packages | 684 | 688.5 | 63802 | 64318 |
+| Grouped routes | 708 | 627 | 73760 | 74006 |
+
+The first implementation parsed every typed body again when no live tree was available. On sibling handlers the initial median wall time increased by 21.6% over eight pairs. Validating simple literal calls without a second parse reduced that gap to 2.9% in the final comparison. Peak RSS still rose 4.1% on this input. The other peak changes were below 1%. Wall time varied across runs. These inputs exercise unchanged outputs and do not measure the cost of every alias pattern.
