@@ -68,10 +68,12 @@ module Noir
       getter signature_line : Int32? # 0-based line of the function name (the handler), nil for class-level routes
 
       getter declaration_byte : UInt32?
+      # A byte span is valid after extract_routes releases its syntax tree.
+      getter inline_span : Tuple(UInt32, UInt32)?
 
       def initialize(@verb, @path, @class_name, @method_name, @line, @handler_reference = nil,
                      @inline_callees = [] of NamedTuple(name: String, line: Int32),
-                     @messaging_destinations = [] of String, @signature_line = nil, @prefix_unresolved = false, @declaration_byte = nil)
+                     @messaging_destinations = [] of String, @signature_line = nil, @prefix_unresolved = false, @declaration_byte = nil, @inline_span = nil)
       end
     end
 
@@ -427,12 +429,13 @@ module Noir
                             local_string_constants : Hash(String, String)? = nil,
                             inert_annotations : Set(String)? = nil,
                             meta_mappings : MetaMappings? = nil,
-                            referenced_elsewhere : Proc(String, Bool)? = nil) : Array(Route)
+                            referenced_elsewhere : Proc(String, Bool)? = nil,
+                            include_inline_callees : Bool = true) : Array(Route)
       routes = [] of Route
       file_constants = local_string_constants || extract_string_constants(source)
       walk_classes(root, source, MappingPrefixes.new([""]), routes, string_constants, file_constants, inert_annotations: inert_annotations, meta_mappings: meta_mappings)
       collect_gateway_routes(source, string_constants, routes)
-      collect_webflux_functional_routes(source, routes)
+      collect_webflux_functional_routes(root, source, string_constants, file_constants, routes, include_inline_callees)
       collect_route_builder_routes(root, source, string_constants, file_constants, routes, referenced_elsewhere)
       routes
     end
@@ -456,7 +459,7 @@ module Noir
                                    local_string_constants = Hash(String, String).new,
                                    depth : Int32 = 0) : Nil
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
-      if Noir::TreeSitter.node_type(root) == "class_declaration" && annotation_class?(root, source)
+      if Noir::TreeSitter.kotlin_node_type(root) == "class_declaration" && annotation_class?(root, source)
         each_annotation(root, source) do |name, args|
           next unless ANNOTATION_VERBS.has_key?(name)
           key = type_identifier_text(root, source)
@@ -509,7 +512,7 @@ module Noir
                              inert_annotations : Set(String)? = nil,
                              meta_mappings : MetaMappings? = nil)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
-      ty = Noir::TreeSitter.node_type(node)
+      ty = Noir::TreeSitter.kotlin_node_type(node)
       if ty == "class_declaration" || ty == "object_declaration" || ty == "interface_declaration"
         process_class(node, source, outer_prefixes, [] of LibTreeSitter::TSNode, routes, string_constants, local_string_constants, depth, inert_annotations: inert_annotations, meta_mappings: meta_mappings)
         return
@@ -529,7 +532,7 @@ module Noir
       # is O(i), so a flat ERROR node with tens of thousands of children
       # (a hostile string-template nest) walked quadratically.
       Noir::TreeSitter.each_named_child(node) do |child|
-        case Noir::TreeSitter.node_type(child)
+        case Noir::TreeSitter.kotlin_node_type(child)
         when "class_declaration", "object_declaration", "interface_declaration"
           process_class(child, source, outer_prefixes, pending, routes, string_constants, local_string_constants, depth + 1, inert_annotations: inert_annotations, meta_mappings: meta_mappings)
           orphan_class = recoverable_orphan_class(child, source, outer_prefixes, pending, string_constants, local_string_constants, meta_mappings)
@@ -707,7 +710,7 @@ module Noir
 
       if body = class_body(node)
         Noir::TreeSitter.each_named_child(body) do |member|
-          case Noir::TreeSitter.node_type(member)
+          case Noir::TreeSitter.kotlin_node_type(member)
           when "function_declaration"
             next if skip_functions
             collect_function_routes(member, source, class_name, prefixes, routes, string_constants, local_string_constants, has_handler, meta_mappings)
@@ -729,7 +732,7 @@ module Noir
                                         source : String,
                                         pending : Array(LibTreeSitter::TSNode),
                                         inert : Set(String)?) : Bool
-      return false unless inert && Noir::TreeSitter.node_type(decl) == "class_declaration"
+      return false unless inert && Noir::TreeSitter.kotlin_node_type(decl) == "class_declaration"
       return false if abstract_type?(decl, source) || declares_supertype?(decl, source)
       only_annotated_with?(decl, source, pending, inert)
     end
@@ -746,14 +749,14 @@ module Noir
       # Interfaces and abstract base classes both declare routes a concrete
       # controller inherits; an abstract class may also nest a controller.
       interface = interface_decl?(node, source)
-      if interface || (Noir::TreeSitter.node_type(node) == "class_declaration" && abstract_type?(node, source))
+      if interface || (Noir::TreeSitter.kotlin_node_type(node) == "class_declaration" && abstract_type?(node, source))
         return if feign_client?(node, source)
         interface_name = type_identifier_text(node, source)
         unless interface_name.empty?
           class_prefixes = class_mapping_prefixes(node, source, [] of LibTreeSitter::TSNode, string_constants, local_string_constants, meta_mappings)
           if body = class_body(node)
             Noir::TreeSitter.each_named_child(body) do |member|
-              next unless Noir::TreeSitter.node_type(member) == "function_declaration"
+              next unless Noir::TreeSitter.kotlin_node_type(member) == "function_declaration"
               collect_function_routes(member, source, interface_name, class_prefixes, routes[interface_name], string_constants, local_string_constants,
                 meta_mappings: meta_mappings)
             end
@@ -776,7 +779,7 @@ module Noir
                                                           meta_mappings : MetaMappings? = nil)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
 
-      if Noir::TreeSitter.node_type(node) == "class_declaration" && !interface_decl?(node, source)
+      if Noir::TreeSitter.kotlin_node_type(node) == "class_declaration" && !interface_decl?(node, source)
         interface_names = implemented_interface_names(node, source)
         if !interface_names.empty? && spring_controller_class?(node, source)
           class_name = type_identifier_text(node, source)
@@ -795,9 +798,9 @@ module Noir
     end
 
     private def interface_decl?(decl : LibTreeSitter::TSNode, source : String) : Bool
-      return false unless Noir::TreeSitter.node_type(decl) == "class_declaration" ||
-                          Noir::TreeSitter.node_type(decl) == "interface_declaration"
-      return true if Noir::TreeSitter.node_type(decl) == "interface_declaration"
+      return false unless Noir::TreeSitter.kotlin_node_type(decl) == "class_declaration" ||
+                          Noir::TreeSitter.kotlin_node_type(decl) == "interface_declaration"
+      return true if Noir::TreeSitter.kotlin_node_type(decl) == "interface_declaration"
       Noir::TreeSitter.node_text(decl, source).matches?(/\binterface\s+[A-Za-z_][A-Za-z0-9_]*/)
     end
 
@@ -812,13 +815,13 @@ module Noir
     private def implemented_interface_names(decl : LibTreeSitter::TSNode, source : String) : Array(String)
       names = [] of String
       Noir::TreeSitter.each_named_child(decl) do |child|
-        next unless Noir::TreeSitter.node_type(child).includes?("delegation")
+        next unless Noir::TreeSitter.kotlin_node_type(child).includes?("delegation")
         # Kotlin represents implemented interfaces as a bare `user_type`
         # delegation specifier and a superclass as a constructor invocation
         # (`BaseController()`); an abstract superclass's routes are inherited
         # the same way.
         Noir::TreeSitter.each_named_child(child) do |sub|
-          case Noir::TreeSitter.node_type(sub)
+          case Noir::TreeSitter.kotlin_node_type(sub)
           when "user_type"
             name = leaf_type_name(sub, source)
           when "constructor_invocation"
@@ -842,7 +845,7 @@ module Noir
                                                   meta_mappings : MetaMappings? = nil,
                                                   depth : Int32 = 0)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
-      if Noir::TreeSitter.node_type(node) == "function_declaration"
+      if Noir::TreeSitter.kotlin_node_type(node) == "function_declaration"
         collect_function_routes(node, source, class_name, class_prefixes, routes, string_constants, local_string_constants, meta_mappings: meta_mappings)
         return
       end
@@ -869,7 +872,7 @@ module Noir
     # annotations as a sibling of `class_declaration`.
     private def prefix_expression_has_annotation?(node : LibTreeSitter::TSNode) : Bool
       Noir::TreeSitter.each_named_child(node) do |child|
-        ty = Noir::TreeSitter.node_type(child)
+        ty = Noir::TreeSitter.kotlin_node_type(child)
         return true if ty == "annotation"
         return true if ty == "prefix_expression" && prefix_expression_has_annotation?(child)
       end
@@ -881,7 +884,7 @@ module Noir
     private def unread_mapping_argument?(args : LibTreeSitter::TSNode?, source : String, constants, local_constants) : Bool
       return false unless args
       Noir::TreeSitter.each_named_child(args) do |arg|
-        if Noir::TreeSitter.node_type(arg) == "value_argument"
+        if Noir::TreeSitter.kotlin_node_type(arg) == "value_argument"
           kind, key, node = classify_value_argument(arg, source)
           next if kind == :keyword && !key.in?("value", "path")
           next unless node
@@ -889,7 +892,7 @@ module Noir
         else
           node = arg
         end
-        next if Noir::TreeSitter.node_type(node) == "collection_literal" && LibTreeSitter.ts_node_named_child_count(node) == 0
+        next if Noir::TreeSitter.kotlin_node_type(node) == "collection_literal" && LibTreeSitter.ts_node_named_child_count(node) == 0
         return true if resolve_string_value(node, source, constants, local_constants).nil?
       end
       false
@@ -901,7 +904,7 @@ module Noir
       count = LibTreeSitter.ts_node_named_child_count(decl)
       count.times do |i|
         child = LibTreeSitter.ts_node_named_child(decl, i.to_u32)
-        return child if Noir::TreeSitter.node_type(child) == "class_body"
+        return child if Noir::TreeSitter.kotlin_node_type(child) == "class_body"
       end
       nil
     end
@@ -1001,7 +1004,7 @@ module Noir
       result : LibTreeSitter::TSNode? = nil
       Noir::TreeSitter.each_named_child(parent) do |sibling|
         if seen
-          result = sibling if Noir::TreeSitter.node_type(sibling) == "parenthesized_expression"
+          result = sibling if Noir::TreeSitter.kotlin_node_type(sibling) == "parenthesized_expression"
           break
         end
         seen = true if sibling == ann_node
@@ -1056,14 +1059,6 @@ module Noir
             end
           end
         end
-      end
-    end
-
-    private struct FunctionalNest
-      getter depth : Int32
-      getter path : String
-
-      def initialize(@depth, @path)
       end
     end
   end

@@ -406,7 +406,9 @@ module Noir
                                                       source : String,
                                                       verb : String,
                                                       parameter_format : String?,
-                                                      class_fields : Hash(String, Array(FieldInfo))) : Array(Param)
+                                                      class_fields : Hash(String, Array(FieldInfo)),
+                                                      constants = EMPTY_REQUEST_CONSTANTS,
+                                                      locals = EMPTY_REQUEST_CONSTANTS) : Array(Param)
       params = [] of Param
       arguments = function_value_parameters(method)
       return params unless arguments
@@ -421,8 +423,27 @@ module Noir
         end
       end
       return params if bindings.empty?
+      server_request_inputs(source, verb, parameter_format, class_fields, constants, locals, params) do |ctx|
+        scan_request_body(method, bindings, ctx)
+      end
+    end
+
+    # Recover the exact handler in the caller's still-live tree. A route
+    # can outlive that tree, so it stores only a byte range.
+    def extract_server_request_parameters_from_lambda(root : Node, span : Tuple(UInt32, UInt32), source : String,
+                                                      verb : String, class_fields : Hash(String, Array(FieldInfo)),
+                                                      constants = EMPTY_REQUEST_CONSTANTS, locals = EMPTY_REQUEST_CONSTANTS) : Array(Param)
+      params = [] of Param
+      body = LibTreeSitter.ts_node_named_descendant_for_byte_range(root, span[0], span[1])
+      return params if LibTreeSitter.ts_node_is_null(body) || !TS.node_type?(body, "lambda_literal")
+      server_request_inputs(source, verb, nil, class_fields, constants, locals, params) do |ctx|
+        read_lambda(body, Bindings.new, ctx, 0, :server, false)
+      end
+    end
+
+    private def server_request_inputs(source, verb, parameter_format, class_fields, constants, locals, params, &)
       bodies = [] of String if verb.upcase.in?("POST", "PUT", "PATCH")
-      scan_request_body(method, bindings, ReadContext.new(source, params, EMPTY_REQUEST_CONSTANTS, EMPTY_REQUEST_CONSTANTS, bodies))
+      yield ReadContext.new(source, params, constants, locals, bodies)
       bodies.try &.each do |type_name|
         append_body_type_params(params, type_name, parameter_format, class_fields)
       end

@@ -15,6 +15,10 @@ Run from the repository root after creating these projects:
     python3 scripts/generate_kotlin_benchmark.py tmp/kotlin-spring-paths --spring paths --handlers 250
     python3 scripts/measure_kotlin_benchmark.py BASELINE CANDIDATE --scenarios spring-annotated spring-servlet spring-paths
 
+    python3 scripts/generate_kotlin_benchmark.py tmp/kotlin-spring-inline --spring inline --handlers 1000
+    python3 scripts/generate_kotlin_benchmark.py tmp/kotlin-spring-reference --spring reference --handlers 1000
+    python3 scripts/measure_kotlin_benchmark.py BASELINE CANDIDATE --scenarios spring-inline spring-reference
+
 Every scan must produce exactly the expected endpoints and input locations.
 A fresh worker measures each CLI child's CPU time and peak RSS independently.
 Warm up both binaries, alternate their order, and retain every sample.
@@ -32,11 +36,14 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / 'tmp/kotlin-benchmark-config.yml'
 SCENARIOS = {'models': (2000, 0, 0), 'handlers': (1, 2000, 0),
              'locals': (1, 2000, 0), 'resources': (1, 0, 800)}
-SPRING = {'spring-annotated': 1000, 'spring-servlet': 1000, 'spring-paths': 250}
+SPRING = {'spring-annotated': 1000, 'spring-servlet': 1000, 'spring-paths': 250,
+          'spring-inline': 1000, 'spring-reference': 1000}
 HTTP4K = {'http4k-models': (500, 0, 0), 'http4k-handlers': (1, 500, 0)}
 
 
 def expected_routes(scenario):
+    if scenario in ('spring-inline', 'spring-reference'):
+        return {('GET', f'/items/{i}'): set() for i in range(SPRING[scenario])}
     if scenario in SPRING:
         prefixes = [f'/v{i}' for i in range(8)] if scenario == 'spring-paths' else ['']
         return {('GET', f'{prefix}/items/{i}'): {('page', 'query'), ('X-Org', 'header')}

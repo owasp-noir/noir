@@ -1,0 +1,12 @@
+fixture: fixtures/kotlin/spring_webflux_methods/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/changes"
+    method: "GET"
+    params:
+      - {name: "key", type: "query"}
+  - url: "/changes"
+    method: "POST"
+    params:
+      - {name: "key", type: "query"}
+      - {name: "title", type: "json"}

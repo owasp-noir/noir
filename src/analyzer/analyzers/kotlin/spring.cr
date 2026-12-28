@@ -72,7 +72,7 @@ module Analyzer::Kotlin
     )
     STOMP_ROUTE_MARKER_RE       = Regex.union("addEndpoint", "addHandler", "@MessageMapping", "@SubscribeMapping")
     GRAPHQL_ROUTE_MARKER_RE     = Regex.union("@QueryMapping", "@MutationMapping", "@SubscriptionMapping", "@SchemaMapping")
-    FUNCTIONAL_ROUTER_MARKER_RE = /(?:coRouter|\brouter[ \t]*\{|RouterFunctions)/
+    FUNCTIONAL_ROUTER_MARKER_RE = /(?:coRouter|\brouter\s*[({\/]|RouterFunctions)/
     CONTROLLER_ANNOTATION_RE    = Regex.union("RestController", "Controller")
     CLASS_OR_OBJECT_RE          = Regex.union("class", "object")
     SPRING_ROUTE_MARKER_RE      = Regex.union(
@@ -204,13 +204,15 @@ module Analyzer::Kotlin
       local_string_constants = Hash(String, Hash(String, String)).new
       dto_builder = Noir::TreeSitterKotlinDtoIndex.new
       include_callee = callees_needed?
-      functional_router_seen = false
+      handler_reference_possible = false
 
       file_list = spring_kotlin_files(get_files_by_extension(".kt"))
       path_configs = path_configs_for(file_list)
       file_list.each do |path|
         content = read_file_content(path)
-        functional_router_seen ||= kotlin_functional_router_file?(content)
+        # Without callee enrichment, only a callable reference can need
+        # another file's handler. Inline routers use their own syntax tree.
+        handler_reference_possible ||= !include_callee && content.includes?("::") && kotlin_functional_router_file?(content)
         constants = Noir::TreeSitterKotlinRouteExtractor.extract_string_constants(content)
         local_string_constants[path] = constants
         self.class.companion_object_names(content).each { |name| @companion_names << name }
@@ -255,7 +257,7 @@ module Analyzer::Kotlin
       string_constants = merge_string_constants(string_constants_by_base)
       collect_meta_mappings(file_list, string_constants, local_string_constants)
       interface_route_index, method_index = collect_spring_indexes(
-        file_list, string_constants, local_string_constants, include_callee || functional_router_seen
+        file_list, string_constants, local_string_constants, include_callee || handler_reference_possible
       )
       stomp_prefixes = stomp_application_prefixes_for(file_list, string_constants, local_string_constants)
       graphql_paths = graphql_paths_for(file_list, path_configs)
@@ -465,7 +467,7 @@ module Analyzer::Kotlin
                                          imports : Array(Noir::ImportGraph::ImportRef)) : Hash(String, Array(String))
       results = Hash(String, Array(String)).new
       walk_kotlin_nodes(root) do |node|
-        next unless {"class_declaration", "object_declaration"}.includes?(Noir::TreeSitter.node_type(node))
+        next unless {"class_declaration", "object_declaration"}.includes?(Noir::TreeSitter.kotlin_node_type(node))
         class_name = kotlin_type_identifier_text(node, source)
         next if class_name.empty?
 
@@ -480,14 +482,14 @@ module Analyzer::Kotlin
     private def kotlin_supertype_names(node : LibTreeSitter::TSNode, source : String) : Array(String)
       names = [] of String
       Noir::TreeSitter.each_named_child(node) do |child|
-        next unless Noir::TreeSitter.node_type(child).includes?("delegation")
+        next unless Noir::TreeSitter.kotlin_node_type(child).includes?("delegation")
 
         # Kotlin represents implemented interfaces as bare `user_type`
         # delegation specifiers. Constructor invocations (`Base()`)
         # are superclass calls and are not useful for DI-interface
         # method expansion here.
         Noir::TreeSitter.each_named_child(child) do |sub|
-          next unless Noir::TreeSitter.node_type(sub) == "user_type"
+          next unless Noir::TreeSitter.kotlin_node_type(sub) == "user_type"
           names << simple_kotlin_type_name(Noir::TreeSitter.node_text(sub, source))
         end
       end
@@ -885,7 +887,8 @@ module Analyzer::Kotlin
         routes = Noir::TreeSitterKotlinRouteExtractor.extract_routes_from(
           root, content, string_constants, local_string_constants,
           spring6_module?(project_root) ? spring_inert_annotations(path) : nil, file_meta_mappings,
-          ->(name : String) { name_used_in_other_source?(name, path) }
+          ->(name : String) { name_used_in_other_source?(name, path) },
+          include_inline_callees: include_callee
         )
         implementations = Noir::TreeSitterKotlinRouteExtractor.extract_controller_interface_implementations_from(
           root, content, string_constants, local_string_constants, file_meta_mappings
@@ -986,12 +989,27 @@ module Analyzer::Kotlin
         previous = nil.as(HandlerInputs?)
         model_attribute_functions = nil.as(Hash(String, Array(String))?)
         routes.each do |route|
-          method = route_method_node(method_nodes, route.class_name, route.method_name, route.line)
+          method = unless route.method_name.empty?
+            route_method_node(method_nodes, route.class_name, route.method_name, route.line)
+          end
           offset = method.try { |node| LibTreeSitter.ts_node_start_byte(node) }
-          format_verb = first_verb[offset || {route.class_name, route.method_name}] ||= route.verb
+          # Functional handlers can serve both GET and POST. Only an
+          # annotation mapping shares a single constraint format.
+          format_verb = if route.handler_reference || route.method_name.empty?
+                          route.verb
+                        else
+                          first_verb[offset || {route.class_name, route.method_name}] ||= route.verb
+                        end
           conditions = nil
           parameter_format = nil
-          if !route.handler_reference && (cached = previous) && cached.offset == offset
+          if span = route.inline_span
+            parameters = Noir::TreeSitterKotlinParameterExtractor.extract_server_request_parameters_from_lambda(
+              root, span, content, route.verb, dto_index, string_constants, local_constants
+            )
+          elsif route.method_name.empty? || (route.handler_reference && !method)
+            # Inline and cross-file handlers cannot have a local mapping.
+            parameters = [] of Param
+          elsif !route.handler_reference && (cached = previous) && cached.offset == offset
             # Endpoint.new detaches parameters. Conditions are assigned separately.
             parameters = cached.parameters
             conditions = cached.conditions.map(&.detached_copy)
@@ -1007,7 +1025,7 @@ module Analyzer::Kotlin
             if route.handler_reference
               parameters.concat(
                 Noir::TreeSitterKotlinParameterExtractor.extract_server_request_parameters_from_method(
-                  method, content, format_verb, parameter_format, dto_index
+                  method, content, format_verb, parameter_format, dto_index, string_constants, local_constants
                 )
               )
             elsif offset
@@ -1359,13 +1377,13 @@ module Analyzer::Kotlin
                                                     class_name : String) : Hash(String, String)
       types = Hash(String, String).new
       walk_kotlin_nodes(root) do |node|
-        next unless {"class_declaration", "object_declaration"}.includes?(Noir::TreeSitter.node_type(node))
+        next unless {"class_declaration", "object_declaration"}.includes?(Noir::TreeSitter.kotlin_node_type(node))
         next unless kotlin_type_identifier_text(node, source) == class_name
 
         Noir::TreeSitter.each_named_child(node) do |child|
-          next unless Noir::TreeSitter.node_type(child) == "primary_constructor"
+          next unless Noir::TreeSitter.kotlin_node_type(child) == "primary_constructor"
           Noir::TreeSitter.each_named_child(child) do |param|
-            next unless Noir::TreeSitter.node_type(param) == "class_parameter"
+            next unless Noir::TreeSitter.kotlin_node_type(param) == "class_parameter"
             text = Noir::TreeSitter.node_text(param, source)
             if match = text.match(/\b(?:val|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([A-Za-z_][A-Za-z0-9_.]*)/)
               types[match[1]] = match[2].split('.').last
@@ -1385,7 +1403,7 @@ module Analyzer::Kotlin
 
     private def kotlin_type_identifier_text(decl : LibTreeSitter::TSNode, source : String) : String
       Noir::TreeSitter.each_named_child(decl) do |child|
-        if Noir::TreeSitter.node_type(child) == "type_identifier"
+        if Noir::TreeSitter.kotlin_node_type(child) == "type_identifier"
           return Noir::TreeSitter.node_text(child, source)
         end
       end

@@ -1,0 +1,7 @@
+fixture: fixtures/kotlin/spring_webflux_paths/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - {url: "/api/v1/items", method: "GET"}
+  - {url: "/api/v1/items", method: "POST"}
+  - {url: "/api/info", method: "GET"}
+  - {url: "/health", method: "GET"}

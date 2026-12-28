@@ -203,7 +203,7 @@ module Noir
         next unless prefix = mount.prefix
         val.buffer.each do |route|
           mount.routes << Route.new(route.verb, Noir::URLPath.join_absorbing(prefix, route.path), route.class_name,
-            route.method_name, route.line, route.handler_reference, route.inline_callees)
+            route.method_name, route.line, route.handler_reference, route.inline_callees, inline_span: route.inline_span)
         end
       end
     end
@@ -326,7 +326,7 @@ module Noir
           ""
         end
       return if path.nil? || (path.empty? && prefix.empty?)
-      builder.routes << builder_route(call.name, Noir::URLPath.join_absorbing(prefix, path), call, node, env)
+      builder.routes << functional_route(call.name, Noir::URLPath.join_absorbing(prefix, path), call, node, env.source, env.handler_types)
     end
 
     # `route(RequestPredicates.GET("/x"), h::x)` / `.andRoute(...)`.
@@ -336,7 +336,7 @@ module Noir
       info = builder_predicate(call.args[0], env, scope)
       return unless info && (verb = info[1])
       return if info[0].empty? && prefix.empty?
-      builder.routes << builder_route(verb, Noir::URLPath.join_absorbing(prefix, info[0]), call, node, env)
+      builder.routes << functional_route(verb, Noir::URLPath.join_absorbing(prefix, info[0]), call, node, env.source, env.handler_types)
     end
 
     # A predicate's `{path, verb}`; nil when unreadable (`method(..)`, two paths).
@@ -380,29 +380,21 @@ module Noir
       resolve_string_value(node, env.source, env.constants, env.local_constants) if known
     end
 
-    # As in the DSL: `h::name` names the handler, a lambda gives inline callees.
-    private def builder_route(verb : String, path : String, call : LambdaDslCall, node : LibTreeSitter::TSNode, env : BuilderEnv) : Route
-      line = Noir::TreeSitter.call_name_row(node)
-      if reference = call.args.find { |arg| Noir::TreeSitter.node_type(arg) == "callable_reference" }
-        receiver = nil
-        method = ""
-        Noir::TreeSitter.each_named_child(reference) do |part|
-          case Noir::TreeSitter.node_type(part)
-          when "type_identifier"   then receiver = Noir::TreeSitter.node_text(part, env.source)
-          when "simple_identifier" then method = Noir::TreeSitter.node_text(part, env.source)
-          end
-        end
-        return Route.new(verb, path, env.handler_types[receiver]? || "", method, line, "#{receiver}::#{method}") if receiver
+    private def functional_handler_types(source : String) : Hash(String, String)
+      types = Hash(String, String).new
+      source.scan(/\bfun\s+[A-Za-z_][A-Za-z0-9_]*\s*\(([^)]*)\)/) do |match|
+        collect_functional_parameter_types(match[1], types)
       end
-      callees = [] of NamedTuple(name: String, line: Int32)
-      lambda_dsl_handler_lambda(call).try do |lambda|
-        Noir::TreeSitter.walk(lambda) do |part|
-          next unless Noir::TreeSitter.node_type(part) == "call_expression" && (inner = lambda_dsl_call(part, env.source))
-          owner = inner.receiver.try { |rec| Noir::TreeSitter.node_text(rec, env.source) if Noir::TreeSitter.node_type(rec) == "simple_identifier" }
-          callees << {name: owner ? "#{owner}.#{inner.name}" : inner.name, line: Noir::TreeSitter.call_name_row(part) + 1}
-        end
+      source.scan(/\bclass\s+[A-Za-z_][A-Za-z0-9_]*\s*\(([^)]*)\)/) do |match|
+        collect_functional_parameter_types(match[1], types)
       end
-      Route.new(verb, path, "", "", line, nil, callees)
+      types
+    end
+
+    private def collect_functional_parameter_types(parameter_list : String, types : Hash(String, String))
+      parameter_list.scan(/(?:\b(?:private|protected|public|internal)\s+)*(?:val|var)?\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([A-Za-z_][A-Za-z0-9_.]*)/) do |param|
+        types[param[1]] ||= param[2].split('.').last
+      end
     end
   end
 end

@@ -1,0 +1,7 @@
+fixture: fixtures/kotlin/spring_webflux_imports/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "/lookup"
+    method: "GET"
+    params:
+      - {name: "code", type: "query"}

@@ -1,0 +1,11 @@
+fixture: fixtures/kotlin/spring_webflux_scope/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/one"
+    method: "GET"
+    params:
+      - {name: "user", type: "query"}
+  - url: "/two"
+    method: "GET"
+    params:
+      - {name: "X-Group", type: "header"}
