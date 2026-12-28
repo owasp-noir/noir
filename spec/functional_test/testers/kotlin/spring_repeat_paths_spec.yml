@@ -1,0 +1,27 @@
+fixture: fixtures/kotlin/spring_repeat_paths/
+counts: {techs: 1, endpoints: 5}
+endpoints:
+  - url: "/v1"
+    method: "GET"
+    params:
+      - {name: "X-Locale", type: "header"}
+      - {name: "mode", type: "query"}
+  - url: "/v1"
+    method: "POST"
+    params:
+      - {name: "X-Locale", type: "header"}
+      - {name: "mode", type: "query"}
+  - url: "/v2"
+    method: "GET"
+    params:
+      - {name: "X-Locale", type: "header"}
+      - {name: "mode", type: "query"}
+  - url: "/v2"
+    method: "POST"
+    params:
+      - {name: "X-Locale", type: "header"}
+      - {name: "mode", type: "query"}
+  - url: "/next"
+    method: "GET"
+    params:
+      - {name: "cursor", type: "query"}
