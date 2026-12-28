@@ -1,0 +1,46 @@
+from starlette.routing import Route, Router
+
+
+async def h(request):
+    pass
+
+
+triple_a = [Route("/triple_a", h)]
+triple_b = [Route("/triple_b", h)]
+named_leaf = [Route("/named_leaf", h)]
+concat_leaf = [Route("/concat_leaf", h)]
+grown_leaf = [Route("/grown_leaf", h)]
+extended = [Route("/extended", h)]
+alias_leaf = [Route("/alias_leaf", h)]
+late_leaf = [Route("/late_leaf", h)]
+variable = [Route("/variable", h)]
+class_leaf = [Route("/class_leaf", h)]
+plain = [Route("/plain", h)]
+first_leaf = [Route("/first_leaf", h)]
+second_leaf = [Route("/second_leaf", h)]
+shared = [Route("/shared", h)]
+shared_b = [Route("/shared_b", h)]
+tabled = [Route("/tabled", h)]
+deep = [Route("/deep", h)]
+twice = [Route("/twice", h)]
+twice_b = [Route("/twice_b", h)]
+both = [Route("/both", h)]
+copy_a = [Route("/copy_a", h)]
+copy_b = [Route("/copy_b", h)]
+tuple_leaf = [Route("/tuple_leaf", h)]
+dotted = [Route("/dotted", h)]
+app_leaf = [Route("/app_leaf", h)]
+positional_a = [Route("/positional_a", h)]
+positional_b = [Route("/positional_b", h)]
+users = [Route("/users", h)]
+items = [Route("/items", h)]
+cleared = [Route("/cleared", h)]
+removed = [Route("/removed", h)]
+popped = [Route("/popped", h)]
+wrapped = [Route("/wrapped", h)]
+replaced = [Route("/replaced", h)]
+reused = [Route("/reused", h)]
+conditional = [Route("/conditional", h)]
+filtered = [Route("/filtered", h)]
+sliced = [Route("/sliced", h)]
+imported_router = Router(routes=[Route("/imported_router", h)])

@@ -38,6 +38,8 @@ module Analyzer::Python
     @index_cache = Hash(::String, Noir::PythonSourceIndex).new
     @rebindings_cache = Hash(::String, Array(Noir::TornadoRoutes::Rebinding)).new
     @stale_consts_cache = Hash(::String, Set(::String)).new
+    @bound_names = Hash(::String, Set(Tuple(Int32?, ::String))).new
+    @strict = false
     @bound_values = Hash(Tuple(::String, Int32?, ::String), ::String?).new
     @outside_writes = Hash(::String, Bool).new
     private getter? module_writes : Bool { python_source_files.any? { |path| memoized_file_content(path).matches?(MODULE_WRITE_RE) } }
@@ -76,6 +78,13 @@ module Analyzer::Python
       evaluate(entry.expr, site).try { |value| value if value.matches?(PATH_PATTERN_RE) }
     end
 
+    # The decoded value `expr` is certain to have, for another adapter. Unlike a
+    # Tornado pattern, it has none if a part has none.
+    protected def certain_value(expr : Noir::TornadoRoutes::Expr, path : ::String, scope : Int32?, row : Int32) : ::String?
+      @strict = true
+      evaluate(expr, Site.new(path, scope, row, constant: true))
+    end
+
     private def evaluate(expr : Noir::TornadoRoutes::Expr, site : Site, lenient : Bool = false) : ::String?
       case expr.kind
       in .name?
@@ -92,7 +101,7 @@ module Analyzer::Python
           next field[0].to_s if field.in?("{{", "}}")
           name = field.strip("{}")
           return unless name.matches?(NAME_RE)
-          resolve_name(name, site) || field
+          resolve_name(name, site) || (@strict ? return : field)
         end
       in .format?
         text = evaluate(expr.parts[0], site, lenient) || return
@@ -102,7 +111,7 @@ module Analyzer::Python
         text.gsub("%s") do |placeholder|
           slot += 1
           next placeholder unless name = names[slot]?
-          name_value(name, site, lenient) || "{#{name.split('.').last.lchop('_')}}"
+          name_value(name, site, lenient) || (@strict ? return : "{#{name.split('.').last.lchop('_')}}")
         end
       end
     end
@@ -132,7 +141,7 @@ module Analyzer::Python
 
     # The innermost function or class that binds `name`, nil for the module.
     # A class body's names are not visible in its methods.
-    private def binding_scope(file_path : ::String, name : ::String, scope : Int32?) : Int32?
+    protected def binding_scope(file_path : ::String, name : ::String, scope : Int32?) : Int32?
       index = source_index(file_path)
       while scope
         owner = index.function_rows[scope]? || index.class_rows[scope]? || return
@@ -145,10 +154,11 @@ module Analyzer::Python
     end
 
     private def bound?(file_path : ::String, scope : Int32?, name : ::String) : Bool
-      index = source_index(file_path)
-      {index.assignments, index.imports, index.functions, index.classes, rebindings(file_path).reject(&.declared)}.any? do |records|
-        records.any? { |record| record.scope == scope && record.name == name }
-      end
+      @bound_names.fetch(file_path) do
+        index = source_index(file_path)
+        records = {index.assignments, index.imports, index.functions, index.classes, rebindings(file_path).reject(&.declared)}
+        @bound_names[file_path] = records.flat_map { |list| list.map { |record| {record.scope, record.name} } }.to_set
+      end.includes?({scope, name})
     end
 
     # The value of the only binding of `name` in `scope`: an unconditional
@@ -207,7 +217,7 @@ module Analyzer::Python
 
     # The `{file, name}` an import of `target` reads; the name is empty for a
     # module. A name the package binds comes before its submodule.
-    private def imported_symbol(file_path : ::String, target : ::String) : Tuple(::String, ::String)?
+    protected def imported_symbol(file_path : ::String, target : ::String) : Tuple(::String, ::String)?
       module_name, dot, original = target.rpartition('.')
       return if set_from_outside?(original)
       unless dot.empty?
@@ -227,7 +237,7 @@ module Analyzer::Python
 
     # The scanned file of a module, `:unknown` when several files fit. An
     # absolute name is read from the directories above the importing file.
-    private def module_file(file_path : ::String, module_name : ::String) : ::String | Symbol?
+    protected def module_file(file_path : ::String, module_name : ::String) : ::String | Symbol?
       locator = CodeLocator.instance
       path = module_name.lstrip('.').gsub('.', '/')
       dots = module_name.size - path.size
@@ -277,11 +287,11 @@ module Analyzer::Python
       end
     end
 
-    private def source_index(file_path : ::String) : Noir::PythonSourceIndex
+    protected def source_index(file_path : ::String) : Noir::PythonSourceIndex
       @index_cache[file_path] ||= Noir::PythonSourceIndex.parse(memoized_file_content(file_path))
     end
 
-    private def rebindings(file_path : ::String) : Array(Noir::TornadoRoutes::Rebinding)
+    protected def rebindings(file_path : ::String) : Array(Noir::TornadoRoutes::Rebinding)
       @rebindings_cache[file_path] ||= Noir::TornadoRoutes.rebindings(memoized_file_content(file_path))
     end
 

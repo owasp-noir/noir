@@ -1,0 +1,15 @@
+# A list or router given to a function, class or default is served there too, so
+# its declared path stays next to the mount that is followed. A builtin such as
+# `len` serves nothing.
+fixture: fixtures/python/starlette_handed_lists/
+counts: {techs: 1, endpoints: 9}
+endpoints:
+  - {url: /api/given, method: GET}
+  - {url: /v2/given, method: GET}
+  - {url: /api/default, method: GET}
+  - {url: /v2/default, method: GET}
+  - {url: /bound, method: GET}
+  - {url: /v2/bound, method: GET}
+  - {url: /v2/printed, method: GET}
+  - {url: /api/computed, method: GET}
+  - {url: /admin/computed, method: GET}
