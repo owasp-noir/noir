@@ -1,0 +1,75 @@
+fixture: fixtures/python/flask_computed_keys/
+counts: {techs: 1, endpoints: 18}
+endpoints:
+  - url: "/module"
+    method: GET
+    params:
+      - {name: "page", type: query}
+  - url: "/getter"
+    method: GET
+    params:
+      - {name: "name", type: cookie}
+  - url: "/alias"
+    method: GET
+    params:
+      - {name: "name", type: query}
+  - url: "/dotted"
+    method: GET
+    params:
+      - {name: "page", type: cookie}
+  - url: "/sum"
+    method: GET
+    params:
+      - {name: "local_limit", type: query}
+  - url: "/format"
+    method: GET
+    params:
+      - {name: "X-Trace", type: header}
+  - url: "/local"
+    method: GET
+    params:
+      - {name: "item_name", type: query}
+  - url: "/assigned"
+    method: GET
+    params:
+      - {name: "local_sort", type: query}
+  - url: "/fixed"
+    method: GET
+    params:
+      - {name: "locale", type: cookie}
+  - url: "/import"
+    method: GET
+    params:
+      - {name: "filter_from", type: query}
+  - url: "/qualified"
+    method: GET
+    params:
+      - {name: "filter_to", type: query}
+  - url: "/keyword"
+    method: GET
+    params:
+      - {name: "X-Token", type: header}
+  - url: "/pair"
+    method: GET
+    params:
+      - {name: "display_name", type: query}
+  - url: "/call"
+    method: GET
+    params:
+      - {name: "filter_sort", type: query}
+  - url: "/forward"
+    method: GET
+    params:
+      - {name: "filter_status", type: query}
+  - url: "/inner"
+    method: GET
+    params:
+      - {name: "local_view", type: query}
+  - url: "/snapshot"
+    method: GET
+    params:
+      - {name: "filter_first", type: query}
+  - url: "/shadow"
+    method: GET
+    params:
+      - {name: "local_order", type: query}

@@ -1422,3 +1422,144 @@ and 12,557 core examples (60,634 total) with no failures, errors or
 pending examples. The Python functional filter passed 506 examples.
 The focused parser suite passed 80 examples. Seven scorer tests, CLI
 build, format, lint and a smoke scan of 136 Crystal endpoints passed.
+
+## Computed request keys (rounds 473–522)
+
+Base `8a20339501ae9eeb4fd0817a2351c1bfd7603cbd` from `origin/main`.
+Each round checks one behavior or validation step. Related checks share
+runs. A field identity includes the HTTP method, path, name and location.
+
+| Round | Behavior or check | Evidence |
+| --- | --- | --- |
+| 473 | Rescore the control fixtures. | 49 fully labeled fixtures, 325 operations and 413 fields. |
+| 474 | Recheck method-dependent inputs. | Repeat the previous direct, alias and mixed matrices. |
+| 475 | Establish labels independently. | Evaluate 18 fixed handlers in Flask request contexts. |
+| 476 | Measure the original analyzer. | Correct routes and 18 missing fields. |
+| 477 | Vary expression, access form and location. | Eight expressions, three access forms and four locations produce 96 cases. |
+| 478 | Score unresolved cases separately. | The base emits three extra fields and misses five inputs. |
+| 479 | Keep indirect reads separate. | Unresolved expressions stay out of literal reads. |
+| 480 | Resolve a qualified constant in a subscript. | `/module` reads the page query key. |
+| 481 | Resolve a qualified constant in a getter. | `/getter` reads a cookie. |
+| 482 | Resolve the named getter argument. | A keyword can hold a qualified key. |
+| 483 | Resolve membership. | A module constant on the left identifies the queried key. |
+| 484 | Follow a renamed import through an assignment. | `/alias` reads name. |
+| 485 | Assign a qualified name. | `/dotted` reads page from cookies. |
+| 486 | Add a suffix to a constant. | `/sum` reads local_limit. |
+| 487 | Combine a local and a module value. | `/local` reads item_name. |
+| 488 | Interpolate a dotted reference. | `/format` reads X-Trace. |
+| 489 | Interpolate two names. | `/assigned` reads local_sort. |
+| 490 | Join adjacent text and formatted strings. | The parser recovers pre_id. |
+| 491 | Follow a parameterless imported function. | `/fixed` reads locale. |
+| 492 | Bind a positional argument through an import alias. | `/import` reads filter_from. |
+| 493 | Call through a module alias. | `/qualified` reads filter_to. |
+| 494 | Bind a keyword argument. | `/keyword` reads X-Token. |
+| 495 | Reverse the order of keyword arguments. | `/pair` reads display_name. |
+| 496 | Resolve globals in the defining file. | The helper on `/call` uses filter_ while the caller defines local_. |
+| 497 | Resolve a same-file helper. | `/inner` uses the local prefix. |
+| 498 | Pass a computed key into a mapping reader. | `/forward` reads filter_status. |
+| 499 | Save an argument before reassignment. | `/snapshot` retains filter_first. |
+| 500 | Respect a local overwrite. | `/shadow` reads local_order. |
+| 501 | Reject partial concatenation. | An unknown suffix cannot produce a prefix-only field. |
+| 502 | Reject unsupported formatting. | Cover conversions, format specifications and debug displays. |
+| 503 | Distinguish text from bytes. | A bytes literal cannot become a text key. |
+| 504 | Restrict binary operations. | Repetition stays unresolved. |
+| 505 | Reject incomplete arguments. | Missing arguments and unknown keywords produce no inferred key. |
+| 506 | Reject dynamic arguments. | Check splats and unknown names. |
+| 507 | Bound helper evaluation. | A nested helper call stays unresolved. |
+| 508 | Protect a shadowed import. | Cover a parameter, a local overwrite and a later assignment. |
+| 509 | Protect a shadowed function. | A replacement callable cannot reuse a previous return value. |
+| 510 | Reject unsupported helper shapes. | Cover async, decorated, defaulted and variadic definitions. |
+| 511 | Require a single return. | Reject side effects and conditional exits. |
+| 512 | Check invalidation. | An import introduces one binding, a later deletion invalidates it. |
+| 513 | Distinguish writes from reads. | Skip assignment and deletion targets with computed keys. |
+| 514 | Honor local overrides in mapping copies. | A computed lookup of a replaced key contributes no input. |
+| 515 | Keep nested reads. | An unknown outer key does not hide the header used to compute it. |
+| 516 | Check stale module values. | Compare augmentation and rebinding with their runtime values. |
+| 517 | Check unresolved URL placeholders. | A template containing an unknown interpolation is not a concrete field. |
+| 518 | Review the new field sets. | Compare each test family separately below. |
+| 519 | Check external project results. | Repeat httpbin and both Airflow source roots. |
+| 520 | Measure computed inputs. | Compare fresh processes on the 96-case matrix. |
+| 521 | Check unrelated workloads. | Compare httpbin and 1,000 Flask routes. |
+| 522 | Review and run repository checks. | See local validation below. |
+
+### Reproducing the key checks
+
+Use the same Python, Flask, Werkzeug and PyYAML versions as in rounds
+373–422. Run the current checker against each binary. The checker uses
+Flask test request contexts with test mappings that return the name and
+location passed to a getter or subscript. The fixed handlers each return
+one such value. No application server is needed. The checker only runs
+the checked-in example and its own templates. Noir does not run scanned
+Python files.
+
+```sh
+python3 scripts/check_python_computed_keys.py "$BASE"
+python3 scripts/check_python_computed_keys.py bin/noir
+python3 scripts/check_python_computed_keys.py --dynamic bin/noir
+python3 scripts/check_python_method_inputs.py bin/noir
+python3 scripts/evaluate_python_inputs.py bin/noir
+```
+
+The checker exits with status 1 for differences. The optional
+`--dynamic` run includes known gaps and reports them explicitly.
+
+| Typed fields | Reference | Base TP / extra / missing | Branch TP / extra / missing |
+| --- | ---: | ---: | ---: |
+| 49 existing fixtures | 413 | 413 / 0 / 0 | 413 / 0 / 0 |
+| New Flask fixture | 18 | 0 / 0 / 18 | 18 / 0 / 0 |
+| Generated key matrix | 96 | 0 / 0 / 96 | 96 / 0 / 0 |
+| Dynamic cases | 5 | 0 / 3 / 5 | 0 / 0 / 5 |
+
+All 119 new operations and 325 existing fixture operations matched on
+both builds. The three removed fields were the stale `page` key after an
+augmented assignment, an unresolved `bad_{__name__}` interpolation and
+the old import `previous` after a replacement. The correct keys in these
+cases and in the decorated function and runtime class examples remain
+unresolved. The combined score across the three new groups is 114 true
+positives, zero extras and five missing inputs. These related examples
+measure specific behaviors and cannot establish general accuracy.
+
+The previous method checker produced the same results for both binaries.
+The external checks from rounds 373–422 preserved the full httpbin field
+set, all 81 operations and the 21 selected query inputs. Both public
+Airflow comparisons were identical across builds. They still report 73
+real reads outside the contract and 30 missing fields without model files.
+With models present, all 335 contract fields were found.
+
+The resolver accepts complete, bounded text expressions. It follows one
+direct helper call with a single return and plain parameters. Unknown
+formatting, dynamic callees and ambiguous bindings remain unresolved.
+A caller passes argument values to the helper. Other names are resolved
+in its defining module.
+
+### Execution time and memory
+
+Use debug builds on the same host and pin each fresh process to CPU 2.
+Three earlier compiler invocations stalled during code generation with
+an earlier version of the expression evaluator. They ran on CPU 4
+during both measurements. Splitting the evaluator into smaller methods
+allowed the final builds to finish. Use 24 alternating pairs on the
+generated matrix and httpbin and 12 pairs on the 1,000-route control in
+`scripts/benchmark_python_cli.py`. Verify each matrix and httpbin sample
+against that binary's initial output. The table shows medians.
+
+| Workload | Base wall ms | Branch wall ms | Base CPU ms | Branch CPU ms | Base peak KiB | Branch peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Computed keys | 423.85 | 420.70 | 419.92 | 418.71 | 49118 | 50026 |
+| httpbin | 541.50 | 562.52 | 538.59 | 559.12 | 54078 | 55088 |
+| 1,000 Flask decorators | 693.79 | 680.06 | 680.09 | 671.28 | 71374 | 71690 |
+
+The computed-key workload took 0.7% less wall time while its peak RSS
+increased by 908 KiB. The httpbin slowdown of 3.9% repeated in another
+24 pairs, with wall times of 517.33 and 536.89 ms (+3.8%), CPU times
+of 514.90 and 535.34 ms and peak RSS of 54,136 and 55,096 KiB. These
+measurements show a cost on the external Flask control. The results
+do not establish a general speed or memory improvement.
+
+### Local validation for rounds 473–522
+
+The serial `just test-compact` run passed 46,114 runner, 2,255 component
+and 12,710 core examples, for 61,079 total with no failures, errors or
+pending examples. The Python functional filter passed 512 examples,
+and the focused key-flow run passed 103. Seven scorer tests, build,
+format, lint and a smoke scan of 136 Crystal endpoints passed.
