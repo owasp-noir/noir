@@ -1,0 +1,9 @@
+fixture: fixtures/python/streamlit_legacy/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: /
+    method: GET
+    params: [{name: team, type: query}]
+  - url: /Sales_Report
+    method: GET
+    params: [{name: region, type: query}]

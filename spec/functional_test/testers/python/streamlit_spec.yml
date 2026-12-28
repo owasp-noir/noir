@@ -1,0 +1,12 @@
+fixture: fixtures/python/streamlit/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: /
+    method: GET
+    params: [{name: locale, type: query}]
+  - url: /summary
+    method: GET
+    params: [{name: locale, type: query}, {name: tag, type: query}]
+  - url: /reports
+    method: GET
+    params: [{name: locale, type: query}, {name: year, type: query}]

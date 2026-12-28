@@ -640,6 +640,22 @@ Strawberry:
           import flask
       - {path: 'schema.txt', content: "import strawberry"}
 
+Streamlit:
+  key: python_streamlit
+  files: {extensions: [.py]}
+  match:
+    all:
+      - contains: streamlit
+      - regex: '(?m)^[ \t]*(?:from[ \t]+streamlit[ \t]+import\b|import[ \t]+(?:[\w.]+\s*,\s*)*streamlit\b)'
+  examples:
+    match:
+      - {path: app.py, content: "import streamlit as st"}
+      - {path: main.py, content: "from streamlit import Page, navigation"}
+    no_match:
+      - {path: helper.py, content: "# import streamlit"}
+      - {path: unrelated.py, content: "import streamlit_extras"}
+      - {path: app.txt, content: "import streamlit as st"}
+
 Tornado:
   key: python_tornado
   files: {extensions: [.py]}
