@@ -1,0 +1,13 @@
+fixture: fixtures/kotlin/spring_webflux_inline/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/messages"
+    method: "GET"
+    params:
+      - {name: "X-Lang", type: "header"}
+      - {name: "before", type: "query"}
+  - url: "/messages"
+    method: "POST"
+    params:
+      - {name: "sid", type: "cookie"}
+      - {name: "text", type: "json"}

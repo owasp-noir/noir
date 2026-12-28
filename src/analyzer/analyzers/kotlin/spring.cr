@@ -72,7 +72,7 @@ module Analyzer::Kotlin
     )
     STOMP_ROUTE_MARKER_RE       = Regex.union("addEndpoint", "addHandler", "@MessageMapping", "@SubscribeMapping")
     GRAPHQL_ROUTE_MARKER_RE     = Regex.union("@QueryMapping", "@MutationMapping", "@SubscriptionMapping", "@SchemaMapping")
-    FUNCTIONAL_ROUTER_MARKER_RE = /(?:coRouter|\brouter[ \t]*\{|RouterFunctions)/
+    FUNCTIONAL_ROUTER_MARKER_RE = /(?:coRouter|\brouter\s*[({\/]|RouterFunctions)/
     CONTROLLER_ANNOTATION_RE    = Regex.union("RestController", "Controller")
     CLASS_OR_OBJECT_RE          = Regex.union("class", "object")
     SPRING_ROUTE_MARKER_RE      = Regex.union(
@@ -885,7 +885,8 @@ module Analyzer::Kotlin
         routes = Noir::TreeSitterKotlinRouteExtractor.extract_routes_from(
           root, content, string_constants, local_string_constants,
           spring6_module?(project_root) ? spring_inert_annotations(path) : nil, file_meta_mappings,
-          ->(name : String) { name_used_in_other_source?(name, path) }
+          ->(name : String) { name_used_in_other_source?(name, path) },
+          include_inline_callees: include_callee
         )
         implementations = Noir::TreeSitterKotlinRouteExtractor.extract_controller_interface_implementations_from(
           root, content, string_constants, local_string_constants, file_meta_mappings
@@ -986,12 +987,27 @@ module Analyzer::Kotlin
         previous = nil.as(HandlerInputs?)
         model_attribute_functions = nil.as(Hash(String, Array(String))?)
         routes.each do |route|
-          method = route_method_node(method_nodes, route.class_name, route.method_name, route.line)
+          method = unless route.method_name.empty?
+            route_method_node(method_nodes, route.class_name, route.method_name, route.line)
+          end
           offset = method.try { |node| LibTreeSitter.ts_node_start_byte(node) }
-          format_verb = first_verb[offset || {route.class_name, route.method_name}] ||= route.verb
+          # Functional handlers can serve both GET and POST. Only an
+          # annotation mapping shares a single constraint format.
+          format_verb = if route.handler_reference || route.method_name.empty?
+                          route.verb
+                        else
+                          first_verb[offset || {route.class_name, route.method_name}] ||= route.verb
+                        end
           conditions = nil
           parameter_format = nil
-          if !route.handler_reference && (cached = previous) && cached.offset == offset
+          if span = route.inline_span
+            parameters = Noir::TreeSitterKotlinParameterExtractor.extract_server_request_parameters_from_lambda(
+              root, span, content, route.verb, dto_index, string_constants, local_constants
+            )
+          elsif route.method_name.empty? || (route.handler_reference && !method)
+            # Inline and cross-file handlers cannot have a local mapping.
+            parameters = [] of Param
+          elsif !route.handler_reference && (cached = previous) && cached.offset == offset
             # Endpoint.new detaches parameters. Conditions are assigned separately.
             parameters = cached.parameters
             conditions = cached.conditions.map(&.detached_copy)
@@ -1007,7 +1023,7 @@ module Analyzer::Kotlin
             if route.handler_reference
               parameters.concat(
                 Noir::TreeSitterKotlinParameterExtractor.extract_server_request_parameters_from_method(
-                  method, content, format_verb, parameter_format, dto_index
+                  method, content, format_verb, parameter_format, dto_index, string_constants, local_constants
                 )
               )
             elsif offset
