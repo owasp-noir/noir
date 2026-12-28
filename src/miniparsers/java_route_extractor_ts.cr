@@ -7,6 +7,7 @@ require "./extraction_result_cache"
 require "../models/endpoint"
 require "./jvm_ts_helpers"
 require "./java_mapping_aliases"
+require "./java_spring_contract"
 
 module Noir
   # Tree-sitter-backed Java route extractor.
@@ -85,17 +86,16 @@ module Noir
 
     struct ControllerInterfaceImplementation
       getter class_name : String
-      getter interface_names : Array(String)
+      getter parents : Array(ContractParent)
       getter mapping : ClassMapping?
       getter line : Int32
-      # Method names on the concrete controller that already carry a
-      # direct Spring mapping annotation (@GetMapping / @RequestMapping /
-      # meta-mapping, …). Interface-derived routes for these names must
-      # be skipped: Spring's merged-annotation lookup stops at the
-      # concrete override once it supplies its own mapping.
-      getter annotated_method_names : Set(String)
+      getter mapped_methods : Set(UInt32)
 
-      def initialize(@class_name, @interface_names, @mapping, @line, @annotated_method_names = Set(String).new)
+      def initialize(@class_name, @parents, @mapping, @line, @mapped_methods = Set(UInt32).new)
+      end
+
+      def interface_names : Array(String)
+        @parents.map { |parent| parent.name.rpartition('.')[2] }
       end
 
       def paths : Array(String)
@@ -250,12 +250,12 @@ module Noir
                                       source : String,
                                       external_meta_mappings = Hash(String, ClassMapping).new,
                                       constants : Hash(String, String)? = nil,
-                                      type_mappings : Hash(String, ClassMapping)? = nil) : Hash(String, Array(Route))
+                                      contracts : Hash(String, Contract)? = nil) : Hash(String, Array(Route))
       constants ||= extract_string_constants_from(root, source)
       meta_mappings = external_meta_mappings.dup
       collect_meta_mappings(root, source, constants, meta_mappings)
       routes = Hash(String, Array(Route)).new { |hash, key| hash[key] = [] of Route }
-      walk_interface_routes(root, source, routes, constants, meta_mappings, type_mappings)
+      walk_interface_routes(root, source, routes, constants, meta_mappings, contracts)
       routes
     end
 
@@ -500,7 +500,7 @@ module Noir
                                       routes : Hash(String, Array(Route)),
                                       constants : Hash(String, String),
                                       meta_mappings : Hash(String, ClassMapping),
-                                      type_mappings : Hash(String, ClassMapping)?,
+                                      contracts : Hash(String, Contract)?,
                                       depth : Int32 = 0)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
 
@@ -512,8 +512,8 @@ module Noir
       if indexable
         type_name = class_simple_name(node, source)
         mapping = class_mapping(node, source, constants, type_name, meta_mappings)
-        if type_mappings && mapping
-          type_mappings[type_name] = mapping
+        if contracts
+          contracts[type_name] = Contract.new(contract_parameters(node, source), contract_parents(node, source), mapping)
           mapping = nil
         end
         mapping ||= ClassMapping.new([] of String, [] of String)
@@ -532,7 +532,7 @@ module Noir
       end
 
       Noir::TreeSitter.each_named_child(node) do |child|
-        walk_interface_routes(child, source, routes, constants, meta_mappings, type_mappings, depth + 1)
+        walk_interface_routes(child, source, routes, constants, meta_mappings, contracts, depth + 1)
       end
     end
 
@@ -545,20 +545,12 @@ module Noir
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
 
       if Noir::TreeSitter.node_type(node) == "class_declaration" || Noir::TreeSitter.node_type(node) == "record_declaration"
-        interface_names = implemented_interface_names(node, source)
-        # A concrete controller can also inherit `@*Mapping` methods from
-        # an `abstract` base class (generic CRUD bases are common). Treat
-        # the superclass exactly like an implemented interface — its
-        # routes are resolved from the same index.
-        if superclass = superclass_name(node, source)
-          interface_names << superclass unless interface_names.includes?(superclass)
-        end
-        if !interface_names.empty? && spring_controller_class?(node, source)
+        if spring_controller_class?(node, source) && !(parents = contract_parents(node, source)).empty?
           class_name = class_simple_name(node, source)
           mapping = class_mapping(node, source, constants, class_name, meta_mappings)
           implementations << ControllerInterfaceImplementation.new(
-            class_name, interface_names, mapping, Noir::TreeSitter.node_start_row(node),
-            spring_mapping_method_names(node, source, meta_mappings)
+            class_name, parents, mapping, Noir::TreeSitter.node_start_row(node),
+            spring_mapped_methods(node, source, meta_mappings)
           )
         end
       end
@@ -568,33 +560,16 @@ module Noir
       end
     end
 
-    # Method names in `class_decl` whose declarations carry a Spring
-    # mapping annotation (direct or meta). Used to suppress inherited
-    # interface routes that the concrete override re-annotates.
-    private def spring_mapping_method_names(class_decl : LibTreeSitter::TSNode,
-                                            source : String,
-                                            meta_mappings : Hash(String, ClassMapping)) : Set(String)
-      names = Set(String).new
-      return names unless body = Noir::TreeSitter.field(class_decl, "body")
-
-      Noir::TreeSitter.each_named_child(body) do |member|
-        next unless Noir::TreeSitter.node_type(member) == "method_declaration"
-
-        method_name = ""
-        if name_node = Noir::TreeSitter.field(member, "name")
-          method_name = Noir::TreeSitter.node_text(name_node, source)
-        end
-        next if method_name.empty?
-
-        each_annotation(member, source) do |ann_name, _args_node, _line|
-          if ANNOTATION_VERBS.has_key?(ann_name) || meta_mappings.has_key?(ann_name)
-            names << method_name
-            break
-          end
-        end
+    # A mapping shadows a particular declaration, not every overload.
+    private def spring_mapped_methods(decl : LibTreeSitter::TSNode, source : String,
+                                      mappings : Hash(String, ClassMapping)) : Set(UInt32)
+      offsets = Set(UInt32).new
+      return offsets unless body = Noir::TreeSitter.field(decl, "body")
+      Noir::TreeSitter.each_named_child(body) do |method|
+        next unless Noir::TreeSitter.node_type?(method, "method_declaration")
+        offsets << LibTreeSitter.ts_node_start_byte(method) if closest_mapping(method, source, mappings)
       end
-
-      names
+      offsets
     end
 
     private def class_simple_name(class_decl : LibTreeSitter::TSNode, source : String) : String
@@ -664,26 +639,6 @@ module Noir
     private def abstract_class?(decl : LibTreeSitter::TSNode, source : String) : Bool
       return false unless mods = find_modifiers(decl)
       Noir::TreeSitter.node_text(mods, source).split.includes?("abstract")
-    end
-
-    # Simple name of the `extends` superclass, or nil. Read straight from
-    # the tree-sitter `superclass` field so neither class-level annotation
-    # arguments nor `<T extends Number>` type-parameter bounds can confuse
-    # the parse; generic arguments on the parent type (`Parent<T>`) are
-    # stripped, and a qualified name keeps only its last segment.
-    private def superclass_name(class_decl : LibTreeSitter::TSNode, source : String) : String?
-      return unless superclass = Noir::TreeSitter.field(class_decl, "superclass")
-      return unless LibTreeSitter.ts_node_named_child_count(superclass) > 0
-
-      type_node = LibTreeSitter.ts_node_named_child(superclass, 0_u32)
-      name = strip_generic_arguments(Noir::TreeSitter.node_text(type_node, source))
-      return if name.empty?
-
-      if idx = name.rindex('.')
-        name[(idx + 1)..]
-      else
-        name
-      end
     end
 
     # Pull class-level `@RequestMapping(...)` / `@GetMapping(...)`

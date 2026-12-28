@@ -542,9 +542,11 @@ module Noir
                                        converted_types : Set(String)? = nil,
                                        disallowed_fields : Array(String)? = nil,
                                        injected_types : Set(String)? = nil,
-                                       binders : Array(BinderRule)? = nil) : Array(Param)
+                                       binders : Array(BinderRule)? = nil,
+                                       target_byte : UInt32? = nil,
+                                       type_bindings : Hash(String, String)? = nil) : Array(Param)
       index ||= build_file_index(root, source)
-      method = find_method(index, class_name, method_name, target_line)
+      method = find_method(index, class_name, method_name, target_line, target_byte)
       return [] of Param unless method
       # `constants` is file-scoped and identical for every route in a
       # file. Callers that emit many routes per file (spring.cr) build it
@@ -558,10 +560,15 @@ module Noir
         denied = FieldPatterns.new(disallowed_fields.map(&.downcase))
         binders = binders + [BinderRule.new(class_name, nil, [] of String, denied: denied)]
       end
+      # A method may declare its own T, independent of the contract's T.
+      if type_bindings
+        local = TreeSitterJavaRouteExtractor.contract_parameters(method, source)
+        type_bindings = type_bindings.reject { |name, _| local.includes?(name) } unless local.empty?
+      end
       model_attributes = index.suppliers[class_name] ||= model_attribute_suppliers(root, source, class_name)
       collect_method_params(method, source, verb, parameter_format, class_fields, resolved_constants, class_name, index, model_attributes,
         injected_annotations || Set(String).new, converted_types || Set(String).new, binders,
-        injected_types || Set(String).new)
+        injected_types || Set(String).new, type_bindings)
     end
 
     # Per-file memo for callers that look up many routes in one parsed
@@ -591,13 +598,28 @@ module Noir
       index
     end
 
+    def parameter_types(method : LibTreeSitter::TSNode, source : String) : Array(String)
+      types = [] of String
+      return types unless args = Noir::TreeSitter.field(method, "parameters")
+      Noir::TreeSitter.each_named_arg(args) do |param|
+        next unless declaration = parameter_declaration(param, source)
+        types << declarator_type(param, declaration[1])
+      end
+      types
+    end
+
+    def parameter_types(index : FileIndex, source : String, route : TreeSitterJavaRouteExtractor::Route) : Array(String)
+      method = find_method(index, route.class_name, route.method_name, route.line, route.declaration_byte)
+      method ? parameter_types(method, source) : [] of String
+    end
+
     # Find `@*Mapping` annotation on (class_name, method_name) and
     # read its `consumes = ...` attribute. Returns "form" / "json" /
     # nil — matches `spring.cr`'s legacy helper semantics so the
     # analyzer can swap this in without behaviour drift.
     def extract_consumes_from(root : LibTreeSitter::TSNode, source : String, class_name : String, method_name : String,
-                              index : FileIndex? = nil) : String?
-      method = find_method(index || build_file_index(root, source), class_name, method_name)
+                              index : FileIndex? = nil, target_byte : UInt32? = nil) : String?
+      method = find_method(index || build_file_index(root, source), class_name, method_name, target_byte: target_byte)
       return unless method
       ann = mapping_annotation_on(method, source)
       return unless ann
@@ -754,9 +776,12 @@ module Noir
     private def find_method(index : FileIndex,
                             class_name : String,
                             method_name : String,
-                            target_line : Int32? = nil) : LibTreeSitter::TSNode?
+                            target_line : Int32? = nil, target_byte : UInt32? = nil) : LibTreeSitter::TSNode?
       candidates = index.methods["#{class_name}##{method_name}"]?
       return unless candidates
+      if offset = target_byte
+        return candidates.find { |member| LibTreeSitter.ts_node_start_byte(member) == offset }
+      end
       if line = target_line
         candidates.each do |member|
           return member if line >= Noir::TreeSitter.node_start_row(member) && line <= Noir::TreeSitter.node_end_row(member)
@@ -1142,7 +1167,8 @@ module Noir
                                       injected_annotations = Set(String).new,
                                       converted_types = Set(String).new,
                                       binders : Array(BinderRule)? = nil,
-                                      injected_types = Set(String).new) : Array(Param)
+                                      injected_types = Set(String).new,
+                                      type_bindings : Hash(String, String)? = nil) : Array(Param)
       params = [] of Param
       fparams = Noir::TreeSitter.field(method, "parameters")
       return params unless fparams
@@ -1154,7 +1180,7 @@ module Noir
       current_format = parameter_format
 
       Noir::TreeSitter.each_named_child(fparams) do |fp|
-        current_format = emit_param_for(fp, method, source, verb, current_format, parameter_format, class_fields, constants, current_class, params, index, model_attributes, injected_annotations, converted_types, binders, injected_types)
+        current_format = emit_param_for(fp, method, source, verb, current_format, parameter_format, class_fields, constants, current_class, params, index, model_attributes, injected_annotations, converted_types, binders, injected_types, type_bindings)
       end
 
       return params if params.size < 2
@@ -1194,10 +1220,11 @@ module Noir
                                injected_annotations = Set(String).new,
                                converted_types = Set(String).new,
                                binders : Array(BinderRule)? = nil,
-                               injected_types = Set(String).new) : String?
+                               injected_types = Set(String).new,
+                               type_bindings : Hash(String, String)? = nil) : String?
       declaration = parameter_declaration(fp, source) || return parameter_format
       arg_name, type_name = declaration
-      type_name = declarator_type(fp, type_name)
+      type_name = TreeSitterJavaRouteExtractor.specialize(declarator_type(fp, type_name), type_bindings)
 
       # Annotation dispatch. A parameter may carry at most one of
       # `@PathVariable` / `@RequestBody` / `@RequestParam` /

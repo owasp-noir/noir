@@ -1,0 +1,28 @@
+fixture: fixtures/java/spring_contracts/
+counts: {techs: 1, endpoints: 6}
+endpoints:
+  - url: "/v2/save"
+    method: "POST"
+    params:
+      - {name: "title", type: "json"}
+      - {name: "pages", type: "json"}
+  - url: "/v2/lookup"
+    method: "GET"
+    params:
+      - {name: "key", type: "query"}
+  - url: "/v2/own"
+    method: "POST"
+    params:
+      - {name: "X-Text", type: "header"}
+  - url: "/v2/a"
+    method: "GET"
+    params:
+      - {name: "a", type: "query"}
+  - url: "/v2/b"
+    method: "GET"
+    params:
+      - {name: "X-B", type: "header"}
+  - url: "/tags/batch"
+    method: "POST"
+    params:
+      - {name: "label", type: "json"}
