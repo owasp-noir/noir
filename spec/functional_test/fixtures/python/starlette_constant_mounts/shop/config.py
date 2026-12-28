@@ -1,0 +1,6 @@
+API_PREFIX = "/api/v1"
+BASE = "/base"
+ORG_PREFIX = "/orgs/{org_id:int}"
+SLASH_PREFIX = "/slash/"
+EMPTY_PREFIX = ""
+LEAF_PATH = "/leaf"

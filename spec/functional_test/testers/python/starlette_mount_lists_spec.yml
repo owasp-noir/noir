@@ -1,0 +1,73 @@
+# Routes of a list that is unpacked, concatenated, copied, extended or
+# aliased keep the prefix of every Mount serving that list. The exact count
+# rejects a second copy of a route without its prefix. `/both` and `/tabled`
+# are served at the root as well.
+# The lists of `unfollowed.py` have no value or mount that can be followed.
+# Their routes stay bare and must not appear under a prefix.
+fixture: fixtures/python/starlette_mount_lists/
+counts: {techs: 1, endpoints: 63}
+endpoints:
+  - {url: /named/named_own, method: GET}
+  - {url: /concat/concat_own, method: GET}
+  - {url: /grown/grown_own, method: GET}
+  - {url: /grown/grown_literal, method: GET}
+  - {url: /grown/appended, method: GET}
+  - {url: /router/local_router, method: GET}
+  - {url: /late/late_own, method: GET}
+  - {url: /class/class_own, method: GET}
+  - {url: /admin/stats, method: GET}
+  - {url: /triple/triple_own, method: GET}
+  - {url: /admin/logs, method: GET}
+  - {url: /internal/invoices, method: GET}
+  - {url: /first/first_own, method: GET}
+  - {url: /second/second_own, method: GET}
+  - {url: /triple/triple_a, method: GET}
+  - {url: /triple/triple_b, method: GET}
+  - {url: /named/named_leaf, method: GET}
+  - {url: /concat/concat_leaf, method: GET}
+  - {url: /grown/grown_leaf, method: GET}
+  - {url: /grown/extended, method: GET}
+  - {url: /alias/alias_leaf, method: GET}
+  - {url: /late/late_leaf, method: GET}
+  - {url: /variable1/variable, method: GET}
+  - {url: /variable2/variable, method: GET}
+  - {url: /class/class_leaf, method: GET}
+  - {url: /plain/plain, method: GET}
+  - {url: /first/first_leaf, method: GET}
+  - {url: /second/second_leaf, method: GET}
+  - {url: /shared1/shared, method: GET}
+  - {url: /shared2/shared, method: GET}
+  - {url: /shared2/shared_b, method: GET}
+  - {url: /table/tabled, method: GET}
+  - {url: /tabled, method: GET}
+  - {url: /outer/inner/deep, method: GET}
+  - {url: /twice1/twice, method: GET}
+  - {url: /twice2/twice, method: GET}
+  - {url: /twice2/twice_b, method: GET}
+  - {url: /both, method: GET}
+  - {url: /both/both, method: GET}
+  - {url: /copy/copy_a, method: GET}
+  - {url: /copy/copy_b, method: GET}
+  - {url: /tuple/tuple_leaf, method: GET}
+  - {url: /dotted/dotted, method: GET}
+  - {url: /app/app_leaf, method: GET}
+  - {url: /positional/positional_a, method: GET}
+  - {url: /positional/positional_b, method: GET}
+  - {url: /router/imported_router, method: GET}
+  - {url: /internal/metrics, method: GET}
+  - {url: /pkg/pkg_one, method: GET}
+  - {url: /pkg/pkg_two, method: GET}
+  - {url: /reused, method: GET}
+  - {url: /result/built, method: GET}
+  - {url: /filtered/filtered, method: GET}
+  - {url: /reused/reused, method: GET}
+  # Not followed.
+  - {url: /users, method: GET}
+  - {url: /items, method: GET}
+  - {url: /cleared, method: GET}
+  - {url: /removed, method: GET}
+  - {url: /popped, method: GET}
+  - {url: /wrapped, method: GET}
+  - {url: /replaced, method: GET}
+  - {url: /conditional/conditional, method: GET}
+  - {url: /sliced, method: GET}
