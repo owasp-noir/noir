@@ -1551,7 +1551,9 @@ module Noir
       case Noir::TreeSitter.kotlin_node_type(node)
       when "simple_identifier"
         name = Noir::TreeSitter.node_text(node, source)
-        return aliases[name]? if aliases.has_key?(name)
+        if value = aliases.lookup(name)
+          return value.as?(Symbol)
+        end
         return :call if name == "call"
         member_input_kind(aliases.receiver, name)
       when "this_expression"
@@ -1593,6 +1595,15 @@ module Noir
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
       ty = Noir::TreeSitter.kotlin_node_type(node)
       case ty
+      when "property_declaration", "assignment"
+        scan_handler_binding(node, ty, source, aliases) do |value|
+          origin = input_kind(value, source, aliases)
+          # A recognized collection alias is a pure reference. A form can
+          # originate in a receive call whose arguments still need a walk.
+          walk_handler(value, source, sinks, aliases, depth + 1, &block) if !origin || origin == :form
+          origin
+        end
+        return
       when "function_declaration"
         scope = local_function_scope(node, source, aliases) { |arg| input_kind(arg, source, aliases) }
         return unless scope
@@ -1601,7 +1612,7 @@ module Noir
         return unless local_declaration_referenced?(node, source)
         aliases = aliases.dup
         aliases.receiver = nil
-      when "user_type", "type_arguments"
+      when "user_type", "type_arguments", "simple_identifier", "lambda_parameters"
         return
       when "string_literal"
         # Template expressions execute; literal text and short identifier
@@ -1683,9 +1694,6 @@ module Noir
 
       Noir::TreeSitter.each_named_child(node) do |child|
         walk_handler(child, source, sinks, aliases, depth + 1, &block)
-      end
-      if ty.in?("property_declaration", "assignment")
-        bind_handler_value(node, ty, source, aliases) { |value| input_kind(value, source, aliases) }
       end
     end
 

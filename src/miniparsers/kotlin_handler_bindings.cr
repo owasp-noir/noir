@@ -121,27 +121,32 @@ module Noir
       wire_value(node, source, keys.constants, keys.locals, bindings: bindings)
     end
 
-    # Apply a declaration only after scanning its initializer. A local
-    # name can shadow both a request alias and an indexed constant.
-    private def bind_handler_value(node, ty, source, bindings : Bindings, &)
-      unless name = binding_name(node, ty, source)
-        each_scope_binding(node, source) { |id| bindings[id] = :shadowed } if ty == "property_declaration"
-        return
-      end
+    # Visit the initializer before exposing the new binding. In particular,
+    # a destructuring declaration can read the collection it shadows.
+    private def scan_handler_binding(node, ty, source, bindings : Bindings, &)
+      name = binding_name(node, ty, source) if ty == "assignment"
       immutable = false
-      value = nil
+      origin = key = destructured = nil
       HandlerTS.each_named_arg(node) do |child|
-        if HandlerTS.node_type?(child, "binding_pattern_kind")
+        case HandlerTS.kotlin_node_type(child)
+        when "binding_pattern_kind"
           immutable = HandlerTS.node_text(child, source) == "val"
-        elsif !HandlerTS.node_type?(child, "variable_declaration")
-          value = child
+        when "variable_declaration"
+          if id = HandlerTS.first_named_arg(child)
+            name = HandlerTS.node_text(id, source)
+          end
+        when "multi_variable_declaration"
+          destructured = child
+        else
+          origin = yield child
+          key = handler_key(child, source, bindings) if immutable && name && !origin
         end
       end
-      if value
-        origin = yield value
-        key = handler_key(value, source, bindings) if immutable && !origin
+      if name
+        bindings[name] = origin || key || :shadowed
+      elsif destructured
+        each_parameter_name(destructured, source) { |id| bindings[id] = :shadowed }
       end
-      bindings[name] = origin || key || :shadowed
     end
 
     # Only transfer a receiver through a direct, single-argument call

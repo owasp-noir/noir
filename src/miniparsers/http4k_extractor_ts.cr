@@ -566,6 +566,16 @@ module Noir
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
       ty = TS.kotlin_node_type(node)
       case ty
+      when "property_declaration", "assignment"
+        scan_handler_binding(node, ty, source, requests) do |rhs|
+          if request_receiver?(rhs, source, requests)
+            :request
+          else
+            scan_handler(rhs, source, requests, depth + 1, &block)
+            nil
+          end
+        end
+        return
       when "function_declaration"
         scope = local_function_scope(node, source, requests) { |arg| :request if request_receiver?(arg, source, requests) }
         return unless scope
@@ -574,7 +584,7 @@ module Noir
         return unless local_declaration_referenced?(node, source)
         requests = requests.dup
         requests.receiver = nil
-      when "user_type"
+      when "user_type", "type_arguments", "simple_identifier", "lambda_parameters"
         return
       when "string_literal"
         Noir::TreeSitter.each_named_child(node) do |child|
@@ -648,10 +658,6 @@ module Noir
 
       Noir::TreeSitter.each_named_child(node) do |child|
         scan_handler(child, source, requests, depth + 1, ty == "lambda_literal", &block)
-      end
-
-      if ty.in?("property_declaration", "assignment")
-        bind_handler_value(node, ty, source, requests) { |rhs| :request if request_receiver?(rhs, source, requests) }
       end
     end
 
