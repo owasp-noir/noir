@@ -1,0 +1,34 @@
+fixture: fixtures/typescript/effect_precision/
+counts: {techs: 1, endpoints: 10}
+endpoints:
+  - url: "/app/v3/invoices"
+    method: "GET"
+  - url: "/app/v3/invoices/:account"
+    method: "GET"
+    params:
+      - {name: "account", type: "path"}
+  - url: "/app/v3/remove/:invoice"
+    method: "DELETE"
+    params:
+      - {name: "invoice", type: "path"}
+  - url: "/app/v3/parts/:0/:1"
+    method: "GET"
+    params:
+      - {name: "0", type: "path"}
+      - {name: "1", type: "path"}
+  - url: "/api/v1/catalog/items"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+  - url: "/api/v1/catalog/items"
+    method: "POST"
+    params:
+      - {name: "title", type: "json"}
+  - url: "/api/v1/catalog/obsolete"
+    method: "DELETE"
+  - url: "/api/v1/catalog/update"
+    method: "PATCH"
+  - url: "/api/v1/catalog/exists"
+    method: "HEAD"
+  - url: "/api/v1/catalog/search"
+    method: "QUERY"
