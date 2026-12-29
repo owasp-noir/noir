@@ -4,6 +4,8 @@ module Noir::TSContractExtractor
   # has filled it in, before any of the routes are finalized.
   class EffectFile
     getter imports = {} of String => Tuple(String, String)
+    getter namespaces = {} of String => String
+    getter spreads = {} of String => Array(Array(String))
     getter mounts = {} of String => Set(String)
     getter pending = {} of String => Array(String)
     getter prefixes = {} of String => Set(String)
@@ -39,66 +41,6 @@ module Noir::TSContractExtractor
     end
   end
 
-  class EffectProject
-    getter requested = {} of String => Set(String)
-    @targets = {} of String => Array(Tuple(String, Array(String)))
-
-    def initialize(paths : Array(String), files : Hash(String, EffectFile))
-      return unless files.any? { |_, file| !file.mounts.empty? || !file.pending.empty? }
-      # Only resolve files selected for this scan. Never open an import.
-      index = paths.to_h { |path| {File.expand_path(path), path} }
-      files.each do |path, file|
-        file.imports.each do |local, (from, name)|
-          prefixes = file.mounts[local]?
-          fields = file.pending[local]?
-          next unless prefixes || fields
-          next if from.includes?('\0')
-          target = resolve(index, File.expand_path(from, File.dirname(path))) || next
-          next if target == path
-          if prefixes && (group = files[target]?)
-            (group.prefixes[name] ||= Set(String).new).concat(prefixes)
-          end
-          if fields
-            (@requested[target] ||= Set(String).new) << name
-            (@targets[target] ||= [] of Tuple(String, Array(String))) << {name, fields}
-          end
-        end
-      end
-    end
-
-    def register(path, schemas)
-      @targets[path].each do |name, fields|
-        schemas[name]?.try { |values| fields.concat(values) }
-      end
-    end
-
-    # TypeScript sources commonly use the emitted JS extension. Ambiguous
-    # siblings are safer left unlinked than assigned a different API's prefix.
-    private def resolve(index, path)
-      ext = File.extname(path)
-      base = path.rchop(ext)
-      extensions = case ext
-                   when ".js"  then {".ts", ".tsx", ".js", ".jsx"}
-                   when ".mjs" then {".mts", ".mjs"}
-                   when ".cjs" then {".cts", ".cjs"}
-                   when ".ts", ".tsx", ".mts", ".cts", ".jsx"
-                     return index[path]?
-                   else
-                     # A dot can be part of the module name (items.group.ts).
-                     base = path
-                     {".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.tsx", "/index.js", "/index.jsx"}
-                   end
-      match = nil
-      extensions.each do |suffix|
-        key = suffix.starts_with?('/') ? File.join(base, suffix[1..]) : base + suffix
-        next unless candidate = index[key]?
-        return if match
-        match = candidate
-      end
-      match
-    end
-  end
-
   def effect_file(source : String, path : String) : EffectFile
     file = EffectFile.new
     if source.includes?("HttpApiGroup") && EffectLiterals.new(source, file).read
@@ -110,7 +52,7 @@ module Noir::TSContractExtractor
   end
 
   private def effect_mounts(file, ctx)
-    return if file.imports.empty? || !ctx.source.includes?("add")
+    return if (file.imports.empty? && file.namespaces.empty?) || !ctx.source.includes?("add") || !ctx.source.matches?(/\bHttpApi\b/)
     ctx.decls.each do |name, node|
       next unless effect_static_binding?(name, node, ctx)
       chain = effect_factory_chain(node, "HttpApi", ctx) || next
@@ -124,9 +66,7 @@ module Noir::TSContractExtractor
           prefix = effect_prefix(prefix, value)
         when "add"
           each_arg(call, ctx) do |arg|
-            next unless ctx.grammar.type(arg) == "identifier"
-            local = text(arg, ctx)
-            next if ctx.decls.has_key?(local) || !file.imports.has_key?(local)
+            local = effect_reference(arg, file, ctx) || next
             (file.mounts[local] ||= Set(String).new) << prefix
           end
         end
@@ -140,33 +80,58 @@ module Noir::TSContractExtractor
     name if effect_static_binding?(name, node, ctx) && effect_factory_chain(node, "HttpApiGroup", ctx)
   end
 
-  # Keep deferred arrays confined to direct inputs. Schema projections
-  # may mutate their own field lists and must never share a pending one.
-  private def effect_input_fields(node, ctx)
-    if ctx.grammar.type(node) == "identifier" && (file = ctx.effect_bindings.try(&.file))
+  # A namespace member must refer to the imported binding. A computed
+  # property or a member of an arbitrary value is not a module export.
+  private def effect_reference(node, file, ctx)
+    case ctx.grammar.type(node)
+    when "identifier"
       name = text(node, ctx)
-      if file.imports.has_key?(name) && !ctx.decls.has_key?(name) && !ctx.shadowed?(node, name)
-        return file.pending[name] ||= [] of String
-      end
+      name if file.imports.has_key?(name) && !ctx.decls.has_key?(name) && (!ctx.nested_effect? || !ctx.shadowed?(node, name))
+    when "member_expression"
+      object = TreeSitter.field(node, ctx.grammar.object_id) || return
+      return unless ctx.grammar.type(object) == "identifier"
+      local = text(object, ctx)
+      from = file.namespaces[local]? || return
+      return if ctx.decls.has_key?(local) || ctx.shadowed?(object, local)
+      prop = TreeSitter.field(node, ctx.grammar.property_id) || return
+      exported = text(prop, ctx)
+      key = "#{local}.#{exported}"
+      file.imports[key] = {from, exported}
+      key
     end
-    schema_fields(node, ctx)
   end
 
-  def effect_schema_exports(source, path, requested)
-    fields = {} of String => Array(String)
-    TreeSitter.parse_js_family(source, path) do |root|
-      ctx = Context.new(source, root, path)
-      ctx.effect_bindings = EffectBindings.new(source)
-      exports = Set(String).new
-      each_top_level(root, ctx, exports) { |name, node| ctx.decls[name] = node if name }
-      requested.each do |name|
-        next unless exports.includes?(name) && ctx.constants.includes?(name)
-        node = ctx.decls[name]
-        next unless effect_operation(node, "Schema", ctx) == "Struct"
-        fields[name] = schema_fields(node, ctx)
-      end
+  # Only defer direct inputs. A projection may change the field list
+  # before the provider has been read.
+  private def effect_input_fields(node, ctx)
+    file = ctx.effect_bindings.try(&.file)
+    return schema_fields(node, ctx) unless file
+    node = ctx.grammar.unwrap(node)
+    if name = effect_reference(node, file, ctx)
+      return file.pending[name] ||= [] of String
+    end
+    fields = schema_fields(node, ctx)
+    if ctx.effect_bindings.try(&.field_spreads?)
+      effect_factory_spreads(node, file, fields, ctx)
     end
     fields
+  end
+
+  private def effect_factory_spreads(node, file, fields, ctx)
+    value = static_value(node, ctx) || return
+    return unless effect_operation(value, "Schema", ctx) == "Struct"
+    obj = first_arg(value, ctx) || return
+    return unless ctx.grammar.type(obj) == "object"
+    each_property(obj, ctx, keys_only: true) do |key, spread|
+      next if key || ctx.grammar.type(spread) != "member_expression"
+      prop = TreeSitter.field(spread, ctx.grammar.property_id) || next
+      next unless text(prop, ctx) == "fields"
+      call = TreeSitter.field(spread, ctx.grammar.object_id) || next
+      next unless ctx.grammar.type(call) == "call_expression"
+      fn = TreeSitter.field(call, ctx.grammar.function_id) || next
+      local = effect_reference(fn, file, ctx) || next
+      (file.spreads[local] ||= [] of Array(String)) << fields
+    end
   end
 
   private def effect_static_binding?(name, node, ctx)

@@ -1,0 +1,10 @@
+fixture: fixtures/typescript/effect_exports/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/v2/items"
+    method: "GET"
+    params:
+      - {name: "cursor", type: "query"}
+      - {name: "search", type: "query"}
+  - url: "/v2/status"
+    method: "GET"

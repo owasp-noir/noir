@@ -22,7 +22,12 @@ module Analyzer::Typescript
         next if Noir::JSRouteExtractor.test_stub_only?(path, content)
         {path, Noir::TSContractExtractor.effect_file(content, path)}
       end.to_h
-      project = Noir::TSContractExtractor::EffectProject.new(paths, files)
+      if files.any? { |_, file| file.imports.any? { |local, (from, _)| from.starts_with?('@') && file.pending.has_key?(local) } }
+        paths.concat(get_files_by_basename("package.json"))
+        paths.concat(get_files_by_basename("tsconfig.build.json"))
+      end
+      project = Noir::TSContractExtractor::EffectProject.new(paths, files, ->effect_source(String),
+        ->(path : String, ex : Exception) { isolating_file_errors(path) { raise ex } })
       ordered_scan_files(project.requested.keys) do |path|
         content = read_file_content(path)
         next unless content.includes?("Schema")
@@ -34,6 +39,12 @@ module Analyzer::Typescript
         file.finish.each { |route| @result << contract_endpoint(path, route) }
       end
       @result
+    end
+
+    private def effect_source(path : String) : String
+      content = read_file_content(path)
+      return content if path.ends_with?(".json")
+      Noir::JSRouteExtractor.test_stub_only?(path, content) ? "" : content
     end
 
     # The module name is the marker; it is imported from the package root,

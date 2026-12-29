@@ -17,10 +17,12 @@ module Noir::TSContractExtractor
 
     getter shapes = {} of Pointer(Void) => EffectShape
     getter? from_key : Bool
+    getter? field_spreads : Bool
 
     getter file : EffectFile?
 
     def initialize(@source : String, @file : EffectFile? = nil)
+      @field_spreads = !@file.nil? && @source.includes?("fields") && @source.includes?("...")
       @from_key = @source.includes?("fromKey")
     end
 
@@ -62,7 +64,7 @@ module Noir::TSContractExtractor
     end
 
     def includes?(name : String)
-      name == "require" || @file.try(&.imports.has_key?(name)) || @names.has_key?(name) || @verbs.has_key?(name) || @members.has_key?(name) || @operations.has_key?(name)
+      name == "require" || @file.try { |file| file.imports.has_key?(name) || file.namespaces.has_key?(name) } || @names.has_key?(name) || @verbs.has_key?(name) || @members.has_key?(name) || @operations.has_key?(name)
     end
 
     def [](name : String)
@@ -87,7 +89,7 @@ module Noir::TSContractExtractor
           local = TreeSitter.node_text(TreeSitter.field(spec, "alias") || name, @source)
           exported = TreeSitter.node_text(name, @source)
           value = !type_only && !type_keyword?(spec)
-          if value && (from.starts_with?("./") || from.starts_with?("../"))
+          if value && (from.starts_with?("./") || from.starts_with?("../") || (from.starts_with?('@') && !from.starts_with?("@effect/")))
             @file.try { |file| file.imports[local] = {from, exported} }
           end
           allowed = ROOTS.includes?(from) || from.starts_with?('.') || (from.in?("effect", "@effect/schema") && exported.in?("Schema", "Struct"))
@@ -104,6 +106,9 @@ module Noir::TSContractExtractor
         local = TreeSitter.node_type(part) == "identifier" ? part : TreeSitter.first_named_arg(part)
         return unless local
         name = TreeSitter.node_text(local, @source)
+        if !type_only && TreeSitter.node_type(part) == "namespace_import" && (from.starts_with?("./") || from.starts_with?("../"))
+          @file.try { |file| file.namespaces[name] = from }
+        end
         mod = if ROOTS.includes?(from)
                 "*"
               elsif from.in?("effect", "@effect/schema")
@@ -129,7 +134,7 @@ module Noir::TSContractExtractor
       end
     end
 
-    private def type_keyword?(node)
+    def type_keyword?(node)
       LibTreeSitter.ts_node_child_count(node).times do |i|
         child = LibTreeSitter.ts_node_child(node, i)
         break if LibTreeSitter.ts_node_is_named(child) && TreeSitter.node_type(child) != "comment"

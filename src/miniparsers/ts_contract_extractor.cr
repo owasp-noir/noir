@@ -21,7 +21,7 @@ module Noir
   # the file so the outer prefix applies, and are then not reported on
   # their own a second time.
   #
-  # Effect also links direct imports from files selected for the same scan.
+  # Effect also links imports and re-exports from files selected for the same scan.
   module TSContractExtractor
     extend self
 
@@ -1279,3 +1279,4 @@ require "./ts_effect_literals"
 require "./ts_effect_inputs"
 require "./ts_effect_fields"
 require "./ts_effect_project"
+require "./ts_effect_exports"
