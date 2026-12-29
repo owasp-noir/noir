@@ -61,7 +61,9 @@ module Noir
       getter kind : Kind
       getter start : Int32
       getter parent : Node?
-      getter children = [] of Node
+      # Most nodes have no modifiers or attributes. Materialize each
+      # mutable array only when it is read or a child is attached.
+      getter children : Array(Node) { [] of Node }
       # End of the whole construct (exclusive).
       property stop : Int32 = 0
       # Inside the parentheses: condition, loop header, `match`/`switch`
@@ -80,11 +82,23 @@ module Noir
       property prev : Node? = nil
       # A closure's `use (...)` list.
       property uses : Range(Int32, Int32)? = nil
-      property modifiers = [] of String
-      property attributes = [] of Attribute
+      property modifiers : Array(String) { [] of String }
+      property attributes : Array(Attribute) { [] of Attribute }
 
       def initialize(@kind : Kind, @start : Int32, @parent : Node?)
         @parent.try(&.children.<<(self))
+      end
+
+      # Traversals visit every leaf. Reading its children would allocate
+      # an empty array for every one of them.
+      def reverse_each_child(& : Node ->) : Nil
+        @children.try &.reverse_each { |child| yield child }
+      end
+
+      def child_at(pos : Int32) : Node?
+        kids = @children || return
+        child = kids.bsearch { |kid| kid.stop > pos }
+        child if child && child.start <= pos
       end
 
       # A function, method, closure or arrow function: its own scope.
@@ -130,7 +144,7 @@ module Noir
     def path(pos : Int32) : Array(Node)
       out = [] of Node
       node = @root
-      while child = child_at(node, pos)
+      while child = node.child_at(pos)
         out << child
         node = child
       end
@@ -142,7 +156,7 @@ module Noir
     def code_unit_at(pos : Int32) : Node?
       node = @root
       unit = nil
-      while child = child_at(node, pos)
+      while child = node.child_at(pos)
         unit = child if child.code_unit?
         node = child
       end
@@ -151,10 +165,15 @@ module Noir
 
     # Depth-first, in source order.
     def each_node(& : Node ->) : Nil
-      stack = @root.children.reverse
-      while node = stack.pop?
-        yield node
-        node.children.reverse_each { |child| stack << child }
+      # Visit top-level nodes directly. A flat file needs no copy of its node list.
+      stack = [] of Node
+      @root.children.each do |root|
+        yield root
+        root.reverse_each_child { |child| stack << child }
+        while node = stack.pop?
+          yield node
+          node.reverse_each_child { |child| stack << child }
+        end
       end
     end
 
@@ -168,7 +187,7 @@ module Noir
         if node.kind.class?
           found << node
         elsif !node.code_unit?
-          node.children.reverse_each { |child| stack << child }
+          node.reverse_each_child { |child| stack << child }
         end
       end
       found
@@ -180,7 +199,7 @@ module Noir
       return unless close = close_of(open)
       entries = [] of ArrayEntry
       each_entry(open, close) do |start, arrow, stop|
-        if arrow && !arrow_fn_at?(start)
+        if arrow && !callable_start(start, arrow)
           entries << ArrayEntry.new(start...trim_blank(start, arrow), skip_blank(arrow + 2, stop)...stop)
         else
           entries << ArrayEntry.new(nil, start...stop)
@@ -263,12 +282,6 @@ module Noir
         end
       end
       close
-    end
-
-    private def child_at(node : Node, pos : Int32) : Node?
-      kids = node.children
-      idx = kids.bsearch_index { |kid| kid.stop > pos }
-      idx && kids[idx].start <= pos ? kids[idx] : nil
     end
 
     private def parse_statements(from : Int32, to : Int32, parent : Node) : Nil
@@ -388,7 +401,7 @@ module Noir
     end
 
     private def parse_body(p : Int32, to : Int32, node : Node) : Int32
-      p = skip_ws(p, to)
+      p = skip_blank(p, to)
       return p if p >= to
       return parse_braced(node, p, to) if @m[p] == '{'
       return parse_alt_body(p, to, node) if @m[p] == ':' && ALT_STOPS.has_key?(node.kind)
@@ -415,7 +428,7 @@ module Noir
     # is left for the chain.
     private def parse_alt_body(colon : Int32, to : Int32, node : Node) : Int32
       stops = ALT_STOPS[node.kind]
-      start = skip_ws(colon + 1, to)
+      start = skip_blank(colon + 1, to)
       pos = start
       word = nil
       while (q = skip_ws(pos, to)) < to
@@ -533,7 +546,7 @@ module Noir
     private def parse_function(node : Node, name_at : Int32, to : Int32) : Int32
       name_end = word_end(name_at)
       node.name = @lexer.source(name_at...name_end)
-      node.attributes = take_pending
+      attach_pending(node)
       p = parse_head(node, name_end, to)
       while p < to && @m[p] != '{' && @m[p] != ';'
         p += 1
@@ -562,7 +575,7 @@ module Noir
       node = Node.new(Kind::Class, pos, parent)
       node.name = @lexer.source(name_at...name_end)
       node.modifiers = mods
-      node.attributes = take_pending
+      attach_pending(node)
       class_body(node, name_end, to)
     end
 
@@ -623,7 +636,7 @@ module Noir
         # one with PHP 8.4 hooks (`{ get => ...; }`).
         node = Node.new(Kind::Property, start, klass)
         node.modifiers = mods
-        node.attributes = take_pending
+        attach_pending(node)
         p = pos
         while p < to && @m[p] != ';' && @m[p] != '{'
           p = @m[p] == '(' || @m[p] == '[' ? (close_of(p) || to - 1) + 1 : p + 1
@@ -656,16 +669,28 @@ module Noir
     # start; `:region` runs to `to`. Returns where it stopped.
     private def parse_expression(pos : Int32, to : Int32, parent : Node, mode : Symbol) : Int32
       depth = 0
+      ternaries = 0
       i = pos
       while i < to
         c = @m[i]
         case c
-        when '(', '[', '{'
-          if c == '[' && i > 0 && @m[i - 1] == '#'
-            i = parse_attribute_group(i - 1, to, pending: false)
+        when '#'
+          if attribute_at?(i)
+            # Only groups immediately preceding a callable belong to it.
+            # Parameter attributes stay in the file-wide attribute list.
+            first = @attributes.size
+            while i < to && attribute_at?(i)
+              i = skip_blank(parse_attribute_group(i, to, pending: false), to)
+            end
+            if start = callable_start(i, to)
+              kind = kw?(start, "fn") ? Kind::ArrowFn : Kind::Closure
+              i = parse_callable(start, to, parent, kind, first)
+            end
             next
           end
-          depth += 1
+        when '(', '[', '{'
+          # An unmatched opener must not hide the next statement.
+          depth += 1 if 0 <= @close[i] < to
         when ')', ']', '}'
           return i if depth == 0 && mode != :region
           depth -= 1 if depth > 0
@@ -673,27 +698,44 @@ module Noir
           return (mode == :statement ? i + 1 : i) if depth == 0 && mode != :region
         when ','
           return i if depth == 0 && mode == :arrow
+        when '?'
+          if depth == 0 && mode == :arrow
+            if @m[i + 1]? == '?'
+              i += 1
+            elsif !(@m[i + 1]? == '-' && @m[i + 2]? == '>')
+              ternaries += 1
+            end
+          end
+        when ':'
+          # An outer ternary ends this arrow. Keep its own conditionals
+          # and static access (Foo::BAR) inside the body.
+          if depth == 0 && mode == :arrow
+            if @m[i + 1]? == ':'
+              i += 1
+            else
+              return i if ternaries == 0
+              ternaries -= 1
+            end
+          end
         when '$'
           i = word_end(i + 1)
           next
         else
           if ident_start?(c)
             stop = word_end(i)
-            if keyword_boundary?(i)
-              case stop - i
-              when 8
-                i = parse_closure(i, to, parent) if kw?(i, "function")
-              when 2
-                i = parse_arrow(i, to, parent) if kw?(i, "fn")
-              when 5
-                i = parse_match(i, to, parent) if kw?(i, "match")
-              when 3
-                q = skip_ws(stop, to)
-                if kw?(i, "new") && kw?(q, "class")
-                  node = Node.new(Kind::Class, i, parent)
-                  node.attributes = take_pending
-                  i = class_body(node, q + 5, to)
-                end
+            case stop - i
+            when 8
+              i = parse_callable(i, to, parent, Kind::Closure) if kw?(i, "function")
+            when 2
+              i = parse_callable(i, to, parent, Kind::ArrowFn) if kw?(i, "fn")
+            when 5
+              i = parse_match(i, to, parent) if kw?(i, "match")
+            when 3
+              q = skip_ws(stop, to)
+              if kw?(i, "new") && kw?(q, "class")
+                node = Node.new(Kind::Class, i, parent)
+                attach_pending(node)
+                i = class_body(node, q + 5, to)
               end
             end
             i = Math.max(i, stop)
@@ -705,51 +747,71 @@ module Noir
       i
     end
 
-    private def parse_closure(pos : Int32, to : Int32, parent : Node) : Int32
-      p = skip_ws(pos + 8, to)
-      p = skip_ws(p + 1, to) if @m[p]? == '&'
-      return pos + 8 unless @m[p]? == '(' && (close = close_of(p)) && close < to
-      node = Node.new(Kind::Closure, pos, parent)
-      node.attributes = take_pending
-      node.head = (p + 1)...close
-      parse_expression(p + 1, close, node, :region)
-      p = skip_ws(close + 1, to)
-      if kw?(p, "use") && @m[q = skip_ws(p + 3, to)]? == '(' && (use_close = close_of(q))
-        node.uses = (q + 1)...use_close
-        p = use_close + 1
+    # Only a return type may separate a parameter/use list from the body.
+    # Stop at the first other token so an incomplete declaration cannot
+    # borrow a sibling's => or opening brace.
+    private def after_return_type(pos : Int32, to : Int32) : Int32
+      return pos unless pos < to && @m[pos] == ':'
+      pos += 1
+      while (pos = skip_ws(pos, to)) < to
+        c = @m[pos]
+        if ident_char?(c) || c.in?('?', '\\', '|', '&')
+          pos += 1
+        elsif c == '(' && (close = close_of(pos)) && close < to
+          pos = close + 1
+        else
+          break
+        end
       end
-      while p < to && @m[p] != '{' && @m[p] != ';'
-        p += 1
-      end
-      return node.stop = p if p >= to || @m[p] == ';'
-      parse_braced(node, p, to)
+      pos
     end
 
-    private def parse_arrow(pos : Int32, to : Int32, parent : Node) : Int32
-      p = skip_ws(pos + 2, to)
-      p = skip_ws(p + 1, to) if @m[p]? == '&'
-      return pos + 2 unless @m[p]? == '(' && (close = close_of(p)) && close < to
-      node = Node.new(Kind::ArrowFn, pos, parent)
-      node.attributes = take_pending
-      node.head = (p + 1)...close
-      parse_expression(p + 1, close, node, :region)
-      p = close + 1
-      while p < to && !(@m[p] == '=' && @m[p + 1]? == '>')
-        p += 1
+    private def parse_callable(pos : Int32, to : Int32, parent : Node, kind : Kind, first_attribute : Int32? = nil) : Int32
+      after = pos + (kind.arrow_fn? ? 2 : 8)
+      open = skip_ws(after, to)
+      open = skip_ws(open + 1, to) if @m[open]? == '&'
+      return after unless @m[open]? == '(' && (close = close_of(open)) && close < to
+      p = skip_ws(close + 1, to)
+      uses = nil
+      if kind.closure? && kw?(p, "use")
+        use_open = skip_ws(p + 3, to)
+        return after unless @m[use_open]? == '(' && (use_close = close_of(use_open)) && use_close < to
+        uses = (use_open + 1)...use_close
+        p = skip_ws(use_close + 1, to)
       end
-      start = skip_ws(p + 2, to)
-      stop = start < to ? parse_expression(start, to, node, :arrow) : start
-      node.body = start...stop
-      node.stop = Math.max(stop, pos + 2)
+      p = after_return_type(p, to)
+      if kind.arrow_fn?
+        return after unless p + 1 < to && @m[p] == '=' && @m[p + 1] == '>'
+        p = skip_blank(p + 2, to)
+        return after if p >= to || @m[p].in?(',', ';', ')', ']', '}')
+      else
+        return after unless p < to && @m[p] == '{'
+      end
+
+      node = Node.new(kind, pos, parent)
+      if first_attribute
+        node.attributes = @attributes[first_attribute..]
+      else
+        attach_pending(node)
+      end
+      node.head = (open + 1)...close
+      node.uses = uses
+      parse_expression(open + 1, close, node, :region)
+      return parse_braced(node, p, to) if kind.closure?
+      stop = parse_expression(p, to, node, :arrow)
+      node.body = p...trim_blank(p, stop)
+      node.stop = stop
     end
 
     private def parse_match(pos : Int32, to : Int32, parent : Node) : Int32
-      p = skip_ws(pos + 5, to)
-      return pos + 5 unless @m[p]? == '('
+      open = skip_ws(pos + 5, to)
+      return pos + 5 unless @m[open]? == '(' && (close = close_of(open)) && close < to
+      body = skip_ws(close + 1, to)
+      return pos + 5 unless body < to && @m[body] == '{'
       node = Node.new(Kind::Match, pos, parent)
-      p = skip_ws(parse_head(node, pos + 5, to), to)
-      return node.stop = p unless @m[p]? == '{'
-      parse_braced(node, p, to)
+      node.head = (open + 1)...close
+      parse_expression(open + 1, close, node, :region)
+      parse_braced(node, body, to)
     end
 
     # `#[A(...), B]` at `pos`: recorded, kept for the next declaration.
@@ -781,11 +843,10 @@ module Noir
       Math.min(close + 1, to)
     end
 
-    private def take_pending : Array(Attribute)
-      return [] of Attribute if @pending.empty?
-      taken = @pending
+    private def attach_pending(node : Node) : Nil
+      return if @pending.empty?
+      node.attributes = @pending
       @pending = [] of Attribute
-      taken
     end
 
     # ---- characters ---------------------------------------------------------
@@ -794,14 +855,19 @@ module Noir
       @m[pos] == '#' && @m[pos + 1]? == '['
     end
 
-    # `fn (` / `static fn (` / `function (`: a code unit, not a key.
-    private def arrow_fn_at?(pos : Int32) : Bool
-      pos = skip_ws(word_end(pos), @size) if kw?(pos, "static")
-      kw?(pos, "fn") || kw?(pos, "function")
+    # Attribute groups and static can precede a closure or arrow function
+    # in a list entry, call argument or other expression.
+    private def callable_start(pos : Int32, to : Int32) : Int32?
+      while pos < to && attribute_at?(pos)
+        close = close_of(pos + 1) || return
+        pos = skip_blank(close + 1, to)
+      end
+      pos = skip_blank(pos + 6, to) if kw?(pos, "static")
+      pos if pos < to && (kw?(pos, "fn") || kw?(pos, "function"))
     end
 
     private def skip_ws(pos : Int32, to : Int32) : Int32
-      while pos < to && @m[pos].whitespace?
+      while pos < to && @m[pos].ascii_whitespace?
         pos += 1
       end
       pos
@@ -809,19 +875,22 @@ module Noir
 
     # Whitespace and comments, not a string literal (also blank in `@m`).
     private def skip_blank(pos : Int32, to : Int32) : Int32
-      while pos < to && @m[pos].whitespace?
-        if span = @lexer.span_at(pos)
-          break unless span[0].in?(:comment, :html)
-          pos = Math.min(span[2], to)
-        else
-          pos += 1
+      while pos < to && @m[pos].ascii_whitespace?
+        # At token boundaries an ordinary space needs no span lookup.
+        unless @lexer.source_char(pos).ascii_whitespace?
+          if span = @lexer.span_at(pos)
+            break unless span[0].in?(:comment, :html)
+            pos = Math.min(span[2], to)
+            next
+          end
         end
+        pos += 1
       end
       pos
     end
 
     private def trim_blank(start : Int32, stop : Int32) : Int32
-      while stop > start && @m[stop - 1].whitespace?
+      while stop > start && @m[stop - 1].ascii_whitespace?
         if span = @lexer.span_at(stop - 1)
           break unless span[0].in?(:comment, :html)
           stop = Math.max(start, span[1])
@@ -843,14 +912,15 @@ module Noir
     private def read_word(pos : Int32) : String?
       return unless pos < @size && ident_start?(@m[pos])
       stop = word_end(pos)
-      String.build(stop - pos) { |io| (pos...stop).each { |i| io << @m[i].downcase } }
+      String.build(stop - pos) { |io| (pos...stop).each { |i| io << @m[i].downcase(:ascii) } }
     end
 
     # Whether the whole word `word` (lower-case) sits at `pos` as a keyword.
     private def kw?(pos : Int32, word : String) : Bool
-      return false unless pos + word.size <= @size
-      word.each_char_with_index { |ch, k| return false unless @m[pos + k].downcase == ch }
-      return false if pos + word.size < @size && ident_char?(@m[pos + word.size])
+      stop = pos + word.bytesize
+      return false unless stop <= @size
+      word.to_slice.each_with_index { |byte, k| return false unless @m[pos + k].downcase(:ascii).ord == byte }
+      return false if stop < @size && ident_char?(@m[stop])
       keyword_boundary?(pos)
     end
 
@@ -859,8 +929,12 @@ module Noir
       return true if pos == 0
       prev = @m[pos - 1]
       return false if ident_char?(prev) || prev == '$' || prev == '\\'
-      return false if prev == '>' && pos >= 2 && @m[pos - 2] == '-'
-      return false if prev == ':' && pos >= 2 && @m[pos - 2] == ':'
+      # Whitespace and comments may follow ->, ?-> or ::.
+      while pos > 0 && @m[pos - 1].ascii_whitespace?
+        pos -= 1
+      end
+      return false if pos >= 2 && @m[pos - 1] == '>' && @m[pos - 2] == '-'
+      return false if pos >= 2 && @m[pos - 1] == ':' && @m[pos - 2] == ':'
       true
     end
 

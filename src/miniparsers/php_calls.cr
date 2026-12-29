@@ -159,10 +159,9 @@ class Noir::PhpBlockParser
 
   def closure(span : Span?) : Node?
     return unless span
-    pos = span.begin
-    pos = skip_blank(pos + 6, span.end) if kw?(pos, "static")
-    return unless kw?(pos, "function") || kw?(pos, "fn")
-    path(pos).reverse_each.find { |node| (node.kind.closure? || node.kind.arrow_fn?) && node.start == pos }
+    pos = callable_start(span.begin, span.end) || return
+    node = code_unit_at(pos) || return
+    node if node.start == pos && (node.kind.closure? || node.kind.arrow_fn?)
   end
 
   # A possible built-in is a bare function or an explicitly global one.

@@ -103,4 +103,114 @@ describe Noir::PhpBlockParser do
     large_time = Time.measure { Noir::PhpBlockParser.new(large).root.children.size.should eq(32_000) }
     large_time.should be < (small_time * 24 + 1.second)
   end
+
+  it "starts an arrow body at its first literal and keeps its siblings separate" do
+    parser = Noir::PhpBlockParser.new(<<-PHP)
+      <?php
+      collect(
+          static fn(): string => /* prefix */ '한글' . $suffix,
+          fn() => "{$a["key"]}",
+          fn() => 'abc'[0],
+          fn() => fn() => ''
+      );
+      PHP
+    bodies = parser.root.children.map { |n| parser.lexer.source(n.body) }
+    bodies.should eq(["'한글' . $suffix", %q("{$a["key"]}"), "'abc'[0]", "fn() => ''"])
+    inner = parser.root.children.last.children.first
+    parser.lexer.source(inner.body).should eq("''")
+  end
+
+  it "preserves multiline nowdocs in arrow bodies" do
+    src = "$f = fn() => <<<'TEXT'\nvalue, next();\nTEXT;"
+    parser = Noir::PhpBlockParser.new(src, php_mode: true)
+    parser.lexer.source(parser.root.children.first.body).should eq("<<<'TEXT'\nvalue, next();\nTEXT")
+  end
+
+  it "preserves leading literals in single and alternative statement bodies" do
+    src = "if ($x) 'left'; if ($y): /* note */ 'right'; endif;"
+    parser = Noir::PhpBlockParser.new(src, php_mode: true)
+    parser.root.children.map { |n| parser.lexer.source(n.body) }.should eq(["'left';", "'right';"])
+  end
+
+  it "ignores keyword-shaped member names even with intervening comments" do
+    parser = Noir::PhpBlockParser.new(<<-PHP)
+      <?php
+      $a-> /* note */ match(1);
+      $b?-> // note
+          fn($v);
+      C:: function();
+      $f = fn() => match ($v) { default => 1 };
+      PHP
+    kinds(parser).should eq(%w[ArrowFn Match])
+  end
+
+  it "does not borrow a later arrow or block for an incomplete expression" do
+    src = "wrap(fn($first), fn($second) => $second); function() use ($x); if ($x) {}"
+    parser = Noir::PhpBlockParser.new(src, php_mode: true)
+    kinds(parser).should eq(%w[ArrowFn If])
+    node = parser.root.children.first
+    parser.lexer.source(node.head.not_nil!).should eq("$second")
+    parser.lexer.source(node.body).should eq("$second")
+  end
+
+  it "recovers at statement boundaries and rejects truncated heads" do
+    ["fn($v)", "fn(): string", "fn() =>", "function()", "match($x)", "match($x"].each do |expr|
+      parser = Noir::PhpBlockParser.new(expr, php_mode: true)
+      parser.root.children.should be_empty
+      following = Noir::PhpBlockParser.new("#{expr}; if ($ok) {}", php_mode: true)
+      kinds(following).should eq(["If"])
+    end
+  end
+
+  it "keeps use lists, references and grouped return types on their own closures" do
+    src = <<-PHP
+      <?php
+      wrap(static function &($a) use (&$b): (A&B)|C { return $b; },
+           fn &(int $x): ?\\Example\\Item => $x);
+      PHP
+    parser = Noir::PhpBlockParser.new(src)
+    kinds(parser).should eq(%w[Closure ArrowFn])
+    parser.lexer.source(parser.root.children.first.uses.not_nil!).should eq("&$b")
+    parser.lexer.source(parser.root.children.last.body).should eq("$x")
+  end
+
+  it "isolates parameter attributes from inline callables and their siblings" do
+    parser = Noir::PhpBlockParser.new(<<-PHP)
+      <?php
+      wrap(#[Outer] static fn(#[Param] $v) => wrap(#[Inner] function() {}),
+           #[A] /* note */ #[B, C] fn() => 1,
+           function(#[Other] $x) { return fn() => $x; });
+      PHP
+    parser.attributes.map(&.name).should eq(%w[Outer Param Inner A B C Other])
+    outer, sibling, last = parser.root.children
+    outer.attributes.map(&.name).should eq(["Outer"])
+    outer.children.first.attributes.map(&.name).should eq(["Inner"])
+    sibling.attributes.map(&.name).should eq(%w[A B C])
+    last.attributes.should be_empty
+    last.children.first.attributes.should be_empty
+  end
+
+  it "keeps attributed arrow functions in list entries without inventing keys" do
+    src = "$items = [#[A] static fn() => 1, #[B] #[C(2)] fn() => 2, 'key' => #[D] fn() => 3];"
+    parser = Noir::PhpBlockParser.new(src, php_mode: true)
+    entries = parser.array_entries(src.index!('[')).not_nil!
+    entries.map { |entry| entry.key.try { |k| parser.lexer.source(k) } }.should eq([nil, nil, "'key'"])
+    parser.lexer.source(entries.first.value).should eq("#[A] static fn() => 1")
+  end
+
+  it "distinguishes ternary siblings from operators inside an arrow body" do
+    src = <<-PHP
+      <?php
+      $f = $x ? fn() => $a?->get() ?? X::VALUE : fn() => make(value: 'a');
+      $g = fn() => $v ? fn() => 1 : fn() => 2;
+      $h = fn() => $v ?: 'fallback';
+      PHP
+    parser = Noir::PhpBlockParser.new(src)
+    parser.root.children.map { |n| parser.lexer.source(n.body) }.should eq([
+      "$a?->get() ?? X::VALUE", "make(value: 'a')",
+      "$v ? fn() => 1 : fn() => 2", "$v ?: 'fallback'",
+    ])
+    nested = parser.root.children[2].children
+    nested.map { |n| parser.lexer.source(n.body) }.should eq(%w[1 2])
+  end
 end
