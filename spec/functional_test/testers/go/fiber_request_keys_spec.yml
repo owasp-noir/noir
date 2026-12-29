@@ -1,0 +1,81 @@
+fixture: fixtures/go/fiber_request_keys/
+counts: {techs: 1, endpoints: 20}
+endpoints:
+  - url: "/agent"
+    method: "GET"
+    params:
+      - {name: "User-Agent", type: "header"}
+  - url: "/content"
+    method: "POST"
+    params:
+      - {name: "Content-Type", type: "header"}
+  - url: "/referrer"
+    method: "GET"
+    params:
+      - {name: "Referer", type: "header"}
+  - url: "/peek"
+    method: "GET"
+    params:
+      - {name: "X-Trace", type: "header"}
+  - url: "/multi"
+    method: "GET"
+    params:
+      - {name: "category", type: "query"}
+  - url: "/cookie"
+    method: "GET"
+    params:
+      - {name: "sid", type: "cookie"}
+  - url: "/query"
+    method: "GET"
+    params:
+      - {name: "term", type: "query"}
+  - url: "/flag"
+    method: "GET"
+    params:
+      - {name: "debug", type: "query"}
+  - url: "/form"
+    method: "POST"
+    params:
+      - {name: "token", type: "form"}
+  - url: "/form-list"
+    method: "POST"
+    params:
+      - {name: "ids", type: "form"}
+  - url: "/fast-header"
+    method: "GET"
+    params:
+      - {name: "X-Fast", type: "header"}
+  - url: "/constant"
+    method: "GET"
+    params:
+      - {name: "prefix-id", type: "header"}
+  - url: "/response"
+    method: "GET"
+    params: []
+  - url: "/write"
+    method: "GET"
+    params: []
+  - url: "/local"
+    method: "GET"
+    params:
+      - {name: "item", type: "form"}
+  - url: "/dynamic"
+    method: "GET"
+    params:
+      - {name: "field", type: "query"}
+  - url: "/saved"
+    method: "GET"
+    params:
+      - {name: "X-Saved", type: "header"}
+  - url: "/helper"
+    method: "GET"
+    params:
+      - {name: "tag", type: "query"}
+  - url: "/second"
+    method: "GET"
+    params:
+      - {name: "author", type: "query"}
+  - url: "/helper-form"
+    method: "POST"
+    params:
+      - {name: "subject", type: "form"}

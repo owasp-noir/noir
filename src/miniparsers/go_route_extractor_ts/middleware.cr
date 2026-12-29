@@ -190,27 +190,50 @@ module Noir
     # binding (`parent` set): the handler texts it puts in front of
     # `recv`'s routes from `row` down to `scope_end`, the last row of the
     # block that holds it.
-    record MiddlewareSite, receiver : String, row : Int32, scope_end : Int32, args : Array(String), parent : String? = nil, prefix : String? = nil, verb : String = "Group"
+    record MiddlewareSite, receiver : String, row : Int32, scope_end : Int32, args : Array(String), parent : String? = nil, prefix : String? = nil, verb : String = "Group", offset : Int32 = -1
 
     # Middleware handler texts each route runs behind, keyed by
-    # `{route.line, route.router_name}`: the `.Use` calls on its router
+    # `{route.offset, route.path}`: the `.Use` calls on its router
     # above it and, for a group, the group's own middleware plus what its
     # parent carried where the group was cut. Same file and block scope
     # only.
     # Middleware registered by a function that takes the router is outside this walk.
-    def route_middleware(source : String, routes : Array(Route), index : MiddlewareIndex? = nil) : Hash(Tuple(Int32, String), Array(String))
+    def route_middleware(source : String, routes : Array(Route), index : MiddlewareIndex? = nil, closures = nil) : Hash(Tuple(Int32, String), Array(String))
       result = Hash(Tuple(Int32, String), Array(String)).new
       return result if routes.empty? || !source.matches?(MIDDLEWARE_GATE_RE)
       if index
         sites = index.sites.select(&.verb.in?("Use", "Group"))
+        if closures && !closures.empty?
+          # Group and Use capture function values at installation. A later
+          # assignment before the route does not replace that middleware.
+          sites.map! do |site|
+            args = site.args.map { |arg| closures[{site.offset, arg}]?.try(&.source) || arg }
+            site.copy_with(args: args)
+          end
+        end
       else
         sites = [] of MiddlewareSite
         Noir::TreeSitter.parse_go(source) { |root| collect_middleware_sites(root, source, Int32::MAX, sites) }
       end
       return result if sites.empty?
       routes.each do |route|
-        args = scoped_sites(sites, route.router_name, route.line).flat_map(&.args)
-        result[{route.line, route.router_name}] = args unless args.empty?
+        args = [] of String
+        scoped_sites(sites, route.router_name, route.line).each do |site|
+          if (prefix = site.prefix) && !route.prefix_unresolved?
+            # The scope walk includes the owning group's prefix in a
+            # Fiber Use installation. Keep dynamic patterns conservative.
+            scope = index.try(&.scopes[route.line]?)
+            step = scope.try &.steps.find { |entry| entry.row == site.row && entry.receiver == site.receiver }
+            # Without a proven group prefix the registering receiver
+            # still sees its own route relative to that group.
+            full_prefix = step.try(&.prefix)
+            path = full_prefix || site.receiver != route.router_name ? route.path : route.raw_path
+            prefix = full_prefix || prefix
+            next if !prefix.matches?(/[:*+?]/) && !path.starts_with?(prefix.rstrip('/'))
+          end
+          args.concat(site.args)
+        end
+        result[{route.offset, route.path}] = args unless args.empty?
       end
       result
     end
@@ -234,7 +257,7 @@ module Noir
            (use = middleware_call(node, source, method)) && (recv = use[0])
           args = use[1]
           prefix = args.first?.try { |arg| arg.strip('"') if arg.starts_with?('"') }
-          sites << MiddlewareSite.new(recv, Noir::TreeSitter.node_start_row(node), scope_end, args, prefix: prefix, verb: method)
+          sites << MiddlewareSite.new(recv, Noir::TreeSitter.node_start_row(node), scope_end, args, prefix: prefix, verb: method, offset: LibTreeSitter.ts_node_end_byte(node).to_i)
         end
       when "short_var_declaration", "assignment_statement"
         left = Noir::TreeSitter.field(node, "left").try { |l| identifier_or_first_child(l) }
@@ -242,7 +265,7 @@ module Noir
         if left && rhs && Noir::TreeSitter.node_type(left) == "identifier" &&
            (group = group_binding(rhs, source, extended))
           sites << MiddlewareSite.new(Noir::TreeSitter.node_text(left, source), Noir::TreeSitter.node_start_row(node),
-            scope_end, group[1], group[0], verb: group[2])
+            scope_end, group[1], group[0], verb: group[2], offset: LibTreeSitter.ts_node_end_byte(rhs).to_i)
         end
       end
       Noir::TreeSitter.each_named_child(node) { |child| collect_middleware_sites(child, source, scope_end, sites, extended) }

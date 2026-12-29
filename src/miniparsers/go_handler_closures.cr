@@ -16,18 +16,25 @@ class Noir::GoHandlerClosures
   @changes = [] of Tuple(String, Binding?)
   getter resolved = Index.new
 
-  def initialize(@source : String, routes)
+  def initialize(@source : String, routes, middleware = nil)
     # The common inline registration has no local function assignment.
     # Keep comments between the assignment and the literal eligible.
     return unless @source.matches?(%r{=\s*(?:\(\s*)*(?:func\b|/)})
     routes.each do |route|
-      route.handler_args.each do |arg|
-        next unless arg.matches?(Noir::GoBinding::IDENT)
-        @names << arg
-        (@uses[route.offset] ||= Set(String).new) << arg
-      end
+      register(route.offset, route.handler_args)
+    end
+    middleware.try &.sites.each do |site|
+      register(site.offset, site.args) if site.verb.in?("Group", "Use")
     end
     TS.parse_go(@source) { |root| visit(root) } unless @names.empty?
+  end
+
+  private def register(offset, args)
+    args.each do |arg|
+      next unless arg.matches?(Noir::GoBinding::IDENT)
+      @names << arg
+      (@uses[offset] ||= Set(String).new) << arg
+    end
   end
 
   # Restore only changed names on block exit. Copying all live handlers

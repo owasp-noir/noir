@@ -44,6 +44,24 @@ EXAMPLES = {
         "cookbook/csrf": ["GET /form", "POST /submit form:name form:csrf"],
     },
     "fiber": {
+        # Count explicit reads. Session store extractors and cache
+        # configuration inside external libraries are outside this sample.
+        "sentry": [
+            "GET / header:X-User-ID", "GET /users/:id path:id header:X-User-ID",
+            "GET /error header:X-User-ID", "GET /panic header:X-User-ID",
+            "GET /health header:X-User-ID",
+        ],
+        "websocket": ["GET /ws header:host"],
+        "sessions-sqlite3": [
+            "GET /", "POST /api/login json:uid header:User-Agent",
+            "POST /api/logout json:sid", "GET /api/account",
+        ],
+        "advanced-caching": [
+            "GET /api/items query:category",
+            "GET /api/items/:id path:id query:category",
+            "POST /api/items/invalidate json:tag",
+            "GET /health",
+        ],
         "upload-file/single": ["POST / form:document"],
         "upload-file/single_relative_path": ["POST / form:document", "POST /temp form:document"],
         "upload-file/multiple": ["POST / form:documents"],
@@ -53,6 +71,16 @@ EXAMPLES = {
         "i18n": ["GET / query:lang header:Accept-Language query:name query:unread"],
     },
     "chi": {
+        "_examples/rest": [
+            "GET /", "GET /ping", "GET /panic", "GET /articles/",
+            "POST /articles/ json:user_id json:title json:slug json:user json:id",
+            "GET /articles/search",
+            "GET /articles/{articleID}/ path:articleID",
+            "PUT /articles/{articleID}/ path:articleID json:user_id json:title json:slug json:user json:id",
+            "DELETE /articles/{articleID}/ path:articleID",
+            "GET /articles/{articleSlug:[a-z-]+} path:articleSlug",
+            "GET /admin/", "GET /admin/accounts", "GET /admin/users/{userId} path:userId",
+        ],
         "_examples/router-walk": ["GET /", "GET /road/left", "POST /road/right", "PUT /ping"],
         "_examples/versions": [
             route

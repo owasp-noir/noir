@@ -70,7 +70,7 @@ module Analyzer::Go
           imported_methods: import_path_method_bodies
         )
 
-        each_context_registration(content, ts_routes, named, suppress_ranges) do |group, body|
+        each_context_registration(content, ts_routes, named, suppress_ranges, path, resolver) do |group|
           endpoints = [] of Endpoint
           group.each do |route|
             details = go_route_details(route, path, content)
@@ -90,8 +90,7 @@ module Analyzer::Go
               endpoints << new_endpoint
             end
           end
-          Noir::GoRequestParamExtractor.apply_context_reads(body, endpoints, path, resolver)
-          add_binding_params(body, path, endpoints, resolver)
+          endpoints
         end
 
         builder_bodies = Hash(UInt64, Tuple(Endpoint, Array(String))).new

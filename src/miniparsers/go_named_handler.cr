@@ -185,7 +185,7 @@ class Noir::GoNamedHandler
     content = @content
     path = @path
     return if routes.empty?
-    @middleware = Noir::TreeSitterGoRouteExtractor.route_middleware(content, routes, middleware_index)
+    @middleware = Noir::TreeSitterGoRouteExtractor.route_middleware(content, routes, middleware_index, @closures)
     references = Hash(String, Tuple(String, String)).new
     wrapped = Set(String).new
     routes.each do |r|
@@ -875,10 +875,14 @@ class Noir::GoNamedHandler
     route.handler_args.map { |arg| closures[{route.offset, arg}]?.try(&.source) || arg }
   end
 
+  def inline_middleware(route : Noir::TreeSitterGoRouteExtractor::Route)
+    @middleware[{route.offset, route.path}]?.try &.select(&.matches?(/\Afunc\s*\(/))
+  end
+
   # The route's handler args behind the middleware it runs after.
   private def handler_args(route : Noir::TreeSitterGoRouteExtractor::Route) : Array(String)
     args = registration_args(route).map { |arg| @bound[{route.offset, arg.strip}]? || arg }
-    mw = @middleware[{route.line, route.router_name}]?
+    mw = @middleware[{route.offset, route.path}]?
     mw ? mw + args : args
   end
 

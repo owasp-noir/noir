@@ -3,7 +3,7 @@
 module Noir::GoRequestParamExtractor
   alias TS = Noir::TreeSitter
 
-  FIBER_GATE = /Quer|Get|Param|Form|Cookie|Parser/
+  FIBER_GATE = /Quer|Get|Param|Form|Cookie|Parser|Header|PostArgs|Peek|UserAgent|Referer|ContentType/
 
   private def context_framework(name)
     case name
@@ -191,12 +191,23 @@ module Noir::GoRequestParamExtractor
     else
       function = TS.field(node, "function") || return
       args = TS.field(node, "arguments") || return
-      key = TS.first_named_arg(args) || return
       selector = context_selector(function, source, ctx) || return
       method = GoBinding.node_field(selector, "field", source)
       receiver = TS.field(selector, "operand") || return
-      origin = context_origin(receiver, source, ctx, framework)
       count = TS.named_arg_count(args)
+      return if count == 0 && !method.in?("UserAgent", "Referer", "ContentType")
+      origin = context_origin(receiver, source, ctx, framework)
+      if count == 0
+        if origin == :request || origin == :fast_header
+          return {"User-Agent", "header"} if method == "UserAgent"
+          return {"Referer", "header"} if method == "Referer"
+        end
+        if method == "ContentType" && (origin == :fast_header || (origin == :context && framework == :gin))
+          return {"Content-Type", "header"}
+        end
+        return
+      end
+      key = TS.first_named_arg(args) || return
       if framework == :fiber && origin == :context && FIBER_PARSERS.includes?(method)
         return unless count == 1
         file = ctx.file || return
@@ -268,6 +279,10 @@ module Noir::GoRequestParamExtractor
       resolver = ctx.resolver || return
       return :context if framework_context_type?(local.type, file, resolver, framework)
       :request if http_request_type?(local.type, resolver, file)
+    when "unary_expression"
+      return unless GoBinding.node_field(node, "operator", source).in?("&", "*")
+      operand = TS.field(node, "operand") || return
+      context_origin(operand, source, ctx, framework, depth + 1)
     when "type_assertion_expression"
       # Echo handlers often narrow the interface to an embedding context.
       operand = TS.field(node, "operand") || return
@@ -277,6 +292,8 @@ module Noir::GoRequestParamExtractor
       origin = context_origin(receiver, source, ctx, framework, depth + 1)
       field = GoBinding.node_field(node, "field", source)
       return :request if origin == :context && framework == :gin && field == "Request"
+      return :fast_request if origin == :fast_context && field == "Request"
+      return :fast_header if origin == :fast_request && field == "Header"
       return :multipart_fields if origin == :multipart && field.in?("File", "Value")
       return unless origin == :request
       case field
@@ -302,6 +319,8 @@ module Noir::GoRequestParamExtractor
         return :multipart if method == "MultipartForm"
         return :context if framework == :gin && method == "Copy"
         if framework == :fiber
+          return :fast_request if method == "Request"
+          return :fast_context if method == "RequestCtx"
           return :query if method == "Queries"
           return :header if method == "GetReqHeaders"
           return :path if method == "AllParams"
@@ -309,6 +328,12 @@ module Noir::GoRequestParamExtractor
         return unless framework == :echo
         return :request if method == "Request"
         :query if method == "QueryParams"
+      when :fast_context, :fast_request
+        return :fast_uri if method == "URI"
+        return :fast_form if method == "PostArgs"
+        :fast_query if origin == :fast_context && method == "QueryArgs"
+      when :fast_uri
+        :fast_query if method == "QueryArgs"
       when :url
         :query if method == "Query"
       when :header
@@ -354,13 +379,19 @@ module Noir::GoRequestParamExtractor
 
   private def accessor_kind(origin, method, framework) : String?
     case origin
+    when :fast_query, :fast_form
+      return unless method.in?("Peek", "PeekMulti", "Has")
+      origin == :fast_query ? "query" : "form"
+    when :fast_header
+      return "cookie" if method == "Cookie"
+      "header" if method.in?("Peek", "PeekAll")
     when :query, :form, :form_value
       collection_kind(origin) if method.in?("Get", "Has")
     when :header
       "header" if method.in?("Get", "Values")
     when :request
       case method
-      when "Cookie"                    then "cookie"
+      when "Cookie", "CookiesNamed"    then "cookie"
       when "PathValue"                 then "path"
       when "FormValue"                 then "form_value"
       when "PostFormValue", "FormFile" then "form"
