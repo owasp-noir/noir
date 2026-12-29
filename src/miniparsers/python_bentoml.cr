@@ -47,7 +47,7 @@ class Noir::PythonBentoML
       next unless task || call || bare(fn, "bentoml.api")
       fallback = fn.name == "__call__" ? "/" : fn.name
       route = option(call, "route", fallback) || next
-      keys = call.try(&.keyword("input_spec")) ? [] of String : input_keys(fn)
+      keys = call.try(&.keyword("input_spec")).in?(nil, "None") ? input_keys(fn) : [] of String
       result << API.new(URLPath.absolute_join(prefix, route), fn, keys, task)
     end
     result

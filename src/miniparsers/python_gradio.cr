@@ -24,13 +24,14 @@ module Noir
     def apis : Array(Api)
       registrations = [] of Registration
       @mounts.clear
-      @index.calls.each do |call|
-        next if call.branch.inactive?
-        register_mount(call) if target(call) == "gradio.mount_gradio_app"
-      end
       @index.calls.each_with_index do |call, i|
         next if call.branch.inactive?
-        kind = registration(call, i) || next
+        callee = target(call)
+        if callee == "gradio.mount_gradio_app"
+          register_mount(call)
+          next
+        end
+        kind = registration(call, i, callee) || next
         next unless visible?(call)
         fn = call.definition_row.try { |row| @index.function_rows[row]? }
         arg = call.argument(kind == "gradio.on" ? 1 : 0, "fn")
@@ -74,12 +75,34 @@ module Noir
       target(init) if init.binding
     end
 
-    private def block_at(row)
-      @blocks.reverse_each.find { |block| block.row <= row <= block.end_row }.try(&.start_byte)
+    private getter blocks_by_name : Hash(String?, Array(PythonSourceIndex::WithCall)) do
+      @blocks.group_by(&.name)
     end
 
-    private def registration(call, i)
-      kind = target(call)
+    # Blocks are in source order. When a nested block has just ended,
+    # walk back through its parents, skipping unrelated siblings.
+    private getter parents : Array(Int32) do
+      stack = [] of Int32
+      @blocks.map_with_index do |block, i|
+        while (last = stack.last?) && @blocks[last].end_row < block.row
+          stack.pop
+        end
+        parent = stack.last? || -1
+        stack << i
+        parent
+      end
+    end
+
+    private def block_at(row)
+      i = (@blocks.bsearch_index { |block| block.row > row } || @blocks.size) - 1
+      while i >= 0
+        block = @blocks[i]
+        return block.start_byte if row <= block.end_row
+        i = parents[i]
+      end
+    end
+
+    private def registration(call, i, kind)
       return kind if kind.in?("gradio.Interface", "gradio.ChatInterface", "gradio.api", "gradio.on")
       if call.name == "api"
         return "server" if instance_type(call.receiver, call.scope, call.row) == "gradio.Server"
@@ -92,7 +115,7 @@ module Noir
         type = target(init) if init && init.start_byte == call.start_byte && init.end_byte < call.end_byte
       end
       return "listener" if type.try(&.starts_with?("gradio."))
-      "listener" if @blocks.any? { |block| block.name == call.receiver && block.start_byte < call.start_byte && call.row <= block.end_row }
+      "listener" if blocks_by_name[call.receiver]?.try(&.any? { |block| block.start_byte < call.start_byte && call.row <= block.end_row })
     end
 
     private def api_name(call, kind, fn, arg)
@@ -115,7 +138,7 @@ module Noir
     private def register_mount(call)
       app = call.argument(1, "blocks") || return
       owner = binding_byte(app.value, call.scope, call.row) ||
-              @blocks.reverse_each.find { |block| block.name == app.value && block.scope == call.scope && block.row < call.row }.try(&.start_byte)
+              blocks_by_name[app.value]?.try(&.reverse_each.find { |block| block.scope == call.scope && block.row < call.row }).try(&.start_byte)
       return unless owner
       # Keep an empty list for dynamic mounts to avoid inventing a root path.
       paths = @mounts[owner] ||= [] of String

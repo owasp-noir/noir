@@ -43,4 +43,13 @@ describe Noir::PythonNiceGUI do
       PY
     Noir::PythonNiceGUI.new(Noir::PythonSourceIndex.parse(source)).routes.map(&.path).should eq ["/start", "/admin/start"]
   end
+
+  it "uses the imported widget name in script mode" do
+    source = <<-PY
+      from nicegui.ui import label as text, run
+      text('Hello')
+      run()
+      PY
+    Noir::PythonNiceGUI.new(Noir::PythonSourceIndex.parse(source)).routes.map(&.path).should eq ["/"]
+  end
 end

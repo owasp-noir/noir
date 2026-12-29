@@ -53,7 +53,7 @@ module Noir
         end
       when "call_expression"
         fn = TS.field(node, "function") || return
-        parts = TS.node_text(fn, @source).gsub(/\s+/, "").split('.')
+        parts = (bindings.static_callee(fn) || return).split('.')
         args = TS.field(node, "arguments") || return
         first = TS.first_named_arg(args) || return
         if parts.size == 2 && @meteor.includes?(parts[0])

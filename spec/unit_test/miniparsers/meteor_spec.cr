@@ -43,4 +43,19 @@ describe Noir::Meteor do
     routes.map(&.path).should eq ["ws://meteor/method/save.item", "ws://meteor/method/preview"]
     routes.map(&.arguments).should eq [["id"], ["page"]]
   end
+
+  it "keeps computed WebApp properties separate and resolves constant publication keys" do
+    routes = Noir::Meteor.new(<<-JS).extract("server.js")
+      import { Meteor as Hub } from "meteor/meteor"
+      import { WebApp } from "meteor/webapp"
+      const key = "publish"
+      Hub['methods']({ sync() {} })
+      Hub[key]("items", function(limit) {})
+      Hub.startup(() => { const key = "other"; Hub[key]("shadow", function() {}) })
+      WebApp['handlers']['get']('/ok', (req,res)=>{})
+      WebApp['handlers.get']('/bad', (req,res)=>{})
+      WebApp[choose()].get('/dynamic', (req,res)=>{})
+      JS
+    routes.map(&.path).should eq %w[ws://meteor/method/sync ws://meteor/publication/items /ok]
+  end
 end

@@ -73,6 +73,12 @@ module Noir
     # sections. Byte offsets join inline Page calls back to the source index.
     private def collect(result, text, offset, scope, row, depth) : Nil
       return if depth > 12 || !@visited.add?(offset)
+      # An assigned Page already has its arguments indexed. Only an exact
+      # span can bypass parsing, since chained calls share the start byte.
+      if (call = @page_calls[offset]?) && call.end_byte == offset + text.bytesize
+        registered_page(call).try { |page| result << page }
+        return
+      end
       TS.parse_python(text) do |root|
         statement = TS.first_named_arg(root) || next
         node = TS.first_named_arg(statement) || next
@@ -90,6 +96,7 @@ module Noir
         visit(result, value, text, offset, scope, row, depth + 1)
       when "call"
         call = @page_calls[offset + LibTreeSitter.ts_node_start_byte(node).to_i]? || return
+        return unless call.end_byte == offset + LibTreeSitter.ts_node_end_byte(node).to_i
         page = registered_page(call) || return
         result << page
       when "identifier"
@@ -145,7 +152,8 @@ module Noir
         when .call?
           call = @index.calls[event.index]
           next unless call.name == "get_all" && query_params?(call)
-          key = call.argument(0, "key").try(&.literal) || next
+          arg = call.argument(0, "key") || next
+          key = @index.string_argument(arg, call) || next
           keys[call.scope] << key
         end
       end

@@ -66,4 +66,17 @@ describe Noir::PythonBentoML do
     apis = Noir::PythonBentoML.new(source).apis
     apis.map(&.keys).should eq [["x"], ["y"], [] of String]
   end
+
+  it "reads signature keys when the input spec is explicitly None" do
+    source = <<-PY
+      import bentoml as b
+      @b.service
+      class Model:
+          @b.api(input_spec=None)
+          def sort(self, values): pass
+          @b.api(input_spec=Custom)
+          def predict(self, data): pass
+      PY
+    Noir::PythonBentoML.new(source).apis.map(&.keys).should eq [["values"], [] of String]
+  end
 end
