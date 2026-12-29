@@ -292,7 +292,7 @@ module Analyzer::Java
         next if JavaEngine.test_path?(base_relative_path(path))
         next unless File.basename(path) == "web.xml"
 
-        begin
+        isolating_file_errors(path) do
           project_root = project_root_for(path)
           content = read_file_content(path)
           mappings = parse_web_xml_jaxrs_mappings(content)
@@ -306,8 +306,6 @@ module Analyzer::Java
               app_packages.each { |key| base_paths[key] = base_path }
             end
           end
-        rescue e : Exception
-          @logger.debug "Failed to parse JAX-RS web.xml #{path}: #{e.message}"
         end
       end
 

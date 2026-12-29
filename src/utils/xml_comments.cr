@@ -83,8 +83,11 @@ module Noir::XmlComments
     found ? found + token.bytesize : content.bytesize
   end
 
-  # `XML.parse` on the comment-free document.
-  def self.parse(content : String, options : XML::ParserOptions = XML::ParserOptions.default) : XML::Node
-    XML.parse(strip(content), options)
+  # Crystal's default includes RECOVER, which can make libxml2 spend
+  # excessive time building a tree for malformed input such as duplicate attributes.
+  PARSER_OPTIONS = XML::ParserOptions::NOWARNING | XML::ParserOptions::NONET
+
+  def self.parse(content : String) : XML::Node
+    XML.parse(strip(content), PARSER_OPTIONS)
   end
 end

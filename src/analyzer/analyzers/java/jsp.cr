@@ -393,8 +393,6 @@ module Analyzer::Java
       end
 
       endpoints
-    rescue XML::Error
-      [] of Endpoint
     end
 
     private def methods_for_servlet_class(servlet_class : String,

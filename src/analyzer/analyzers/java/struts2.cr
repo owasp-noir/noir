@@ -217,6 +217,7 @@ module Analyzer::Java
       end
     rescue e : Exception
       @logger.debug "Failed to parse Struts config #{path}: #{e.message}"
+      Noir::SkippedFiles.record(tech, path, e.message.presence || e.class.name)
     end
 
     private def collect_constants(root : XML::Node, config : ConventionConfig)
@@ -257,19 +258,31 @@ module Analyzer::Java
       candidates << File.expand_path(include_name, File.dirname(current_path))
       candidates << File.join(configured_base_for(current_path), include_name.lstrip('/'))
 
-      # `walked_path` maps the resolved candidate back to the walker's own
-      # spelling. Without it an `<include>` target resolved against the
-      # including file's directory was recorded — and reported — as an
-      # absolute machine path, while the top-level `struts.xml` next to it
-      # stayed relative.
-      if found = candidates.find { |candidate| File.exists?(candidate) }
-        return walked_path(found)
+      # Only registered files are candidates, even when an excluded or
+      # out-of-tree include exists on disk.
+      boundary = import_boundary_for(current_path)
+      candidates.each do |candidate|
+        next unless boundary.empty? || path_under_root?(candidate, boundary)
+        # An excluded target must not fall through to a namesake elsewhere.
+        # The candidate may be absolute even when the scan base is relative.
+        if @exclude_path.active?
+          relative = Noir::PathScope.relative_under(candidate, configured_base_for(candidate))
+          return if @exclude_path.excluded?(relative)
+        end
+        found = walked_path?(candidate) || next
+        return if JavaEngine.test_path?(base_relative_path(found))
+        return found
       end
 
+      # A classpath-relative include can be under a resources directory.
+      # Keep its directory qualifiers so a different file with the same
+      # basename cannot stand in for a missing include.
       normalized = include_name.lstrip('/')
       base = configured_base_for(current_path)
-      scoped_files = base.empty? ? file_list : file_list.select { |path| path_under_root?(path, base) }
-      scoped_files.find { |path| path.ends_with?("/#{normalized}") || File.basename(path) == File.basename(include_name) }
+      file_list.find do |path|
+        path.ends_with?("/#{normalized}") && (base.empty? || path_under_root?(path, base)) &&
+          !JavaEngine.test_path?(base_relative_path(path))
+      end
     end
 
     private def collect_packages(root : XML::Node, content : String) : Hash(String, XmlPackage)

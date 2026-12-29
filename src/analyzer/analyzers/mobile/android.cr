@@ -35,28 +35,39 @@ module Analyzer::Mobile
     @class_namespace : String? = nil
     # Settings directory => {applicationId, build script} of its modules.
     @application_modules = {} of String => Array({String, String})
+    # Variants can share a main manifest that was too short for the detector
+    # to register. Count its failure once, regardless of which read it first.
+    @failed_manifests = Set(String).new
 
     def analyze
+      @failed_manifests.clear
       locator = CodeLocator.instance
       manifests = locator.all(Noir::LocatorKeys::ANDROID_MANIFEST)
       return @result unless manifests.is_a?(Array(String))
 
       manifests.each do |path|
         next unless File.exists?(path)
-        begin
-          content = read_file_content(path)
-          parse_manifest(content, path)
-        rescue e
-          @logger.debug "Failed to parse AndroidManifest #{path}: #{e.message}"
-          @logger.debug_sub e
-        end
+        isolating_file_errors(path) { parse_manifest(path) }
       end
 
       @result
     end
 
-    private def parse_manifest(content : String, path : String)
-      doc = Noir::XmlComments.parse(content)
+    private def read_manifest(path : String) : XML::Node?
+      expanded = Noir::PathScope.expand(path)
+      return if @failed_manifests.includes?(expanded)
+
+      begin
+        Noir::XmlComments.parse(read_file_content(path))
+      rescue e
+        @failed_manifests << expanded
+        Noir::SkippedFiles.record(tech, walked_path(expanded), e.message.presence || e.class.name)
+        nil
+      end
+    end
+
+    private def parse_manifest(path : String)
+      doc = read_manifest(path) || return
       manifest = find_child(doc, "manifest")
       return unless manifest
 
@@ -104,7 +115,7 @@ module Analyzer::Mobile
                                   package : String, strings : Hash(String, String),
                                   placeholders : Hash(String, String),
                                   path : String, seen_urls : Set(String),
-                                  overlaid : Set(String))
+                                  overlaid : Set(String)?)
       # A component explicitly disabled in the manifest can't be launched
       # (until something re-enables it at runtime), so it isn't a live entry
       # point — skip it regardless of how it would otherwise be reached.
@@ -125,7 +136,9 @@ module Analyzer::Mobile
         # A source-set stub merging attributes into a src/main component
         # whose filters live there; src/main reports it. `tools:node="replace"`
         # drops those filters, so that one is filter-less in its variant.
-        return if overlaid.includes?(attr(component, "name") || "") && attr(component, "node") != "replace"
+        unless attr(component, "node") == "replace"
+          return if overlaid.nil? || overlaid.includes?(attr(component, "name") || "")
+        end
         # No intent-filter: a filter-less component defaults to NOT exported,
         # so it is reachable from another app only when `exported="true"` is
         # set explicitly — and then an explicit intent naming `package/component`
@@ -185,7 +198,7 @@ module Analyzer::Mobile
     # (`src/<variant>/AndroidManifest.xml`). The manifest merger folds such
     # a variant into src/main, so a re-declared component there is an
     # attribute overlay, not a filter-less component.
-    private def main_filtered_components(path : String) : Set(String)
+    private def main_filtered_components(path : String) : Set(String)?
       names = Set(String).new
       source_set = File.dirname(path)
       src = File.dirname(source_set)
@@ -194,7 +207,9 @@ module Analyzer::Mobile
       main_path = File.join(src, "main", "AndroidManifest.xml")
       return names unless CodeLocator.instance.source_file?(main_path)
 
-      main = find_child(Noir::XmlComments.parse(read_file_content(main_path)), "manifest")
+      # An unreadable main manifest leaves inherited filters unknown.
+      doc = read_manifest(main_path) || return
+      main = find_child(doc, "manifest")
       application = main.try { |node| find_child(node, "application") }
       return names unless application
 
@@ -206,9 +221,6 @@ module Analyzer::Mobile
         end
       end
       names
-    rescue
-      # An unreadable src/main must not cost this source set its endpoints.
-      Set(String).new
     end
 
     # Generic/standard schemes carry no app-specific meaning on their own.
@@ -519,13 +531,12 @@ module Analyzer::Mobile
                                         seen_urls : Set(String))
       nav_dir = File.join(File.dirname(manifest_path), "res", "navigation")
       resource_xml_files(nav_dir).each do |nav_path|
-        doc = Noir::XmlComments.parse(read_file_content(nav_path))
-        root = find_child(doc, "navigation")
-        next unless root
-        walk_navigation(root, "", package, strings, placeholders, nav_path, seen_urls)
-      rescue e
-        @logger.debug "Failed to parse navigation graph #{nav_path}: #{e.message}"
-        @logger.debug_sub e
+        isolating_file_errors(nav_path) do
+          doc = Noir::XmlComments.parse(read_file_content(nav_path))
+          root = find_child(doc, "navigation")
+          next unless root
+          walk_navigation(root, "", package, strings, placeholders, nav_path, seen_urls)
+        end
       end
     end
 
@@ -943,14 +954,14 @@ module Analyzer::Mobile
       strings = {} of String => String
       values_dir = File.join(File.dirname(manifest_path), "res", "values")
       resource_xml_files(values_dir).each do |path|
-        doc = Noir::XmlComments.parse(read_file_content(path))
-        next unless resources = find_child(doc, "resources")
-        each_child(resources, "string") do |node|
-          name = attr(node, "name")
-          strings[name] = node.content if name && !strings.has_key?(name)
+        isolating_file_errors(path) do
+          doc = Noir::XmlComments.parse(read_file_content(path))
+          next unless resources = find_child(doc, "resources")
+          each_child(resources, "string") do |node|
+            name = attr(node, "name")
+            strings[name] = node.content if name && !strings.has_key?(name)
+          end
         end
-      rescue e
-        @logger.debug "Failed to parse values file #{path}: #{e.message}"
       end
 
       strings
