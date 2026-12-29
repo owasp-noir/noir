@@ -1,0 +1,51 @@
+# Effect cross-file resolution cost
+
+## What changed
+
+The Effect analyzer looks up imports in the scan's existing file index. Within a project it caches each importing directory and specifier, including failed resolutions. Consumers below the same workspace manifest can share one sibling lookup. The standalone extractor still builds an index from its input paths.
+
+An endpoint file now keeps its directly exported names. A star lookup can rule out a name without parsing that file again unless the file also forwards exports. A direct schema lookup may defer validation to schema extraction. A subsequent star lookup still checks the provider's actual exports. The [regression tests](../spec/unit_test/miniparser/ts_effect_link_cost_spec.cr) count source reads and path probes separately from elapsed time.
+
+## Accuracy checks
+
+The reference is the Effect runtime registry for the five contract scopes pinned in the [first evaluation](typescript-effect-projects.md) and the [re-export evaluation](typescript-effect-reexports.md). Use the same source directories, versions and [reader](../scripts/evaluate_effect_projects.mjs). Compare exact method and path pairs, then top-level request keys and locations per pair. This sample measures declared contracts only.
+
+Both revisions matched all 147 routes and 293 fields, with zero extra or missing entries. A default CLI scan retained the same Effect paths, fields and source locations as the baseline Effect-only scan. Excluding each of the five files of the `effect_exports` fixture individually preserved the baseline results, including the unprefixed groups when the index was excluded.
+
+For two controlled experiments, start each run with a fresh copy of JSON Resume's source tree. Select one of the 30 groups in the order of the parent API's `.add` calls. Preserve other imports, including other names imported from the same file. Compare the entire result with the original 110 routes and 177 fields each time.
+
+1. Repeat the [30 forwarding variations](typescript-effect-reexports.md#independent-regression-checks), alternating a renamed export with a namespace import.
+2. In another 30 runs, use a namespace import from a new module with two star exports. One forwards the selected group's module. The other forwards a file containing only `export default function GroupName() {}`, substituting the selected identifier. Mount the group through the namespace. A star omits the default export, so that function's local name cannot hide the group. Two distinct named exports would be ambiguous.
+
+Both versions passed all 30 forwarding runs. The baseline missed the selected prefix in every default-function run. Summed across those 30 runs, it reported 110 extra routes and missed 110 expected routes. The new version matched the complete route and field sets in all 30 runs. These synthetic changes are separate from the unmodified project totals.
+
+## Benchmark
+
+Use Crystal 1.22.0 on Linux. Build the [same benchmark](../scripts/benchmark_effect_projects.cr) against the extractor at `f3616f08e` and against the updated extractor. Copy the current harness into a disposable baseline checkout. Both builds use project mode.
+
+```bash
+scripts/compile_gate.sh crystal build scripts/benchmark_effect_projects.cr --release \
+  --no-debug --link-flags=-Wl,--no-export-dynamic -o bin/benchmark_effect_projects
+taskset -c 3 bin/benchmark_effect_projects "$work"/{resume,motel,warehouse,warp,worker}/src --links
+```
+
+The optional `--links` argument adds 30 generated cases. Each layout uses 2, 4, 8, 16, 32 and 64 groups or consumers. Named and star exports use one index and one source per group. The remaining layouts share a schema locally, through a sibling workspace or alongside 100 unrelated files per consumer. Each timed extraction must return every expected GET path in order and exactly the expected query fields. The checks run outside the timer.
+
+Run 30 pairs of processes on one pinned CPU, alternating which build runs first. Each process warms up once and takes the median of nine extractions per input. The table reports medians across processes, before → after. Timings include in-memory extraction and standalone path indexing. They exclude file reads, input generation and CLI startup. Allocated bytes measure managed allocations during extraction. Native allocations and peak RSS are outside this measurement.
+
+| Input | Wall ms | CPU ms | Allocated bytes |
+|---|---:|---:|---:|
+| JSON Resume | 43.119 → 44.392 | 43.115 → 44.376 | 1,005,480 → 829,248 |
+| Motel | 7.918 → 6.879 | 7.912 → 6.874 | 106,872 → 92,744 |
+| Effect Warehouse App | 1.489 → 1.329 | 1.487 → 1.325 | 49,304 → 45,208 |
+| TeamWarp | 2.791 → 2.170 | 2.787 → 2.165 | 83,048 → 55,792 |
+| Effect Worker | 2.061 → 1.806 | 2.057 → 1.734 | 104,248 → 81,280 |
+| named/64 | 3.397 → 2.541 | 3.391 → 2.538 | 404,968 → 312,112 |
+| stars/64 | 40.607 → 3.361 | 40.603 → 3.358 | 5,665,064 → 439,264 |
+| shared/64 | 4.378 → 3.587 | 4.374 → 3.584 | 442,592 → 348,496 |
+| workspace/64 | 5.678 → 4.168 | 5.674 → 4.165 | 825,704 → 397,184 |
+| unrelated/64 | 28.559 → 10.120 | 28.553 → 10.115 | 2,690,416 → 2,160,224 |
+
+All 30 generated cases had lower median wall time, CPU time and managed allocations. With 64 star exports the new version took less time in every pair. It still checks each potential conflicting export. The reduction comes from avoiding repeated module resolution and parsing.
+
+The real samples used fewer managed bytes in all 30 pairs each. TeamWarp and Effect Worker ran faster in 25 and 20 pairs respectively. Motel and Effect Warehouse App had lower wall medians but won only 17 and 14 pairs. JSON Resume allocated 17.5% less at the median and ran faster in 13 pairs. Its overall wall median increased by 3.0%. The first 15 pairs showed a 1.4% increase and the second 15 showed a 6.7% decrease. These timings vary on the shared runner. The data do not establish a speedup for JSON Resume.

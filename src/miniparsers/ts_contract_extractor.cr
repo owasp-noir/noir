@@ -477,6 +477,21 @@ module Noir
       routes
     end
 
+    # A schema or annotation may contain thousands of non-call nodes.
+    # Share one output array until a call needs its own chain state.
+    private def effect_children(node, ctx, routes = [] of Route) : Array(Route)
+      TreeSitter.each_named_child(node) do |child|
+        kind = ctx.grammar.type(child)
+        if kind == "call_expression"
+          routes.concat(effect_routes(child, ctx))
+        else
+          ctx.nested_effect = true if ctx.scope?(kind)
+          effect_children(child, ctx, routes) unless LibTreeSitter.ts_node_named_child_count(child) == 0
+        end
+      end
+      routes
+    end
+
     # `.prefix(p)` applies to the endpoints already added to its receiver,
     # matching `HttpApiGroup.prefix` / `HttpApi.prefix`; `.add(Group)`
     # resolves a group declared elsewhere in the file.
@@ -486,7 +501,7 @@ module Noir
         # Top-level chains never cross a lexical scope. Defer the full
         # shadow index until a nested use actually needs a lookup.
         ctx.nested_effect = true if ctx.scope?(kind)
-        return descend(node) { |child| effect_routes(child, ctx) }
+        return effect_children(node, ctx)
       end
 
       function = TreeSitter.field(node, ctx.grammar.function_id) || return [] of Route
@@ -507,7 +522,7 @@ module Noir
       end
 
       links = chain_links(node, ctx)
-      return descend(node) { |child| effect_routes(child, ctx) } if links.empty?
+      return effect_children(node, ctx) if links.empty?
 
       # Innermost link first, iteratively: a generated chain thousands of
       # links long must not recurse once per link.
@@ -845,7 +860,7 @@ module Noir
       TreeSitter.parse_js_family(source, path) do |root|
         ctx = Context.new(source, root, path)
         ctx.effect_bindings = EffectBindings.new(source, file) if effect
-        exports = Set(String).new if file
+        exports = file.try(&.direct)
         roots = [] of Tuple(String?, LibTreeSitter::TSNode)
         each_top_level(root, ctx, exports) do |name, node|
           ctx.decls[name] = node if name
@@ -875,7 +890,11 @@ module Noir
         exported = false
         if TreeSitter.node_type(stmt) == "export_statement"
           exported = exports && !LibTreeSitter.ts_node_child_count(stmt).times.any? { |i| TreeSitter.node_type(LibTreeSitter.ts_node_child(stmt, i)) == "default" }
-          stmt = TreeSitter.field(stmt, "declaration") || TreeSitter.field(stmt, "value") || stmt
+          declaration = TreeSitter.field(stmt, "declaration")
+          if !declaration && (file = ctx.effect_bindings.try(&.file))
+            file.forwards = true
+          end
+          stmt = declaration || TreeSitter.field(stmt, "value") || stmt
         end
         ctx.effect_bindings.try(&.record(stmt))
         case TreeSitter.node_type(stmt)
@@ -884,20 +903,27 @@ module Noir
             name = TreeSitter.field(declarator, "name")
             value = TreeSitter.field(declarator, "value")
             next unless name && value
+            key = nil
             if TreeSitter.node_type(name) == "identifier"
-              exports << text(name, ctx) if exports && exported
-              ctx.constants << text(name, ctx) if ctx.source.byte_slice(LibTreeSitter.ts_node_start_byte(stmt).to_i, 5) == "const"
+              key = text(name, ctx)
+              exports << key if exports && exported
+              ctx.constants << key if ctx.source.byte_slice(LibTreeSitter.ts_node_start_byte(stmt).to_i, 5) == "const"
             elsif (bindings = ctx.effect_bindings) && TreeSitter.node_type(name) == "object_pattern"
               immutable = ctx.source.byte_slice(LibTreeSitter.ts_node_start_byte(stmt).to_i, 5) == "const"
               origin = ctx.grammar.unwrap(value) if immutable
               bindings.destructure(name, origin.try { |expr| effect_require_source(expr, ctx) }, origin)
             end
-            yield (TreeSitter.node_type(name) == "identifier" ? text(name, ctx) : nil), TreeSitter.unwrap_expression(value)
+            yield key, TreeSitter.unwrap_expression(value)
           end
         when "class_declaration", "abstract_class_declaration"
           key = TreeSitter.field(stmt, "name").try { |n| text(n, ctx) }
           exports << key if exports && exported && key
           yield key, stmt
+        when "function_declaration", "generator_function_declaration", "enum_declaration"
+          if exports && exported && (id = TreeSitter.field(stmt, "name"))
+            exports << text(id, ctx)
+          end
+          yield nil, stmt
         else
           yield nil, stmt
         end
