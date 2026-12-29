@@ -125,40 +125,84 @@ module Noir::ZigCalleeExtractor
 
   # ---- public entry points (String overloads) -----------------------------
 
-  # Only defer string spans when the other view may need comments removed.
-  # Otherwise mask strings immediately and keep the original text.
   alias Prepared = NamedTuple(comments: String, non_code: String, non_code_chars: Array(Char), line_starts: Array(Int32))
 
   def prepare(source : String) : Prepared
-    chars = source.chars
-    literals = nil.as(Array(Tuple(Int32, Int32))?)
-    changed = false
-    may_have_comments = strip_comments_needed?(source)
-    if may_have_comments || source.includes?('"')
-      each_mask(chars) do |start, count, literal|
-        if literal && may_have_comments
-          (literals ||= [] of Tuple(Int32, Int32)) << {start, count}
-        else
-          chars.fill(' ', start, count)
-          changed = true
-        end
-      end
+    # Count line starts while decoding. Masking preserves every newline
+    # and all positions are measured in characters.
+    chars = Array(Char).new(source.size_known? ? source.size : source.bytesize)
+    starts = [0] of Int32
+    source.each_char do |ch|
+      chars << ch
+      starts << chars.size if ch == '\n'
     end
-    code = changed ? masked_string(chars, source.bytesize) : source
-    text = may_have_comments ? code : source
-    if spans = literals
-      spans.each { |start, count| chars.fill(' ', start, count) }
-      code = masked_string(chars, source.bytesize)
-    end
+    text, code = prepare_views(source, chars)
     {
       comments:       text,
       non_code:       code,
       non_code_chars: chars,
-      line_starts:    line_starts(chars),
+      line_starts:    starts,
     }
   end
 
+  # Build the literal-preserving view only for a mixture of strings
+  # and other masks. Otherwise one of the views can be reused.
+  private def prepare_views(source : String, chars : Array(Char)) : Tuple(String, String)
+    return {source, source} unless strip_non_code_needed?(source)
+
+    preserved = nil.as(String::Builder?)
+    cursor = 0
+    has_literal = has_comment = false
+    each_mask(chars) do |start, count, literal|
+      if literal
+        has_literal = true
+        if has_comment
+          output = preserved ||= String::Builder.new(source.bytesize)
+          cursor = copy_until(output, chars, cursor, start + count)
+        end
+      else
+        # When a string came first, recover the prefix just once from
+        # source. The character buffer has already lost those strings.
+        if has_literal && !has_comment
+          output = preserved = String::Builder.new(source.bytesize)
+          source.each_char_with_index do |ch, i|
+            break if i == start
+            output << ch
+          end
+          cursor = start
+        end
+        has_comment = true
+      end
+      chars.fill(' ', start, count)
+    end
+
+    code = has_literal || has_comment ? masked_string(chars, source.bytesize) : source
+    if output = preserved
+      copy_until(output, chars, cursor, chars.size)
+      {output.to_s, code}
+    else
+      {has_comment ? code : source, code}
+    end
+  end
+
+  private def copy_until(output : String::Builder, chars : Array(Char), cursor : Int32, stop : Int32) : Int32
+    while cursor < stop
+      output << chars[cursor]
+      cursor += 1
+    end
+    cursor
+  end
+
   private def masked_string(chars : Array(Char), capacity : Int32) : String
+    # Masking may have blanked every multibyte character in the input.
+    # In that case each remaining character occupies exactly one byte.
+    if chars.all?(&.ascii?)
+      return String.new(chars.size) do |buffer|
+        bytes = Slice.new(buffer, chars.size)
+        chars.each_with_index { |ch, i| bytes[i] = ch.ord.to_u8 }
+        {chars.size, chars.size}
+      end
+    end
     String.build(capacity) { |io| chars.each { |ch| io << ch } }
   end
 
@@ -316,7 +360,6 @@ module Noir::ZigCalleeExtractor
         while i < chars.size && chars[i] != '\n'
           i += 1
         end
-        yield start, i - start, false
       elsif ch == '\'' || ch == '"'
         if ch == '"' && start > 0 && chars[start - 1] == '@'
           if finish = plain_quoted_identifier_close(chars, start)
@@ -330,8 +373,15 @@ module Noir::ZigCalleeExtractor
           break if current == ch
           i += 1 if current == '\\' && i < chars.size && chars[i] != '\n'
         end
-        yield start, i - start, ch == '"'
+      else
+        next
       end
+
+      # A line comment, multiline string or unfinished quote can consume
+      # the CR before LF. Leave both characters of the line ending intact.
+      stop = i
+      stop -= 1 if chars[i]? == '\n' && chars[i - 1] == '\r'
+      yield start, stop - start, ch == '"'
     end
   end
 
@@ -487,7 +537,6 @@ module Noir::ZigCalleeExtractor
   # Markers that force a full `strip_non_code` walk. Adds `"` (string
   # contents blanked) on top of the comment/char/multiline markers.
   private def strip_non_code_needed?(source : String) : Bool
-    source.includes?("//") || source.includes?("\\\\") ||
-      source.includes?("'") || source.includes?("\"")
+    strip_comments_needed?(source) || source.includes?('"')
   end
 end

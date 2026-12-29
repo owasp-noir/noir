@@ -1,4 +1,4 @@
-require "../../spec_helper"
+require "spec"
 require "../../../src/miniparsers/zig_source_index"
 
 describe Noir::ZigSourceIndex do
@@ -47,6 +47,40 @@ describe Noir::ZigSourceIndex do
       syntax.chars.should eq syntax.code.chars
       syntax.text.size.should eq source.size
     end
+  end
+
+  it "keeps both characters of CRLF at the end of masked lines" do
+    ["// 한글", "/// doc", "\\\\ text", "'x", "'x\\"].each do |token|
+      source = "#{token}\r\nnext"
+      expected = " " * token.size + "\r\nnext"
+      syntax = Noir::ZigSourceIndex.new(source)
+      syntax.text.should eq expected
+      syntax.code.should eq expected
+      syntax.line_starts.should eq [0, token.size + 2]
+      syntax.line_at(source.index!("next")).should eq 2
+    end
+  end
+
+  it "distinguishes CRLF after an unfinished quote from a lone CR in a comment" do
+    source = "\"x\\\r\n// a\rb\n"
+    syntax = Noir::ZigSourceIndex.new(source)
+    syntax.text.should eq "\"x\\\r\n      \n"
+    syntax.code.should eq "   \r\n      \n"
+  end
+
+  it "retains strings on both sides of comments without changing character positions" do
+    source = %q("한글" "a//b" 'x' "🌲" // z) + "\r\n" + %q("end")
+    syntax = Noir::ZigSourceIndex.new(source)
+    syntax.text.should eq %q("한글" "a//b"     "🌲"     ) + "\r\n" + %q("end")
+    syntax.code.should eq " " * source.index!('\r') + "\r\n     "
+    syntax.chars.should eq syntax.code.chars
+  end
+
+  it "reuses unchanged views even when a string contains comment markers" do
+    source = %q("a//b" "c//d")
+    Noir::ZigSourceIndex.new(source).text.should be(source)
+    comments = Noir::ZigSourceIndex.new("// only a comment\n")
+    comments.text.should be(comments.code)
   end
 
   it "reads direct fields past nested literals, comments and function types" do
