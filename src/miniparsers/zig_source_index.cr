@@ -1,3 +1,4 @@
+require "../utils/char_offsets"
 require "./zig_callee_extractor"
 
 module Noir
@@ -5,11 +6,12 @@ module Noir
   # views. Only the code view contributes delimiters and lexical scopes.
   class ZigSourceIndex
     getter text : String
+    getter text_offsets : CharOffsets { CharOffsets.new(@text) }
     getter code : String
     getter chars : Array(Char)
     getter line_starts : Array(Int32)
     getter pairs = {} of Int32 => Int32
-    getter tests : Array(ZigCalleeExtractor::TestBlockRange) { ZigCalleeExtractor.test_block_ranges(@code) }
+    getter tests : Array(ZigCalleeExtractor::TestBlockRange) { ZigCalleeExtractor.test_block_ranges(@code, @pairs) }
     @scopes = [] of Tuple(Int32, Int32)
     @parents = {} of Int32 => Int32
 
@@ -42,16 +44,22 @@ module Noir
       end
     end
 
-    # The code match ends at the opening parenthesis. The matching close
-    # bounds the source even when a comment forces the value to the next row.
-    def call_text(row : Int32, match : Regex::MatchData) : String?
-      start = @line_starts[row]? || return
-      finish = @pairs[start + match.end(0) - 1]? || return
-      @text[(start + match.begin(0))..finish]
+    def in_test?(pos : Int32) : Bool
+      ZigCalleeExtractor.in_test_block?(pos, tests)
+    end
+
+    def each_runtime_match(pattern : Regex, &)
+      @code.scan(pattern) do |match|
+        yield match unless in_test?(match.begin(0))
+      end
+    end
+
+    def line_at(pos : Int32) : Int32
+      ZigCalleeExtractor.line_at(@line_starts, pos)
     end
 
     def functions(path : String)
-      ZigCalleeExtractor.function_table_from(@chars, path, @line_starts, @pairs)
+      ZigCalleeExtractor.function_table_from(@chars, path, @line_starts, @pairs, @code)
     end
 
     def scope_at(pos : Int32) : Int32
@@ -80,6 +88,14 @@ module Noir
           i += 1
           next
         end
+        # Quoted field names can contain punctuation (e.g. @"dry-run").
+        # Their contents are masked in code, so read just this identifier
+        # from the matching position in the literal-preserving view.
+        if first && ch == '@'
+          if quoted = text_offsets.match(/\G@"([^"\\\n]+)"\s*:/, i)
+            names << quoted[1]
+          end
+        end
         if first && (ch.ascii_letter? || ch == '_')
           start = i
           i += 1
@@ -94,7 +110,7 @@ module Noir
           first = false
           next
         end
-        first = ch == ','
+        first = ch == ',' || ch == ';'
         i = (@pairs[i]? || i) + 1
       end
       names

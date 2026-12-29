@@ -54,6 +54,10 @@ fn index(_: *httpz.Request, res: *httpz.Response) !void {
 }
 
 fn getUser(req: *httpz.Request, res: *httpz.Response) !void {
+    {
+        const query: Query = try req.query();
+        _ = query.get("page",);
+    }
     const query = try req.query();
     _ = query.get("lang");
     // query.get("ignored");
@@ -94,4 +98,8 @@ fn v1Ping(_: *httpz.Request, res: *httpz.Response) !void {
 // The parameter name also occurs as a local group in main.
 fn registerPublic(admin: anytype) void {
     admin.get("/public", health, .{});
+}
+
+test main {
+    router.get("/named-test", index, .{});
 }

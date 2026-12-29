@@ -23,7 +23,7 @@ module Noir::ZigCalleeExtractor
   include Noir::CalleeExtractorBase
 
   alias FunctionBody = NamedTuple(body: String, path: String, start_line: Int32)
-  alias FunctionInfo = NamedTuple(name: String, body: String, declaration_line: Int32, start_line: Int32, open: Int32, close: Int32)
+  alias FunctionInfo = NamedTuple(name: String, body: String, declaration: Int32, declaration_line: Int32, start_line: Int32, open: Int32, close: Int32)
 
   # Zig keywords that are followed by `(` in normal code (`if (…)`,
   # `while (…)`, `switch (…)`, `catch (…)`) and would otherwise be reported
@@ -62,47 +62,41 @@ module Noir::ZigCalleeExtractor
     Noir::FileRole.classify(relative_path.gsub('\\', '/'), VENDORED_FRAMEWORK).vendored?
   end
 
-  # `test { … }` / `test "name" { … }` block opener. Route registrations inside
-  # a test block are unit-test fixtures — and, in a framework's own source
-  # vendored as a loose file (`modules/httpz.zig`, `modules/router.zig`), its
-  # self-tests — never runtime endpoints.
-  TEST_BLOCK_RE = /(?:^|[^A-Za-z0-9_.])test\s*(?:"(?:[^"\\]|\\.)*"\s*)?\{/
+  # Zig tests may have a descriptive string, a declaration identifier
+  # (including a quoted keyword), or no name. Strings are blank in code.
+  TEST_BLOCK_RE = /(?<![A-Za-z0-9_.@])test(?:\s+(?:[A-Za-z_]\w*|@(?:"\w+")?))?\s*\{/
 
   # Character ranges of test blocks, brace-matched on the string-blanked source so a
   # `{`/`}` inside a literal can't throw the matching off. `in_test_block?`
   # then lets an analyzer drop a route whose registration sits inside one.
   record TestBlockRange, start : Int32, stop : Int32, max_stop : Int32
 
-  def test_block_ranges(stripped : String) : Array(TestBlockRange)
-    chars = stripped.chars
-    openers = [] of Tuple(Int32, Int32)
-    test_opens = Set(Int32).new
-    stripped.scan(TEST_BLOCK_RE) do |m|
-      brace = (m.end(0) || 0) - 1
-      start = m.begin(0) || 0
-      openers << {start, brace}
-      test_opens << brace
-    end
+  def test_block_ranges(stripped : String, pairs : Hash(Int32, Int32)? = nil) : Array(TestBlockRange)
+    ranges = [] of TestBlockRange
+    return ranges unless stripped.includes?("test")
 
-    closes = {} of Int32 => Int32
-    stack = [] of Int32
-    chars.each_with_index do |char, index|
-      if char == '{'
-        stack << index
-      elsif char == '}'
-        if open = stack.pop?
-          closes[open] = index if test_opens.includes?(open)
+    # ZigSourceIndex has already matched these braces. Standalone callers
+    # need only a brace stack and can ignore delimiters inside literals.
+    unless pairs
+      pairs = {} of Int32 => Int32
+      stack = [] of Int32
+      stripped = strip_non_code(stripped)
+      stripped.each_char_with_index do |char, index|
+        if char == '{'
+          stack << index
+        elsif char == '}'
+          if open = stack.pop?
+            pairs[open] = index
+          end
         end
       end
     end
 
-    ranges = [] of TestBlockRange
     max_stop = 0
-    openers.each do |start, brace|
-      close = closes[brace]?
-      next if close.nil?
+    stripped.scan(TEST_BLOCK_RE) do |m|
+      close = pairs[m.end(0) - 1]? || next
       max_stop = close if close > max_stop
-      ranges << TestBlockRange.new(start, close, max_stop)
+      ranges << TestBlockRange.new(m.begin(0), close, max_stop)
     end
     ranges
   end
@@ -139,36 +133,26 @@ module Noir::ZigCalleeExtractor
 
   # ---- public entry points (String overloads) -----------------------------
 
-  # Shared prep for framework analyzers that need both comment-stripped text
-  # (string contents preserved for route paths) and non-code-stripped text /
-  # chars (for brace matching + test-block ranges). Builds `source.chars`
-  # once and reuses it for both walks — previously every analyzer paid for
-  # two independent `source.chars` + two strip passes.
+  # Produce both views in one lexical walk. Only allocate a second
+  # character buffer when the literal-preserving view needs edits.
   alias Prepared = NamedTuple(comments: String, non_code: String, non_code_chars: Array(Char), line_starts: Array(Int32))
 
   def prepare(source : String) : Prepared
-    need_comments = strip_comments_needed?(source)
-    need_non_code = strip_non_code_needed?(source)
-
-    if !need_comments && !need_non_code
-      chars = source.chars
-      return {
-        comments:       source,
-        non_code:       source,
-        non_code_chars: chars,
-        line_starts:    line_starts(chars),
-      }
-    end
-
     chars = source.chars
-    comments = need_comments ? strip_comments(chars).join : source
-    non_code_chars = need_non_code ? strip_non_code(chars) : chars
-    non_code = need_non_code ? non_code_chars.join : source
+    comments = nil.as(Array(Char)?)
+    changed = false
+    if strip_non_code_needed?(source)
+      each_mask(chars) do |start, count, literal|
+        (comments ||= source.chars).fill(' ', start, count) unless literal
+        chars.fill(' ', start, count)
+        changed = true
+      end
+    end
     {
-      comments:       comments,
-      non_code:       non_code,
-      non_code_chars: non_code_chars,
-      line_starts:    line_starts(non_code_chars),
+      comments:       comments.try(&.join) || source,
+      non_code:       changed ? chars.join : source,
+      non_code_chars: chars,
+      line_starts:    line_starts(chars),
     }
   end
 
@@ -177,7 +161,9 @@ module Noir::ZigCalleeExtractor
     # string, char-literal, or double-quoted string markers. `/`/`\`/`'`/`"`
     # are single-byte ASCII, so byte_index (memchr) is allocation-free.
     return source unless strip_non_code_needed?(source)
-    strip_non_code(source.chars).join
+    chars = source.chars
+    each_mask(chars) { |start, count, _| chars.fill(' ', start, count) }
+    chars.join
   end
 
   # Like `strip_non_code` but keeps the contents of double-quoted string
@@ -188,13 +174,15 @@ module Noir::ZigCalleeExtractor
     # Fast path: with no `//`, `\\`, or `'` there is nothing to blank
     # (double-quoted strings are preserved as-is).
     return source unless strip_comments_needed?(source)
-    strip_comments(source.chars).join
+    chars = source.chars
+    each_mask(chars) { |start, count, literal| chars.fill(' ', start, count) unless literal }
+    chars.join
   end
 
   def function_table(source : String, file_path : String) : Array(FunctionInfo)
-    chars = source.chars
-    stripped = strip_non_code(chars)
-    function_table_from(stripped, file_path, line_starts(stripped))
+    code = strip_non_code(source)
+    chars = code.chars
+    function_table_from(chars, file_path, line_starts(chars), stripped_str: code)
   end
 
   # Same as `function_table` but reuses an already-stripped char array from
@@ -206,10 +194,12 @@ module Noir::ZigCalleeExtractor
 
   # Same as `function_table_from`, using the line index already prepared by
   # `prepare` so route and function attribution share one source pass.
-  def function_table_from(stripped : Array(Char), file_path : String, starts : Array(Int32), pairs : Hash(Int32, Int32)? = nil) : Array(FunctionInfo)
-    stripped_str = stripped.join
+  def function_table_from(stripped : Array(Char), file_path : String, starts : Array(Int32), pairs : Hash(Int32, Int32)? = nil, stripped_str : String = stripped.join) : Array(FunctionInfo)
     table = [] of FunctionInfo
 
+    # Compare lengths once. String#ascii_only? would walk the entire
+    # source again for every definition in a file with ASCII code.
+    single_byte = stripped_str.bytesize == stripped.size
     stripped_str.scan(FUNCTION_REGEX) do |match|
       name = match[1]? || "@\"#{match[2]}\""
       paren = match.end(0)
@@ -223,11 +213,13 @@ module Noir::ZigCalleeExtractor
       close_brace = pairs ? pairs[brace]? : find_matching(stripped, brace, '{', '}')
       next if close_brace.nil?
 
-      body = stripped[(brace + 1)...close_brace].join
+      body = single_byte ? stripped_str.byte_slice(brace + 1, close_brace - brace - 1) : stripped[(brace + 1)...close_brace].join
+      declaration = match.begin(0)
       table << {
         name:             name,
         body:             body,
-        declaration_line: line_at(starts, match.begin(0) || 0),
+        declaration:      declaration,
+        declaration_line: line_at(starts, declaration),
         start_line:       line_at(starts, brace),
         open:             brace,
         close:            close_brace,
@@ -296,91 +288,36 @@ module Noir::ZigCalleeExtractor
 
   # ---- structural primitives (Array(Char), O(1) indexing) ------------------
 
-  def strip_non_code(chars : Array(Char)) : Array(Char)
-    out = Array(Char).new(chars.size)
+  # Yield disjoint ranges after consuming each token so the caller can
+  # mask in place. A Zig quoted literal cannot span a newline, even after
+  # a backslash. Recover on that line when scanning incomplete source.
+  private def each_mask(chars : Array(Char), &)
     i = 0
-    n = chars.size
-
-    while i < n
-      c = chars[i]
-
-      # Line comment: `// …` and Zig doc comments `///` / `//!`.
-      if c == '/' && i + 1 < n && chars[i + 1] == '/'
-        while i < n && chars[i] != '\n'
-          out << ' '
-          i += 1
-        end
-        next
-      end
-
-      # Multiline string literal: a `\\` token runs to end of line. Checked
-      # before the char/string branches so a `//` or quote inside it can't
-      # re-open a comment or literal.
-      if c == '\\' && i + 1 < n && chars[i + 1] == '\\'
-        while i < n && chars[i] != '\n'
-          out << ' '
-          i += 1
-        end
-        next
-      end
-
-      # Character literal: `'a'`, `'\n'`, `'\''`.
-      if c == '\''
-        out << ' '
-        i += 1
-        while i < n && chars[i] != '\''
-          if chars[i] == '\\' && i + 1 < n
-            out << ' '
-            out << ' '
-            i += 2
-            next
-          end
-          out << ' '
-          i += 1
-        end
-        if i < n
-          out << ' '
-          i += 1
-        end
-        next
-      end
-
-      # Double-quoted string literal: `"…"` with `\"` escapes.
-      if c == '"'
-        if i > 0 && chars[i - 1] == '@'
-          if identifier_close = plain_quoted_identifier_close(chars, i)
-            while i <= identifier_close
-              out << chars[i]
-              i += 1
-            end
-            next
-          end
-        end
-
-        out << ' '
-        i += 1
-        while i < n && chars[i] != '"'
-          if chars[i] == '\\' && i + 1 < n
-            out << ' '
-            out << ' '
-            i += 2
-            next
-          end
-          out << ' '
-          i += 1
-        end
-        if i < n
-          out << ' '
-          i += 1
-        end
-        next
-      end
-
-      out << c
+    while i < chars.size
+      start = i
+      ch = chars[i]
       i += 1
+      if (ch == '/' || ch == '\\') && chars[i]? == ch
+        while i < chars.size && chars[i] != '\n'
+          i += 1
+        end
+        yield start, i - start, false
+      elsif ch == '\'' || ch == '"'
+        if ch == '"' && start > 0 && chars[start - 1] == '@'
+          if finish = plain_quoted_identifier_close(chars, start)
+            i = finish + 1
+            next
+          end
+        end
+        while i < chars.size && chars[i] != '\n'
+          current = chars[i]
+          i += 1
+          break if current == ch
+          i += 1 if current == '\\' && i < chars.size && chars[i] != '\n'
+        end
+        yield start, i - start, ch == '"'
+      end
     end
-
-    out
   end
 
   # Zig also uses `@"name"` for identifiers that would otherwise be a
@@ -397,82 +334,6 @@ module Noir::ZigCalleeExtractor
 
     return if index >= chars.size
     chars[index] == '"' ? index : nil
-  end
-
-  def strip_comments(chars : Array(Char)) : Array(Char)
-    out = Array(Char).new(chars.size)
-    i = 0
-    n = chars.size
-
-    while i < n
-      c = chars[i]
-
-      # Line / doc comments.
-      if c == '/' && i + 1 < n && chars[i + 1] == '/'
-        while i < n && chars[i] != '\n'
-          out << ' '
-          i += 1
-        end
-        next
-      end
-
-      # Multiline string literal (`\\ …` to EOL) — blanked so a route-shaped
-      # token inside a doc-string isn't surfaced.
-      if c == '\\' && i + 1 < n && chars[i + 1] == '\\'
-        while i < n && chars[i] != '\n'
-          out << ' '
-          i += 1
-        end
-        next
-      end
-
-      # Char literal — blanked.
-      if c == '\''
-        out << ' '
-        i += 1
-        while i < n && chars[i] != '\''
-          if chars[i] == '\\' && i + 1 < n
-            out << ' '
-            out << ' '
-            i += 2
-            next
-          end
-          out << ' '
-          i += 1
-        end
-        if i < n
-          out << ' '
-          i += 1
-        end
-        next
-      end
-
-      # Double-quoted string literal — contents PRESERVED.
-      if c == '"'
-        out << c
-        i += 1
-        while i < n && chars[i] != '"'
-          if chars[i] == '\\' && i + 1 < n
-            out << chars[i]
-            out << chars[i + 1]
-            i += 2
-            next
-          end
-          out << chars[i]
-          i += 1
-        end
-        if i < n
-          out << chars[i]
-          i += 1
-        end
-        next
-      end
-
-      out << c
-      i += 1
-    end
-
-    out
   end
 
   # Find the index of the delimiter matching the opener at `open_index`.

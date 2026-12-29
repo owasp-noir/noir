@@ -22,7 +22,7 @@ module Analyzer::Zig
   class Jetzig < Analyzer
     analyzer_for "zig_jetzig"
 
-    VIEWS_MARKER = "app#{File::SEPARATOR}views#{File::SEPARATOR}"
+    VIEWS_MARKER = "#{File::SEPARATOR}app#{File::SEPARATOR}views#{File::SEPARATOR}"
 
     # action => {http method, url suffix, has resource id}
     ACTIONS = {
@@ -36,12 +36,9 @@ module Analyzer::Zig
       "delete" => {"DELETE", "/:id", true},
     }
 
-    # Zero-width lookbehind rather than `(?:^|[^A-Za-z0-9_.])`: the consuming
-    # form made `match.begin(0)` the previous line's newline for every action
-    # written at the start of a line, so each route was reported one line above
-    # its `pub fn`. A lookbehind is the same predicate with the offset intact.
-    ACTION_FN_RE = /(?<![A-Za-z0-9_.])pub\s+fn\s+(index|get|new|edit|post|put|patch|delete)\s*\(/
-    PARAM_GET_RE = /\b(?:params|query)\s*\.\s*get\s*\(\s*"([^"]+)"/
+    ACTION_FN_RE = /(?<![A-Za-z0-9_.])pub\s+(fn)\s+/
+    PARAM_GET_RE = /(?<![\w.])(?:params|query)\s*\.\s*get\s*\(/
+    PARAM_NAME   = /\G\s*"([^"\\\n]+)"\s*,?\s*\)/
 
     # Explicit custom route registered in the app's startup hook, e.g.
     #   app.route(.GET, "/api/products/:id", @import("app/api/products.zig"), .get);
@@ -77,7 +74,7 @@ module Analyzer::Zig
     end
 
     private def jetzig_view?(path : String) : Bool
-      path.includes?(VIEWS_MARKER)
+      path.includes?(VIEWS_MARKER) || path.starts_with?("app#{File::SEPARATOR}views#{File::SEPARATOR}")
     end
 
     private def process_view(path : String, content : String, include_callee : Bool)
@@ -85,37 +82,29 @@ module Analyzer::Zig
       return if resource.nil?
 
       syntax = Noir::ZigSourceIndex.new(content)
-      stripped = syntax.code
-      line_starts = syntax.line_starts
-      # Strings preserved — `params.get("foo")` reads need the literal name.
-      comment_stripped = syntax.text
-      table = syntax.functions(path)
-      by_name = {} of String => Noir::ZigCalleeExtractor::FunctionInfo
-      table.each { |info| by_name[info[:name]] ||= info }
-
-      stripped.scan(ACTION_FN_RE) do |match|
-        next if Noir::ZigCalleeExtractor.in_test_block?(match.begin(0), syntax.tests)
-        action = match[1]
-        spec = ACTIONS[action]?
-        next if spec.nil?
+      # Bind the public declaration to its exact definition. Nested
+      # helpers can share an action name with the view at file scope.
+      definitions = syntax.functions(path).index_by(&.[:declaration])
+      syntax.code.scan(ACTION_FN_RE) do |match|
+        next unless syntax.scope_at(match.begin(0)) == -1
+        info = definitions[match.begin(1)]? || next
+        action = info[:name]
+        action = action[2...-1] if action.starts_with?("@\"")
+        spec = ACTIONS[action]? || next
         method, suffix, has_id = spec
 
         url = build_url(resource, suffix)
-        line = Noir::ZigCalleeExtractor.line_at(line_starts, match.begin(0) || 0)
-        details = Details.new(PathInfo.new(path, line))
-
+        details = Details.new(PathInfo.new(path, syntax.line_at(match.begin(0))))
         params = [] of Param
         params << Param.new("id", "", "path") if has_id
-
-        info = by_name[action]?
-        if info
-          body_with_strings = comment_stripped[(info[:open] + 1)...info[:close]]? || ""
-          params.concat(extract_params(body_with_strings))
+        info[:body].scan(PARAM_GET_RE) do |lookup|
+          key = syntax.text_offsets.match(PARAM_NAME, info[:open] + 1 + lookup.end(0)) || next
+          params << Param.new(key[1], "", "query")
         end
 
         endpoint = Endpoint.new(url, method, params, details)
 
-        if include_callee && info
+        if include_callee
           callees = Noir::ZigCalleeExtractor.callees_for_body(info[:body], path, info[:start_line])
           Noir::ZigCalleeExtractor.attach_to(endpoint, callees) unless callees.empty?
         end
@@ -176,7 +165,8 @@ module Analyzer::Zig
           return callee_cache[cache_key] = [] of Noir::ZigCalleeExtractor::Entry
         end
         content = read_file_content(view_path)
-        functions = Noir::ZigSourceIndex.new(content).functions(view_path)
+        syntax = Noir::ZigSourceIndex.new(content)
+        functions = syntax.functions(view_path).select { |fn| syntax.scope_at(fn[:declaration]) == -1 }
         bodies = Noir::ZigCalleeExtractor.function_bodies_from(functions, view_path)
         body_cache[view_path] = bodies
       end
@@ -191,6 +181,7 @@ module Analyzer::Zig
     # stripped, OS separators normalised to `/`. `root` collapses to the
     # site root.
     private def resource_for(path : String) : String?
+      path = "#{File::SEPARATOR}#{path}"
       idx = path.rindex(VIEWS_MARKER)
       return if idx.nil?
       rel = path[(idx + VIEWS_MARKER.size)..]
@@ -206,16 +197,6 @@ module Analyzer::Zig
       base = resource == "root" ? "" : "/#{resource}"
       url = "#{base}#{suffix}"
       url.empty? ? "/" : url
-    end
-
-    private def extract_params(body : String) : Array(Param)
-      params = [] of Param
-      body.scan(PARAM_GET_RE) do |match|
-        name = match[1]
-        next if name.empty?
-        params << Param.new(name, "", "query")
-      end
-      params
     end
   end
 end

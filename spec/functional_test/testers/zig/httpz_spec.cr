@@ -11,7 +11,7 @@ id_param = [Param.new("id", "", "path")]
 expected_endpoints = [] of Endpoint
 
 expected_endpoints << httpz_endpoint("/", "GET", [] of Param, [Callee.new("res.write")])
-expected_endpoints << httpz_endpoint("/users/:id", "GET", id_param + [Param.new("lang", "", "query")], [
+expected_endpoints << httpz_endpoint("/users/:id", "GET", id_param + [Param.new("page", "", "query"), Param.new("lang", "", "query")], [
   Callee.new("req.query"),
   Callee.new("query.get"),
   Callee.new("req.param"),
