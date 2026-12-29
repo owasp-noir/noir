@@ -14,7 +14,7 @@ module Analyzer::Python
       @dependency_sources[path]? || Noir::ExtractionResultCache.store_capped(@dependency_sources, path, source.split('\n'), 8)
     end
 
-    private def dependency_factory_params(expression, row, route_path, source, path, base_path, depth) : Array(Param)
+    private def dependency_factory_params(expression, row, route_path, source, path, base_path, depth, *, side_effect : Bool = false) : Array(Param)
       invocation = Noir::PythonDependencyFactory.invocation(expression) || return [] of Param
       caller = FactoryIndex.parse(source)
       return [] of Param unless caller.import_target(invocation.marker, nil, row).in?(
@@ -60,7 +60,7 @@ module Analyzer::Python
       params = bound.params.map { |p| FunctionParameter.new(p.name, p.type, p.default) }
       imports = find_fastapi_imported_modules(base_path, path, source)
       extract_fastapi_handler_params(dependency_lines(path, source), bound.row, route_path, source, imports, path,
-        base_path, depth + 1, signature: params, wire_names: bound.aliases)
+        base_path, depth + 1, signature: params, wire_names: bound.aliases, side_effect: side_effect)
     end
   end
 end
