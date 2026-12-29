@@ -48,4 +48,22 @@ Run 30 pairs of processes on one pinned CPU, alternating which build runs first.
 
 All 30 generated cases had lower median wall time, CPU time and managed allocations. With 64 star exports the new version took less time in every pair. It still checks each potential conflicting export. The reduction comes from avoiding repeated module resolution and parsing.
 
-The real samples used fewer managed bytes in all 30 pairs each. TeamWarp and Effect Worker ran faster in 25 and 20 pairs respectively. Motel and Effect Warehouse App had lower wall medians but won only 17 and 14 pairs. JSON Resume allocated 17.5% less at the median and ran faster in 13 pairs. Its overall wall median increased by 3.0%. The first 15 pairs showed a 1.4% increase and the second 15 showed a 6.7% decrease. These timings vary on the shared runner. The data do not establish a speedup for JSON Resume.
+All five projects allocated fewer managed bytes in every pair. JSON Resume allocated 17.5% less at the median. Its wall time median increased by 3.0% overall, but the first 15 pairs showed a 1.4% increase and the second 15 showed a 6.7% decrease.
+
+## How much does pairing matter?
+
+The [archived measurements](typescript-effect-link-pairs.csv) contain the five projects from the same 30 process pairs as the table above. Each row gives the before and after process medians for wall time, CPU time and managed bytes. Odd pairs ran the baseline first and even pairs ran the updated build first.
+
+The original comparison uses `100 × (median(after_ms) / median(before_ms) − 1)`. Those two medians can come from different rounds. To keep each comparison within one round, compute `100 × (after_ms / before_ms − 1)` for each pair and take the median of the 30 changes. A negative change means less time. The order columns use the same calculation on 15 pairs each.
+
+| Project | Change in wall medians | Median paired change | Baseline first | Updated first | Faster pairs |
+|---|---:|---:|---:|---:|---:|
+| JSON Resume | +2.95% | +2.28% | +3.34% | −1.30% | 13/30 |
+| Motel | −13.12% | −8.26% | +1.33% | −11.42% | 17/30 |
+| Effect Warehouse App | −10.80% | +0.93% | +5.73% | −6.87% | 14/30 |
+| TeamWarp | −22.25% | −28.09% | −30.36% | −26.15% | 25/30 |
+| Effect Worker | −12.35% | −18.35% | −15.69% | −20.08% | 20/30 |
+
+TeamWarp and Effect Worker had negative median paired changes in both orders. The other three projects changed direction across orders. Effect Warehouse App also changed direction with the choice of summary. The measurements alone cannot separate execution order from changes in load on the shared machine.
+
+For JSON Resume, omitting one pair at a time gave 30 estimates of the paired median, ranging from +1.71% to +2.84%. No single pair explains the increase, but the difference between orders makes a consistent slowdown uncertain. Managed bytes fell in all 30 pairs, with a median paired change of −17.52%. These checks reuse the original measurements and add no independent runs.
