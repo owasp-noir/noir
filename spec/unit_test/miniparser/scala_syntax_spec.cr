@@ -47,6 +47,36 @@ describe Noir::ScalaSyntax do
     keys.should eq(["first", "second"])
   end
 
+  it "walks calls on a parenthesized receiver without entering arguments" do
+    source = <<-SCALA
+      use((Endpoint("x").query[String](/* key */ "q"))
+        .header("H").out(example.header("skip"))).map(f)
+      SCALA
+    calls = [] of String
+    keys = [] of String
+    Noir::ScalaSyntax.parse(source) do |root|
+      root.each("call_expression") do |node|
+        next unless node.function.text?("Endpoint")
+        node.each_chained_call do |call|
+          calls << call.name
+          call.first_arg.try(&.literal_key).try { |key| keys << key }
+        end
+      end
+    end
+    calls.should eq(["query", "header", "out"])
+    keys.should eq(["q", "H"])
+  end
+
+  it "keeps static strings and skips unresolved interpolation keys" do
+    keys = [] of String
+    Noir::ScalaSyntax.parse(%q(read((s"city")); read(s"city-$id"); read("cost-$"))) do |root|
+      root.each_call do |call|
+        call.first_arg.try(&.unwrapped.literal_key).try { |key| keys << key }
+      end
+    end
+    keys.should eq(["city", "cost-$"])
+  end
+
   it "reads Scala 3 colon blocks and wrapped case patterns" do
     cases = [] of String
     Noir::ScalaSyntax.parse("object R:\n  val routes = serve:\n    case GET -> Root /\n      \"ok\" => success\n") do |root|

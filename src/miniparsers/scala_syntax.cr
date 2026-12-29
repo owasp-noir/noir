@@ -21,6 +21,13 @@ module Noir
       TS.node_text(@node, @source)
     end
 
+    # Compare a token in place. Materialize strings only for values we keep.
+    def text?(expected : String) : Bool
+      offset = start
+      size = stop - offset
+      size == expected.bytesize && @source.to_slice[offset, size] == expected.to_slice
+    end
+
     def row : Int32
       TS.node_start_row(@node)
     end
@@ -59,12 +66,29 @@ module Noir
       (declaration.field("pattern") || declaration.field("name")).try(&.text)
     end
 
+    def each_child(& : ScalaSyntax ->) : Nil
+      TS.each_named_child(@node) do |child|
+        next if TS.scala_node_type(child).in?("comment", "block_comment")
+        yield ScalaSyntax.new(child, @source)
+      end
+    end
+
+    def first_child : ScalaSyntax?
+      each_child { |child| return child }
+      nil
+    end
+
+    def unwrapped : ScalaSyntax
+      node = self
+      while node.kind == "parenthesized_expression"
+        node = node.first_child || break
+      end
+      node
+    end
+
     def children : Array(ScalaSyntax)
       result = [] of ScalaSyntax
-      TS.each_named_child(@node) do |node|
-        next if TS.scala_node_type(node).in?("comment", "block_comment")
-        result << ScalaSyntax.new(node, @source)
-      end
+      each_child { |child| result << child }
       result
     end
 
@@ -96,8 +120,9 @@ module Noir
                when "colon_argument"    then field("lambda_start")
                end
       return false unless params
-      return params.text == binding if params.kind == "identifier"
-      params.children.any? { |param| param.field("name").try(&.text) == binding }
+      return params.text?(binding) if params.kind == "identifier"
+      params.each_child { |param| return true if param.field("name").try(&.text?(binding)) }
+      false
     end
 
     def each_call(&block : ScalaSyntax ->) : Nil
@@ -125,7 +150,10 @@ module Noir
     # Request keys must be known literals. Interpolated routes use
     # string_value separately to preserve their dynamic segments.
     def literal_key : String?
-      string_value if kind == "string"
+      return string_value if kind == "string"
+      return unless kind == "interpolated_string_expression"
+      value = string_value || return
+      value unless value.includes?('$')
     end
 
     def unwrap_pattern : ScalaSyntax
@@ -180,8 +208,30 @@ module Noir
     # Match the whole reference, including an optional explicit this.
     # Do not let a suffix like other.request pass for request.
     def reference?(identifier : String) : Bool
-      return text == identifier if kind == "identifier"
-      field("field").try(&.text) == identifier && receiver.try(&.text) == "this"
+      return text?(identifier) if kind == "identifier"
+      return false unless field("field").try(&.text?(identifier))
+      receiver.try(&.text?("this")) || false
+    end
+
+    # The immediate argument list only. Do not borrow an argument from
+    # an earlier call when the current application is a block.
+    def first_arg : ScalaSyntax?
+      args = field("arguments") || return
+      args.first_child if args.kind == "arguments"
+    end
+
+    # Walk applications on this receiver in source order. The argument
+    # subtrees (callbacks, examples, etc.) are separate expressions.
+    def each_chained_call(& : ScalaSyntax ->) : Nil
+      node = self
+      while outer = node.parent
+        unless outer.kind == "parenthesized_expression"
+          break unless outer.start == node.start
+          break unless outer.kind.in?("call_expression", "generic_function", "field_expression")
+          yield outer if outer.kind == "call_expression"
+        end
+        node = outer
+      end
     end
 
     def args : Array(ScalaSyntax)
@@ -218,9 +268,9 @@ module Noir
       pending = [self]
       result = [] of ScalaSyntax
       while node = pending.pop?
-        if node.kind == "parenthesized_expression" && (inner = node.children.first?)
+        if node.kind == "parenthesized_expression" && (inner = node.first_child)
           pending << inner
-        elsif node.operator == op && (left = node.field("left")) && (right = node.field("right"))
+        elsif node.field("operator").try(&.text?(op)) && (left = node.field("left")) && (right = node.field("right"))
           pending << right << left
         else
           result << node
