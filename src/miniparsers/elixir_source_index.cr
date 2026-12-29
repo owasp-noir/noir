@@ -9,9 +9,34 @@ module Noir
     alias TS = TreeSitter
     alias Node = LibTreeSitter::TSNode
 
+    {% for name in %w[target key value left right operator] %}
+      private FIELD_{{ name.upcase.id }} = TS.field_id(LibTreeSitter.tree_sitter_elixir, {{ name }})
+    {% end %}
+
     record ListItem, name : String, options : Hash(String, String)? = nil, args : Array(String)? = nil
-    record Argument, text : String, kind : String, literal : String?, keys : Array(String),
+
+    # A dynamic value alternates decoded text and unevaluated expression
+    # source, beginning and ending with text (possibly empty).
+    alias StringValue = (String | Array(String))?
+
+    record Argument, text : String, kind : String, string_value : StringValue, list_keys : Array(String)?,
       items : Array(ListItem)? = nil do
+      def literal : String?
+        string_value.as?(String)
+      end
+
+      def interpolate(& : String -> String) : String?
+        value = string_value
+        return value unless value.is_a?(Array(String))
+        String.build do |io|
+          value.each_with_index { |part, i| io << (i.odd? ? yield(part) : part) }
+        end
+      end
+
+      def keys : Array(String)
+        list_keys || [] of String
+      end
+
       # Only direct atoms count. Comments, calls and nested lists can all
       # contain atom-looking text that is unrelated to the option.
       def atoms : Array(String)
@@ -21,10 +46,27 @@ module Noir
     end
 
     record Read, target : String, key : String, row : Int32, owner : Int32?
-    record Binding, name : String, value : String, row : Int32, owner : Int32?
+
+    # Keep immutable source bytes, never tree-sitter nodes. Copying every
+    # enclosing block's full text makes long nested files quadratic in space.
+    record BodyText, source : String, start : Int32, length : Int32 do
+      def self.from(node : Node, source : String) : self
+        start = LibTreeSitter.ts_node_start_byte(node).to_i
+        new(source, start, LibTreeSitter.ts_node_end_byte(node).to_i - start)
+      end
+
+      def text : String
+        source.byte_slice(start, length)
+      end
+    end
+
     record Call, id : Int32, target : String, args : Array(Argument), options : Hash(String, Argument),
-      row : Int32, end_row : Int32, owner : Int32?, nested : Bool, block : Bool, inline : Bool, body : String, body_row : Int32,
+      row : Int32, end_row : Int32, owner : Int32?, nested : Bool, block : Bool, inline : Bool, body_text : BodyText?, body_row : Int32,
       pipe_input : String? = nil do
+      def body : String
+        body_text.try(&.text) || ""
+      end
+
       def first_input : String?
         pipe_input || value(0)
       end
@@ -60,14 +102,24 @@ module Noir
 
     getter calls = [] of Call
     getter reads = [] of Read
-    getter bindings = [] of Binding
-    getter children = {} of Int32 => Array(Call)
 
     # Calls and reads are appended in preorder. Record the spans after
     # visiting the arguments so the body excludes guards and DSL options,
     # even for multiple inline blocks on the same line.
     private record Body, calls : Range(Int32, Int32), reads : Range(Int32, Int32)
     @bodies = {} of Int32 => Body
+
+    # Preorder already places direct children in source order. Jump over
+    # each child's block rather than storing a second copy of every call.
+    def each_child(call : Call, & : Call ->) : Nil
+      body = @bodies[call.id]? || return
+      i = body.calls.begin
+      while i < body.calls.end
+        child = @calls[i]
+        yield child if !child.nested && child.owner == call.id
+        i = @bodies[i]?.try(&.calls.end) || i + 1
+      end
+    end
 
     # A quote nested inside a handler produces syntax, not a request read.
     # Stop at the requested body so a macro's own quoted routes still work.
@@ -125,7 +177,7 @@ module Noir
     # and default arguments follow it in preorder.
     def head(call : Call) : Call?
       first = calls[call.id + 1]? || return
-      first if first.nested && first.target == call.definition_name
+      first if first.nested && first.owner == call.owner && first.target == call.definition_name
     end
 
     private def visit(node : Node, source : String, owner : Int32?, nested : Bool, pipe_input : String? = nil) : Nil
@@ -144,36 +196,29 @@ module Noir
         visit_call(node, source, owner, nested, pipe_input)
         return
       when "access_call"
-        if (target = TS.field(node, "target")) && (key = TS.field(node, "key")) && (name = literal(key, source))
+        if (target = TS.field(node, FIELD_TARGET)) && (key = TS.field(node, FIELD_KEY)) && (name = string_value(key, source).as?(String))
           @reads << Read.new(TS.node_text(target, source), name, TS.node_start_row(node), owner)
         end
       when "binary_operator"
-        if (op = TS.field(node, "operator")) && (left = TS.field(node, "left")) && (right = TS.field(node, "right"))
-          case TS.node_text(op, source)
-          when "="
-            @bindings << Binding.new(TS.node_text(left, source), TS.node_text(right, source), TS.node_start_row(node), owner)
-          when "|>"
-            # A pipe supplies the first argument to the immediate RHS only.
-            # Don't copy the growing left subtree of a long pipeline.
-            input = TS.elixir_node_type(left).in?("identifier", "call") ? TS.node_text(left, source) : ""
-            TS.each_named_arg(node) do |child|
-              visit(child, source, owner, true, child.id == right.id ? input : nil)
-            end
-            return
+        if (op = TS.field(node, FIELD_OPERATOR)) && TS.node_type?(op, "|>") &&
+           (left = TS.field(node, FIELD_LEFT)) && (right = TS.field(node, FIELD_RIGHT))
+          # A pipe supplies the first argument to the immediate RHS only.
+          # Don't copy the growing left subtree of a long pipeline.
+          input = TS.elixir_node_type(left).in?("identifier", "call") ? TS.node_text(left, source) : ""
+          TS.each_named_arg(node) do |child|
+            visit(child, source, owner, true, child.id == right.id ? input : nil)
           end
+          return
         end
       when "unary_operator"
-        if (operand = TS.field(node, "operand")) && TS.node_text(node, source).starts_with?('@')
-          @bindings << Binding.new("@", TS.node_text(operand, source), TS.node_start_row(node), owner)
-          nested = true
-        end
+        nested = true if source.byte_at?(LibTreeSitter.ts_node_start_byte(node)) == '@'.ord
       end
       TS.each_named_child(node) do |child|
         if kind.in?("source", "do_block") && TS.elixir_node_type(child) == "identifier"
           # A bare identifier in statement position can invoke a zero-arity macro.
           row = TS.node_start_row(child)
           @calls << Call.new(@calls.size, TS.node_text(child, source), [] of Argument, {} of String => Argument,
-            row, row, owner, nested, false, false, "", row)
+            row, row, owner, nested, false, false, nil, row)
         else
           visit(child, source, owner, nested)
         end
@@ -181,10 +226,10 @@ module Noir
     end
 
     private def visit_call(node : Node, source : String, owner : Int32?, nested : Bool, pipe_input : String? = nil) : Nil
-      target = TS.field(node, "target") || return
-      args = [] of Argument
+      target = TS.field(node, FIELD_TARGET) || return
+      args = nil
       options = {} of String => Argument
-      inner = [] of Node
+      inner = nil
       block = nil.as(Node?)
       inline = false
       TS.each_named_child(node) do |child|
@@ -193,34 +238,37 @@ module Noir
           block = child
         when "arguments"
           TS.each_named_child(child) do |arg|
-            next if TS.elixir_node_type(arg) == "comment"
-            if TS.elixir_node_type(arg) == "keywords"
+            kind = TS.elixir_node_type(arg)
+            next if kind == "comment"
+            if kind == "keywords"
               TS.each_named_child(arg) do |pair|
                 key = keyword(pair, source) || next
-                value = TS.field(pair, "value") || next
+                value = TS.field(pair, FIELD_VALUE) || next
                 if key == "do"
                   block = value
                   inline = true
                 else
-                  options[key] = argument(value, source, list_option: true)
-                  inner << value
+                  option = argument(value, source, list_option: true)
+                  options[key] = option
+                  (inner ||= [] of Node) << value if descend?(value, option)
                 end
               end
             else
-              args << argument(arg, source)
-              inner << arg
+              item = argument(arg, source)
+              args ||= Array(Argument).new(LibTreeSitter.ts_node_named_child_count(child))
+              args << item
+              (inner ||= [] of Node) << arg if descend?(arg, item)
             end
           end
         end
       end
       row = TS.node_start_row(node)
-      body = block.try { |part| TS.node_text(part, source) } || ""
+      body = block.try { |part| BodyText.from(part, source) }
       body_row = block.try { |part| TS.node_start_row(part) } || row
-      call = Call.new(@calls.size, TS.node_text(target, source), args, options, row, TS.node_end_row(node),
+      call = Call.new(@calls.size, TS.node_text(target, source), args || [] of Argument, options, row, TS.node_end_row(node),
         owner, nested, !block.nil?, inline, body, body_row, pipe_input)
       @calls << call
-      (@children[owner] ||= [] of Call) << call if owner && !nested
-      inner.each { |arg| visit(arg, source, owner, true) }
+      inner.try &.each { |arg| visit(arg, source, owner, true) }
       if part = block
         first_call = @calls.size
         first_read = @reads.size
@@ -229,16 +277,23 @@ module Noir
       end
     end
 
+    # Most arguments are leaves or plain literals. Only keep nodes for
+    # the second walk when they can actually contain an expression.
+    private def descend?(node : Node, arg : Argument) : Bool
+      !arg.literal && LibTreeSitter.ts_node_named_child_count(node) > 0
+    end
+
     private def keyword(pair : Node, source : String) : String?
-      key = TS.field(pair, "key") || return
+      key = TS.field(pair, FIELD_KEY) || return
       TS.node_text(key, source).strip.rchop(':')
     end
 
     # Keep the immediate entries of list-valued DSL options. Nested
     # calls and keys inside descriptions or schemas do not declare entries.
     private def argument(node : Node, source : String, list_option : Bool = false) : Argument
-      keys = [] of String
-      if TS.elixir_node_type(node) == "list"
+      kind = TS.elixir_node_type(node)
+      if kind == "list"
+        keys = [] of String
         entries = [] of ListItem if list_option
         TS.each_named_arg(node) do |item|
           case TS.elixir_node_type(item)
@@ -246,13 +301,13 @@ module Noir
             TS.each_named_arg(item) do |pair|
               key = keyword(pair, source) || next
               keys << key
-              next unless entries && (value = TS.field(pair, "value")) && TS.elixir_node_type(value) == "list"
+              next unless entries && (value = TS.field(pair, FIELD_VALUE)) && TS.elixir_node_type(value) == "list"
               opts = {} of String => String
               TS.each_named_arg(value) do |group|
                 next unless TS.elixir_node_type(group) == "keywords"
                 TS.each_named_arg(group) do |option|
                   name = keyword(option, source) || next
-                  atom = TS.field(option, "value") || next
+                  atom = TS.field(option, FIELD_VALUE) || next
                   opts[name] = TS.node_text(atom, source) if TS.elixir_node_type(atom) == "atom"
                 end
               end
@@ -261,7 +316,7 @@ module Noir
           when "atom"
             entries << ListItem.new(TS.node_text(item, source)) if entries
           when "call"
-            next unless entries && (target = TS.field(item, "target"))
+            next unless entries && (target = TS.field(item, FIELD_TARGET))
             args = [] of String
             TS.each_named_arg(item) do |part|
               next unless TS.elixir_node_type(part) == "arguments"
@@ -271,30 +326,88 @@ module Noir
           end
         end
       end
-      Argument.new(TS.node_text(node, source), TS.elixir_node_type(node), literal(node, source), keys, entries)
+      text = TS.node_text(node, source)
+      Argument.new(text, kind, string_value(node, source, kind, text), keys, entries)
     end
 
-    private def literal(node : Node, source : String) : String?
-      if TS.elixir_node_type(node) == "sigil"
-        sigil = TS.node_text(node, source)
-        return unless sigil.size >= 4 && (sigil.starts_with?("~s") || sigil.starts_with?("~S"))
-        return if sigil.starts_with?("~s") && sigil.includes?(%q(#{))
-        delimiter = sigil[2]
-        closing = case delimiter
-                  when '(' then ')'
-                  when '[' then ']'
-                  when '{' then '}'
-                  when '<' then '>'
-                  else          delimiter
-                  end
-        return unless sigil.ends_with?(closing)
-        return if sigil[2, 3] == delimiter.to_s * 3
-        return sigil[3...-1]
+    private def string_value(node : Node, source : String, kind : String = TS.elixir_node_type(node), text : String? = nil) : StringValue
+      return unless kind.in?("string", "charlist", "sigil")
+      return if TS.node_has_error?(node)
+      value = text || TS.node_text(node, source)
+      return if kind == "sigil" && !value.starts_with?("~s") && !value.starts_with?("~S")
+      start = kind == "sigil" ? 2 : 0
+      return if value.bytesize < start + 2
+      delimiter = value.byte_at(start).chr
+      closing = case delimiter
+                when '('                 then ')'
+                when '['                 then ']'
+                when '{'                 then '}'
+                when '<'                 then '>'
+                when '/', '|', '"', '\'' then delimiter
+                else                          return
+                end
+      return unless value.ends_with?(closing)
+      # Skip heredocs, whose values depend on the closing indentation.
+      return if delimiter.in?('"', '\'') && value.byte_at(start + 1) == delimiter.ord && value.byte_at?(start + 2) == delimiter.ord
+
+      body = value.byte_slice(start + 1, value.bytesize - start - 2)
+      if value.starts_with?("~S")
+        return body unless body.includes?('\\')
+        return body.gsub("\\#{closing}", closing.to_s)
       end
-      return unless TS.elixir_node_type(node).in?("string", "charlist")
-      value = TS.node_text(node, source)
-      return if value.size < 2 || value.includes?(%q(#{)) || value.starts_with?("\"\"\"")
-      value[1...-1]
+      # An escaped interpolation marker is literal text. Use the grammar
+      # to distinguish it from an expression after an escaped backslash.
+      return decode_escapes(body) unless body.includes?(%q(#{))
+
+      offset = LibTreeSitter.ts_node_start_byte(node).to_i + start + 1
+      parts = [] of String
+      cursor = 0
+      TS.each_named_child(node) do |child|
+        next unless TS.node_type?(child, "interpolation")
+        from = LibTreeSitter.ts_node_start_byte(child).to_i - offset
+        to = LibTreeSitter.ts_node_end_byte(child).to_i - offset
+        parts << (decode_escapes(body.byte_slice(cursor, from - cursor)) || return)
+        parts << body.byte_slice(from + 2, to - from - 3)
+        cursor = to
+      end
+      return decode_escapes(body) if parts.empty?
+      parts << (decode_escapes(body.byte_slice(cursor, body.bytesize - cursor)) || return)
+    end
+
+    # Elixir's \xHH writes one byte. Consecutive escapes may together
+    # encode a single UTF-8 character. Decode once, without interpreting
+    # a backslash produced by a previous escape.
+    ESCAPE = /\\(?:u\{([0-9A-Fa-f]{1,6})\}|u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2})|(\r\n|.))/m
+
+    private def decode_escapes(body : String) : String?
+      return body unless body.includes?('\\')
+      decoded = body.gsub(ESCAPE) do |_, match|
+        if hex = match[1]? || match[2]?
+          code = hex.to_i(16)
+          return if code > Char::MAX_CODEPOINT || (0xD800..0xDFFF).includes?(code)
+          code.chr.to_s
+        elsif byte = match[3]?
+          String.new(Bytes[byte.to_u8(16)])
+        else
+          case char = match[4]
+          when "0"          then "\0"
+          when "a"          then "\a"
+          when "b"          then "\b"
+          when "d"          then "\u007f"
+          when "e"          then "\e"
+          when "f"          then "\f"
+          when "n"          then "\n"
+          when "r"          then "\r"
+          when "s"          then " "
+          when "t"          then "\t"
+          when "v"          then "\v"
+          when "\n", "\r\n" then ""
+          when "u", "x"     then return
+          else                   char
+          end
+        end
+      end
+      decoded if decoded.valid_encoding?
     end
   end
 end

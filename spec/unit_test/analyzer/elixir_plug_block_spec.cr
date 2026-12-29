@@ -132,3 +132,17 @@ describe "Plug route locations" do
     endpoints.map(&.details.code_paths.first.line).should eq([2, 2, 3])
   end
 end
+
+describe "Plug literal decoding" do
+  it "uses decoded path, option and access literals without reinterpreting raw sigils" do
+    routes = plug_routes(<<-'EX')
+      use Plug.Router
+      get "/\x69tems" do
+        conn.query_params["p\u0061ge"]
+        get_req_header(conn, ~s|x-\x69d|)
+        conn.cookies[~S|raw\n|]
+      end
+      EX
+    routes.should eq({"GET /items" => ["page:query", "raw\\n:cookie", "x-id:header"]})
+  end
+end

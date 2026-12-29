@@ -194,14 +194,12 @@ module Analyzer::Elixir
       path = call.args.first? || call.options["path"]?
       prefix = ""
       if path
-        prefix = if path.kind.in?("string", "charlist")
-                   path.text[1...-1]
-                 elsif path.literal
-                   path.literal
+        prefix = if literal = route_literal(path)
+                   literal
                  elsif path.text.starts_with?('@')
-                   bindings[path.text]?
+                   bindings[path.text]?.try { |value| normalize_elixir_interpolation(value) }
                  elsif path.text.starts_with?("unquote(")
-                   resolve_unquoted_ref(path.text, bindings)
+                   resolve_unquoted_ref(path.text, bindings).try { |value| normalize_elixir_interpolation(value) }
                  else
                    return Scope.new(UNKNOWN_SCOPE, "")
                  end
@@ -725,9 +723,13 @@ module Analyzer::Elixir
       "#{left}.#{right}"
     end
 
-    private def scoped_route_path(scope_prefix : String, route_path : String) : String
-      scope = normalize_elixir_interpolation(scope_prefix)
-      route = normalize_elixir_interpolation(route_path)
+    # Only actual interpolation nodes become placeholders. A raw sigil or
+    # escaped marker can contain exactly the same text as an expression.
+    private def route_literal(arg : Noir::ElixirSourceIndex::Argument) : String?
+      arg.interpolate { |expression| "{#{expression.strip.lstrip('@')}}" }
+    end
+
+    private def scoped_route_path(scope : String, route : String) : String
       # `URLPath.join` keeps a child `/`, so `scope "/api"` + `get "/"` became
       # `/api/`. Phoenix serves that route at the scope itself. Root stays `/`.
       if route == "/" && !scope.empty?
@@ -791,8 +793,7 @@ module Analyzer::Elixir
       verb = call.target
       offset = verb == "match" && call.value(0).to_s.starts_with?(':') ? 1 : 0
       arg = call.args[offset]? || return endpoints
-      route = arg.kind.in?("string", "charlist") ? arg.text[1...-1] : arg.literal
-      return endpoints unless route
+      route = route_literal(arg) || return endpoints
       return endpoints unless absolute_route_path?(route)
       path = scoped_route_path(prefix, route)
       target = call.value(offset + 1)

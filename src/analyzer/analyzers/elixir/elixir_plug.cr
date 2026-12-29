@@ -116,32 +116,14 @@ module Analyzer::Elixir
       ext = File.extname(path)
       return [] of Endpoint unless ext == ".ex" || ext == ".exs"
 
-      endpoints = [] of Endpoint
-      # `read_file_content` reuses the detector's already-cached bytes
-      # (same "utf-8"/`invalid: :skip` decoding as the `File.open` this
-      # replaced) instead of re-reading the file from disk here.
-      content = read_file_content(path)
-      # A Phoenix router is owned by the Phoenix analyzer, which
-      # understands `scope` prefixes, the `resources` macro, and the
-      # controller/action mapping. The bare `get "/path"` handler here
-      # would re-extract those same lines stripped of their scope
-      # prefix and minus every `resources`-generated route — degraded
-      # duplicates that pollute the result. Skip the file and let the
-      # Phoenix analyzer handle it.
-      return endpoints if phoenix_router?(content)
-      analyze_content(content, path).each do |endpoint|
-        endpoints << endpoint unless endpoint.method.empty?
-      end
-      endpoints
+      analyze_content(read_file_content(path), path, skip_phoenix: true)
     end
 
-    # `use MyAppWeb, :router` (or, rarely, `use Phoenix.Router`) marks a
-    # Phoenix router module. The Plug.Router DSL never uses either, so
-    # this distinguishes the two even though both share `get`/`post`
-    # route macros.
-    private def phoenix_router?(content : String) : Bool
+    # Phoenix owns scope prefixes, resources and controller mappings.
+    # Extracting the same declarations as Plug routes loses that context.
+    private def phoenix_router?(syntax : Noir::ElixirSourceIndex, content : String) : Bool
       return false unless content.includes?("Phoenix.Router") || content.includes?(":router")
-      Noir::ElixirSourceIndex.parse(content).calls.any? do |call|
+      syntax.calls.any? do |call|
         call.target == "use" && (call.value(0) == "Phoenix.Router" || call.value(1) == ":router")
       end
     end
@@ -154,11 +136,14 @@ module Analyzer::Elixir
       \s*(?:\(\s*(?:\#[^\n]*\n\s*)*)?(?:["']|~[sS])
     /x
 
-    def analyze_content(content : String, file_path : String) : Array(Endpoint)
-      endpoints = Array(Endpoint).new
+    def analyze_content(content : String, file_path : String, skip_phoenix : Bool = false) : Array(Endpoint)
+      endpoints = [] of Endpoint
       return endpoints unless content.matches?(PLUG_ROUTE_EVIDENCE_RE)
 
       syntax = Noir::ElixirSourceIndex.parse(content)
+      return endpoints if skip_phoenix && phoenix_router?(syntax, content)
+
+      check_json = content.includes?("read_body") && content.includes?("Jason.decode!")
       router = syntax.calls.any? { |call| call.target == "use" && call.value(0) == "Plug.Router" }
       syntax.calls.each do |call|
         next if call.nested
@@ -166,7 +151,7 @@ module Analyzer::Elixir
         next unless router || call.block || call.target == "forward" || call.options.has_key?("to")
         found = routes(call)
         next if found.empty?
-        attach_body(syntax, call, found, file_path) if call.block
+        attach_body(syntax, call, found, file_path, check_json) if call.block
         found.each do |endpoint|
           endpoint.details = Details.new(PathInfo.new(file_path, call.row + 1))
           endpoints << endpoint
@@ -178,16 +163,18 @@ module Analyzer::Elixir
     # A multi-verb match shares one body. Walk it once and only specialize
     # the location of merged params for each method.
     private def attach_body(syntax : Noir::ElixirSourceIndex, call : Noir::ElixirSourceIndex::Call,
-                            endpoints : Array(Endpoint), path : String) : Nil
+                            endpoints : Array(Endpoint), path : String, check_json : Bool) : Nil
       Noir::ElixirRequestReads.each(syntax, call) do |key, kind|
         endpoints.each do |endpoint|
           type = kind == "params" ? (endpoint.method == "GET" ? "query" : "form") : kind
           endpoint.push_param(Param.new(key, "", type))
         end
       end
-      json = call.body.includes?("read_body") && call.body.includes?("Jason.decode!")
+      return unless check_json || callees_needed?
+      body = call.body
+      json = check_json && body.includes?("read_body") && body.includes?("Jason.decode!")
       return unless json || callees_needed?
-      lines = call.body.lines
+      lines = body.lines
       if json
         Noir::ElixirPlugJsonBody.keys(lines) { |line| elixir_block_depth_delta(line) }.each do |key|
           endpoints.each(&.push_param(Param.new(key, "", "json")))
