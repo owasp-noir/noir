@@ -26,4 +26,16 @@ describe Noir::Keystone do
       config.ui.should be_nil
     end
   end
+
+  it "checks each destructured import against the same literal mask and module boundary" do
+    source = <<-JS
+      const doc = "const { config: fake } = require('@keystone-6/core')"
+      const {config: nested} = require('@keystone-6/core')['other']
+      const {config: real} = require('@keystone-6/core')
+      fake({})
+      nested({})
+      real({})
+      JS
+    Noir::Keystone.extract(source, "keystone.js").map(&.line).should eq [6]
+  end
 end

@@ -17,10 +17,7 @@ class Noir::FastStream
   }
   NAMED_DESTINATIONS = %w[faststream.rabbit.RabbitQueue faststream.redis.PubSub faststream.redis.ListSub faststream.redis.StreamSub faststream.kafka.Topic]
 
-  @calls : Hash(Int32, PythonSourceIndex::Call)
-
   def initialize(@index : PythonSourceIndex)
-    @calls = @index.calls.to_h { |call| {call.start_byte, call} }
   end
 
   def subscriptions : Array(Subscription)
@@ -49,7 +46,7 @@ class Noir::FastStream
   private def assigned_call(name, call)
     value = @index.visible_binding(name, call.scope, call.row)
     return unless value.is_a?(PythonSourceIndex::Assignment)
-    @calls[value.start_byte]? unless value.conditional
+    @index.call_at_byte(value.start_byte) unless value.conditional
   end
 
   # Kafka takes multiple positional topics. Rabbit's second positional
@@ -62,16 +59,17 @@ class Noir::FastStream
 
   private def destination(arg, call) : String?
     return arg.literal if arg.literal
-    constructor = @calls[arg.start_byte]?
+    constructor = @index.call_at_byte(arg.start_byte)
     if !constructor && (name = arg.reference)
       binding = @index.visible_binding(name, call.scope, call.row)
       return unless binding.is_a?(PythonSourceIndex::Assignment)
       return if binding.conditional
       return binding.literal if binding.literal
-      constructor = @calls[binding.start_byte]?
+      constructor = @index.call_at_byte(binding.start_byte)
     end
     return unless constructor && NAMED_DESTINATIONS.includes?(imported(constructor))
-    constructor.argument(0, "name").try(&.literal)
+    key = constructor.argument(0, "name") || return
+    @index.string_argument(key, constructor)
   end
 
   private def payload(fn)

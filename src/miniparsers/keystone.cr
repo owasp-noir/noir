@@ -29,13 +29,15 @@ module Noir::Keystone
   private def config_imports(source)
     names = Set(String).new
     code = JSLiteralScanner.blank_comments(source)
-    JSRouteImports.each(code) do |name, package, member|
+    mask = JSLiteralScanner.blank_literals(code)
+    JSRouteImports.each(code, mask) do |name, package, member|
       next unless package == PACKAGE
       names << name if member == "config"
       names << "#{name}.config" unless member
     end
     code.scan(DESTRUCTURED) do |match|
-      next if JSLiteralScanner.blank_literals(code).byte_at(match.byte_begin(0)) == ' '.ord
+      next if JSRouteImports::UNKNOWN_MEMBER.match_at_byte_index(code, match.byte_end(0))
+      next if mask.byte_at(match.byte_begin(0)) == ' '.ord
       match[1].split(',').each do |field|
         if binding = /\A\s*config(?:\s*:\s*([\w$]+))?\s*\z/.match(field)
           names << (binding[1]? || "config")

@@ -54,11 +54,19 @@ class Noir::Joomla
   end
 
   private def custom_routes(result, span, name)
-    @php.calls.each do |route|
-      next if route.start < span.begin || route.stop > span.end
+    # Calls are ordered by their opening parenthesis. Limit both the
+    # search and each constructor prefix to the current registration.
+    calls = @php.calls
+    i = calls.bsearch_index { |call| call.open >= span.begin } || return
+    start = span.begin
+    while route = calls[i]?
+      break if route.open >= span.end
+      i += 1
+      next if route.start < start || route.stop > span.end
       next unless route.operator.empty?
       next unless route.name == name || route.name == "Route"
-      before = @code[span.begin...route.start]
+      before = @php.lexer.masked[start...route.start].join
+      start = route.open + 1
       next unless (route.name == name && before.matches?(/\bnew\s+\z/i)) ||
                   before.matches?(/\bnew\s+\\?Joomla\\Router\\\z/i)
       path = route_path(route.argument(1, "pattern", "path")) || next

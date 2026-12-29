@@ -14,8 +14,8 @@ class Noir::PythonDash
       when "dash.Dash", "dash.dash.Dash"
         next if call.keyword("server") == "False"
         prefix = option(call, "routes_pathname_prefix") || option(call, "url_base_pathname")
-        base = prefix ? literal(prefix, call) : "/"
-        health = option(call, "health_endpoint").try { |arg| literal(arg, call) }
+        base = prefix ? @index.string_argument(prefix, call) : "/"
+        health = option(call, "health_endpoint").try { |arg| @index.string_argument(arg, call) }
         enabled = call.keyword("use_pages") == "True" || (call.keyword("use_pages").nil? && option(call, "pages_folder") != nil)
         @apps << App.new(call.row, base, health, enabled)
       when "dash.register_page"
@@ -30,25 +30,18 @@ class Noir::PythonDash
     call.args.find { |arg| arg.keyword == name && arg.value != "None" }
   end
 
-  private def literal(arg, call) : String?
-    return arg.literal if arg.literal
-    name = arg.reference || return
-    value = @index.visible_binding(name, call.scope, call.row)
-    value.literal if value.is_a?(PythonSourceIndex::Assignment) && !value.conditional
-  end
-
   private def page_path(call, path) : String?
     if (template = call.argument(2, "path_template")) && template.value != "None"
-      return literal(template, call).try &.gsub(/<(\w+)>/, "{\\1}")
+      return @index.string_argument(template, call).try &.gsub(/<(\w+)>/, "{\\1}")
     end
     if (route = call.argument(1, "path")) && route.value != "None"
-      return literal(route, call)
+      return @index.string_argument(route, call)
     end
     mod = call.argument(0, "module") || return
     name = if mod.value == "__name__"
              path.gsub('\\', '/').rpartition("/pages/")[2].chomp(".py")
            else
-             literal(mod, call).try &.rpartition("pages.")[2]
+             @index.string_argument(mod, call).try &.rpartition("pages.")[2]
            end
     name.try &.tr("_.", "-/").downcase
   end

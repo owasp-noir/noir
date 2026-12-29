@@ -35,4 +35,14 @@ describe Noir::Jsf do
     view = Noir::Jsf.view(%(<h:form xmlns:h="jakarta.faces.html"><h:inputText id="q" /></h:form>)).not_nil!
     view.fields.should be_empty
   end
+
+  it "keeps forms without inventing a client ID for dynamic prependId" do
+    view = Noir::Jsf.view(<<-'XML').not_nil!
+      <h:form xmlns:h="jakarta.faces.html" id="form" prependId="#{bean.flag}">
+        <h:inputText id="name"/>
+      </h:form>
+      XML
+    view.form_line.should_not be_nil
+    view.fields.should be_empty
+  end
 end

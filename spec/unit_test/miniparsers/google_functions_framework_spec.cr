@@ -30,4 +30,12 @@ describe Noir::GoogleFunctionsFramework do
       JS
     Noir::GoogleFunctionsFramework.extract(source, "index.cjs").map(&.name).should eq(["live"])
   end
+
+  it "rejects destructuring from a nested export" do
+    source = <<-JS
+      const {http} = require('@google-cloud/functions-framework').other
+      http('hidden', fn)
+      JS
+    Noir::GoogleFunctionsFramework.extract(source, "index.js").should be_empty
+  end
 end

@@ -34,4 +34,19 @@ describe Noir::PythonBentoML do
     apis.map(&.path).should eq ["/read"]
     apis.first.keys.should be_empty
   end
+
+  it "uses the prefix and method route visible at declaration time" do
+    source = <<-PY
+      import bentoml
+      PREFIX = "/api"
+      @bentoml.service(path_prefix=PREFIX)
+      class Service:
+          NAME = "/query"
+          @bentoml.api(route=NAME)
+          def run(self): pass
+          @bentoml.api(route=NAME())
+          def unknown(self): pass
+      PY
+    Noir::PythonBentoML.new(source).apis.map(&.path).should eq ["/api/query"]
+  end
 end

@@ -117,30 +117,37 @@ module Noir
         return
       end
       if option = call.args.find(&.keyword.==("url_path"))
-        name = option.literal.try(&.strip.strip('/')) unless option.value == "None"
+        name = @index.string_argument(option, call).try(&.strip.strip('/')) unless option.value == "None"
       end
       return if name.try(&.includes?('/'))
       Page.new(name, script, call.row, fn.try(&.row), call.keyword("default") == "True")
     end
 
     def query_keys(scope : Int32? = nil) : Array(String)
-      keys = Set(String).new
+      query_keys_by_scope[scope]?.try(&.dup) || [] of String
+    end
+
+    # Collect shared and per-page reads in one traversal, even for apps
+    # that register hundreds of function pages in a single module.
+    private getter query_keys_by_scope : Hash(Int32?, Array(String)) do
+      keys = Hash(Int32?, Array(String)).new { |h, k| h[k] = [] of String }
       @index.events.each do |event|
         case event.kind
         when .read?
           read = @index.reads[event.index]
-          keys << read.key if read.scope == scope && query_params?(read)
+          keys[read.scope] << read.key if query_params?(read)
         when .attribute?
           attr = @index.attributes[event.index]
-          keys << attr.name if attr.scope == scope && !attr.invoked && query_params?(attr)
+          keys[attr.scope] << attr.name if !attr.invoked && query_params?(attr)
         when .call?
           call = @index.calls[event.index]
-          next unless call.scope == scope && call.name == "get_all" && query_params?(call)
+          next unless call.name == "get_all" && query_params?(call)
           key = call.argument(0, "key").try(&.literal) || next
-          keys << key
+          keys[call.scope] << key
         end
       end
-      keys.to_a
+      keys.each_value(&.uniq!)
+      keys
     end
 
     private def query_params?(access)

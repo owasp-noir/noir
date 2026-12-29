@@ -24,4 +24,14 @@ describe Noir::Meteor do
       Meteor.subscribe("feed")
       JS
   end
+
+  it "visits only the server arm of a client guard" do
+    routes = Noir::Meteor.new(<<-JS).extract("app.js")
+      import {Meteor as M} from 'meteor/meteor'
+      if (M.isClient) M.methods({stub(){}}); else M.methods({live(){}})
+      if (!M.isServer) { M.methods({bad(){}}) } else { M.methods({ok(){}}) }
+      if (unrelated) {} else M.methods({unknown(){}})
+      JS
+    routes.map(&.path).should eq ["ws://meteor/method/live", "ws://meteor/method/ok"]
+  end
 end
