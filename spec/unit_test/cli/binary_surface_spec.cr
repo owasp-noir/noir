@@ -303,6 +303,20 @@ describe "noir CLI surface (built binary)" do
       run_noir(%w[--generate-completion bash --no-color]).should eq(canonical)
     end
 
+    it "loads each built-in catalog on demand with leading global flags" do
+      %w[formats techs taggers].each do |subject|
+        result = run_noir(["--no-color", "list", "-f", "json", subject, "--no-spinner"])
+        result.exit_code.should eq(0)
+        result.stderr.should be_empty
+        doc = JSON.parse(result.stdout)
+        if subject == "techs"
+          doc.as_h.should_not be_empty
+        else
+          doc[subject].as_a.should_not be_empty
+        end
+      end
+    end
+
     it "forwards command help after stripping global flags" do
       result = run_noir(%w[--no-color help --no-spinner scan])
       result.exit_code.should eq(0)
@@ -330,6 +344,13 @@ describe "noir CLI surface (built binary)" do
         result.stderr.should be_empty
         result.exit_code.should eq(0)
       end
+    end
+
+    it "preserves the version option between repeated global flags" do
+      result = run_noir(%w[--no-color --no-spinner version --no-spinner --verbose --no-color])
+      result.exit_code.should eq(0)
+      result.stdout.should contain("Crystal:")
+      result.stderr.should be_empty
     end
 
     it "keeps `noir version -v` working" do
