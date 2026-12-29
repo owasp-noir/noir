@@ -39,12 +39,14 @@ module Analyzer::Python
 
     @logging_dependencies = Hash(Tuple(::String, Int32, ::String), Bool).new
 
+    @constructor_deps = Hash(Tuple(::String, ::String), Registration).new
+
     def analyze
+      @constructor_deps.clear
       include_router_map = Hash(::String, Hash(::String, Router)).new
       fastapi_app_instances = [] of Tuple(::String, ::String)
       parameter_app_instances = [] of Tuple(::String, ::String)
       fixture_builders = [] of ::String
-      constructor_deps = Hash(Tuple(::String, ::String), Registration).new
       module_level_routers = Set(Tuple(::String, ::String)).new
 
       begin
@@ -79,7 +81,7 @@ module Analyzer::Python
           instances_in_file.each do |instance|
             name = instance.name
             if (call = instance.call) && call.keyword("dependencies") && constructor_dependencies?(syntax, call, name)
-              constructor_deps[{path, name}] = call
+              @constructor_deps[{path, name}] = call
             end
             routers = include_router_map[path] ||= Hash(::String, Router).new
             if instance.constructor == "FastAPI" || subclasses.includes?(instance.constructor)
@@ -254,12 +256,7 @@ module Analyzer::Python
                 full_path = Noir::URLPath.strip_type_converters(router_class.join(http_route_path))
                 params = extract_fastapi_handler_params(codelines, def_line, full_path, source, import_modules, path, import_base_path)
                 extra = class_view_params(codelines, registration, full_path, source, path, import_base_path)
-                if registration.name != "route" && (constructor = constructor_deps[{path, registration.receiver}]?)
-                  if !registration.scope && constructor.row < index
-                    extra.concat(decorator_dependency_params(constructor, full_path, source, path, import_base_path, constructor.row, codelines))
-                  end
-                end
-                extra.concat(decorator_dependency_params(registration, full_path, source, path, import_base_path, index, codelines))
+                add_dependency_inputs(extra, router_class, registration, full_path, source, path, import_base_path, codelines)
                 # A declared or validated input takes precedence over a
                 # logging read, independent of dependency order.
                 extra.each do |param|
@@ -364,12 +361,11 @@ module Analyzer::Python
                     end
                   end
                 end
-                if !call.scope && (constructor = constructor_deps[{path, call.receiver}]?) && constructor.row < call.row
-                  inherited = decorator_dependency_params(constructor, prog_full, source, path, import_base_path, constructor.row, codelines)
-                  inherited.sort_by! { |param| param.logging_only? ? 1 : 0 }
-                  inherited.each do |param|
-                    prog_params << param unless prog_params.any? { |known| known.name == param.name && known.param_type == param.param_type }
-                  end
+                inherited = [] of Param
+                add_dependency_inputs(inherited, router_class, call, prog_full, source, path, import_base_path, codelines)
+                inherited.sort_by! { |param| param.logging_only? ? 1 : 0 }
+                inherited.each do |param|
+                  prog_params << param unless prog_params.any? { |known| known.name == param.name && known.param_type == param.param_type }
                 end
                 add_pagination_params(prog_params, call, pagination, wrapped_model: handler_site.try(&.wrapped_model)) if pagination
                 prog_methods.each do |m|
@@ -666,7 +662,8 @@ module Analyzer::Python
                                 router_prefix : ::String = "",
                                 target_instance_name : ::String? = nil,
                                 visited : Set(::String) = Set(::String).new, guessed : Bool = false,
-                                own_prefix : Router? = nil, conditional : Bool = false)
+                                own_prefix : Router? = nil, conditional : Bool = false,
+                                inherited : Router::DependencySite? = nil)
       return if file.empty? || !File.exists?(file)
 
       # Parse the source file for router configuration
@@ -707,7 +704,7 @@ module Analyzer::Python
         own = own_prefix || router_class
         mounted = Router.new(combine_fastapi_router_prefixes(router_prefix, own.prefix))
         inherited_guess = guessed || own.guessed?
-        router_class.add_mount(mounted.prefix, inherited_guess, scope, conditional)
+        router_class.add_mount(mounted.prefix, inherited_guess, scope, conditional, inherited)
         router_class.router_choices.each do |name, owner|
           local = owner.try { |id| include_router_map[file][name].local_definitions[id]? }
           configure_router_prefix(file, include_router_map, app_base_path, mounted.prefix, name, visited, inherited_guess, own_prefix: local, conditional: true)
@@ -742,7 +739,18 @@ module Analyzer::Python
               if (owner = registration.scope) && target.key[0] == file
                 factory_prefix ||= include_router_map[file][target.key[1]]?.try(&.local_definitions[owner]?)
               end
-              configure_router_prefix(target.key[0], include_router_map, app_base_path, mounted.join_prefix(prefix.prefix), target.key[1], visited, inherited_guess || prefix.guessed? || target.guessed, own_prefix: factory_prefix, conditional: conditional || guarded)
+              # FastAPI copies dependencies on include_router. A mounted
+              # sub-application below starts a separate dependency graph.
+              dependencies = inherited
+              unless registration.scope || guarded || target.guessed || factory_prefix
+                if (constructor = @constructor_deps[{file, instance_name}]?) && constructor.row < registration.row
+                  dependencies = Router::DependencySite.new(file, constructor, dependencies)
+                end
+                if registration.keyword("dependencies")
+                  dependencies = Router::DependencySite.new(file, registration, dependencies)
+                end
+              end
+              configure_router_prefix(target.key[0], include_router_map, app_base_path, mounted.join_prefix(prefix.prefix), target.key[1], visited, inherited_guess || prefix.guessed? || target.guessed, own_prefix: factory_prefix, conditional: conditional || guarded, inherited: dependencies)
             end
           end
         end
@@ -1739,6 +1747,18 @@ module Analyzer::Python
 
       path_param_names = Noir::URLPath.names(route_path, Noir::URLPath::BRACE_CONVERTER).uniq!
 
+      # A single plain Request has no body or dependency declarations.
+      # Skip model inference only for a verified framework import.
+      if !factory && !side_effect && signature.size == 1
+        request = signature.first
+        if request.type == "Request" && request.default.empty? && !request.name.in?("self", "cls") &&
+           !path_param_names.includes?(request.name) && fastapi_request_type?("Request", codelines, require_import: true)
+          if function = python_syntax(codelines).function_rows[def_line]?
+            return asgi_request_inputs(python_syntax(codelines), function, request.name, starlette: false, path_keys: path_param_names)
+          end
+        end
+      end
+
       # Each body occupies one slot. Only a lone, unembedded slot can be
       # replaced with top-level fields once the whole signature is known.
       bodies = Hash(Int32, Array(Param)).new
@@ -2267,12 +2287,12 @@ module Analyzer::Python
     MODEL_TYPE_WRAPPER_RE = /^(?:typing\.)?(Optional|Annotated|Union)\[(.*)\]$/m
     MODEL_FIELD_LINE_RE   = /^[A-Za-z]\w*\s*:/
 
-    private def fastapi_request_type?(model : ::String, lines : Array(::String)) : Bool
+    private def fastapi_request_type?(model : ::String, lines : Array(::String), *, require_import = false) : Bool
       root, _, tail = model.partition('.')
       binding = python_syntax(lines).unique_module_binding(root)
       # Keep the conventional bare name in partial sources. A local
       # Pydantic class named Request must still go through model lookup.
-      return model == "Request" unless binding
+      return !require_import && model == "Request" unless binding
       return false unless binding.is_a?(Noir::PythonSourceIndex::Import)
       target = tail.empty? ? binding.target : "#{binding.target}.#{tail}"
       target.in?("fastapi.Request", "fastapi.requests.Request", "starlette.requests.Request")
@@ -2585,8 +2605,28 @@ module Analyzer::Python
         binding.start_byte == call.start_byte && binding.value.bytesize == call.end_byte - call.start_byte
     end
 
-    # The request parameters of the dependencies a route decorator lists in
-    # `dependencies=[...]`: FastAPI resolves them for the route like a
+    # Evaluate each inherited declaration in its own module, with the final URL.
+    private def add_dependency_inputs(params, router, call, route_path, source, path, base_path, lines)
+      unless call.name == "route"
+        inherited = router.dependencies
+        while site = inherited
+          file = site.file
+          code = file == path ? source : read_file_content(file)
+          origin = file == path ? base_path : fastapi_base_path_for(file, @fastapi_project_roots)
+          rows = file == path ? lines : dependency_lines(file, code)
+          params.concat(decorator_dependency_params(site.call, route_path, code, file, origin, site.call.row, rows))
+          inherited = site.parent
+        end
+        if !call.scope && (constructor = @constructor_deps[{path, call.receiver}]?) && constructor.row < call.row
+          params.concat(decorator_dependency_params(constructor, route_path, source, path, base_path, constructor.row, lines))
+        end
+      end
+      if call.keyword("dependencies")
+        params.concat(decorator_dependency_params(call, route_path, source, path, base_path, call.row, lines))
+      end
+    end
+
+    # FastAPI resolves each entry in `dependencies=[...]` like a
     # parameter's `Depends(...)`. An item may be a name bound to one in the
     # same file (`internal = Depends(require_internal)`).
     private def decorator_dependency_params(decorator : Registration, route_path : ::String, source : ::String,
@@ -2596,14 +2636,14 @@ module Analyzer::Python
       list = list.strip
       return params unless list.starts_with?('[') && list.ends_with?(']')
       syntax = python_syntax(lines)
-      constructor = !decorator.definition_row && decorator.binding
+      strict = !decorator.definition_row
       split_python_arguments(list[1...-1]).each do |item|
         item = item.strip
         # Only a verified Depends used for its side effects is eligible.
         # Keep Security, value dependencies and unresolved markers intact.
         marker = item.match(/\A((?:\w+\.)?(?:Depends|Security))\s*\(/).try(&.[1])
         verified = !!(marker && dependency_marker?(syntax, marker, decorator.scope, row))
-        next if constructor && !verified
+        next if strict && !verified
         side_effect = !!(verified && marker.try(&.ends_with?("Depends")))
         if item.matches?(DEPENDENCY_FACTORY_RE)
           params.concat(dependency_factory_params(item, row, route_path, source, path, base_path, 0, side_effect: side_effect))
@@ -2615,7 +2655,7 @@ module Analyzer::Python
         end
         next unless callee
         bound = verified && visible_dependency?(syntax, callee, decorator.scope, row)
-        next if constructor && !bound
+        next if strict && !bound
         params.concat(dependency_callee_params(callee, route_path, source, path, base_path, 0, bound, side_effect: side_effect))
       end
       params
@@ -2892,12 +2932,13 @@ module Analyzer::Python
       if location == "json" && source.includes?("ormar") && (orm = ormar_fields(source, class_name))
         return orm
       end
-      fields = [] of ModelField
+      fields = ModelFields.new
       result = collect_model_fields(source, class_name, param_name, visited, path, base_path, fields)
       return result if result.is_a?(Array(Param))
       camel = result
       ancestors = schema_ancestors + [{path, class_name}]
-      fields.map do |field|
+      # Apply wire-name collisions only after Python attribute resolution.
+      fields.values.compact.reverse!.uniq!(&.name).reverse!.map do |field|
         name = field.name
         name = name.split('_').map_with_index { |part, i| i == 0 ? part : part.capitalize }.join if camel && !field.explicit_alias
         if location == "header" && name == field.attribute
@@ -2915,12 +2956,15 @@ module Analyzer::Python
     private record ModelField, attribute : ::String, name : ::String, explicit_alias : Bool, type_hint : ::String,
       default : ::String, source : ::String, path : ::String?
 
+    # A ClassVar still shadows an input from a later base.
+    private alias ModelFields = Hash(::String, ModelField?)
+
     # Fills `fields` with input declarations for
     # `class_name` and its bases, returning whether an alias generator
     # camelizes them (nil when none is set), or the enum shortcut params.
     private def collect_model_fields(source : ::String, class_name : ::String, param_name : ::String,
                                      visited : Set(::String), path : ::String?, base_path : ::String?,
-                                     fields : Array(ModelField)) : Bool? | Array(Param)
+                                     fields : ModelFields) : Bool? | Array(Param)
       return unless visited.add?("#{path}\u{0}#{class_name}")
       all_lines = path ? dependency_lines(path, source) : source.split('\n')
       syntax = python_syntax(all_lines)
@@ -2944,6 +2988,9 @@ module Analyzer::Python
         return [Param.new(param_name.strip, "", "query")]
       end
       camel = nil.as(Bool?)
+      # Pydantic resolves each base's fields before merging. Even an
+      # inherited field on the left wins over a later base's override.
+      # Configuration still merges from left to right.
       split_python_top_level(bases, ',').each do |base|
         # `Page[T]` inherits `Page`'s fields; `metaclass=...` is no base.
         base = base.strip.sub(/\[.*\]\z/m, "").strip
@@ -2954,7 +3001,11 @@ module Analyzer::Python
           next unless path && base_path && (resolved = resolve_model_reference(base, source, path, base_path))
           base, base_source, base_file = resolved
         end
-        inherited = collect_model_fields(base_source, base, param_name, visited, base_file, base_path, fields)
+        parent = fields.empty? ? fields : ModelFields.new
+        inherited = collect_model_fields(base_source, base, param_name, visited, base_file, base_path, parent)
+        unless parent.same?(fields)
+          parent.each { |name, value| fields[name] = value unless fields.has_key?(name) }
+        end
         camel = inherited if inherited.is_a?(Bool)
       end
 
@@ -2976,18 +3027,25 @@ module Analyzer::Python
         field = parse_function_def(["def _(#{strip_python_comment(stripped)}):"], 0).try(&.params.first?)
         next if field.nil? || field.type.empty?
         # Python overrides by attribute even when the new alias differs.
-        fields.reject! { |existing| existing.attribute == field.name }
+        previous = fields.delete(field.name)
+        # Re-annotating a dataclass attribute without assigning a new
+        # default retains the class attribute, including a Pydantic Field.
+        if dataclass && field.default.empty? && previous && previous.default.matches?(/\A(?:[\w.]+\.)?Field\s*\(/)
+          field = FunctionParameter.new(field.name, field.type, previous.default)
+        end
         if has_class_vars || dataclass || field.type.includes?("ClassVar")
           outer = field.type.partition('[').first.strip
           target = syntax.import_target(outer, nil, klass.row) if klass.is_a?(Noir::PythonSourceIndex::Declaration)
-          next if outer == "ClassVar" || target.in?("typing.ClassVar", "typing_extensions.ClassVar")
+          if outer == "ClassVar" || target.in?("typing.ClassVar", "typing_extensions.ClassVar")
+            fields[field.name] = nil
+            next
+          end
           next if dataclass && target == "dataclasses.KW_ONLY"
         end
 
         field_alias = model_field_alias(field)
         name = field_alias || field.name
-        fields.reject! { |existing| existing.name == name }
-        fields << ModelField.new(field.name, name, !field_alias.nil?, field.type, field.default, source, path)
+        fields[field.name] = ModelField.new(field.name, name, !field_alias.nil?, field.type, field.default, source, path)
       end
 
       camel
@@ -3103,6 +3161,21 @@ module Analyzer::Python
     # file). Empty when no app includes it.
     @mounted = [] of Tuple(::String, Scope?)
 
+    # Share the parent's chain between children, including deep routers.
+    class DependencySite
+      getter file : ::String
+      getter call : Noir::PythonSourceIndex::Call
+      getter parent : DependencySite?
+
+      def initialize(@file, @call, @parent)
+      end
+    end
+
+    # Keep the source of each declaration, not its evaluated parameters.
+    # The final mount path determines which names are path parameters.
+    @mount_dependencies : Hash(Tuple(::String, Scope?), DependencySite)?
+    property dependencies : DependencySite?
+
     getter router_choices = [] of Tuple(::String, Int32?)
     getter local_definitions = Hash(Int32, Router).new
     @conditional_mounts = Set(Tuple(::String, Scope?)).new
@@ -3128,12 +3201,16 @@ module Analyzer::Python
     end
 
     # An exact include establishes this path even if a second alias was guessed.
-    def add_mount(prefix : ::String, guessed : Bool, scope : Scope? = nil, conditional : Bool = false)
+    def add_mount(prefix : ::String, guessed : Bool, scope : Scope? = nil, conditional : Bool = false,
+                  dependencies : DependencySite? = nil)
       key = {prefix, scope}
       unless @mounted.includes?(key)
         @mounted << key
         @conditional_mounts << key if conditional
         @guessed_prefixes << key if guessed
+      end
+      if dependencies
+        (@mount_dependencies ||= Hash(Tuple(::String, Scope?), DependencySite).new)[key] = dependencies
       end
       @conditional_mounts.delete(key) unless conditional
       @guessed_prefixes.delete(key) unless guessed
@@ -3145,11 +3222,13 @@ module Analyzer::Python
       return [Router.new(@prefix, @guessed, registration_unknown: true, module_scope: module_lines)] if @mounted.empty?
       claimed = @mounted.compact_map(&.[1]).flatten
       @mounted.map do |key|
-        if scope = key[1]
-          Router.new(key[0], @guessed_prefixes.includes?(key), @conditional_mounts.includes?(key), scope: scope)
-        else
-          Router.new(key[0], @guessed_prefixes.includes?(key), @conditional_mounts.includes?(key), excluded: claimed, module_scope: module_lines)
-        end
+        router = if scope = key[1]
+                   Router.new(key[0], @guessed_prefixes.includes?(key), @conditional_mounts.includes?(key), scope: scope)
+                 else
+                   Router.new(key[0], @guessed_prefixes.includes?(key), @conditional_mounts.includes?(key), excluded: claimed, module_scope: module_lines)
+                 end
+        router.dependencies = @mount_dependencies.try(&.[key]?)
+        router
       end
     end
 
