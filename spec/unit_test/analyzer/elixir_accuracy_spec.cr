@@ -481,3 +481,33 @@ describe "Phoenix channel topic resolution" do
     endpoints.should eq(["ws://lobby:*/ping", "ws://room:*/ping"])
   end
 end
+
+describe "Phoenix route literals" do
+  it "recognizes sigil-only routes, scopes and resources" do
+    routes = scan_phoenix_routes({
+      "router.ex" => <<-EX,
+        scope path: ~s(/api) do
+          get ~S|/status|, StatusController, :show
+          resources ~s(/items), ItemController, only: [:index, # :delete
+            :create]
+        end
+        EX
+    })
+    routes.should eq(["GET /api/items", "GET /api/status", "POST /api/items"])
+  end
+
+  it "does not promote children of unresolved scopes or resources to the root" do
+    routes = scan_phoenix_routes({
+      "router.ex" => <<-EX,
+        scope @missing do
+          get "/wrong", PageController, :index
+        end
+        resources dynamic_path(), ItemController do
+          get "/wrong", ItemController, :show
+        end
+        get "/ok", PageController, :show
+        EX
+    })
+    routes.should eq(["GET /ok"])
+  end
+end
