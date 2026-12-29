@@ -16,11 +16,10 @@ module Analyzer::Lua
     # `ngx.arg[1]` / `ctx.arg[1]` are field reads (OpenResty body-filter chunk
     # and eof), not argv: the bare global is not preceded by `<word>.`. `..`
     # concatenation (`"x"..arg[1]`) still counts.
-    ARG_IDX = /(?<!\w)(?<!\w\.)arg\s*\[\s*(\d+)\s*\]/
+    ARG_IDX = /(?<!\w)arg\s*\[\s*(\d+)\s*\](?!\s*=(?!=))/
     # `local arg = ngx.arg` makes the bare `arg[1]` that same chunk/eof pair.
     NGX_ARG_ALIAS = /\barg\s*=\s*ngx\.arg\b/
-    MARKERS       = /\brequire\s*\(?\s*['"]argparse['"]|\bargparse\s*\(|(?<!\w)(?<!\w\.)arg\s*\[\s*\d+\s*\]|\brequire\s*\(?\s*['"]cliargs['"]/
-    WEB_RE        = /\brequire\s*\(?\s*['"](?:lapis|lor)['"]/
+    MARKERS       = /\brequire\b|\bargparse\s*\(|\barg\s*\[/
 
     def analyze
       endpoints = {} of String => Endpoint
@@ -28,29 +27,49 @@ module Analyzer::Lua
         next if file_role(path, Noir::FileRole::CLI_SPEC).test?
         begin
           content = read_file_content(path)
-          next unless content.includes?("require") || content.matches?(MARKERS)
+          next unless content.matches?(MARKERS)
           index = Noir::LuaSourceIndex.new(content)
           # An OpenResty filter may also read environment variables. Require a
           # real argv read or a CLI library before attributing those reads.
-          argv = !index.code.matches?(NGX_ARG_ALIAS) && index.code.matches?(ARG_IDX)
-          next unless argv || index.calls.any? { |call| cli_library?(call) }
-          emit_env = !index.source.matches?(WEB_RE)
+          argv = [] of Tuple(String, Int32)
+          unless index.code.matches?(NGX_ARG_ALIAS)
+            index.code.scan(ARG_IDX) do |match|
+              start = index.mask.begin(match)
+              argv << {match[1], index.offsets.line(start)} unless index.member_at?(start)
+            end
+          end
+
+          emit_env = true
           cliargs_vars = Set(String).new
+          constructors = Set{"argparse"}
+          parser_calls = Set(Int32).new
+          library = false
           binary = nil
           index.calls.each do |call|
-            if call.name == "require" && call.first.try(&.text) == "cliargs" && (var = call.assigned)
-              cliargs_vars << var
-            elsif call.name == "argparse"
+            if !call.receiver && call.name == "require"
+              case call.first.try(&.text)
+              when "cliargs"
+                library = true
+                call.assigned.try { |var| cliargs_vars << var }
+              when "argparse"
+                library = true
+                call.assigned.try { |var| constructors << var }
+              when "lapis", "lor", "lor.index"
+                emit_env = false
+              end
+            elsif !call.receiver && constructors.includes?(call.name)
+              parser_calls << call.start
               binary ||= call.first.try(&.text)
             elsif call.name == "set_name" && cliargs_vars.includes?(call.receiver)
               binary ||= call.first.try(&.text)
             end
           end
+          next if argv.empty? && !library && parser_calls.empty?
           root_url = "cli://#{binary || cli_binary_name(path)}"
           var_urls = {} of String => String
           cliargs_vars.each { |var| var_urls[var] = root_url }
           index.calls.each do |call|
-            if call.name == "argparse" && (var = call.assigned)
+            if parser_calls.includes?(call.start) && (var = call.assigned)
               var_urls[var] = root_url
               next
             end
@@ -73,11 +92,8 @@ module Analyzer::Lua
               fetch_endpoint(endpoints, target, path, call.row).push_param(Param.new(name, "", "flag"))
             end
           end
-          if argv
-            index.code.scan(ARG_IDX) do |m|
-              line_no = index.offsets.line(index.mask.begin(m))
-              fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new("arg#{m[1]}", "", "argument"))
-            end
+          argv.each do |number, line|
+            fetch_endpoint(endpoints, root_url, path, line).push_param(Param.new("arg#{number}", "", "argument"))
           end
         rescue e
           logger.debug "Error analyzing #{path}: #{e}"
@@ -86,12 +102,6 @@ module Analyzer::Lua
       end
       @result.concat(cli_endpoints(endpoints))
       @result
-    end
-
-    private def cli_library?(call : Noir::LuaSourceIndex::Call) : Bool
-      return false if call.receiver
-      return true if call.name == "argparse"
-      call.name == "require" && call.first.try(&.text).in?("argparse", "cliargs")
     end
 
     # argparse alias spec ("-p --port" / "--port") -> long name without dashes.

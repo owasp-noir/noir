@@ -32,13 +32,18 @@ module Analyzer::Lua
     # fallback set the Lapis `app:match` analyzer uses).
     ALL_VERBS = %w[GET POST PUT DELETE PATCH]
 
+    ROUTE_NAMES = %w[get post put delete patch head options trace all]
+    # Only these names can contribute a route or an edge to the mount graph.
+    # Test individual words so intervening Lua comments cannot hide a call.
+    ROUTE_MARKER = Regex.new("\\b(?:#{ROUTE_NAMES.join('|')}|use)\\b")
+
     private record FileInfo,
       path : String,
-      content : String,
-      index : Noir::LuaSourceIndex,
+      index : Noir::LuaSourceIndex?,
       requires : Hash(String, String),
       route_vars : Set(String),
-      mounts : Array(Tuple(String, String)) # {prefix, mounted var} per `:use("/p", var(`
+      mounts : Array(Tuple(String, String, String)), # parent, prefix, child
+      local_prefixes : Hash(String, String)
 
     def analyze
       include_callee = callees_needed?
@@ -51,11 +56,10 @@ module Analyzer::Lua
       basename_index = build_basename_index(infos)
 
       file_prefixes = resolve_file_prefixes(infos, basename_index)
-      local_mounts = resolve_local_mounts(infos, basename_index)
 
       infos.each do |info|
         isolating_file_errors(info.path) do
-          emit_routes(info, include_callee, file_prefixes[info.path]? || "", local_mounts[info.path]? || {} of String => String)
+          emit_routes(info, include_callee, file_prefixes[info.path]? || "")
         end
       end
 
@@ -99,15 +103,23 @@ module Analyzer::Lua
 
     private def build_file_info(path : String) : FileInfo
       content = read_file_content(path)
-      index = Noir::LuaSourceIndex.new(content)
       requires = {} of String => String
       vars = Set(String).new
-      mounts = [] of Tuple(String, String)
+      mounts = [] of Tuple(String, String, String)
+      # Keep the basename even for a non-routing file. Removing it could
+      # turn an ambiguous require into a spurious unique suffix match.
+      unless content.matches?(ROUTE_MARKER)
+        return FileInfo.new(path, nil, requires, vars, mounts, {} of String => String)
+      end
+      index = Noir::LuaSourceIndex.new(content)
+      libraries = Set{"lor"}
       index.calls.each do |call|
         if var = call.assigned
-          if call.name == "require" && (literal = call.first)
+          if !call.receiver && call.name == "require" && (literal = call.first)
             requires[var] = literal.text
-          elsif call.name == "lor" || (call.receiver == "lor" && call.name.in?("Router", "router"))
+            libraries << var if literal.text.in?("lor", "lor.index")
+          elsif (!call.receiver && libraries.includes?(call.name)) ||
+                (libraries.includes?(call.receiver) && call.name.in?("Router", "router"))
             vars << var
           end
         end
@@ -115,10 +127,16 @@ module Analyzer::Lua
         vars << receiver
         next unless prefix = call.first
         if child = index.mask.match(/\G\s*,\s*([A-Za-z_]\w*)\s*\(/, prefix.finish)
-          mounts << {prefix.text, child[1]} unless child[1] == "function"
+          mounts << {receiver, prefix.text, child[1]} unless child[1] == "function"
         end
       end
-      FileInfo.new(path, content, index, requires, vars, mounts)
+      local_parents = {} of String => {String, String}
+      mounts.each do |parent, prefix, child|
+        next if requires.has_key?(child) || !vars.includes?(child) || child == parent
+        local_parents[child] ||= {parent, prefix}
+      end
+      local_prefixes = resolve_prefixes(vars.to_a, local_parents)
+      FileInfo.new(path, vars.empty? ? nil : index, requires, vars, mounts, local_prefixes)
     end
 
     private def build_basename_index(infos : Array(FileInfo)) : Hash(String, Array(String))
@@ -165,32 +183,32 @@ module Analyzer::Lua
     # (root), which is also what a no-string-prefix mount —
     # `app:use(router()())` — naturally yields, so root routers stay at `/`.
     private def resolve_file_prefixes(infos : Array(FileInfo), basename_index : Hash(String, Array(String))) : Hash(String, String)
-      edges = [] of {String, String, String} # {src_file, prefix, dst_file}
+      parents = {} of String => {String, String}
       infos.each do |info|
-        info.mounts.each do |prefix, mount_var|
-          mod = info.requires[mount_var]?
-          next unless mod
-          dst = resolve_module(mod, basename_index)
-          next unless dst
-          next if dst == info.path # self-mount: handled as a local mount
-          edges << {info.path, prefix, dst}
+        info.mounts.each do |parent, prefix, child|
+          mod = info.requires[child]? || next
+          dst = resolve_module(mod, basename_index) || next
+          next if dst == info.path
+          if local_prefix = info.local_prefixes[parent]?
+            prefix = join_prefix(local_prefix, prefix)
+          end
+          parents[dst] ||= {info.path, prefix}
         end
       end
+      resolve_prefixes(infos.map(&.path), parents)
+    end
 
-      # First mount wins, but a child's URL must wait for its parent's
-      # prefix. Walk outward from unmounted files so scan order cannot
-      # turn a nested mount into a root-level route.
-      parent_by_dst = {} of String => {String, String}
-      edges.each do |(src, prefix, dst)|
-        parent_by_dst[dst] ||= {src, prefix}
-      end
+    # First mount wins. Walk from roots for both files and local routers,
+    # so child-first declarations work and cycles never enter the queue.
+    private def resolve_prefixes(nodes : Array(String), parent_by_dst : Hash(String, Tuple(String, String))) : Hash(String, String)
+      return {} of String => String if parent_by_dst.empty?
       children = Hash(String, Array({String, String})).new { |hash, key| hash[key] = [] of {String, String} }
       parent_by_dst.each do |dst, (src, prefix)|
         children[src] << {dst, prefix}
       end
 
       prefixes = {} of String => String
-      queue = infos.compact_map { |info| info.path unless parent_by_dst.has_key?(info.path) }
+      queue = nodes.reject { |node| parent_by_dst.has_key?(node) }
       cursor = 0
       while cursor < queue.size
         src = queue[cursor]
@@ -204,42 +222,26 @@ module Analyzer::Lua
       prefixes
     end
 
-    # In-file mounts: `app:use("/p", localRouter())` where `localRouter` is a
-    # `lor:Router()` declared in the same file (not a require). Maps the local
-    # router variable to its mount prefix so its routes are prefixed.
-    private def resolve_local_mounts(infos : Array(FileInfo), basename_index : Hash(String, Array(String))) : Hash(String, Hash(String, String))
-      result = {} of String => Hash(String, String)
-      infos.each do |info|
-        info.mounts.each do |prefix, mount_var|
-          next if info.requires.has_key?(mount_var) # cross-file: handled above
-          next unless info.route_vars.includes?(mount_var)
-          map = result[info.path] ||= {} of String => String
-          map[mount_var] = prefix unless map.has_key?(mount_var)
-        end
-      end
-      result
-    end
+    private def emit_routes(info : FileInfo, include_callee : Bool, file_prefix : String)
+      index = info.index || return
 
-    private def emit_routes(info : FileInfo, include_callee : Bool, file_prefix : String, local_mounts : Hash(String, String))
-      return if info.route_vars.empty?
-
-      info.index.calls.each do |call|
+      index.calls.each do |call|
         var = call.receiver
         next unless var && info.route_vars.includes?(var)
         verb = call.name
-        next unless verb.in?("get", "post", "put", "delete", "patch", "head", "options", "trace", "all")
+        next unless ROUTE_NAMES.includes?(verb)
         literal = call.first || next
         next if literal.text.empty?
         methods = verb == "all" ? ALL_VERBS : [verb.upcase]
-        prefix = local_mounts[var]? ? join_prefix(file_prefix, local_mounts[var]) : file_prefix
+        prefix = info.local_prefixes[var]?.try { |local| join_prefix(file_prefix, local) } || file_prefix
         url = join_prefix(prefix, literal.text)
-        callees = include_callee ? route_callees(info.path, info.content, call, literal.finish) : [] of Noir::LuaCalleeExtractor::Entry
-        emit_endpoint(info.path, info.content, call.start, url, methods, callees, request_params(info.index, call, literal.finish))
+        callees = include_callee ? route_callees(info.path, index, call, literal.finish) : [] of Noir::LuaCalleeExtractor::Entry
+        emit_endpoint(info.path, call.row, url, methods, callees, request_params(index, call, literal.finish))
       end
     end
 
     CALLBACK      = /\G\s*,\s*(function)\s*(\()\s*([A-Za-z_]\w*)\s*[,)]/
-    REQUEST_FIELD = /(?<![.\w:])([A-Za-z_]\w*)\s*\.\s*(query|body)\s*\.\s*([A-Za-z_]\w*)\b(?!\s*=(?!=))/
+    REQUEST_FIELD = /(?<![\w:])([A-Za-z_]\w*)(?=\s*[.\[])/
 
     # lor decodes both forms and JSON into req.body. The field read alone
     # establishes the input location but does not tell us the media type.
@@ -250,17 +252,27 @@ module Analyzer::Lua
       callback = mask.match(CALLBACK, after_url) || return params
       start = index.pairs[mask.begin(callback, 2)]? || return params
       code = Noir::LuaCalleeExtractor.callback_code(mask.chars, mask.begin(callback, 1), start + 1, finish) || return params
+      # callback_code blanks nested functions without moving offsets.
+      # Resolve string keys against the original file, never quoted examples.
+      view = Noir::CharOffsets.new(code)
+      request = callback[3]
       code.scan(REQUEST_FIELD) do |field|
-        next unless field[1] == callback[3]
-        params << Param.new(field[3], "", field[2])
+        next unless field[1] == request
+        pos = start + 1 + view.begin(field)
+        next if index.member_at?(pos)
+        container = index.field_at(pos + request.size) || next
+        next unless container.text.in?("query", "body")
+        key = index.field_at(container.finish) || next
+        next if key.text.empty? || index.assignment_at?(key.finish)
+        params << Param.new(key.text, "", container.text)
       end
       params.uniq { |p| {p.name, p.param_type} }
     end
 
-    private def route_callees(path : String, content : String, call : Noir::LuaSourceIndex::Call,
+    private def route_callees(path : String, index : Noir::LuaSourceIndex, call : Noir::LuaSourceIndex::Call,
                               after_url : Int32) : Array(Noir::LuaCalleeExtractor::Entry)
-      search_limit, body_limit = call.limits(content, after_url)
-      if body = Noir::LuaCalleeExtractor.extract_function_after(content, after_url, search_limit, body_limit)
+      search_limit, body_limit = call.limits(index.offsets.content, after_url)
+      if body = Noir::LuaCalleeExtractor.extract_function_after(index.raw, after_url, search_limit, body_limit, index.offsets)
         body_text, start_line = body
         return Noir::LuaCalleeExtractor.callees_for_body(body_text, path, start_line)
       end
@@ -268,12 +280,11 @@ module Analyzer::Lua
       [] of Noir::LuaCalleeExtractor::Entry
     end
 
-    private def emit_endpoint(path : String, content : String, offset : Int32,
+    private def emit_endpoint(path : String, line : Int32,
                               url : String, methods : Array(String),
                               callees : Array(Noir::LuaCalleeExtractor::Entry), request_params : Array(Param))
       url = Noir::URLPath.normalize(url, rooted: false, collapse: true, trim: true, empty: "/")
       params = Noir::URLPath.params(url, Noir::URLPath::COLON_OR_STAR) + request_params
-      line = line_number_for_index(content, offset)
       details = Details.new(PathInfo.new(path, line))
       methods.each do |verb|
         endpoint_params = params.map { |p| Param.new(p.name, p.value, p.param_type) }

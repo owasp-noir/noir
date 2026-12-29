@@ -1,0 +1,14 @@
+fixture: fixtures/lua/cli_aliases/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "cli://catalog"
+    method: CLI
+    protocol: cli
+    params:
+      - {name: MODE, type: env}
+      - {name: arg2, type: argument}
+  - url: "cli://catalog/show"
+    method: CLI
+    protocol: cli
+    params:
+      - {name: format, type: flag}
