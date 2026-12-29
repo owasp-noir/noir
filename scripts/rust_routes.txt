@@ -44,8 +44,9 @@ rocket/examples/error-handling/src GET /hello/{}/{} GET /{}
 rocket/examples/testing/src GET /barrier GET /
 axum/examples/handle-head-request/src GET /get-head
 axum/examples/validator/src GET /
-axum/examples/sse/src GET /sse * /*
-axum/examples/websockets/src * /ws * /*
+# ServeDir checks GET and HEAD explicitly, including for the websocket fallback.
+axum/examples/sse/src GET /sse GET,HEAD /*
+axum/examples/websockets/src * /ws GET,HEAD /*
 axum/examples/sqlx-postgres/src GET,POST /
 axum/examples/diesel-async-postgres/src GET /user/list POST /user/create
 axum/examples/multipart-form/src GET,POST /
