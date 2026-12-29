@@ -2145,3 +2145,230 @@ The serial `just test-compact` run passed 47,298 runner, 2,270 component
 and 13,184 core examples (62,752 total). The Python functional filter
 passed 538 examples. Both runs had zero failures, errors or pending
 examples. Local results and benchmarks precede the rebase.
+
+## ASGI request inputs and Flask route costs (rounds 673–722)
+
+The baseline was `7f0291467`. Each round below checks a distinct
+handler or comparison. Related cases share scans and builds.
+
+### Runtime reference
+
+Run `python scripts/check_python_asgi_inputs.py bin/noir` with
+FastAPI 0.115.12, Starlette 0.46.2 and PyYAML. The script creates its
+own two apps. It invokes only the generated handlers, passing a
+Starlette request with a different value for the same key in the query,
+headers and cookies. The returned value identifies the mapping read.
+This tests handler logic without network traffic or HTTP dispatch.
+
+The saved case reads before rebinding. The later case reads a local
+dictionary before assigning a request mapping to the same variable.
+The constant case uses a module key. The copy case overwrites an
+internal key in a dictionary copy. The chain case aliases both the
+request and its mapping. The computed case concatenates two strings.
+Each handler has one expected field named `sample`.
+
+| Round | Framework | Mapping | Case | Baseline | Candidate |
+| ---: | --- | --- | --- | --- | --- |
+| 673 | FastAPI | `query_params` | saved | FN | TP |
+| 674 | FastAPI | `query_params` | later | TP + FP | TP |
+| 675 | FastAPI | `query_params` | constant | FN | TP |
+| 676 | FastAPI | `query_params` | copy | FN | TP |
+| 677 | FastAPI | `query_params` | chain | FN | TP |
+| 678 | FastAPI | `query_params` | computed | FN | TP |
+| 679 | FastAPI | `headers` | saved | FN | TP |
+| 680 | FastAPI | `headers` | later | TP + FP | TP |
+| 681 | FastAPI | `headers` | constant | FN | TP |
+| 682 | FastAPI | `headers` | copy | FN | TP |
+| 683 | FastAPI | `headers` | chain | FN | TP |
+| 684 | FastAPI | `headers` | computed | FN | TP |
+| 685 | FastAPI | `cookies` | saved | FN | TP |
+| 686 | FastAPI | `cookies` | later | TP + FP | TP |
+| 687 | FastAPI | `cookies` | constant | FN | TP |
+| 688 | FastAPI | `cookies` | copy | FN | TP |
+| 689 | FastAPI | `cookies` | chain | FN | TP |
+| 690 | FastAPI | `cookies` | computed | FN | TP |
+| 691 | Starlette | `query_params` | saved | TP | TP |
+| 692 | Starlette | `query_params` | later | TP | TP |
+| 693 | Starlette | `query_params` | constant | FN | TP |
+| 694 | Starlette | `query_params` | copy | TP | TP |
+| 695 | Starlette | `query_params` | chain | TP | TP |
+| 696 | Starlette | `query_params` | computed | TP | TP |
+| 697 | Starlette | `headers` | saved | TP | TP |
+| 698 | Starlette | `headers` | later | TP | TP |
+| 699 | Starlette | `headers` | constant | FN | TP |
+| 700 | Starlette | `headers` | copy | TP | TP |
+| 701 | Starlette | `headers` | chain | TP | TP |
+| 702 | Starlette | `headers` | computed | TP | TP |
+| 703 | Starlette | `cookies` | saved | TP | TP |
+| 704 | Starlette | `cookies` | later | TP | TP |
+| 705 | Starlette | `cookies` | constant | FN | TP |
+| 706 | Starlette | `cookies` | copy | TP | TP |
+| 707 | Starlette | `cookies` | chain | TP | TP |
+| 708 | Starlette | `cookies` | computed | TP | TP |
+
+Both builds found all 36 routes. Field counts went from 18 TP,
+3 FP and 18 FN to 36 TP, 0 FP and 0 FN. The three extra fields
+were local reads of `internal`. These are targeted cases with
+shared patterns across mappings. They do not estimate population
+precision or recall.
+
+### Additional checks
+
+| Round | Fixture or workload | Check |
+| ---: | --- | --- |
+| 709 | FastAPI `/ordered` | Keep the read between two local bindings |
+| 710 | FastAPI `/aliases` | Resolve the imported Starlette request alias |
+| 711 | FastAPI `/copied` | Follow a qualified request annotation and exclude a local write |
+| 712 | FastAPI `/body` | Keep the JSON field read before rebinding |
+| 713 | FastAPI `/upload` | Read the form file list inside an async context manager |
+| 714 | FastAPI `/scopes` | Exclude the nested parameter, dead arm and unreachable read |
+| 715 | FastAPI `/local` | Ignore a foreign receiver and a replaced request |
+| 716 | FastAPI `/model` | Check a local Request model against its OpenAPI schema |
+| 717 | Starlette `/read` | Use the last module value and ignore signature defaults |
+| 718 | Starlette `/scoped` | Prefer the local constant |
+| 719 | Starlette `/dynamic` | Leave a request-dependent header name unresolved |
+| 720 | Starlette `/detail` | Resolve a module constant from a class method |
+| 721 | Ordinary Flask decorators | Compare three revisions in all six orders |
+| 722 | Resource measurements | Compare strict CLI scans and sampled Linux mappings |
+
+I called the thirteen handler examples locally, using pre-parsed
+`FormData` for the upload, and inspected FastAPI's generated schema
+for the model. The local Pydantic model declares two JSON fields,
+`headers` and `command`. Reading `payload.headers.get("internal")`
+does not read an HTTP header. The first implementation also reported
+a header from a Starlette default argument. Handler event ranges now
+begin at the body, leaving the default expression in the module index.
+
+Two more handlers cover an issue found in source review. When the
+last expansion is `**req.path_params`, the route placeholder wins over
+the same key in an earlier `**req.query_params`. With the two sources
+reversed, the query value can win. Both cases use `item` as the
+placeholder and supply different query and path values.
+
+### Accuracy and regression checks
+
+Run `python scripts/evaluate_python_inputs.py bin/noir`. The score
+uses exact method, URL, field name and location tuples. The seven
+challenge fixtures include the four previous Flask sets and the
+three new fixtures. The two runtime and fixture comparisons share
+patterns, so their error reductions should be reported separately.
+
+| Group | Fixtures | Routes matched | Base TP / FP / FN | Candidate TP / FP / FN |
+| --- | ---: | ---: | ---: | ---: |
+| Existing labeled | 50 | 332 / 332 | 420 / 0 / 0 | 420 / 0 / 0 |
+| Challenge | 7 | 83 / 83 | 65 / 6 / 13 | 78 / 0 / 0 |
+
+I also scanned all 133 fixture directories beginning with fastapi,
+starlette, fastmcp, flask or quart. Sorted method, URL and typed field
+lists changed only for the three new fixtures. This comparison includes
+unlabeled examples and checks stability only. The previous Flask
+runtime checks for methods, headers, helper chains, computed keys and
+dynamic keys passed. In httpbin 0.10.2, the 81 routes and the full
+typed field set stayed unchanged. All 21 reviewed query reads matched.
+
+### Airflow Core 3.0.6
+
+Reuse the two source sets and the `/api/v2/` OpenAPI comparison from
+rounds 623–672. Both revisions matched all 99 operations. Without the
+eight model sources both matched 305 of 335 declared fields. With
+them both matched all 335. In each configuration the number of
+additional fields outside the contract rose from 73 to 227. With
+models this lowers contract precision from 82.11% to 59.61%.
+
+I traced the 36 affected operations through the route dependencies
+to `action_logging` in `airflow/api_fastapi/logging/decorators.py`.
+The returned function expands the query first and path second, then
+conditionally updates the copy with masked JSON. With no body update,
+the logger tests `is_paused`, reads `task_id` and `dag_id`, and reads
+`run_id` with a fallback to `dag_run_id`.
+
+The first implementation reported all five keys on every operation.
+Checking each route's placeholders against those five keys excluded
+14 occurrences of `dag_id`, eight of `dag_run_id` and four of `task_id`.
+The remaining 154 tuples exactly matched the added fields in both
+scans. These are potential reads in a shared dependency. They are
+not declared API parameters, and some requests will skip them.
+This is a static source check. I did not start Airflow or exercise
+these operations over HTTP.
+
+### Performance and memory
+
+Use debug builds from `just build` and byte-verified executable copies.
+Use fresh processes pinned to CPU 2 and strict JSON output, with no
+builds running. Values are independent medians. Wall and CPU times
+are milliseconds. Peak RSS comes from `wait4` in KiB. Every benchmark
+checks route and field results. Variations across runs can exceed
+small changes in the medians.
+
+For the three-way test, use the same 1,000-route Flask file from
+`scripts/benchmark_python_cli.py` and call its `measure` function on
+all six permutations of the previous baseline (`d9620e278`), current
+baseline and candidate, four times. The saved older binary includes
+other revision differences. The three-way result cannot isolate a
+single prior commit.
+
+| Revision | Runs | Wall | CPU | Peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| Previous baseline | 24 | 588.99 | 573.33 | 75830 |
+| Current baseline | 24 | 563.23 | 560.61 | 78738 |
+| Candidate | 24 | 563.83 | 562.53 | 79236 |
+
+Alternate the order for each pair in the following tests. Regenerate
+the plain and helper files using the benchmark CLI. Use the same
+httpbin, computed key matrix and repeated matrix as in rounds 623–672.
+For the additional FastAPI case, generate one module with a FastAPI
+app, importing `Request` from FastAPI. Repeat the following definition
+for each integer `N` from 0 through 999, replacing both occurrences.
+
+```python
+@app.get("/items/N")
+async def items_N(req: Request):
+    params = req.query_params
+    return params.get("page"), req.headers.get("X-Trace")
+```
+
+| Input | Pairs | Base wall | New wall | Base CPU | New CPU | Base RSS | New RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| FastAPI requests | 12 | 611.99 | 516.96 | 610.18 | 513.88 | 72440 | 73144 |
+| Flask decorators | 12 | 591.28 | 583.16 | 577.37 | 567.12 | 79002 | 79142 |
+| Flask helpers | 12 | 619.17 | 622.15 | 606.94 | 598.13 | 83500 | 84042 |
+| httpbin | 24 | 404.35 | 401.08 | 402.41 | 399.18 | 60596 | 62482 |
+| 96 keys | 24 | 331.23 | 327.43 | 329.67 | 325.80 | 55774 | 57622 |
+| 960 keys | 12 | 553.54 | 542.04 | 548.23 | 540.38 | 75542 | 77554 |
+
+FastAPI request scans took 15.5% less wall time. The earlier slowdown
+on ordinary Flask routes did not repeat consistently. Relative to
+the current baseline, the two plain scans changed by +0.1% and
+−1.4%. The runs give little evidence for a consistent Flask speedup.
+
+In a separate pass, use `scripts/profile_python_rss.py` with 12 runs
+per binary and input. Sample Linux process mappings as in round 671.
+The table gives medians in KiB at each run's highest sampled total.
+
+| Input | Base anonymous | New anonymous | Base code | New code |
+| --- | ---: | ---: | ---: | ---: |
+| FastAPI requests | 38758 | 37630 | 25898 | 27198 |
+| Flask decorators | 45564 | 45290 | 24840 | 25466 |
+| Flask helpers | 50316 | 49272 | 24882 | 26348 |
+| httpbin | 25726 | 25636 | 26120 | 28248 |
+| 96 keys | 22102 | 21984 | 25048 | 26918 |
+| 960 keys | 41942 | 41980 | 25300 | 27176 |
+
+Peak RSS rose by 140 to 2,012 KiB across the comparisons with the
+current baseline. Sampled anonymous memory fell by 1,128 KiB for
+FastAPI and 1,044 KiB for Flask helpers. Resident executable pages
+increased in all six samples. The samples can miss peaks, and OS
+mapping behavior varies even for identical files.
+
+### Verification
+
+`just check`, `just build`, 222 focused Crystal examples, eight Python
+tests for scoring and memory accounting, and a strict smoke scan of
+136 Crystal endpoints passed.
+The first full run found one incorrect technology count in the new
+FastAPI fixture. Its two imports trigger both FastAPI and Starlette
+detection. After correcting that count, serial `just test-compact`
+passed 47,388 runner, 2,285 component and 13,243 core examples
+(62,916 total). The Python functional filter passed 544 examples.
+Local measurements and counts precede the rebase onto the FastStream
+change.
