@@ -53,6 +53,90 @@ describe Noir::ScalaLexer do
     end
   end
 
+  describe "Scala token boundaries" do
+    it "preserves CRLF offsets inside comments, literals and interpolation holes" do
+      src = "// note\r\n/* 한글\r\n */ val a = \"\"\"abc\r\nxyz\"\"\"\r\nval b = s\"${ // }\r\n  n }\""
+      lexer = Noir::ScalaLexer.new(src)
+      {lexer.masked, lexer.code}.each do |view|
+        view.size.should eq(src.size)
+        src.chars.each_with_index do |ch, i|
+          view[i].should eq(ch) if ch.in?('\r', '\n')
+        end
+      end
+      lexer.masked_lines.map(&.size).should eq(src.lines.map(&.size))
+      lexer.code_lines.map(&.size).should eq(src.lines.map(&.size))
+    end
+
+    it "consumes a full closing quote run even in a nested triple string" do
+      {3, 4, 5}.each do |count|
+        literal = "\"\"\"text" + "\"" * count
+        {literal, "s\"${value(#{literal})} tail\""}.each do |expr|
+          src = "wrap(#{expr}); after()"
+          lexer = Noir::ScalaLexer.new(src)
+          lexer.skip_ranges.should eq([src.index!('"')..src.index!(';') - 2])
+          lexer.matching_delimiter(src.index!('(')).should eq(src.index!(';') - 1)
+          lexer.code_lines.first.should end_with("); after()")
+          lexer.masked_lines.first.should end_with("); after()")
+        end
+      end
+    end
+
+    it "keeps quotes, comment markers and delimiters inside backticked names" do
+      {"`x//y`", "`/*`", "`a\"b`", "`}`", "`a(;[`", "`'c'`"}.each do |name|
+        src = "wrap(#{name}(arg)); after()"
+        lexer = Noir::ScalaLexer.new(src)
+        lexer.code.join.should eq(src)
+        lexer.spans.should be_empty
+        lexer.statement_end(0).should eq(src.index!("; after") + 1)
+        lexer.matching_delimiter(src.index!('(')).should eq(src.index!("; after") - 1)
+      end
+    end
+
+    it "recognizes Unicode character escapes without consuming symbols or partial escapes" do
+      {"'\\u007D'", "'\\uu00e9'", "'π'", "'\\''"}.each do |literal|
+        lexer = Noir::ScalaLexer.new("#{literal} + 'name")
+        lexer.skip_ranges.should eq([0..literal.size - 1])
+        lexer.code.join.should eq("#{literal} + 'name")
+      end
+      {"'\\u12'", "'\\u0xyz'", "'sym"}.each do |text|
+        Noir::ScalaLexer.new(text).spans.should be_empty
+      end
+    end
+
+    it "handles nested interpolation and backticks with the same rules as outer code" do
+      src = "s\"${s\"${`}`(n)}\"} tail\""
+      lexer = Noir::ScalaLexer.new(src)
+      lexer.skip_ranges.should eq([1..src.size - 1])
+      lexer.masked.join.strip.should eq("{   {` `(n)} }")
+      lexer.code.join.should eq(src)
+    end
+
+    it "does not recover on declarations in nested comments and triple strings" do
+      src = "s\"${ /* outer /* inner */\nval fake = 1\n*/ format(\"\"\"a\n}\nclass X\n\"\"\") } tail\""
+      lexer = Noir::ScalaLexer.new(src)
+      lexer.skip_ranges.should eq([1..src.size - 1])
+      lexer.masked.join.should contain("format(")
+      lexer.code.join.should_not contain("fake")
+      lexer.code.join.should_not contain("class X")
+    end
+
+    it "accepts a standalone closing brace before another triple string line" do
+      src = "s\"\"\"start ${\n  f(n)\n}\ntail\"\"\" + done()"
+      lexer = Noir::ScalaLexer.new(src)
+      lexer.skip_ranges.should eq([1..src.index!(" + done") - 1])
+      lexer.masked.join.should contain("{\n  f(n)\n}\n")
+      lexer.code_lines.last.should eq("        + done()")
+    end
+
+    it "closes multiline holes at column zero after blank lines" do
+      src = "s\"${value +\n" + "\n" * 1000 + "  next()\n} tail\" + done()"
+      lexer = Noir::ScalaLexer.new(src)
+      lexer.skip_ranges.should eq([1..src.index!(" + done") - 1])
+      lexer.masked.join.should end_with("}       + done()")
+      lexer.masked_lines.size.should eq(src.lines.size)
+    end
+  end
+
   describe "matching_delimiter" do
     it "matches nested parentheses, brackets, and braces" do
       source = "call([item({value})])"

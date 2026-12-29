@@ -479,15 +479,14 @@ src/tagger/framework_taggers/rust/rust_auth.cr: private def matching_brace(code 
 # Split
 src/miniparsers/rust_request_guards.cr: private def self.top_level_args(tree : String) : Array(String)
 
-# scala (8 / 0 / 0)
-# ScalaLexer tracks interpolation, triple strings, chars and nested block comments.
+# scala (7 / 0 / 0)
+# ScalaLexer tracks interpolation, triple strings, backticked names, chars and nested block comments.
 # Mask
-src/minilexers/scala_lexer.cr: private def scan
-src/minilexers/scala_lexer.cr: private def mask_line_comment(start : Int32) : Int32
-src/minilexers/scala_lexer.cr: private def mask_block_comment(start : Int32) : Int32
-src/minilexers/scala_lexer.cr: private def mask_triple_string(start : Int32) : Int32
-src/minilexers/scala_lexer.cr: private def mask_string(start : Int32) : Int32
-src/minilexers/scala_lexer.cr: private def mask_char_literal(start : Int32) : Int32
+src/minilexers/scala_lexer.cr: private def scan(i : Int32, *, hole : Bool = false, multiline : Bool = false) : Tuple(Int32, Bool)
+src/minilexers/scala_lexer.cr: private def mask_line_comment(i : Int32) : Int32
+src/minilexers/scala_lexer.cr: private def mask_block_comment(i : Int32) : Int32
+src/minilexers/scala_lexer.cr: private def mask_string(start : Int32) : Tuple(Int32, Bool)
+src/minilexers/scala_lexer.cr: private def scan_identifier(start : Int32) : Int32
 src/minilexers/scala_lexer.cr: def masked_lines : Array(String)
 src/miniparsers/scala_callee_extractor.cr: def strip_non_code_with_state(line : String,
 
