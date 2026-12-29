@@ -335,3 +335,24 @@ describe Noir::PhpLexer do
     lexer.without_comments(keep_docblocks: false).should eq("<?php " + " " * 9 + " echo '한글';")
   end
 end
+
+describe "PHP source slices" do
+  it "matches the comment-free source even for ranges ending inside comments" do
+    src = "x/* 설명 */ '# tag' /** doc */ // note\r\ny"
+    lexer = Noir::PhpLexer.new(src, php_mode: true)
+    text = lexer.without_comments
+    (0..src.size).each do |start|
+      (start..src.size).each do |stop|
+        lexer.prelude(start, stop).should eq(text[start...stop])
+      end
+    end
+  end
+
+  it "answers line queries out of order, including a trailing bare CR" do
+    src = "a\r// c\r\nb\nc\r"
+    lexer = Noir::PhpLexer.new(src, php_mode: true)
+    lexer.line_at(src.size).should eq(5)
+    lexer.line_at(0).should eq(1)
+    lexer.line_at(src.index!('b')).should eq(3)
+  end
+end
