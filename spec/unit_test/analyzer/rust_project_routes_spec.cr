@@ -65,6 +65,86 @@ describe "Rust project route composition", tags: "functional" do
     routes.map(&.url).sort!.should eq(["/free", "/staff/list", "/users/me"])
   end
 
+  it "mounts a stateful Axum router at every prefix without leaking its root" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      fn app() {
+          let api = Router::new().nest("/todos", Router::new().route("/all", get(list)));
+          let ready = api.with_state(state);
+          Router::new().nest("/one", ready.clone()).nest("/two", ready);
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/one/todos/all", "/two/todos/all"])
+  end
+
+  it "follows a wrapped Axum factory across files and ignores test and comment matches" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, <<-USERS)
+      mod users;
+      // 문서 Router::new().nest("/example", users::routes());
+      #[cfg(test)] fn test() { Router::new().nest("/test", users::routes()); }
+      fn app() {
+          let api = users::routes();
+          Router::new().nest /* mount */ ("/v1", api.with_state(state));
+      }
+      RUST
+      pub fn routes() -> Router { Router::new().route /* path */ ("/me", get(me)) }
+      USERS
+    routes.map(&.url).should eq(["/v1/me"])
+  end
+
+  it "keeps all verbs of cloned Axum method routers at the binding's declaration" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      fn app() {
+          let files = get(view).delete(remove);
+          let saved = (files).clone();
+          let files = post(upload);
+          Router::new()
+              .route("/browse", saved.clone(/* shared */))
+              .route("/write", files.with_state(state));
+      }
+      RUST
+    routes.map { |ep| {ep.method, ep.url} }.sort!.should eq([
+      {"DELETE", "/browse"}, {"GET", "/browse"}, {"POST", "/write"},
+    ])
+  end
+
+  it "retains the root merge when an Axum router is also nested by name" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      fn app() {
+          let shared = Router::new().route("/ping", get(ping));
+          Router::new().merge(shared.clone()).nest("/v1", shared.with_state(state));
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/ping", "/v1/ping"])
+  end
+
+  it "visits a shared Axum initializer once per prefix through repeated merges" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      fn app() {
+          let empty = Router::new();
+          let shared = Router::new().merge(empty.clone()).route("/ping", get(ping));
+          let pair = Router::new().merge(shared.clone()).merge(empty);
+          Router::new().nest("/one", pair).nest("/two", shared);
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/one/ping", "/two/ping"])
+  end
+
+  it "prefixes a cross-file merge passed to a nested Axum factory" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, <<-USERS)
+      mod users;
+      fn app() {
+          Router::new().nest("/api", wrap(state, core().merge(users::routes())));
+      }
+      fn wrap(state: State, extra: Router) -> Router { Router::new().merge(extra) }
+      RUST
+      pub fn routes() -> Router {
+          let api = Router::new().route("/me", get(me));
+          Router::new().nest("/users", api.clone()).nest("/accounts", api)
+      }
+      USERS
+    routes.map(&.url).sort!.should eq(["/api/accounts/me", "/api/users/me"])
+  end
+
   it "composes local utoipa collectors with the outer Axum mount" do
     routes = rust_project_routes(Analyzer::Rust::Axum,
       %(mod users; fn app() { OpenApiRouter::new().nest("/api", users::router()); }),
