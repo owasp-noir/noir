@@ -372,10 +372,9 @@ src/miniparsers/lua_callee_extractor.cr: private def matching_function_end(chars
 # Mask
 src/detector/detectors/specification/nginx.cr: def self.strip_comment(line : String) : String
 
-# perl (9 / 2 / 0)
-# Engine recognizes q-like operators, regex contexts and the $# exception. POD and heredocs are handled by separate whole-file passes. A line without its preceding state cannot reproduce the mask.
+# perl (5 / 2 / 0)
+# PerlLiterals recognizes POD, q-like operators, regex contexts and the $# exception. Heredocs are handled before the literal scan.
 # Mask
-src/analyzer/engines/perl_engine.cr: def self.sanitize_lines(lines : Array(String)) : Array(String)
 src/analyzer/engines/perl_engine.cr: def self.strip_line_comment(line : String) : String
 src/miniparsers/perl_callee_extractor.cr: def strip_non_code(source : String) : String
 src/miniparsers/perl_callee_extractor.cr: private def mask_heredocs(chars : Array(Char)) : Array(Char)
