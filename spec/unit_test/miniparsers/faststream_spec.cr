@@ -67,4 +67,26 @@ describe Noir::FastStream do
       PY
     Noir::FastStream.new(Noir::PythonSourceIndex.parse(source)).subscriptions.map(&.destination).should eq ["original"]
   end
+
+  it "keeps fields per model and skips imported ClassVar aliases" do
+    source = <<-PY
+      from faststream.kafka import KafkaBroker
+      from pydantic import BaseModel
+      from typing import ClassVar as Shared
+      class A(BaseModel):
+          kind: Shared[str] = "event"
+          name: str
+      class B(BaseModel):
+          count: int
+      broker = KafkaBroker()
+      @broker.subscriber("a")
+      def first(a: A): pass
+      @broker.subscriber("b")
+      def second(b: B): pass
+      @broker.subscriber("again")
+      def third(a: A): pass
+      PY
+    subs = Noir::FastStream.new(Noir::PythonSourceIndex.parse(source)).subscriptions
+    subs.map(&.fields).should eq [["name"], ["count"], ["name"]]
+  end
 end

@@ -48,13 +48,13 @@ module Noir::Keystone
   end
 
   private def mount(options, section, key, default, bindings, source) : String?
-    value = option_value(options, section, source) || return default
+    value = option_value(options, section, bindings, source) || return default
     config = bindings.resolve_value(value)
     return unless TreeSitter.node_type(config) == "object"
-    if section == "ui" && (disabled = option_value(config, "isDisabled", source))
+    if section == "ui" && (disabled = option_value(config, "isDisabled", bindings, source))
       return unless TreeSitter.node_type(bindings.resolve_value(disabled)) == "false"
     end
-    node = option_value(config, key, source) || return default
+    node = option_value(config, key, bindings, source) || return default
     path = bindings.literal(node) || return
     return "/" if section == "ui" && path.empty?
     path if path.starts_with?('/')
@@ -62,15 +62,20 @@ module Noir::Keystone
 
   # An unresolved spread or computed key may override earlier fields.
   # Keep that node as an unknown value so defaults only apply to absent keys.
-  private def option_value(object : Node, name : String, source : String) : Node?
+  private def option_value(object : Node, name : String, bindings, source : String) : Node?
     result = nil
     TreeSitter.each_named_arg(object) do |field|
       case TreeSitter.node_type(field)
       when "pair"
         key = TreeSitter.field(field, "key") || next
-        if TreeSitter.node_type(key) == "computed_property_name"
+        property = if TreeSitter.node_type(key) == "computed_property_name"
+                     TreeSitter.first_named_arg(key).try { |expr| bindings.literal(expr) }
+                   else
+                     TreeSitter.node_text(key, source).strip('"').strip('\'')
+                   end
+        if !property
           result = field
-        elsif TreeSitter.node_text(key, source).strip('"').strip('\'') == name
+        elsif property == name
           result = TreeSitter.field(field, "value")
         end
       when "shorthand_property_identifier"

@@ -69,4 +69,16 @@ describe Noir::PythonStreamlit do
     app.query_keys(home.scope).should eq ["id"]
     app.query_keys.should eq ["lang"]
   end
+
+  it "resolves script constants at Page construction and ignores later assignments" do
+    app = streamlit_app(<<-PY)
+      import streamlit as st
+      FILE = "sections/2_Sales.py"
+      sales = st.Page(FILE)
+      FILE = "other.py"
+      st.navigation(["home.py", sales])
+      PY
+    app.page_scripts.should eq ["sections/2_Sales.py"]
+    app.pages.map(&.path).should eq ["", "Sales"]
+  end
 end

@@ -53,54 +53,56 @@ module Noir::Jsf
 
   def view(source : String) : View?
     return unless source.includes?("jakarta.faces.") || source.includes?("/jsf/")
-    doc = XmlComments.parse(source)
-    query = [] of String
-    fields = [] of String
-    form_line = nil
-    recognized = false
-    doc.xpath_nodes("//*").each do |node|
-      ns = library(node) || next
-      next if removed?(node)
-      recognized = true
-      if ns == "core" && node.name == "viewParam"
-        name = literal(node["name"]?) || next
-        query << name
-      elsif ns == "html" && node.name == "form"
-        # Read the libxml2 element line on Crystal versions before XML::Node#line_number.
-        form_line ||= node.to_unsafe.value.line.to_i
-        # A dynamic naming policy leaves the form reachable but its keys unknown.
-        prepend = node["prependId"]?.try(&.downcase)
-        next unless prepend.in?(nil, "false", "true")
-        prefix = prepend == "false" ? "" : literal(node["id"]?)
-        next unless prefix
-        node.xpath_nodes(".//*").each do |field|
-          next unless library(field) == "html" && INPUTS.includes?(field.name)
-          next if field["disabled"]? == "true" || removed?(field)
-          id = literal(field["id"]?) || next
-          fields << (prefix.empty? ? id : "#{prefix}:#{id}")
-        end
-      end
-    end
-    View.new(query.uniq!, fields.uniq!, form_line) if recognized
+    root = XmlComments.parse(source).root || return
+    ViewReader.new.read(root)
   rescue XML::Error
     nil
   end
 
-  private def library(node)
-    node.namespace.try(&.href).try { |uri| NAMESPACE.match(uri).try(&.[1]) }
-  end
+  # Carry the active form prefix down the tree. Pruning an invisible
+  # subtree once avoids walking the ancestors of every control.
+  private class ViewReader
+    @query = [] of String
+    @fields = [] of String
+    @form_line : Int32?
+    @recognized = false
 
-  private def literal(value)
-    value if value && !value.empty? && !value.includes?('{')
-  end
-
-  private def removed?(node)
-    cursor = node
-    while cursor
-      return true if cursor.name == "remove" && library(cursor) == "facelets"
-      return true if cursor["rendered"]? == "false"
-      cursor = cursor.parent
+    def read(root)
+      visit(root, nil)
+      View.new(@query.uniq!, @fields.uniq!, @form_line) if @recognized
     end
-    false
+
+    private def visit(node : XML::Node, prefix : String?) : Nil
+      return if node["rendered"]?.try(&.downcase) == "false"
+      ns = node.namespace.try(&.href).try { |uri| NAMESPACE.match(uri).try(&.[1]) }
+      if ns
+        name = node.name
+        return if ns == "facelets" && name == "remove"
+        @recognized = true
+        if ns == "core" && name == "viewParam"
+          literal(node["name"]?).try { |key| @query << key }
+        elsif ns == "html" && name == "form"
+          # Crystal versions before XML::Node#line_number need the libxml2 line.
+          @form_line ||= node.to_unsafe.value.line.to_i
+          prefix = case node["prependId"]?.try(&.downcase)
+                   when "false"     then ""
+                   when "true", nil then literal(node["id"]?)
+                   end
+        elsif ns == "html" && prefix && INPUTS.includes?(name) && node["disabled"]?.try(&.downcase) != "true"
+          if id = literal(node["id"]?)
+            @fields << (prefix.empty? ? id : "#{prefix}:#{id}")
+          end
+        end
+      end
+      child = node.first_element_child
+      while child
+        visit(child, prefix)
+        child = child.next_element
+      end
+    end
+
+    private def literal(value)
+      value if value && !value.empty? && !value.includes?('{')
+    end
   end
 end

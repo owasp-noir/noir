@@ -712,6 +712,7 @@ module Noir::TreeSitter
     end
     return buf unless buf.empty?
     raw = node_text(node, source)
+    return "" if raw == "''"
     raw.size >= 2 && raw.starts_with?('"') && raw.ends_with?('"') ? raw[1..-2] : raw
   end
 

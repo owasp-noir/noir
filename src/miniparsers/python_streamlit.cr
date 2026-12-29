@@ -48,7 +48,10 @@ module Noir
     end
 
     def page_scripts
-      @page_calls.values.compact_map { |call| call.argument(0, "page").try(&.literal) }
+      @page_calls.each_value.compact_map do |call|
+        arg = call.argument(0, "page") || next
+        @index.string_argument(arg, call)
+      end.to_a
     end
 
     def pages : Array(Page)
@@ -107,7 +110,7 @@ module Noir
 
     private def registered_page(call)
       arg = call.argument(0, "page") || return
-      if script = arg.literal
+      if script = @index.string_argument(arg, call)
         return if script.includes?("://")
         name = PythonStreamlit.script_name(script) || return
       elsif arg.kind.in?("identifier", "attribute")
