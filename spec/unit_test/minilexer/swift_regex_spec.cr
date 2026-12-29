@@ -35,4 +35,18 @@ describe "Swift extended regex literals" do
     view.masked_source.should_not contain("other.run")
     view.masked_source.should contain("done()")
   end
+
+  it "skips successive comments before a bare regex" do
+    source = "let r = /* note */ // pattern\n /fake()/; let x = a /* value */ /b/c"
+    view = Noir::SwiftLexer.new(source)
+    view.masked_source.should_not contain("fake")
+    view.masked_source.should contain("/b/c")
+  end
+
+  it "masks returned regexes while retaining divisions after identifiers" do
+    source = %q(func rule() { return /app.get("ghost")/ }; let a = myreturn/b/c)
+    view = Noir::SwiftLexer.new(source)
+    view.masked_source.should_not contain("ghost")
+    view.masked_source.should contain("myreturn/b/c")
+  end
 end

@@ -162,8 +162,16 @@ module Noir
       end
 
       def parameter_names : Array(String)
-        args.compact_map do |arg|
-          arg.label || arg.text.match(/\A(?:\w+\s+)?(\w+)\s*:/).try(&.[1])
+        args.map do |arg|
+          arg.label || arg.text.match(/\A(?:\w+\s+)?(\w+)\s*:/).try(&.[1]) || "_"
+        end
+      end
+
+      def matches_labels?(labels : Array(String)) : Bool
+        return false unless args.size == labels.size
+        args.each_with_index.all? do |arg, i|
+          external = arg.label || arg.text.match(/\A(\w+)\s+\w+\s*:/).try(&.[1])
+          external == labels[i]
         end
       end
 
@@ -175,6 +183,7 @@ module Noir
     getter calls = [] of Call
     getter parents = {} of Int32 => Int32?
     getter types = {} of Int32 => String
+    getter extensions = {} of Int32 => String
     getter lexer : SwiftLexer
     @code : Array(Char)
     @masked : Array(Char)
@@ -199,6 +208,7 @@ module Noir
       @masked.each_with_index do |char, i|
         case char
         when '\n' then @rows << i + 1
+        when '\r' then @rows << i + 1 unless @masked[i + 1]? == '\n'
         when '(', '[', '{'
           openings << i
           if char == '{'
@@ -213,8 +223,9 @@ module Noir
           end
         end
       end
-      @lexer.scan_syntax(/\b(?:struct|class|actor|enum|extension)\s+(?!(?:func|var|let)\b)([A-Za-z_]\w*)(?=\s*(?:[<.:{]|\bwhere\b))[^{};]*\{/) do |match, _, finish|
-        @types[finish - 1] = match[1]
+      @lexer.scan_syntax(/\b(?:struct|class|actor|enum|(extension))\s+(?!(?:func|var|let)\b)((?!\d)\w+)((?:\.\w+)*)(?=\s*(?:[<.:{]|\bwhere\b))[^{};]*\{/) do |match, _, finish|
+        @types[finish - 1] = match[2]
+        @extensions[finish - 1] = match[2] + match[3] if match[1]?
       end
       @lexer.scan_syntax(/\b([A-Za-z_]\w*)\s*(?:<[^{};()]*>\s*)?[(\{]/) do |match, start, finish|
         name = match[1]
@@ -430,10 +441,10 @@ module Noir
       if @masked[start]? == '('
         finish = @close[start]? || return [] of String
         suffix = masked_slice(finish + 1, Math.min(finish + 257, @masked.size))
-        match = suffix.match(/\A\s*(?:async\s+)?(?:throws\s+)?(?:->[^{};]*?)?\s*in\b/) || return [] of String
+        match = suffix.match(/\A\s*(?:async\s+)?(?:throws\b(?:\s*\([^(){};]*\))?\s*)?(?:->[^{};]*?)?\s*\bin\b/) || return [] of String
         @closure_header_ends[open] = finish + 1 + match.end
         return SwiftSourceIndex.arguments(code_slice(start + 1, finish)).map do |arg|
-          arg.label || arg.text.strip
+          arg.label || arg.text.match(/\A_\s+(\w+)\s*:/).try(&.[1]) || arg.text.strip
         end
       end
       first = @masked[start]? || return [] of String
@@ -444,7 +455,7 @@ module Noir
         finish += 1
       end
       header = masked_slice(start, finish)
-      if match = header.match(/\A([\w$]+(?:\s*,\s*[\w$]+)*)\s*(?:async\s+)?(?:throws\s+)?(?:->[^{};]*?)?\s*in\b/)
+      if match = header.match(/\A([\w$]+(?:\s*,\s*[\w$]+)*)\s*(?:async\s+)?(?:throws\b(?:\s*\([^(){};]*\))?\s*)?(?:->[^{};]*?)?\s*\bin\b/)
         @closure_header_ends[open] = start + match.end
         match[1].split(',').map(&.strip)
       else
@@ -482,16 +493,31 @@ module Noir
 
     record Property, wrapper : String, arguments : String, name : String, scope : Int32?, row : Int32, type : String?
 
+    PROPERTY = /\G\s*(?:(?:public|(?:private|fileprivate|internal|package)(?:\s*\(\s*set\s*\))?|final|lazy)\s+)*var\s+`?(\w+)`?(?:\s*:\s*(\w+(?:\.\w+)*))?/
+
     # Property wrappers can span many lines. Only bind the immediately
     # following declaration and keep the enclosing type's scope.
     def properties : Array(Property)
       result = [] of Property
-      @lexer.scan_syntax(/@(?:ArgumentParser\.)?(\w+)\s*(\()?/) do |match, start, stop|
+      syntax = @lexer.syntax_source
+      # Validate once. Every subsequent match starts on a character
+      # boundary computed from the same immutable syntax buffer.
+      return result unless syntax.valid_encoding?
+      ascii = syntax.bytesize == @masked.size
+      @lexer.scan_syntax(/@(?:ArgumentParser\s*\.\s*)?(\w+)\s*(\()?/) do |match, start, stop|
         finish = match[2]? ? (@close[stop - 1]? || next) + 1 : stop
-        text = code_slice(finish, Math.min(@masked.size, finish + 256))
-        member = text.match(/\A\s*(?:(?:public|private|fileprivate|internal|static|final|lazy)\s+)*var\s+(\w+)(?:\s*:\s*(\w+))?/) || next
+        # Regex offsets count bytes. Advance only across this wrapper's
+        # arguments, even in files with multibyte identifiers.
+        byte = finish
+        unless ascii
+          byte = match.byte_end
+          (stop...finish).each { |i| byte += @masked[i].bytesize }
+        end
+        member = PROPERTY.match_at_byte_index(syntax, byte, options: Regex::MatchOptions::NO_UTF_CHECK) || next
         args = match[2]? ? code_slice(stop, finish - 1) : ""
-        result << Property.new(match[1], args, member[1], scope_at(start), row(finish + member.begin(1)), member[2]?)
+        length = member.byte_begin(1) - byte
+        offset = ascii ? length : syntax.byte_slice(byte, length).size
+        result << Property.new(match[1], args, member[1], scope_at(start), row(finish + offset), member[2]?)
       end
       result
     end
@@ -514,25 +540,41 @@ module Noir
     end
 
     def handler(name : String, scope : Int32? = nil) : Call?
+      if name.ends_with?(')')
+        suffix = name.match(/\(\s*((?:\w+\s*:\s*)+)\)\z/) || return
+        labels = suffix[1].strip.rchop(':').split(':').map!(&.strip)
+        name = name.byte_slice(0, suffix.byte_begin).rstrip
+      end
       return unless name.matches?(/\A(?:[A-Za-z_]\w*\s*\.\s*)*[A-Za-z_]\w*\z/)
-      reference = name.gsub(/\s+/, "")
-      if reference.starts_with?("self.")
+      reference = name.each_char.any?(&.whitespace?) ? name.gsub(/\s+/, "") : name
+      if reference.starts_with?("self.") || reference.starts_with?("Self.")
         owner = enclosing_type(scope) || return
-        reference = "#{owner}.#{reference.lchop("self.")}"
+        reference = "#{owner}.#{reference.byte_slice(5)}"
       end
       handlers = index_handlers
       if reference.includes?('.')
         candidates = handlers.qualified[reference]? || return
-        return candidates.size == 1 ? candidates.first : nil
+        return unique_handler(candidates, labels)
       end
       loop do
         if candidates = handlers.scoped[{scope, reference}]?
-          return candidates.size == 1 ? candidates.first : nil
+          return unique_handler(candidates, labels)
         end
         break unless scope
         scope = parents[scope]?
       end
       nil
+    end
+
+    private def unique_handler(candidates : Array(Call), labels : Array(String)?) : Call?
+      return candidates.size == 1 ? candidates.first : nil unless labels
+      found = nil
+      candidates.each do |candidate|
+        next unless candidate.matches_labels?(labels)
+        return if found
+        found = candidate
+      end
+      found
     end
 
     def handlers : Hash(String, Tuple(String, Int32))
@@ -594,6 +636,7 @@ module Noir
         previous = @by_end[end_at]?
         unless previous
           receiver, before = read_receiver(end_at)
+          before = end_at if receiver == "." && end_at >= 0 && @masked[end_at] == '='
         end
       end
       binding = if before >= 0 && @masked[before].in?('=', 'y', 't', '?', '!')
@@ -651,9 +694,24 @@ module Noir
         mask = lexer.masked_source
       end
       unless mask.includes?(',')
-        result = [] of Argument
-        if item = argument(text, 0)
-          result << item
+        item = argument(text, 0)
+        return item ? [item] : [] of Argument
+      end
+      # The lexer has already hidden literal commas. Flat ASCII masks
+      # need no depth tracking, and offsets also index ASCII code bytes.
+      if text.bytesize == text.size && !mask.matches?(/[({\[<]/)
+        result = Array(Argument).new(2)
+        start = 0
+        loop do
+          finish = mask.byte_index(',', start) || mask.bytesize
+          while start < finish && mask.byte_at(start).chr.whitespace?
+            start += 1
+          end
+          if item = argument(text.byte_slice(start, finish - start), start)
+            result << item
+          end
+          break if finish == mask.bytesize
+          start = finish + 1
         end
         return result
       end
