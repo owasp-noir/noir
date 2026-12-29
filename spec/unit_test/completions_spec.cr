@@ -2,6 +2,14 @@ require "../spec_helper"
 require "../../src/completions"
 
 describe "Completion Script Generation" do
+  it "keeps value options unique and in catalog order for Bash and Fish" do
+    names = Noir::CLI::Catalog.completable.flat_map do |(name, _)|
+      Noir::Completions.flags_for(name).select(&.takes_value?).flat_map(&.names)
+    end.uniq!
+    Noir::Completions::Bash.script.should contain("#{names.join("|")})")
+    Noir::Completions::Fish.script.should contain("case #{names.join(" ")}\n")
+  end
+
   it "has a Noir::Completions::Zsh.script method" do
     Noir::Completions::Zsh.script.size.should be > 0
   end
