@@ -13,22 +13,25 @@ module Noir
     @stack = [] of Int32
     @blocks = Set(Int32).new
 
-    OPEN      = /(?:\A|=\s*|\breturn\s+|\(\s*)(?:(?:private|protected|abstract)\s+)?(?:def|class|struct|module|enum|macro|lib|annotation|case|select|begin|if|unless|while|until|for)\b/
-    BRANCH    = /\A(?:when|in|else|elsif|rescue|ensure)\b/
-    DO        = /(?<![\w.:])do\b(?:\s*\|[^|]*\|)?/
-    END_TOKEN = /(?<![\w.:])end\b/
-    CALL      = /(?<![.\w:])([a-z_]\w*[!?]?)\s*(?:\(\s*)?(['"])(.*?)\2/
+    OPEN      = /(?:\A|=\s*|\breturn\s+|\(\s*)(?:(?:private|protected|abstract)\s+)?(?:def|class|struct|module|enum|macro|lib|annotation|case|select|begin|if|unless|while|until|for)\b(?![!?:])/
+    BRANCH    = /\A(?:when|in|else|elsif|rescue|ensure)\b(?![!?:])/
+    DO        = /(?<![\w.:@])do\b(?![!?:])(?:\s*\|[^|]*\|)?/
+    END_TOKEN = /(?<![\w.:@])end\b(?![!?:])/
+    CALL      = /(?<![.@\w:])([a-z_]\w*[!?]?)\s*(?:\(\s*)?(?:"((?:[^"\\]++|\\.)*)"|'((?:[^'\\]++|\\.)*)')/
 
     def initialize(source : String)
-      raw = CrystalLexer.statement_lines(source)
       pending = [] of String
       first = depth = 0
-      raw.each_with_index do |raw_line, row|
-        line = CrystalLexer.strip_comment(raw_line)
-        next if line.blank?
+      CrystalLexer.each_statement_line(source) do |raw_line, row|
+        line = raw_line.strip
+        next if line.empty? || line.starts_with?('#')
         start = 0
+        finish = line.bytesize
         CrystalLexer.walk_code(line, line.bytesize) do |i, byte|
           case byte
+          when '#'.ord
+            finish = i
+            break
           when '('.ord, '['.ord, '{'.ord
             depth += 1
           when ')'.ord, ']'.ord, '}'.ord
@@ -36,18 +39,18 @@ module Noir
           when ';'.ord
             next unless depth == 0
             pending << line.byte_slice(start, i - start).strip
-            statement(joined(pending), first == 0 ? row + 1 : first)
+            statement(joined(pending), first == 0 ? row : first)
             pending.clear
             first = 0
             start = i + 1
           end
         end
-        tail = line.byte_slice(start..).strip
+        tail = start == 0 && finish == line.bytesize ? line : line.byte_slice(start, finish - start).strip
         next if tail.empty?
-        first = row + 1 if first == 0
+        first = row if first == 0
         pending << tail
         # A case used as a call argument has its own statement block.
-        depth = 0 if depth > 0 && tail.matches?(/\(\s*case\b/)
+        depth = 0 if depth > 0 && tail.includes?("case") && code_match(tail, /\(\s*case\b(?![!?:])/)
         next if depth > 0 || tail.ends_with?(',') || tail.ends_with?("&&")
         statement(joined(pending), first)
         pending.clear
@@ -61,9 +64,10 @@ module Noir
     end
 
     def self.literal_call(text : String, names : Array(String)) : Tuple(String, String)?
+      return unless text.includes?('"') || text.includes?('\'')
       text.scan(CALL) do |match|
         next unless names.includes?(match[1]) && CrystalLexer.code_position?(text, match.byte_begin(1))
-        return {match[1], match[3]}
+        return {match[1], match[2]? || match[3]}
       end
       nil
     end
@@ -75,24 +79,34 @@ module Noir
       CallFold.fold(parts, keep_continuations: false) { |line| line }.reject(&.empty?).join(' ')
     end
 
+    # Stop at the first executable match. A quoted example can precede
+    # a real block on the same line.
+    private def code_match(text : String, pattern : Regex, start = 0) : Regex::MatchData?
+      text.scan(pattern) do |match|
+        offset = match.byte_begin(0)
+        next if offset < start
+        return match if offset == 0 || CrystalLexer.code_position?(text, offset)
+      end
+      nil
+    end
+
     private def statement(raw : String, row : Int32)
       text = raw.strip
       return if text.empty?
-      if text.matches?(/\Aend\b/)
+      if text.starts_with?("end") && text.matches?(/\Aend\b(?![!?:])/)
         @stack.pop?.try { |opener| @ends[opener] = @lines.size }
         append(text, row, @stack.size)
         return
       end
 
-      opener = text.match(OPEN)
-      if opener && (!CrystalLexer.code_position?(text, opener.byte_begin(0)) || text.starts_with?("abstract def "))
-        opener = nil
+      block = code_match(text, DO) if text.includes?("do")
+      unless block || (text.starts_with?("abstract") && text.matches?(/\Aabstract\s+def\b/))
+        opener = code_match(text, OPEN)
       end
-      block = text.scan(DO).find { |m| CrystalLexer.code_position?(text, m.byte_begin(0)) }
-      if block || opener
+      if (opening = block || opener) && text.includes?("end")
         # A folded expression can contain an earlier, unrelated `end`.
-        start = block.try(&.byte_end(0)) || 0
-        closer = text.scan(END_TOKEN).find { |m| m.byte_begin(0) >= start && CrystalLexer.code_position?(text, m.byte_begin(0)) }
+        start = opening.byte_end(0)
+        closer = code_match(text, END_TOKEN, start)
       end
       depth = @stack.size
       depth -= 1 if depth > 0 && BRANCH.matches?(text)
@@ -114,7 +128,7 @@ module Noir
     end
 
     private def append(text, row, depth)
-      @lines << ("  " * depth + text)
+      @lines << (depth == 0 ? text : "  " * depth + text)
       @rows << row
       @depths << depth
     end

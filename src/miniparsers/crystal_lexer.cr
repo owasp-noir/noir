@@ -1,26 +1,49 @@
 module Noir::CrystalLexer
   extend self
 
-  HEREDOC_OPEN = /\G<<-['"]?([A-Za-z_]\w*)/
+  private alias OuterString = NamedTuple(quote: UInt8, triple_quoted: Bool, depth: Int32)
 
-  # Read multiline strings and heredocs in source order. Neither can
-  # introduce another literal while the lexer is inside its body.
-  def statement_lines(source : String) : Array(String)
+  HEREDOC_OPEN = /\A<<-(?:'([^'\r\n]+)'|"([^"\r\n]+)"|([\p{L}_][\p{L}\p{N}_]*))/
+
+  # Every masked span crosses a line break or covers entire heredoc
+  # rows. Slice out just the surviving prefix and suffix, preserving
+  # physical row numbers without copying the file or storing blank rows.
+  def each_statement_line(source : String, & : String, Int32 ->) : Nil
     spans = [] of Tuple(Int32, Int32)
     walk_code(source, source.bytesize, spans) { }
-    return source.lines if spans.empty?
-
-    bytes = source.to_slice.dup
-    spans.each do |start, finish|
-      (start...finish).each { |i| bytes[i] = ' '.ord.to_u8 unless bytes[i] == '\n'.ord }
+    start = span_index = 0
+    row = 1
+    while start < source.bytesize
+      finish = source.byte_index('\n', start) || source.bytesize
+      left, right = start, finish
+      while (span = spans[span_index]?) && span[0] < finish
+        if span[1] > finish
+          right = span[0]
+          break
+        end
+        left = span[1]
+        span_index += 1
+      end
+      yield source.byte_slice(left, right - left), row if right > left
+      row += 1
+      start = finish + 1
     end
-    String.new(bytes).lines
   end
 
   private def heredoc_end(source : String, start : Int32, delimiter : String) : Int32
     while start < source.bytesize
       finish = source.byte_index('\n', start) || source.bytesize
-      return start if heredoc_terminator?(source.byte_slice(start, finish - start).lstrip, delimiter)
+      # Crystal permits indentation but requires the entire remaining
+      # line to equal the delimiter. Include the terminator in the mask
+      # so a delimiter named `end` cannot close the surrounding block.
+      while start < finish && source.byte_at(start).in?(' '.ord, '\t'.ord)
+        start += 1
+      end
+      stop = finish
+      stop -= 1 if stop > start && source.byte_at(stop - 1) == '\r'.ord
+      if stop - start == delimiter.bytesize && source.to_slice[start, delimiter.bytesize] == delimiter.to_slice
+        return finish
+      end
       start = finish + 1
     end
     source.bytesize
@@ -44,15 +67,15 @@ module Noir::CrystalLexer
     percent_start = quote_start = 0
     pending = nil.as(Array(String)?)
     percent_escaped = false
-    interpolation_depths = [] of Int32
-    outer_strings = [] of NamedTuple(quote: UInt8, triple_quoted: Bool)
+    interpolation_depth = 0
+    outer_strings = nil.as(Array(OuterString)?)
     last_newline = -1
     offset = 0
 
     while offset < byte_offset
       byte = content.byte_at(offset)
       last_newline = offset if byte == '\n'.ord
-      yield offset, byte if !quote && !percent_close && interpolation_depths.empty?
+      yield offset, byte if !quote && !percent_close && interpolation_depth == 0
 
       if percent_close
         if percent_escaped
@@ -64,7 +87,7 @@ module Noir::CrystalLexer
         elsif byte == percent_close
           percent_depth -= 1
           if percent_depth == 0
-            if multiline && interpolation_depths.empty? && last_newline > percent_start
+            if multiline && interpolation_depth == 0 && last_newline > percent_start
               multiline << {percent_start, offset + 1}
             end
             percent_open = nil
@@ -76,46 +99,50 @@ module Noir::CrystalLexer
           escaped = false
         elsif byte == '\\'.ord
           escaped = true
-        elsif triple_quoted && byte == '"'.ord && content.byte_slice(offset, 3) == "\"\"\""
-          if multiline && interpolation_depths.empty? && last_newline > quote_start
+        elsif triple_quoted && byte == '"'.ord && triple_quote?(content, offset)
+          if multiline && interpolation_depth == 0 && last_newline > quote_start
             multiline << {quote_start, offset + 3}
           end
           quote = nil
           triple_quoted = false
           offset += 3
           next
-        elsif quote == '"'.ord && byte == '#'.ord && offset + 1 < byte_offset && content.byte_at(offset + 1) == '{'.ord
-          outer_strings << {quote: quote, triple_quoted: triple_quoted}
+        elsif quote != '\''.ord && byte == '#'.ord && offset + 1 < byte_offset && content.byte_at(offset + 1) == '{'.ord
+          (outer_strings ||= [] of OuterString) << {quote: quote, triple_quoted: triple_quoted, depth: interpolation_depth}
           quote = nil
           triple_quoted = false
-          interpolation_depths << 1
+          interpolation_depth = 1
           offset += 2
           next
         elsif !triple_quoted && byte == quote
-          if multiline && quote == '"'.ord && interpolation_depths.empty? && last_newline > quote_start
+          if multiline && quote != '\''.ord && interpolation_depth == 0 && last_newline > quote_start
             multiline << {quote_start, offset + 1}
           end
           quote = nil
         end
-      elsif byte == '"'.ord && content.byte_slice(offset, 3) == "\"\"\""
-        quote_start = offset if interpolation_depths.empty?
+      elsif byte == '"'.ord && triple_quote?(content, offset)
+        quote_start = offset if interpolation_depth == 0
         quote = byte
         triple_quoted = true
         offset += 3
         next
-      elsif byte == '"'.ord || byte == '\''.ord
-        quote_start = offset if interpolation_depths.empty?
+      elsif byte.in?('"'.ord, '\''.ord, '`'.ord)
+        quote_start = offset if interpolation_depth == 0
         quote = byte
-      elsif multiline && byte == '<'.ord && content.byte_at?(offset + 1) == '<'.ord
-        if marker = HEREDOC_OPEN.match_at_byte_index(content, offset)
-          (pending ||= [] of String) << marker[1]
+      elsif multiline && byte == '<'.ord && content.byte_at?(offset + 1) == '<'.ord && content.byte_at?(offset + 2) == '-'.ord
+        # Limit UTF-8 validation by the regex engine to this row.
+        finish = content.byte_index('\n', offset) || byte_offset
+        if marker = HEREDOC_OPEN.match(content.byte_slice(offset, finish - offset))
+          (pending ||= [] of String) << (marker[1]? || marker[2]? || marker[3])
+          offset += marker.byte_end(0)
+          next
         end
       elsif multiline && byte == '\n'.ord && (delimiters = pending)
         delimiters.each do |delimiter|
           start = offset + 1
           finish = heredoc_end(content, start, delimiter)
-          multiline << {start, finish}
-          offset = content.byte_index('\n', finish) || byte_offset
+          multiline << {start, finish} if interpolation_depth == 0 && finish > start
+          offset = finish
           break if offset == byte_offset
         end
         pending = nil
@@ -130,7 +157,7 @@ module Noir::CrystalLexer
         percent_depth = 1
       elsif byte == '%'.ord
         delimiter_offset = offset + 1
-        if delimiter_offset < byte_offset && content.byte_at(delimiter_offset).in?('q'.ord, 'Q'.ord, 'w'.ord, 'i'.ord, 'r'.ord, 'x'.ord)
+        if delimiter_offset < byte_offset && content.byte_at(delimiter_offset).in?('q'.ord, 'Q'.ord, 'w'.ord, 'W'.ord, 'i'.ord, 'r'.ord, 'x'.ord)
           delimiter_offset += 1
         end
         if delimiter_offset < byte_offset
@@ -151,13 +178,13 @@ module Noir::CrystalLexer
             next
           end
         end
-      elsif !interpolation_depths.empty? && byte == '{'.ord
-        interpolation_depths[-1] += 1
-      elsif !interpolation_depths.empty? && byte == '}'.ord
-        interpolation_depths[-1] -= 1
-        if interpolation_depths.last == 0
-          interpolation_depths.pop
+      elsif interpolation_depth > 0 && byte == '{'.ord
+        interpolation_depth += 1
+      elsif interpolation_depth > 0 && byte == '}'.ord
+        interpolation_depth -= 1
+        if interpolation_depth == 0 && outer_strings
           outer_string = outer_strings.pop
+          interpolation_depth = outer_string[:depth]
           quote = outer_string[:quote]
           triple_quoted = outer_string[:triple_quoted]
         end
@@ -169,10 +196,8 @@ module Noir::CrystalLexer
     quote.nil? && percent_close.nil?
   end
 
-  private def heredoc_terminator?(stripped : String, delim : String) : Bool
-    return false unless stripped.starts_with?(delim)
-    rest = stripped[delim.size..]
-    rest.empty? || !(rest[0].alphanumeric? || rest[0] == '_')
+  private def triple_quote?(source : String, offset : Int32) : Bool
+    source.byte_at?(offset + 1) == '"'.ord && source.byte_at?(offset + 2) == '"'.ord
   end
 
   private def regex_opener?(source : String, offset : Int32) : Bool
