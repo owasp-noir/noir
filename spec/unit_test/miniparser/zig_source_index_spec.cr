@@ -22,4 +22,43 @@ describe Noir::ZigSourceIndex do
     syntax = Noir::ZigSourceIndex.new("{ first: T = .{ .nested = 1 }, // }\n second: fn (u8, u8) void, }")
     syntax.field_names(0).should eq ["first", "second"]
   end
+
+  it "keeps masks aligned across escaped quotes, comments, chars and incomplete lines" do
+    source = <<-ZIG
+      const name = "한글 \\" // }"; const c = '}'; // }
+      const unfinished = "missing
+      fn next() void { run(); }
+
+      ZIG
+    syntax = Noir::ZigSourceIndex.new(source)
+    syntax.text.should eq Noir::ZigCalleeExtractor.strip_comments(source)
+    syntax.code.should eq Noir::ZigCalleeExtractor.strip_non_code(source)
+    syntax.text.should contain("한글")
+    syntax.code.should_not contain("한글")
+    syntax.code.size.should eq source.size
+    syntax.text.size.should eq source.size
+    fn = syntax.functions("sample.zig").first
+    fn[:declaration_line].should eq 3
+    fn[:declaration].should eq source.index!("fn next")
+    fn[:body].should eq " run(); "
+  end
+
+  it "skips tests named for declarations without hiding sibling code" do
+    source = <<-ZIG
+      test main { fake(); }
+      test @"error" { fake(); }
+      test "braces } {" { if (true) { fake(); } }
+      fn main() void { real(); }
+      ZIG
+    syntax = Noir::ZigSourceIndex.new(source)
+    syntax.tests.size.should eq 3
+    names = [] of String
+    syntax.each_runtime_match(/(fake|real)\(/) { |m| names << m[1] }
+    names.should eq ["real"]
+  end
+
+  it "recognizes quoted fields after declarations and skips nested defaults" do
+    syntax = Noir::ZigSourceIndex.new(%q({ pub const names = .{}; @"dry-run": bool, @"test": T = .{.inner = 0}, }))
+    syntax.field_names(0).should eq ["dry-run", "test"]
+  end
 end

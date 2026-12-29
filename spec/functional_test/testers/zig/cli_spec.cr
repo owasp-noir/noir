@@ -30,6 +30,8 @@ FunctionalTester.new("fixtures/zig/cli_args/", {:techs => 1, :endpoints => args_
 inline_args_endpoints = [
   build.call("cli://tool", [
     Param.new("color", "", "flag"),
+    Param.new("dry-run", "", "flag"),
+    Param.new("test", "", "flag"),
     Param.new("output", "", "flag"),
   ]),
 ]
@@ -90,3 +92,17 @@ FunctionalTester.new("fixtures/zig/cli_marker_fp/", {:techs => 1, :endpoints => 
 # not become an argument parameter.
 string_fp_endpoints = [build.call("cli://tool", [] of Param)]
 FunctionalTester.new("fixtures/zig/cli_string_fp/", {:techs => 1, :endpoints => 1}, string_fp_endpoints).perform_tests
+
+# Match every call in source order, across line breaks and comments. Test
+# examples, unrelated fields and computed names must not produce parameters.
+syntax_endpoints = [
+  build.call("cli://tool", [
+    Param.new("arg1", "", "argument"),
+    Param.new("arg2", "", "argument"),
+    Param.new("all", "", "flag"),
+    Param.new("verbose", "", "flag"),
+    Param.new("MODE", "", "env"),
+    Param.new("HOME", "", "env"),
+  ]),
+]
+FunctionalTester.new("fixtures/zig/cli_syntax/", {:techs => 1, :endpoints => 1}, syntax_endpoints).perform_tests

@@ -15,10 +15,9 @@ pub fn main() !void {
     defer app.deinit();
 
     var cmd = app.createCommand("build", "Build the project");
-    try cmd.addArg(Arg.booleanOption("release", 'r', "Build in release mode"));
-
-    cmd = app.createCommand("test", "Run tests");
-    try cmd.addArg(Arg.booleanOption("verbose", 'v', "Verbose output"));
+    try cmd.addArg(Arg.booleanOption("release", 'r', "Build in release mode")); cmd = app.createCommand("test", "Run tests");
+    try cmd.addArg(
+        Arg.booleanOption("verbose", 'v', "Verbose output"));
 
     const matches = try app.parseProcess();
     _ = matches;
