@@ -19,6 +19,11 @@ import sys
 from tempfile import TemporaryDirectory, TemporaryFile
 from time import monotonic, sleep
 
+if __package__:
+    from .go_report import report_rows
+else:
+    from go_report import report_rows
+
 
 HEADER = 'package app\nimport "github.com/gin-gonic/gin"\n'
 MODULE = "module example.com/generated\n\ngo 1.21\n\nrequire github.com/gin-gonic/gin v1.10.0\n"
@@ -87,11 +92,8 @@ def scan(binary, roots):
         if process.returncode:
             raise subprocess.CalledProcessError(process.returncode, command)
         output.seek(0)
-        endpoints = json.load(output)["endpoints"]
-    keys = sorted(
-        (ep["method"], ep["url"], sorted((p["name"], p["param_type"]) for p in ep.get("params", [])))
-        for ep in endpoints
-    )
+        rows = report_rows(json.load(output), binary)
+        keys = sorted((method, url, sorted(params)) for method, url, params in rows)
     return keys, {
         "max_rss_kib": usage.ru_maxrss,
         "sampled_anon_kib": anon,
@@ -106,6 +108,8 @@ def compare(binaries, name, roots, expected, pairs):
         for label in (list(binaries) if i % 2 == 0 else reversed(binaries)):
             keys, stats = scan(binaries[label], roots)
             if expected is None:
+                if not keys:
+                    raise ValueError(f"{name}: empty reference output from {label}")
                 expected = keys
             if keys != expected:
                 raise ValueError(f"{name}, pair {i}, {label}: method, path or parameters changed")
