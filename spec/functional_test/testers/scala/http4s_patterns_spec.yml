@@ -1,0 +1,17 @@
+fixture: fixtures/scala/http4s_patterns/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - url: "/api/search"
+    method: "GET"
+    params:
+      - {name: "term", type: "query"}
+      - {name: "page", type: "query"}
+  - url: "/api/items"
+    method: "POST"
+    params:
+      - {name: "body", type: "json", value: "Map[String, List[Item]]"}
+  - url: "/api/form"
+    method: "POST"
+    params:
+      - {name: "amount", type: "form"}
+  - {url: "/api/display", method: "POST"}
