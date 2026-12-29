@@ -45,7 +45,8 @@ module Analyzer::Elixir
           syntax = Noir::ElixirSourceIndex.parse(content)
           syntax.calls.each do |mod|
             next unless mod.target == "defmodule" && (name = mod.value(0))
-            declarations = syntax.children[mod.id]? || next
+            declarations = [] of Noir::ElixirSourceIndex::Call
+            syntax.each_child(mod) { |child| declarations << child }
             if uses?(declarations, "Phoenix.Socket", ":socket")
               declarations.each do |call|
                 next unless call.target == "channel" && (module_name = call.value(1))
