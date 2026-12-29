@@ -758,3 +758,149 @@ describe "Java Spring router predicate arguments" do
     end
   end
 end
+
+describe "Java Spring router arguments" do
+  it "passes a shadowing formal into a predicate without losing its fixed alternative" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          static final String P = "/wrong";
+          RequestPredicate either(String path) { return GET("/fixed").or(POST(path)); }
+          RouterFunction<ServerResponse> routes() { return page("/new"); }
+          RouterFunction<ServerResponse> page(String P) {
+            return route(either(P), this::read);
+          }
+          Object read(ServerRequest req) { return req.queryParam("page"); }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url, e.params.map(&.name), e.details.code_paths.first.line} }.should eq([
+        {"GET", "/fixed", ["page"], 6},
+        {"POST", "/new", ["page"], 6},
+      ])
+    end
+  end
+
+  it "keeps forwarded pairs in order and does not cross their paths" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          RouterFunction<ServerResponse> root() {
+            return wrap("/one", "a").and(wrap("/two", "b"));
+          }
+          RouterFunction<ServerResponse> wrap(String path, String prefix) {
+            return this.page("/" + prefix, path);
+          }
+          RouterFunction<ServerResponse> page(final String a, String b) {
+            return route().GET(a + b, this::read).build();
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map(&.url).should eq(["/a/one", "/b/two"])
+    end
+  end
+
+  it "relates each call to its own mount and keeps method restrictions" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        package demo;
+        import api.Child;
+        class Routes {
+          static final String ROOT = "/caller";
+          Child child;
+          RouterFunction<ServerResponse> root() {
+            return nest(path("/a"), child.page(ROOT + "/one"))
+              .andNest(path("/b"), child.page("/two"))
+              .andNest(POST("/c"), child.page("/impossible"));
+          }
+        }
+        JAVA
+      "Child.java" => <<-JAVA,
+        package api;
+        class Child {
+          static final String ROOT = "/child";
+          RouterFunction<ServerResponse> page(String path) {
+            return route(GET(ROOT + path), this::read);
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map(&.url).should eq(["/a/child/caller/one", "/b/child/two"])
+    end
+  end
+
+  it "distinguishes overloads by arity and skips unsupported signatures" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          RouterFunction<ServerResponse> root() {
+            return page("/one").and(page("/two", "/x")).and(conflict("/wrong"));
+          }
+          RouterFunction<ServerResponse> page(String path) { return route(GET(path), this::read); }
+          RouterFunction<ServerResponse> page(String a, String b) { return route(POST(a + b), this::save); }
+          RouterFunction<ServerResponse> conflict(String path) { return route(POST(path), this::save); }
+          RouterFunction<ServerResponse> conflict(int n) { return other(); }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url} }.should eq([{"GET", "/one"}, {"POST", "/two/x"}])
+    end
+  end
+
+  it "uses arguments inside a builder callback and static import" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        package demo;
+        import static api.Pages.page;
+        class Routes {
+          RouterFunction<ServerResponse> root() { return route().path("/api", () -> page("/v1")).build(); }
+        }
+        JAVA
+      "Pages.java" => <<-JAVA,
+        package api;
+        class Pages {
+          static RouterFunction<ServerResponse> page(String root) {
+            return route().path(root, b -> b.GET("/x", handler::read)).build();
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map(&.url).should eq(["/api/v1/x"])
+    end
+  end
+
+  it "leaves a runtime prefix unresolved and skips its pattern-less verbs" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          RouterFunction<ServerResponse> root() { return page(loadPrefix()); }
+          RouterFunction<ServerResponse> page(String p) {
+            return route().path(p, b -> b.GET("/x", this::read).POST(this::write)).build();
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url} }.should eq([{"GET", "/x"}])
+      endpoints.first.resolution.should eq({"prefix" => "unresolved"})
+    end
+  end
+
+  it "does not invent paths from unrelated calls, reassigned parameters or recursive forwarding" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          RouterFunction<ServerResponse> root() {
+            page("/discarded");
+            return loop("/start").and(changed("/stale")).andRoute(GET("/ok"), this::read);
+          }
+          RouterFunction<ServerResponse> page(String p) { return route(GET(p), this::read); }
+          RouterFunction<ServerResponse> changed(String p) { p = unknown(); return route(GET(p), this::read); }
+          RouterFunction<ServerResponse> loop(String p) { return loop(p + "/x").and(page(p)); }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map(&.url).should eq(["/ok"])
+    end
+  end
+end

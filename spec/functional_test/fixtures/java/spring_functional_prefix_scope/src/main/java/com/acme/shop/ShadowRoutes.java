@@ -42,8 +42,8 @@ class ShadowRoutes {
         return builder.build();
     }
 
-    // One-argument lambda and method-reference verbs under a prefix that
-    // cannot be evaluated match an unknown path: not `POST /` or `PUT /`.
+    // One-argument lambda and method-reference verbs inherit the prefix
+    // passed by the caller, so both are reported at /one.
     private RouterFunction<ServerResponse> helper(String prefix) {
         return route().path(prefix, b -> b
             .GET("/x/{id}", this::show)

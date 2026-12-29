@@ -570,24 +570,30 @@ module Analyzer::Java
             scope = Noir::JavaRouterComposition::Scope.new(root, content) if index
             index.bind(predicates, scope) if index && scope
             each_router_block(content) do |method_code, block_offset, block_byte|
-              # Pick up `nest(RequestPredicates.path("/prefix"), ...)`
-              # / `nest(path("/prefix"), ...)` byte ranges so verb
-              # calls inside the nested lambda get the prefix added.
-              # Servlet-fn and WebFlux both use this idiom heavily;
-              # without prefix awareness routes like
-              # `route().nest(path("/product"), builder ->
-              # builder.GET("/name/{name}", ...))` surfaced as
-              # `GET /name/{name}` instead of `GET /product/name/{name}`.
-              calls = collect_router_route_calls(method_code, constants, predicates, block_byte)
-              next if calls.empty?
-              regions = collect_nest_prefixes(method_code, constants, root, content, block_offset, predicates, block_byte)
-              if index && scope && index.mounts? && (outer = index.prefixes(scope, root, content, block_byte))
-                regions.unshift({0, method_code.size, outer})
-              end
-              route_blocks << {calls, regions, block_offset}
-              calls.each do |call|
-                next unless lambda = call[5]
-                lambda_handler_texts[{block_offset, call[0]}] = lambda
+              # A helper can be returned from several callers. Apply only
+              # one call's bindings and prefixes at a time, on this same tree.
+              instances = index.invocations(scope, root, block_byte) if index && scope
+              (instances || UNBOUND_ROUTER).each do |instance|
+                if instance && scope && index
+                  bound = constants.merge(instance.values)
+                  parser = Noir::JavaRouterPredicates.new(root, content, ->(arg : String) { resolve_router_path(arg, bound) })
+                  parser.router_arguments = instance.values
+                  index.bind(parser, scope)
+                  outer = instance.prefixes
+                else
+                  bound = constants
+                  parser = predicates
+                  outer = index.prefixes(scope, root, content, block_byte) if index && scope && index.mounts?
+                end
+                calls = collect_router_route_calls(method_code, bound, parser, block_byte)
+                next if calls.empty?
+                regions = collect_nest_prefixes(method_code, bound, root, content, block_offset, parser, block_byte)
+                regions.unshift({0, method_code.size, outer}) if outer
+                route_blocks << {calls, regions, block_offset}
+                calls.each do |call|
+                  next unless lambda = call[5]
+                  lambda_handler_texts[{block_offset, call[0]}] = lambda
+                end
               end
             end
 
@@ -611,14 +617,10 @@ module Analyzer::Java
             mount = mounts.find { |from, to, _| block_offset >= from && block_offset < to }.try(&.[2])
             calls.each do |call|
               pos, verb, endpoint, handler_ref, verb_pos, _, inherits = call
-              enclosing = nest_prefixes.select { |start_b, end_b, _| pos >= start_b && pos < end_b }
-              unresolved = enclosing.any? { |region| region[2].nil? }
-              # A pattern-less verb matches any path its prefix leaves, so it
-              # is only a route under prefixes that all resolve.
-              next if inherits && (enclosing.empty? || unresolved)
-              # Outermost first; a region with several alternatives (a prefix
-              # bound by a loop over a literal table) multiplies the URLs.
-              nest_paths(enclosing).each do |branch|
+              branches, unresolved = nest_paths(nest_prefixes, pos)
+              # A pattern-less verb needs a resolved enclosing prefix.
+              next if inherits && unresolved
+              branches.each do |branch|
                 next if inherits && !branch.path
                 target = branch.mount(verb, endpoint) || next
                 method, composed = target
@@ -664,6 +666,19 @@ module Analyzer::Java
     # Resolve declarations before mounts, and mounts before emitting
     # endpoints. Only candidate files take an additional parse.
     private def index_router_composition(index : Noir::JavaRouterComposition)
+      unless index.argument_names.empty?
+        index.router_files.each do |path|
+          # Without mounts, predicate files already have a tree on which
+          # to collect direct calls. Prefixes need all predicates indexed.
+          next if index.mount_files.includes?(path) || index.predicate_files.includes?(path)
+          read_file_content(path).scan(/(?<![\w$])([\w$]+)\s*\(/) do |match|
+            next unless index.argument_names.includes?(match[1])
+            index.mount_files << path
+            break
+          end
+        end
+      end
+      index.router_files.clear
       {index.predicate_files, index.mount_files}.each_with_index do |files, phase|
         files.each do |path|
           content = JavaEngine.strip_comments(read_file_content(path))
@@ -672,7 +687,8 @@ module Analyzer::Java
             resolve = ->(arg : String) { resolve_router_path(arg, constants) }
             parser = Noir::JavaRouterPredicates.new(root, content, resolve)
             if phase.zero?
-              index.add_predicates(root, content, parser)
+              collect_arguments = !index.argument_names.empty? && !index.mount_files.includes?(path)
+              index.add_predicates(root, content, parser, collect_arguments)
             else
               index.add_mounts(root, content, parser, &resolve)
             end
@@ -731,8 +747,13 @@ module Analyzer::Java
           if content_matches?(content, Noir::JavaRouterComposition::PREDICATE)
             (routers[project_root] ||= Noir::JavaRouterComposition.new).predicate_files << path
           end
-          if content.includes?("RouterFunction") && Noir::JavaRouterComposition.mount_candidate?(content)
-            (routers[project_root] ||= Noir::JavaRouterComposition.new).mount_files << path
+          if content.includes?("RouterFunction")
+            index = routers[project_root] ||= Noir::JavaRouterComposition.new
+            index.router_files << path
+            index.mount_files << path if Noir::JavaRouterComposition.mount_candidate?(content)
+            if content.includes?("String")
+              content.scan(Noir::JavaRouterComposition::PARAMETERIZED) { |m| index.argument_names << m[1] }
+            end
           end
         end
         contract_files << path if content_matches?(content, INTERFACE_OR_ABSTRACT_RE)
@@ -1676,16 +1697,24 @@ module Analyzer::Java
     private alias NestBranch = Noir::JavaRouterPredicates::Branch
     alias NestRegion = Tuple(Int32, Int32, Array(NestBranch)?)
 
-    NO_NEST = [NestBranch.new]
+    NO_NEST        = [NestBranch.new]
+    UNBOUND_ROUTER = {nil}
 
-    private def nest_paths(enclosing : Array(NestRegion)) : Array(NestBranch)
+    # Filter and compose in a single pass without allocating an enclosing
+    # region array for each route. Regions are ordered outermost first.
+    private def nest_paths(regions : Array(NestRegion), pos : Int32) : Tuple(Array(NestBranch), Bool)
       paths = nil
-      enclosing.each do |region|
-        next unless prefixes = region[2]
+      unresolved = false
+      regions.each do |start, stop, prefixes|
+        next unless start <= pos < stop
+        unless prefixes
+          unresolved = true
+          next
+        end
         paths = paths ? Noir::JavaRouterPredicates.nest(paths, prefixes) : prefixes
         break if paths.empty?
       end
-      paths || NO_NEST
+      {paths || NO_NEST, unresolved}
     end
 
     private def collect_nest_prefixes(code : String,
