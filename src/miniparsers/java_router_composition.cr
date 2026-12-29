@@ -13,12 +13,12 @@ class Noir::JavaRouterComposition
 
   getter predicate_files = [] of String
   getter mount_files = [] of String
-  @rules = {} of Key => Tuple(Array(Branch), Array(Branch))?
+  @factories = Factories.new
   @mounts = {} of Key => Array(Mount)
   @resolved = {} of Key => Array(Branch)
 
   CANDIDATE = Regex.union("RequestPredicate", "RouterFunction")
-  PREDICATE = /\bRequestPredicate\s+[\w$]+\s*(?:=|\(\s*\))/
+  PREDICATE = /\bRequestPredicate\s+[\w$]+\s*(?:=|\()/
   MOUNT     = /(?:(?<![\w$])(?:nest|andNest)|\.\s*(?:path|add|andOther))\s*\(/
   # Inline builder lambdas cannot refer to a router factory in their
   # place. Skip their opening only, as the body can still mount a child.
@@ -122,14 +122,24 @@ class Noir::JavaRouterComposition
       nil
     end
 
-    def reference(node : Node) : Key?
+    getter source : String
+
+    def formal_parameter?(node : Node, name : String) : Bool
+      return false unless TS.node_type?(node, "identifier")
+      declaration = variable(node, name, false)
+      !!(declaration && TS.node_type?(declaration, "formal_parameter"))
+    end
+
+    def reference(node : Node, predicate = false) : Key?
       case TS.node_type(node)
       when "method_invocation"
         args = TS.field(node, "arguments") || return
-        return unless TS.named_arg_count(args).zero?
+        arity = TS.named_arg_count(args)
+        return unless predicate || arity.zero?
         id = TS.field(node, "name") || return
         receiver = TS.field(node, "object")
-        name = TS.node_text(id, @source) + "()"
+        name = TS.node_text(id, @source)
+        name += arity.zero? ? "()" : "(#{arity})"
       when "method_reference"
         return unless TS.named_arg_count(node) == 2
         receiver = TS.first_named_arg(node)
@@ -152,7 +162,7 @@ class Noir::JavaRouterComposition
         return
       end
       if receiver.nil?
-        return {@static[name.rchop("()")]? || owner(node) || return, name}
+        return {@static[name.partition('(')[0]]? || owner(node) || return, name}
       end
       text = TS.node_text(receiver, @source)
       return {owner(node) || return, name} if text == "this"
@@ -179,14 +189,8 @@ class Noir::JavaRouterComposition
       owner = scope.owner(node) || next
       if kind == "method_declaration"
         params = TS.field(node, "parameters") || next
-        next unless TS.named_arg_count(params).zero?
         name = TS.field(node, "name") || next
-        body = TS.field(node, "body") || next
-        next unless TS.named_arg_count(body) == 1
-        statement = TS.first_named_arg(body) || next
-        next unless TS.node_type?(statement, "return_statement")
-        expr = TS.first_named_arg(statement) || next
-        add_rule({owner, TS.node_text(name, source) + "()"}, expr, parser)
+        @factories.add_method(owner, TS.node_text(name, source), params, node, scope, parser)
       else
         modifiers = TS.first_named_arg(node) || next
         next unless TS.node_type?(modifiers, "modifiers") && TS.node_text(modifiers, source).matches?(/\bfinal\b/)
@@ -196,23 +200,15 @@ class Noir::JavaRouterComposition
           expr = TS.field(decl, "value") || next
           member = TS.node_text(name, source)
           member += "@#{LibTreeSitter.ts_node_start_byte(decl)}" if kind == "local_variable_declaration"
-          add_rule({owner, member}, expr, parser)
+          @factories.add_field({owner, member}, expr, scope, parser)
         end
       end
     end
   end
 
-  private def add_rule(key : Key, expr : Node, parser : Predicates)
-    @rules[key] = @rules.has_key?(key) ? nil : {parser.summary(expr, false), parser.summary(expr, true)}
-  end
-
   def bind(parser : Predicates, scope : Scope)
-    return if @rules.empty?
-    parser.lookup = ->(node : Node, nested : Bool) do
-      if (key = scope.reference(node)) && (summary = @rules[key]?)
-        summary[nested ? 1 : 0]
-      end
-    end
+    return if @factories.empty?
+    parser.lookup = ->(node : Node, nested : Bool) { @factories.lookup(node, nested, scope, parser) }
   end
 
   # Follow only the router operand, never references in the predicate or
@@ -277,7 +273,7 @@ class Noir::JavaRouterComposition
   end
 
   def empty? : Bool
-    @mounts.empty? && @rules.empty?
+    @mounts.empty? && @factories.empty?
   end
 
   def mounts? : Bool
@@ -319,3 +315,5 @@ class Noir::JavaRouterComposition
     @resolved[key] = result.uniq!
   end
 end
+
+require "./java_router_factories"

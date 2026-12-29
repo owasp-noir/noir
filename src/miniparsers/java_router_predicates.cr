@@ -73,6 +73,10 @@ class Noir::JavaRouterPredicates
     nil
   end
 
+  def resolve_path(text : String) : String?
+    @resolve.call(text)
+  end
+
   def named?(open : Int32, index : UInt32) : Bool
     lookup = @lookup || return false
     args = LibTreeSitter.ts_node_named_descendant_for_byte_range(@root, open.to_u32, (open + 1).to_u32)
@@ -176,18 +180,9 @@ class Noir::JavaRouterPredicates
         return [] of Branch unless first
         left = parse(receiver, depth + 1, nested)
         right = parse(first, depth + 1, nested)
-        if method == "and"
-          return nested ? Noir::JavaRouterPredicates.nest(left, right) : intersect(left, right)
-        end
-        right.reject! { |b| left.any? { |a| shadows?(a, b) } } if nested
-        return [] of Branch if left.size + right.size > MAX_BRANCHES
-        return left + right
+        return combine(method, left, right, nested)
       when "negate"
-        inner = parse(receiver, depth + 1)
-        if !inner.empty? && inner.all? { |b| (b.verb || b.path) && !b.opaque && !b.excluded }
-          return [Branch.new(excluded: inner.map { |b| Exclusion.new(b.verb, b.path) })]
-        end
-        return [Branch.new(opaque: true)]
+        return negate(parse(receiver, depth + 1))
       end
       return [Branch.new(opaque: true)] unless TS.node_text(receiver, @source).rpartition('.')[2] == "RequestPredicates"
     end
@@ -216,6 +211,23 @@ class Noir::JavaRouterPredicates
     else
       [Branch.new(opaque: true)]
     end
+  end
+
+  # Share the same path and verb constraints with user-defined factories.
+  def combine(method : String, left : Array(Branch), right : Array(Branch), nested : Bool) : Array(Branch)
+    if method == "and"
+      return nested ? Noir::JavaRouterPredicates.nest(left, right) : intersect(left, right)
+    end
+    right = right.reject { |b| left.any? { |a| shadows?(a, b) } } if nested
+    return [] of Branch if left.size + right.size > MAX_BRANCHES
+    left + right
+  end
+
+  def negate(inner : Array(Branch)) : Array(Branch)
+    if !inner.empty? && inner.all? { |b| (b.verb || b.path) && !b.opaque && !b.excluded }
+      return [Branch.new(excluded: inner.map { |b| Exclusion.new(b.verb, b.path) })]
+    end
+    [Branch.new(opaque: true)]
   end
 
   # Both predicates test the same request path. Keep the more specific
