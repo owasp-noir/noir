@@ -191,6 +191,9 @@ module Noir
     getter key_writes : Hash(Int32, KeyWrite)?
     record Mutation, owner : String, scope : Int32?, operation : String, keys : Array(String), source : String?
     getter mutations : Array(Mutation)?
+    # A deletion can invalidate a sequence even when the index is dynamic
+    # or numeric and the string-key mutation tracker has no key to record.
+    getter subscript_deletions : Array(Tuple(String, Int32?, Int32))?
     record Construction, constructor : String?, positional : Bool, overrides : Array(String)
     getter constructions : Hash(Int32, Construction)?
 
@@ -671,6 +674,9 @@ module Noir
         invalidated_names = TS.field(node, FIELD_LEFT).try { |left| binding_names(left, source) }
       when "delete_statement"
         invalidated_names = binding_names(node, source)
+        unless branch.inactive?
+          TS.each_named_arg(node) { |target| record_subscript_deletion(target, source, scope) }
+        end
         if !conditional && !branch.inactive? && TS.named_arg_count(node) == 1 && (deleted = TS.first_named_arg(node)) &&
            TS.python_node_type(deleted) == "subscript" && (write = key_write(deleted, source))
           mutation = Mutation.new(write.owner, scope, "delete", [write.key], nil)
@@ -1280,6 +1286,18 @@ module Noir
         end
       end
       Mutation.new(call.receiver, call.scope, call.name, keys, mapping)
+    end
+
+    private def record_subscript_deletion(node, source, scope) : Nil
+      case TS.python_node_type(node)
+      when "expression_list", "tuple", "list"
+        TS.each_named_arg(node) { |child| record_subscript_deletion(child, source, scope) }
+      when "subscript"
+        owner = TS.field(node, FIELD_VALUE) || return
+        return unless TS.python_node_type(owner) == "identifier"
+        deletions = @subscript_deletions ||= [] of Tuple(String, Int32?, Int32)
+        deletions << {name_text(owner, source), scope, TS.node_start_row(node)}
+      end
     end
 
     private def key_write(left : Node, source : String) : KeyWrite?
