@@ -277,6 +277,57 @@ describe "Rust project route composition", tags: "functional" do
     routes.map(&.url).sort!.should eq(["/group/list", "/other"])
   end
 
+  it "uses the exact Axum declaration for a returned factory even with warm imports" do
+    root = File.expand_path("virtual-axum-returns")
+    CodeLocator.instance.clear_all
+    CodeLocator.instance.register_file(File.join(root, "src/main.rs"), <<-RUST)
+      mod users;
+      fn app() -> Router {
+          Router::new().nest("/one", users::first()).nest("/two", users::second())
+      }
+      RUST
+    CodeLocator.instance.register_file(File.join(root, "src/users.rs"), <<-RUST)
+      pub fn first() -> Router { left() } pub fn second() -> Router { right().with_state(state) }
+      #[cfg(test)]
+      pub fn first() -> Router { right() }
+      fn left() -> Router { Router::new().route("/left", get(read)) }
+      fn right() -> Router { Router::new().route("/right", post(write)) }
+      RUST
+    options = create_test_options
+    options["base"] = YAML::Any.new([YAML::Any.new(root)])
+    analyzer = Analyzer::Rust::Axum.new(options)
+    2.times do
+      # Keep the import cache but score one scan at a time.
+      analyzer.result.clear
+      analyzer.analyze.map(&.url).sort!.should eq(["/one/left", "/two/right"])
+    end
+  ensure
+    CodeLocator.instance.clear_all
+  end
+
+  it "follows an inherent factory returned by a mounted Axum function" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, <<-USERS)
+      mod users;
+      fn app() -> Router { Router::new().nest("/api", users::build()) }
+      RUST
+      struct Users;
+      impl Users {
+          fn new() -> Router { Router::new().route("/list", get(list)) }
+      }
+      pub fn build() -> Router { Users::new().layer(auth) }
+      USERS
+    routes.map(&.url).should eq(["/api/list"])
+  end
+
+  it "keeps real Axum mounts after raw router templates" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      const SAMPLE: &str = r##"Router::new().nest("/fake", api())"##;
+      fn app() -> Router { Router::new().nest("/real", api()) }
+      fn api() -> Router { Router::new().route(r#"/items"#, get(list)) }
+      RUST
+    routes.map(&.url).should eq(["/real/items"])
+  end
+
   it "follows Axum return aliases through modules without mounts at both prefixes" do
     modules = {
       "bridge.rs"     => "use super::users::build as inner; pub fn wrap() -> Router { inner().layer(auth) }",
