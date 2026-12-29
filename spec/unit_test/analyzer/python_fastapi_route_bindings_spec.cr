@@ -839,3 +839,89 @@ describe "FastAPI factory registrations" do
     endpoints.first.params.map { |p| {p.name, p.required} }.should eq([{"id", false}, {"label", true}, {"factor", false}])
   end
 end
+
+describe "FastAPI logging dependencies" do
+  it "prefers handler and guard inputs in either order and isolates cached dependency uses" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      import logging
+      from fastapi import Depends, FastAPI, Request, Security
+      app = FastAPI()
+
+      def observe(req: Request):
+          logging.info(req.query_params.get("trace"))
+
+      def validate(req: Request):
+          if not req.query_params.get("trace"):
+              raise ValueError()
+
+      @app.get("/only", dependencies=[Depends(observe)])
+      def only(): pass
+
+      @app.get("/first", dependencies=[Depends(observe), Depends(validate)])
+      def first(): pass
+
+      @app.get("/last", dependencies=[Depends(validate), Depends(observe)])
+      def last(): pass
+
+      @app.get("/explicit", dependencies=[Depends(observe)])
+      def explicit(trace: str): pass
+
+      @app.get("/security", dependencies=[Security(observe)])
+      def security(): pass
+
+      @app.get("/value")
+      def value(result=Depends(observe)): pass
+
+      @app.get("/again", dependencies=[Depends(observe)])
+      def again(): pass
+      PY
+    endpoints.size.should eq(7)
+    endpoints.each do |endpoint|
+      endpoint.params.map(&.name).should eq(["trace"])
+      endpoint.params.first.logging_only?.should eq(endpoint.url.in?("/only", "/again"))
+    end
+  end
+
+  it "distinguishes a persisted record from declared, nested and middleware inputs" do
+    files = {
+      "audit.py" => <<-PY,
+        from models import AuditLog
+        from fastapi import Depends, Request
+
+        def check(req: Request):
+            if not req.headers.get("token"):
+                raise ValueError()
+            return pool.session
+
+        def make_audit():
+            def save(req: Request, page: int, session=Depends(check)):
+                data = {**req.query_params, **req.path_params}
+                entry = AuditLog(event="read", trace=data.get("trace"))
+                session.add(entry)
+            return save
+        PY
+    }
+    endpoints = fastapi_linked_endpoints(<<-PY, files)
+      from fastapi import Depends, FastAPI, Request
+      from audit import make_audit
+      app = FastAPI()
+
+      @app.middleware("http")
+      async def middleware(req, call_next):
+          print(req.headers.get("internal"))
+          return await call_next(req)
+
+      @app.get("/events", dependencies=[Depends(make_audit())])
+      def events(req: Request):
+          return req.headers.get("trace")
+      PY
+    endpoints.size.should eq(1)
+    fields = endpoints.first.params.map { |param| {param.name, param.param_type, param.logging_only?} }
+    fields.sort_by { |field| {field[0], field[1]} }.should eq([
+      {"page", "query", false},
+      {"token", "header", false},
+      {"trace", "header", false},
+      {"trace", "query", true},
+    ])
+  end
+end

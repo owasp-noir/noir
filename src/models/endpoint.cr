@@ -244,8 +244,13 @@ struct Endpoint
   # here only trims redundant entries.
   def push_param(param : Param)
     if index = @params.index { |existing| existing.name == param.name && existing.request_type == param.request_type }
-      return if param.schema.nil? && param.required.nil?
       existing = @params[index]
+      if existing.logging_only? && !param.logging_only?
+        # Copies can share tags with a sibling route.
+        existing.tags = existing.tags.reject { |tag| Param.logging_tag?(tag) }
+      elsif param.schema.nil? && param.required.nil?
+        return
+      end
       existing.schema ||= param.schema
       existing.required = param.required if existing.required.nil?
       @params[index] = existing
@@ -400,6 +405,16 @@ struct Param
   def add_tag(tag : Tag)
     return if @tags.any? { |existing| existing.name == tag.name && existing.tagger == tag.tagger }
     @tags << tag
+  end
+
+  # Preserve these reads in the source inventory. Only contract
+  # exporters omit them, and only while no other source uses the field.
+  def self.logging_tag?(tag : Tag) : Bool
+    tag.name == "logging-only" && tag.tagger == "python_fastapi"
+  end
+
+  def logging_only? : Bool
+    @tags.any? { |tag| Param.logging_tag?(tag) }
   end
 
   def detached_copy : Param

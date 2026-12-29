@@ -8,6 +8,7 @@ require "./python_helper"
 require "./asgi_request_inputs"
 require "./fastapi_pagination"
 require "./fastapi_dependency_factories"
+require "../../../miniparsers/python_logging_dependency"
 require "../../../miniparsers/python_declarations"
 require "../../../miniparsers/python_factory_call"
 
@@ -35,6 +36,8 @@ module Analyzer::Python
     @fastapi_import_cache = Hash(::String, Hash(::String, Tuple(::String, Int32))).new
     @fastapi_loop_calls = Hash(Tuple(::String, ::String), LoopCalls).new
     @fastapi_project_roots = [] of ::String
+
+    @logging_dependencies = Hash(Tuple(::String, Int32, ::String), Bool).new
 
     def analyze
       include_router_map = Hash(::String, Hash(::String, Router)).new
@@ -246,8 +249,12 @@ module Analyzer::Python
                 # parameter of that name just like the route's own.
                 full_path = Noir::URLPath.strip_type_converters(router_class.join(http_route_path))
                 params = extract_fastapi_handler_params(codelines, def_line, full_path, source, import_modules, path, import_base_path)
-                (class_view_params(codelines, registration, full_path, source, path, import_base_path) +
-                  decorator_dependency_params(registration, full_path, source, path, import_base_path, index)).each do |param|
+                extra = class_view_params(codelines, registration, full_path, source, path, import_base_path)
+                extra.concat(decorator_dependency_params(registration, full_path, source, path, import_base_path, index, codelines))
+                # A declared or validated input takes precedence over a
+                # logging read, independent of dependency order.
+                extra.each do |param|
+                  next if param.logging_only?
                   params << param unless params.any? { |known| known.name == param.name && known.param_type == param.param_type }
                 end
 
@@ -260,6 +267,10 @@ module Analyzer::Python
                 if pagination
                   return_type = pagination.function_rows[def_line]?.try(&.return_type) || ""
                   add_pagination_params(params, registration, pagination, return_type)
+                end
+                extra.each do |param|
+                  next unless param.logging_only?
+                  params << param unless params.any? { |known| known.name == param.name && known.param_type == param.param_type }
                 end
                 declared_methods = registration.methods
                 emit_methods = declared_methods.empty? ? [http_method_name] : declared_methods
@@ -1705,7 +1716,7 @@ module Analyzer::Python
                                                base_path : ::String,
                                                depth : Int32 = 0, factory : HandlerSite? = nil,
                                                signature : Array(FunctionParameter)? = nil,
-                                               wire_names : Hash(::String, ::String)? = nil) : Array(Param)
+                                               wire_names : Hash(::String, ::String)? = nil, side_effect : Bool = false) : Array(Param)
       params = [] of Param
       signature ||= parse_function_def(codelines, def_line).try(&.params)
       return params unless signature
@@ -1831,7 +1842,19 @@ module Analyzer::Python
         if param_type.nil? && model && fastapi_request_type?(model, codelines)
           syntax = python_syntax(codelines)
           if function = syntax.function_rows[def_line]?
-            params.concat(asgi_request_inputs(syntax, function, param.name, starlette: false, path_keys: path_param_names))
+            reads = asgi_request_inputs(syntax, function, param.name, starlette: false, path_keys: path_param_names)
+            if side_effect && !reads.empty?
+              key = {handler_path, def_line, param.name}
+              logging = @logging_dependencies.fetch(key) do
+                observer = Noir::PythonLoggingDependency.new(syntax, function, param.name)
+                Noir::ExtractionResultCache.store_capped(@logging_dependencies, key, observer.logging_only?(codelines))
+              end
+              if logging
+                evidence = Tag.new("logging-only", "Read by a logging dependency", "python_fastapi", path: handler_path, line: def_line + 1)
+                reads.each { |read| read.add_tag(evidence) if read.param_type.in?("query", "header", "cookie") }
+              end
+            end
+            params.concat(reads)
           end
           next
         elsif (param_type.nil? || param_type == "json") && fastapi_peeled_type(param.type).try(&.matches?(DICT_BODY_TYPE_RE))
@@ -2505,34 +2528,38 @@ module Analyzer::Python
     # parameter's `Depends(...)`. An item may be a name bound to one in the
     # same file (`internal = Depends(require_internal)`).
     private def decorator_dependency_params(decorator : Registration, route_path : ::String, source : ::String,
-                                            path : ::String, base_path : ::String, row : Int32) : Array(Param)
+                                            path : ::String, base_path : ::String, row : Int32, lines : Array(::String)) : Array(Param)
       params = [] of Param
       list = decorator.keyword("dependencies") || return params
       list = list.strip
       return params unless list.starts_with?('[') && list.ends_with?(']')
       split_python_arguments(list[1...-1]).each do |item|
         item = item.strip
+        # Only a verified Depends used for its side effects is eligible.
+        # Keep Security, value dependencies and unresolved markers intact.
+        marker = item.match(/\A((?:\w+\.)?Depends)\s*\(/).try(&.[1])
+        side_effect = !!(marker && python_syntax(lines).import_target(marker, decorator.scope, row).in?("fastapi.Depends", "fastapi.params.Depends"))
         if item.matches?(DEPENDENCY_FACTORY_RE)
-          params.concat(dependency_factory_params(item, row, route_path, source, path, base_path, 0))
+          params.concat(dependency_factory_params(item, row, route_path, source, path, base_path, 0, side_effect: side_effect))
           next
         end
         callee = item.match(DEPENDS_CALLEE_RE).try(&.[1])
         if callee.nil? && item.matches?(VAR_NAME_FULL_RE)
           callee = source.match(/^[ \t]*#{Regex.escape(item)}[ \t]*(?::[^=\n]+)?=[ \t]*([^\n]*)/m).try(&.[1].match(DEPENDS_CALLEE_RE)).try(&.[1])
         end
-        params.concat(dependency_callee_params(callee, route_path, source, path, base_path, 0)) if callee
+        params.concat(dependency_callee_params(callee, route_path, source, path, base_path, 0, side_effect: side_effect)) if callee
       end
       params
     end
 
-    # Memoised like `model_params_for`; the route only matters through the
-    # path parameter names, which are left out of the result.
-    @dependency_params_memo = Hash(Tuple(::String, ::String, ::String, Int32, Array(::String)), Array(Param)).new
+    # Only placeholder names and the use of the dependency result can
+    # vary between callers of the same dependency at the same depth.
+    @dependency_params_memo = Hash(Tuple(::String, ::String, ::String, Int32, Array(::String), Bool), Array(Param)).new
 
     private def dependency_callee_params(callee : ::String, route_path : ::String, source : ::String,
-                                         path : ::String, base_path : ::String, depth : Int32) : Array(Param)
-      key = {callee, path, base_path, depth, Noir::URLPath.names(route_path, Noir::URLPath::BRACE_CONVERTER).uniq!}
-      (@dependency_params_memo[key] ||= uncached_dependency_callee_params(callee, route_path, source, path, base_path, depth)).map(&.detached_copy)
+                                         path : ::String, base_path : ::String, depth : Int32, *, side_effect : Bool = false) : Array(Param)
+      key = {callee, path, base_path, depth, Noir::URLPath.names(route_path, Noir::URLPath::BRACE_CONVERTER).uniq!, side_effect}
+      (@dependency_params_memo[key] ||= uncached_dependency_callee_params(callee, route_path, source, path, base_path, depth, side_effect)).map(&.detached_copy)
     end
 
     # Depends(Owner.method) can name a class, including one imported
@@ -2564,7 +2591,7 @@ module Analyzer::Python
     end
 
     private def uncached_dependency_callee_params(callee : ::String, route_path : ::String, source : ::String,
-                                                  path : ::String, base_path : ::String, depth : Int32) : Array(Param)
+                                                  path : ::String, base_path : ::String, depth : Int32, side_effect : Bool) : Array(Param)
       module_name, _, name = callee.rpartition('.')
       unless module_name.empty?
         if params = class_method_params(module_name, name, route_path, source, path, base_path, depth)
@@ -2591,7 +2618,7 @@ module Analyzer::Python
         end
       end
       imports = find_fastapi_imported_modules(base_path, site[1], site[0])
-      extract_fastapi_handler_params(lines, def_idx, route_path, site[0], imports, site[1], base_path, depth + 1)
+      extract_fastapi_handler_params(lines, def_idx, route_path, site[0], imports, site[1], base_path, depth + 1, side_effect: side_effect)
     end
 
     CLASS_HEADER_RE          = /^(\s*)class\s+(#{PYTHON_VAR_NAME_REGEX})\s*(?:\(([^)]*)\))?\s*:/
