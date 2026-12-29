@@ -33,8 +33,9 @@ module Noir
       @raw = @offsets.chars
       @code = LuaCalleeExtractor.strip_non_code(@raw)
       @mask = CharOffsets.new(@code)
+      @masked_chars = @mask.chars
       stack = [] of Int32
-      @mask.chars.each_with_index do |char, i|
+      @masked_chars.each_with_index do |char, i|
         case char
         when '(', '[', '{' then stack << i
         when ')', ']', '}' then stack.pop?.try { |left| @pairs[left] = i }
@@ -44,10 +45,10 @@ module Noir
         start = @mask.begin(match)
         next if member_at?(start)
         open = @mask.end(match)
-        parens = @mask.chars[open]? == '('
+        parens = @masked_chars[open]? == '('
         close = parens ? @pairs[open]? : nil
         first = literal_at(parens ? open + 1 : open)
-        second = if first && @mask.chars[comma = skip_space(first.finish)]? == ','
+        second = if first && @masked_chars[comma = skip_space(first.finish)]? == ','
                    literal_at(comma + 1)
                  end
         @calls << Call.new(match[1]?, match[2], assigned_before(start), start,
@@ -57,7 +58,7 @@ module Noir
 
     private def assigned_before(start : Int32) : String?
       i = start - 1
-      chars = @mask.chars
+      chars = @masked_chars
       while i >= 0 && chars[i].whitespace?
         i -= 1
       end
@@ -75,7 +76,7 @@ module Noir
 
     def skip_space(start : Int32) : Int32
       i = start
-      while @mask.chars[i]?.try(&.whitespace?)
+      while i < @masked_chars.size && @masked_chars[i].ascii_whitespace?
         i += 1
       end
       i
@@ -85,7 +86,7 @@ module Noir
     # Two dots are concatenation, so the next name starts a new expression.
     def member_at?(start : Int32) : Bool
       i = start - 1
-      chars = @mask.chars
+      chars = @masked_chars
       while i >= 0 && chars[i].whitespace?
         i -= 1
       end
@@ -99,13 +100,15 @@ module Noir
       builder = nil
       loop do
         op = skip_space(part.finish)
-        break unless @mask.chars[op]? == '.'
-        return unless @mask.chars[op + 1]? == '.'
+        break unless @masked_chars[op]? == '.'
+        return unless @masked_chars[op + 1]? == '.'
         (builder ||= String::Builder.new) << part.text
         part = string_at(skip_space(op + 2)) || return
       end
-      return part unless builder
-      Literal.new((builder << part.text).to_s, part.finish)
+      # Lua strings can contain arbitrary bytes. Emit only complete UTF-8
+      # text, even when adjacent literals split a single code point.
+      part = Literal.new((builder << part.text).to_s, part.finish) if builder
+      part if part.text.valid_encoding?
     end
 
     private def string_at(start : Int32) : Literal?
@@ -120,21 +123,86 @@ module Noir
       end
       quote = chars[start]?
       return unless quote == '"' || quote == '\''
-      i = start + 1
-      while char = chars[i]?
-        if char == quote
-          text = @offsets.slice(start + 1, i)
-          text = text.gsub(/\\(["'\\])/, "\\1") if text.includes?('\\')
-          return Literal.new(text, i + 1)
+      # Keep the common unescaped path to one slice. Escape values are Lua
+      # bytes, so a multibyte character may span several escapes or operands.
+      segment = i = start + 1
+      decoded = nil
+      while i < chars.size
+        char = chars[i]
+        case char
+        when quote
+          tail = @offsets.slice(segment, i)
+          return Literal.new(decoded ? (decoded << tail).to_s : tail, i + 1)
+        when '\r', '\n'
+          return
+        when '\\'
+          decoded ||= String::Builder.new
+          decoded << @offsets.slice(segment, i) if segment < i
+          segment = i = read_escape(decoded, i + 1) || return
+        else
+          i += 1
         end
-        i += char == '\\' ? 2 : 1
       end
+    end
+
+    # Return the character position after a Lua short-string escape.
+    private def read_escape(out_text : String::Builder, pos : Int32) : Int32?
+      chars = @raw
+      char = chars[pos]? || return
+      i = pos + 1
+      case char
+      when '\\', '\'', '"' then out_text << char
+      when 'a'             then out_text << '\a'
+      when 'b'             then out_text << '\b'
+      when 'f'             then out_text << '\f'
+      when 'n'             then out_text << '\n'
+      when 'r'             then out_text << '\r'
+      when 't'             then out_text << '\t'
+      when 'v'             then out_text << '\v'
+      when '\r', '\n'
+        out_text << '\n'
+        other = char == '\n' ? '\r' : '\n'
+        i += 1 if chars[i]? == other
+      when 'z'
+        while chars[i]?.try(&.ascii_whitespace?)
+          i += 1
+        end
+      when '0'..'9'
+        byte = char.ord - '0'.ord
+        while i < pos + 3 && chars[i]?.try(&.ascii_number?)
+          byte = byte * 10 + chars[i].ord - '0'.ord
+          i += 1
+        end
+        return if byte > 255
+        out_text.write_byte(byte.to_u8)
+      when 'x'
+        high = chars[i]?.try(&.to_i?(16)) || return
+        low = chars[i + 1]?.try(&.to_i?(16)) || return
+        out_text.write_byte((high * 16 + low).to_u8)
+        i += 2
+      when 'u'
+        return unless chars[i]? == '{'
+        i += 1
+        codepoint = 0
+        while digit = chars[i]?.try(&.to_i?(16))
+          codepoint = codepoint * 16 + digit
+          return if codepoint > 0x10ffff
+          i += 1
+        end
+        return unless i > pos + 2 && chars[i]? == '}'
+        return if 0xd800 <= codepoint <= 0xdfff
+        out_text << codepoint.chr
+        i += 1
+      else
+        return
+      end
+      i
     end
 
     # Read one static component of a field access, either .key or ["key"].
     def field_at(pos : Int32) : Literal?
       start = skip_space(pos)
-      case @mask.chars[start]?
+      case @masked_chars[start]?
       when '.'
         if name = @mask.match(/\G\.\s*([A-Za-z_]\w*)/, start)
           Literal.new(name[1], @mask.end(name))
@@ -148,14 +216,14 @@ module Noir
 
     def assignment_at?(pos : Int32) : Bool
       equals = skip_space(pos)
-      @mask.chars[equals]? == '=' && @mask.chars[equals + 1]? != '='
+      @masked_chars[equals]? == '=' && @masked_chars[equals + 1]? != '='
     end
 
     # Bracket keys can contain characters that would terminate a regular
     # identifier. Require a single assignment operator after the closing ']'.
     def each_string_key(&)
       @pairs.each do |open, close|
-        next unless @mask.chars[open] == '['
+        next unless @masked_chars[open] == '['
         key = literal_at(open + 1)
         next unless key && skip_space(key.finish) == close
         equals = skip_space(close + 1)
@@ -176,7 +244,7 @@ module Noir
         if field_start
           if key = @mask.match(/\G([A-Za-z_]\w*)\s*=(?!=)/, i)
             result << {key[1], @mask.end(key)}
-          elsif @mask.chars[i] == '[' && (name = literal_at(i + 1)) && (finish = @pairs[i]?)
+          elsif @masked_chars[i] == '[' && (name = literal_at(i + 1)) && (finish = @pairs[i]?)
             equals = skip_space(finish + 1)
             if skip_space(name.finish) == finish && assignment_at?(equals)
               result << {name.text, equals + 1}
@@ -185,12 +253,12 @@ module Noir
         end
         # Commas and semicolons within a closure separate statements or
         # locals, not fields of the enclosing table.
-        if @mask.chars[i] == 'f' && (finish = LuaCalleeExtractor.function_end_at(@mask.chars, i, close))
+        if @masked_chars[i] == 'f' && (finish = LuaCalleeExtractor.function_end_at(@masked_chars, i, close))
           i = finish + 3
           field_start = false
           next
         end
-        field_start = @mask.chars[i].in?(',', ';')
+        field_start = @masked_chars[i].in?(',', ';')
         i = (@pairs[i]? || i) + 1
       end
       result
