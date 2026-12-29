@@ -414,3 +414,197 @@ describe "Java Spring nested predicates" do
     end
   end
 end
+
+describe "Java Spring router composition" do
+  it "combines typed child mounts before emitting leaves even when the child is read first" do
+    spring_source_scan({
+      "Child.java" => <<-JAVA,
+        package demo;
+        import org.springframework.web.reactive.function.server.*;
+        class Child {
+          RouterFunction<ServerResponse> routes() {
+            return route(path("/item"), this::read);
+          }
+          Object read(ServerRequest req) { return req.queryParam("page"); }
+        }
+        JAVA
+      "Middle.java" => <<-JAVA,
+        package demo;
+        import org.springframework.web.reactive.function.server.*;
+        class Middle {
+          Child child;
+          RouterFunction<ServerResponse> routes() {
+            return route().path("/v1", child::routes).build();
+          }
+        }
+        JAVA
+      "Main.java" => <<-JAVA,
+        package demo;
+        import org.springframework.web.reactive.function.server.*;
+        class Main {
+          RouterFunction<ServerResponse> routes(Middle middle) {
+            return nest(GET("/a"), middle.routes()).andNest(POST("/b"), middle.routes());
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url, e.handler.try(&.name), e.params.map(&.name), e.details.code_paths.first.line} }.should eq([
+        {"GET", "/a/v1/item", "Child.read", ["page"], 5},
+        {"POST", "/b/v1/item", "Child.read", ["page"], 5},
+      ])
+    end
+  end
+
+  it "uses only the imported type and the matching zero-argument overload" do
+    spring_source_scan({
+      "Main.java" => <<-JAVA,
+        package demo;
+        import api.Child;
+        import org.springframework.web.reactive.function.server.*;
+        class Main {
+          private Child child;
+          RouterFunction<ServerResponse> routes() {
+            return nest(path("/api"),this.child.routes());
+          }
+        }
+        JAVA
+      "First.java" => <<-JAVA,
+        package api;
+        class Child {
+          RouterFunction<ServerResponse> routes() { return route(GET("/one"), this::load); }
+          RouterFunction<ServerResponse> routes(int n) { return route(GET("/two"), this::load); }
+        }
+        JAVA
+      "Second.java" => <<-JAVA,
+        package elsewhere;
+        class Child {
+          RouterFunction<ServerResponse> routes() { return route(GET("/three"), this::load); }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map(&.url).sort!.should eq(["/api/one", "/three", "/two"])
+    end
+  end
+
+  it "keeps an independent bean and rejects conflicting method mounts" do
+    spring_source_scan({
+      "Parent.java" => <<-JAVA,
+        class Parent {
+          RouterFunction<ServerResponse> routes() {
+            return nest(POST("/hidden"), new Child().api()).andNest(GET("/public"), new Child().api());
+          }
+        }
+        JAVA
+      "Child.java" => <<-JAVA,
+        class Child {
+          @Bean RouterFunction<ServerResponse> api() { return route(GET("/x"), this::load); }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map(&.url).sort!.should eq(["/public/x", "/x"])
+    end
+  end
+
+  it "binds final predicate fields and static factories at their usage lines" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        package demo;
+        import static rules.Filters.READ;
+        import rules.Filters;
+        class Routes {
+          RouterFunction<ServerResponse> routes() {
+            return route(READ, this::read)
+              .andRoute(Filters.write(), this::save);
+          }
+          Object read(ServerRequest req) { return req.queryParam("q"); }
+          Object save(ServerRequest req) { return req.headers().firstHeader("X-Name"); }
+        }
+        JAVA
+      "Filters.java" => <<-JAVA,
+        package rules;
+        class Filters {
+          static final String ROOT = "/items";
+          static final RequestPredicate READ = GET(ROOT);
+          static RequestPredicate write() { return POST(ROOT).or(PUT("/update")); }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url, e.params.map(&.name), e.details.code_paths.first.line} }.should eq([
+        {"GET", "/items", ["q"], 6},
+        {"POST", "/items", ["X-Name"], 7},
+        {"PUT", "/update", ["X-Name"], 7},
+      ])
+    end
+  end
+
+  it "distinguishes a native nesting predicate from a lambda that only tests its path" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          RequestPredicate prefix() { return path("/a").and(GET("/b")); }
+          RequestPredicate update() { return r -> r.method() == HttpMethod.PUT && r.path().equals("/x"); }
+          RequestPredicate unknown() { return r -> other.path().equals("/bad"); }
+          RouterFunction<ServerResponse> routes() {
+            return nest(prefix(),route(path("/x"), this::read))
+              .andRoute(update(), this::save)
+              .andRoute(unknown(), this::save);
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url} }.should eq([{"GET", "/a/b/x"}, {"PUT", "/x"}])
+    end
+  end
+
+  it "resolves a final local separately from its field and rejects an unknown parameter" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          final RequestPredicate read = POST("/field");
+          RouterFunction<ServerResponse> local() {
+            final RequestPredicate read = GET("/local");
+            return route(read, this::load).andRoute(this.read, this::save);
+          }
+          RouterFunction<ServerResponse> unknown(RequestPredicate read) {
+            return route(read, this::ignored);
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url} }.should eq([{"GET", "/local"}, {"POST", "/field"}])
+    end
+  end
+
+  it "keeps the unmounted receiver and resolves a constructed handler only in its declaring class" do
+    spring_source_scan({
+      "Parent.java" => <<-JAVA,
+        class Parent {
+          Child child;
+          RouterFunction<ServerResponse> routes() {
+            return child.routes().andNest(path("/copy"), child.routes());
+          }
+        }
+        JAVA
+      "Child.java" => <<-JAVA,
+        class Child {
+          static RouterFunction<ServerResponse> routes() { return route(GET("/x"), new Child()::load); }
+          Object load(ServerRequest req) { return req.queryParam("page"); }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.url, e.handler.try(&.name), e.params.map(&.name)} }.should eq([
+        {"/x", "Child.load", ["page"]}, {"/copy/x", "Child.load", ["page"]},
+      ])
+    end
+  end
+end
+
+describe "Java Spring router composition prefilter" do
+  it "skips inline-only builders but keeps factories mounted within their callbacks" do
+    inline = %(route().nest(path("/api"), b -> b.GET("/x", this::read)).build())
+    Noir::JavaRouterComposition.mount_candidate?(inline).should be_false
+    mixed = %(route().path("/v1", b -> b.nest(GET("/docs"), child::routes)).build())
+    Noir::JavaRouterComposition.mount_candidate?(mixed).should be_true
+    Noir::JavaRouterComposition.mount_candidate?(%(nest(path("/api"), () -> other.routes()))).should be_true
+  end
+end

@@ -5,7 +5,7 @@ require "../../../miniparsers/java_parameter_extractor_ts"
 require "../../../miniparsers/java_callee_extractor"
 require "../../../miniparsers/spring_path_prefix_extractor_ts"
 require "../../../miniparsers/java_loop_binding_ts"
-require "../../../miniparsers/java_router_suppliers"
+require "../../../miniparsers/java_router_composition"
 require "../../../miniparsers/java_router_handlers"
 require "../../../miniparsers/java_router_predicates"
 require "../../../utils/js_literal_scanner"
@@ -35,7 +35,7 @@ module Analyzer::Java
     # before the `route(`.
     ROUTER_BLOCK_START_RE = /(?<![\w$])(?:route|nest|andRoute|andNest)\s*\(/
     # Do not consume route() itself: its builder can span several statements.
-    REGEX_ROUTE_CALL    = /(?<![\w$])(?:andRoute|route)\s*\((?=\s*(?:\(\s*)*(?:[\w$]+\s*\.\s*)*[\w$]+\s*\()|\.\s*(GET|POST|DELETE|PUT|PATCH|HEAD|OPTIONS)\s*\(/
+    REGEX_ROUTE_CALL    = /(?<![\w$])(?:andRoute|route)\s*\((?=\s*(?:\(\s*)*(?:[\w$]+\s*\.\s*)*[\w$]+\s*[(,])|\.\s*(GET|POST|DELETE|PUT|PATCH|HEAD|OPTIONS)\s*\(/
     ROUTER_PREDICATE_RE = /(?<![\w$])(?:methods?|path|GET|POST|DELETE|PUT|PATCH|HEAD|OPTIONS)\s*\(/
 
     SPRING_WEB_BIND_PACKAGE      = "org.springframework.web.bind.annotation."
@@ -280,8 +280,11 @@ module Analyzer::Java
       # servlet paths come from `spring_path_config` (application.yml
       # / .properties under each project root).
       java_files = get_files_by_extension(".java").reject { |path| JavaEngine.test_path?(base_relative_path(path)) }
+      routers = {} of String => Noir::JavaRouterComposition
       route_sources, path_configs, spring_property_maps, stomp_prefixes, meta_annotation_index, interface_route_index, injected_annotation_index, converted_type_index, advice_binders, path_prefix_rules =
-        build_spring_indexes(java_files)
+        build_spring_indexes(java_files, routers)
+      routers.each_value { |index| index_router_composition(index) }
+      routers.reject! { |_, index| index.empty? }
       # Class facts for `addPathPrefix` predicates, read only when a rule exists.
       prefix_types = Noir::SpringPathPrefix::TypeIndex.new
       unless path_prefix_rules.empty?
@@ -563,6 +566,9 @@ module Analyzer::Java
             constants = Noir::TreeSitterJavaRouteExtractor.extract_string_constants_from(root, content, project_constants)
             mount_constants = constants
             predicates = Noir::JavaRouterPredicates.new(root, content, ->(arg : String) { resolve_router_path(arg, constants) })
+            index = routers[project_root]?
+            scope = Noir::JavaRouterComposition::Scope.new(root, content) if index
+            index.bind(predicates, scope) if index && scope
             each_router_block(content) do |method_code, block_offset, block_byte|
               # Pick up `nest(RequestPredicates.path("/prefix"), ...)`
               # / `nest(path("/prefix"), ...)` byte ranges so verb
@@ -573,15 +579,16 @@ module Analyzer::Java
               # builder.GET("/name/{name}", ...))` surfaced as
               # `GET /name/{name}` instead of `GET /product/name/{name}`.
               calls = collect_router_route_calls(method_code, constants, predicates, block_byte)
-              route_blocks << {calls, collect_nest_prefixes(method_code, constants, root, content, block_offset, predicates, block_byte), block_offset}
+              next if calls.empty?
+              regions = collect_nest_prefixes(method_code, constants, root, content, block_offset, predicates, block_byte)
+              if index && scope && index.mounts? && (outer = index.prefixes(scope, root, content, block_byte))
+                regions.unshift({0, method_code.size, outer})
+              end
+              route_blocks << {calls, regions, block_offset}
               calls.each do |call|
                 next unless lambda = call[5]
                 lambda_handler_texts[{block_offset, call[0]}] = lambda
               end
-            end
-
-            if content.includes?("Supplier") && route_blocks.any? { |_, regions, _| !regions.empty? }
-              apply_supplier_mounts(route_blocks, Noir::JavaRouterSuppliers.bindings(root, content))
             end
 
             wanted = Set(String).new
@@ -654,6 +661,26 @@ module Analyzer::Java
       @result
     end
 
+    # Resolve declarations before mounts, and mounts before emitting
+    # endpoints. Only candidate files take an additional parse.
+    private def index_router_composition(index : Noir::JavaRouterComposition)
+      {index.predicate_files, index.mount_files}.each_with_index do |files, phase|
+        files.each do |path|
+          content = JavaEngine.strip_comments(read_file_content(path))
+          Noir::TreeSitter.parse_java(content) do |root|
+            constants = Noir::TreeSitterJavaRouteExtractor.extract_string_constants_from(root, content, java_project_constants(path))
+            resolve = ->(arg : String) { resolve_router_path(arg, constants) }
+            parser = Noir::JavaRouterPredicates.new(root, content, resolve)
+            if phase.zero?
+              index.add_predicates(root, content, parser)
+            else
+              index.add_mounts(root, content, parser, &resolve)
+            end
+          end
+        end
+      end
+    end
+
     # Build path configs, STOMP destination prefixes, meta-annotation index,
     # and interface-route index for the pre-filtered `.java` source set.
     #
@@ -661,7 +688,7 @@ module Analyzer::Java
     # most one tree-sitter parse per file (previously three independent
     # passes). Interface routes need a complete meta index, so they run as
     # a second pass over just the interface and abstract class candidates.
-    private def build_spring_indexes(java_files : Array(String)) : Tuple(
+    private def build_spring_indexes(java_files : Array(String), routers : Hash(String, Noir::JavaRouterComposition)) : Tuple(
       Array(RouteSource),
       Hash(String, SpringPathConfig),
       Hash(String, Hash(String, String)),
@@ -700,6 +727,14 @@ module Analyzer::Java
         content = read_file_content(path)
         # Keep source order and only retain paths, never whole file bodies
         # or syntax trees. Every file still contributes to module indexes.
+        if content_matches?(content, Noir::JavaRouterComposition::CANDIDATE)
+          if content_matches?(content, Noir::JavaRouterComposition::PREDICATE)
+            (routers[project_root] ||= Noir::JavaRouterComposition.new).predicate_files << path
+          end
+          if content.includes?("RouterFunction") && Noir::JavaRouterComposition.mount_candidate?(content)
+            (routers[project_root] ||= Noir::JavaRouterComposition.new).mount_files << path
+          end
+        end
         contract_files << path if content_matches?(content, INTERFACE_OR_ABSTRACT_RE)
         annotated = content_matches?(content, ANY_BINDING_RE)
         security = content_matches?(content, SPRING_SECURITY_FILE_RE)
@@ -1267,7 +1302,8 @@ module Analyzer::Java
         # both constrain the predicate to GET.
         predicate = path ? handler_arg : first_arg
         has_pattern = verb && arg_list.size >= (path ? 3 : 2) && predicate &&
-                      !predicate.includes?("->") && predicate.matches?(ROUTER_PREDICATE_RE)
+                      !predicate.includes?("->") && (predicate.matches?(ROUTER_PREDICATE_RE) ||
+                                                     predicates.named?(block_byte + match.byte_end(0) - 1, path ? 1_u32 : 0_u32))
 
         # A route predicate may contain several verbs. Consume the whole
         # expression once so a qualified .GET() inside an OR or a negation
@@ -1641,28 +1677,6 @@ module Analyzer::Java
     alias NestRegion = Tuple(Int32, Int32, Array(NestBranch)?)
 
     NO_NEST = [NestBranch.new]
-
-    # A supplier builds its routes outside the nest's argument range.
-    # Carry all enclosing prefixes to that builder as one outer region.
-    private def apply_supplier_mounts(blocks : Array(Tuple(Array(RouterCall), Array(NestRegion), Int32)),
-                                      bindings : Hash(Int32, Noir::JavaRouterSuppliers::Span))
-      return if bindings.empty?
-      mounts = Hash(Noir::JavaRouterSuppliers::Span, Array(NestBranch)).new { |hash, span| hash[span] = [] of NestBranch }
-      blocks.each do |_, regions, offset|
-        regions.each do |start, _, _|
-          span = bindings[offset + start]? || next
-          enclosing = regions.select { |left, right, _| left <= start && start < right }
-          next if enclosing.any? { |region| region[2].nil? }
-          mounts[span].concat(nest_paths(enclosing))
-        end
-      end
-      blocks.each do |calls, regions, offset|
-        next if calls.empty?
-        mounts.each do |span, paths|
-          regions.unshift({0, span.end - offset, paths.uniq}) if span.includes?(offset)
-        end
-      end
-    end
 
     private def nest_paths(enclosing : Array(NestRegion)) : Array(NestBranch)
       paths = nil
