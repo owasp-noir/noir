@@ -30,6 +30,9 @@ module Noir
     getter offsets : CharOffsets
     getter mask : CharOffsets
 
+    # A grouped call can be the first statement after a parameter list.
+    @parameter_end : Int32?
+
     def initialize(content : String)
       @offsets = CharOffsets.new(content, paired_newlines: true)
       @raw = @offsets.chars
@@ -63,28 +66,90 @@ module Noir
           next
         end
         last = before_space(i) - 1
-        openers << i if last >= 0 && identifier_char?(@masked_chars[last])
+        openers << i if last >= 0 && (identifier_char?(@masked_chars[last]) || @masked_chars[last] == ')')
       end
       openers
     end
 
-    # Read at most a name and its receiver immediately before the opener.
-    # Delimiters in strings and comments are already hidden by the mask.
+    # Unwrap only a complete identifier or a single dotted field. The
+    # first parentheses in factory(f)(x) hold the arguments of factory.
+    private def grouped_start(start : Int32, right : Int32) : Int32?
+      loop do
+        left = before_space(start) - 1
+        return unless left >= 0 && @masked_chars[left] == '('
+        start = left
+        break if @pairs[left]? == right
+      end
+      previous = before_space(start)
+      if previous > 0 && previous - 1 != @parameter_end
+        char = @masked_chars[previous - 1]
+        return if char.in?(')', ']', '}', '"', '\'')
+        if identifier_char?(char)
+          word = identifier_start(previous) || return
+          return unless LuaCalleeExtractor::KEYWORDS.includes?(@mask.slice(word, previous))
+        end
+      end
+      start
+    end
+
+    # Adjacent calls often share a receiver and method. Identifiers are
+    # ASCII, so their byte length equals their character count.
+    private def call_identifier(start : Int32, finish : Int32, previous : String?) : String
+      byte = @mask.byte(start)
+      length = finish - start
+      if previous && previous.bytesize == length && @code.to_slice[byte, length] == previous.to_slice
+        return previous
+      end
+      @code.byte_slice(byte, length)
+    end
+
     private def read_call(open : Int32)
       finish = before_space(open)
+      if @masked_chars[finish - 1] == ')'
+        right = finish - 1
+        return if right == @parameter_end
+        finish = before_space(right)
+        while finish > 0 && @masked_chars[finish - 1] == ')'
+          finish = before_space(finish - 1)
+        end
+      end
       name = identifier_start(finish) || return
+      prior = @calls.last?
       start = name
-      separator = before_space(name) - 1
+      previous = before_space(name)
+      separator = previous - 1
       # A double colon terminates a label.
       colon = separator >= 0 && @masked_chars[separator] == ':' &&
               (separator == 0 || @masked_chars[separator - 1] != ':')
       if colon || member_dot?(separator)
         last = before_space(separator)
         start = identifier_start(last) || return
-        return if member_at?(start)
-        receiver = @mask.slice(start, last)
+        previous = before_space(start)
+        return if member_dot?(previous - 1)
+        receiver = call_identifier(start, last, prior.try(&.receiver))
       end
 
+      if right
+        return if colon
+        start = grouped_start(start, right) || return
+        previous = before_space(start)
+      end
+      if LuaCalleeExtractor.function_keyword_at?(@masked_chars, previous - "function".size)
+        @parameter_end = @pairs[open]?
+        return
+      end
+      identifier = call_identifier(name, finish, prior.try(&.name))
+      if !receiver && LuaCalleeExtractor::KEYWORDS.includes?(identifier)
+        @parameter_end = @pairs[open]? if identifier == "function"
+        return
+      end
+
+      first, second, close = call_arguments_at(open)
+      @calls << Call.new(receiver, identifier, assigned_before(previous), start,
+        @offsets.line(start), first, second, close)
+    end
+
+    private def call_arguments_at(open : Int32)
       parens = @masked_chars[open] == '('
       close = parens ? @pairs[open]? : nil
       first = if parens
@@ -96,8 +161,7 @@ module Noir
       second = if first && @masked_chars[comma = skip_space(first.finish)]? == ','
                  literal_at(comma + 1, argument: parens)
                end
-      @calls << Call.new(receiver, @mask.slice(name, finish), assigned_before(start), start,
-        @offsets.line(start), first, second, close)
+      {first, second, close}
     end
 
     private def before_space(pos : Int32) : Int32
@@ -119,8 +183,8 @@ module Noir
       i if i < finish && !@masked_chars[i].ascii_number?
     end
 
-    private def assigned_before(start : Int32) : String?
-      equals = before_space(start) - 1
+    private def assigned_before(previous : Int32) : String?
+      equals = previous - 1
       return unless equals > 0 && @masked_chars[equals] == '='
       finish = before_space(equals)
       name = identifier_start(finish) || return
@@ -271,14 +335,24 @@ module Noir
       i
     end
 
+    private def identifier_end(start : Int32) : Int32?
+      char = @masked_chars[start]? || return
+      return unless char.ascii_letter? || char == '_'
+      finish = start + 1
+      while finish < @masked_chars.size && identifier_char?(@masked_chars[finish])
+        finish += 1
+      end
+      finish
+    end
+
     # Read one static component of a field access, either .key or ["key"].
     def field_at(pos : Int32) : Literal?
       start = skip_space(pos)
       case @masked_chars[start]?
       when '.'
-        if name = @mask.match(/\G\.\s*([A-Za-z_]\w*)/, start)
-          Literal.new(name[1], @mask.end(name))
-        end
+        name = skip_space(start + 1)
+        finish = identifier_end(name) || return
+        Literal.new(@mask.slice(name, finish), finish)
       when '['
         close = @pairs[start]? || return
         name = literal_at(start + 1) || return
@@ -314,8 +388,14 @@ module Noir
         i = skip_space(i)
         break if i >= close
         if field_start
-          if key = @mask.match(/\G([A-Za-z_]\w*)\s*=(?!=)/, i)
-            result << {key[1], @mask.end(key)}
+          if finish = identifier_end(i)
+            equals = skip_space(finish)
+            if assignment_at?(equals)
+              result << {@mask.slice(i, finish), equals + 1}
+              i = equals + 1
+              field_start = false
+              next
+            end
           elsif @masked_chars[i] == '[' && (name = literal_at(i + 1)) && (finish = @pairs[i]?)
             equals = skip_space(finish + 1)
             if skip_space(name.finish) == finish && assignment_at?(equals)
