@@ -347,6 +347,30 @@ module Noir
       span[0].in?(:string, :heredoc, :command)
     end
 
+    # Only consumers asking for locations pay for this index. A parser
+    # may visit many classes in one file, in any order.
+    private getter line_breaks : Array(Int32) do
+      breaks = [] of Int32
+      @masked.each_with_index do |c, pos|
+        breaks << pos if c == '\n' || (c == '\r' && @masked[pos + 1]? != '\n')
+      end
+      breaks
+    end
+
+    def line_at(pos : Int32) : Int32
+      breaks = line_breaks
+      (breaks.bsearch_index { |i| i >= pos } || breaks.size) + 1
+    end
+
+    # Like without_comments, for a single declaration's leading text.
+    # Search disjoint spans so slicing one prelude never copies the file.
+    def prelude(from : Int32, to : Int32) : String
+      return "" if from >= to
+      first = @spans.bsearch_index { |(_, _, stop)| stop > from }
+      return source(from...to) unless first && @spans[first][1] < to
+      render_slice(from, to, first, keep_docblocks: true)
+    end
+
     # The source with its comments blanked to spaces and everything else —
     # string literals, heredocs, inline HTML — left as written. Same length and
     # line breaks as the source, so offsets and line numbers computed on it
@@ -361,20 +385,26 @@ module Noir
       first = @spans.index { |(kind, start, _)| kind == :comment && !(keep_docblocks && docblock?(start)) }
       return @source unless first
 
+      render_slice(0, @size, first, keep_docblocks)
+    end
+
+    private def render_slice(from : Int32, to : Int32, first : Int32, keep_docblocks : Bool) : String
       original = @original
-      # Write directly from the original buffer. An extra character array
-      # and a filtered copy of every comment span can dwarf the output.
-      String.build(@source.bytesize) do |io|
-        pos = 0
+      capacity = from == 0 && to == @size ? @source.bytesize : to - from
+      String.build(capacity) do |io|
+        pos = from
         (first...@spans.size).each do |idx|
           kind, start, stop = @spans[idx]
+          break if start >= to
           next unless kind == :comment
           next if keep_docblocks && docblock?(start)
+          start = Math.max(start, from)
+          stop = Math.min(stop, to)
           write_original(io, original, pos, start)
           (start...stop).each { |i| io << (original[i].in?('\n', '\r') ? original[i] : ' ') }
           pos = stop
         end
-        write_original(io, original, pos, @size)
+        write_original(io, original, pos, to)
       end
     end
 
