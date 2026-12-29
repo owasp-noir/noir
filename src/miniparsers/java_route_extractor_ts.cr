@@ -90,8 +90,9 @@ module Noir
       getter mapping : ClassMapping?
       getter line : Int32
       getter mapped_methods : Set(UInt32)
+      getter scoped_name : String
 
-      def initialize(@class_name, @parents, @mapping, @line, @mapped_methods = Set(UInt32).new)
+      def initialize(@class_name, @parents, @mapping, @line, @mapped_methods = Set(UInt32).new, @scoped_name = @class_name)
       end
 
       def interface_names : Array(String)
@@ -228,7 +229,7 @@ module Noir
       constants ||= extract_string_constants_from(root, source)
       meta_mappings = external_meta_mappings.dup
       collect_meta_mappings(root, source, constants, meta_mappings)
-      walk_classes(root, source, [""], [] of String, [] of Param, routes, constants, meta_mappings, inert_annotations, inherited)
+      walk_classes(root, source, routes, constants, meta_mappings, inert_annotations, inherited)
       collect_gateway_routes(source, constants, routes)
       routes
     end
@@ -425,73 +426,92 @@ module Noir
       end
     end
 
+    # Spring PathPattern.combine keeps an empty method path distinct
+    # from "/". With a non-empty method path, a final /* or /** is
+    # replaced by that path, unless the pattern already matches it.
+    def combine_paths(prefix : String, path : String) : String
+      return prefix if path.empty?
+      return path if prefix.empty?
+      tree = prefix.ends_with?("/**")
+      return Noir::URLPath.join_absorbing(prefix, path) unless tree || prefix.ends_with?("/*")
+
+      stem = prefix.byte_slice(0, prefix.bytesize - (tree ? 3 : 2))
+      return Noir::URLPath.join_rooted(stem, path) if stem.empty?
+
+      child = path.lchop('/')
+      if child != prefix.lchop('/') && covers_method_path?(stem.lchop('/'), child, tree)
+        return path
+      end
+      Noir::URLPath.join_absorbing(stem, path)
+    end
+
+    # A captured variable always participates in the combined path.
+    # Match only simple segment globs, with no brace or escape syntax.
+    private def covers_method_path?(stem : String, path : String, tree : Bool) : Bool
+      return false if stem.includes?('{')
+      parts = stem.split('/')
+      segments = path.split('/')
+      return false unless tree ? segments.size >= parts.size : segments.size == parts.size + 1
+      parts.each_with_index do |part, i|
+        next if part == segments[i]
+        return false unless part.includes?('*') || part.includes?('?')
+        return false if part.includes?('[') || part.includes?('}') || part.includes?('\\')
+        return false unless File.match?(part, segments[i])
+      end
+      true
+    end
+
     # ---- private helpers ----------------------------------------------
 
-    # Walk every class/interface/record declaration (including nested). Interfaces
-    # are relevant for Spring Cloud Feign (`@FeignClient` + method
-    # `@*Mapping` annotations) and Spring HTTP Interface clients
-    # (`@HttpExchange` / `@*Exchange`). `outer_prefix` is the path prefix
-    # accumulated from enclosing scopes.
+    # Spring registers each handler type independently. Only its own
+    # mapping (or one inherited from a supertype) applies to its methods.
+    # Enclosing types can contain controllers even when they are not
+    # themselves handlers, e.g. an interface containing a static class.
     private def walk_classes(node : LibTreeSitter::TSNode,
                              source : String,
-                             outer_prefixes : Array(String),
-                             outer_verbs : Array(String),
-                             outer_params : Array(Param),
                              routes : Array(Route),
                              constants : Hash(String, String),
                              meta_mappings : Hash(String, ClassMapping),
                              inert_annotations : Set(String)?,
                              inherited : Hash(String, ClassMapping)?,
-                             outer_unresolved : Bool = false)
+                             depth : Int32 = 0)
+      return if depth > Noir::TreeSitter::MAX_AST_DEPTH
       ty = Noir::TreeSitter.node_type(node)
       if ty == "class_declaration" || ty == "interface_declaration" || ty == "record_declaration"
-        if ty == "interface_declaration" && !endpoint_interface?(node, source)
-          return
-        end
-
-        # An `abstract` base is never mapped directly — its routes only
-        # exist through a concrete subclass (resolved separately via the
-        # inherited-route index). Walk into it for nested types but don't
-        # emit its own method routes, otherwise an un-prefixed phantom
-        # endpoint (e.g. `GET /list` for `BaseController.list`) leaks.
-        #
-        # Likewise Spring registers handlers only on controller types: a
-        # `@Service` with a stray `@PostMapping` is not a route.
-        skip_methods = ty != "interface_declaration" &&
-                       (abstract_class?(node, source) || non_controller_bean?(node, source) ||
-                        spring6_non_controller?(node, source, inert_annotations))
+        return unless body = Noir::TreeSitter.field(node, "body")
+        # Abstract bases and ordinary interfaces contribute methods via
+        # the contract index, never as standalone endpoints.
+        skip_methods = if ty == "interface_declaration"
+                         !endpoint_interface?(node, source)
+                       else
+                         abstract_class?(node, source) || non_controller_bean?(node, source) ||
+                           spring6_non_controller?(node, source, inert_annotations)
+                       end
 
         class_name = class_simple_name(node, source)
-        mapping = class_mapping(node, source, constants, class_name, meta_mappings)
-        mapping ||= inherited.try(&.[class_name]?)
-        mapping ||= ClassMapping.new([] of String, [] of String)
-        unresolved = outer_unresolved || mapping.prefix_unresolved?
-        class_prefixes = mapping.paths
-        class_prefixes = [""] if class_prefixes.empty?
-        prefixes = [] of String
-        outer_prefixes.each do |outer_prefix|
-          class_prefixes.each do |class_prefix|
-            prefixes << Noir::URLPath.join_absorbing(outer_prefix, class_prefix)
+        unless skip_methods
+          mapping = class_mapping(node, source, constants, class_name, meta_mappings)
+          if !mapping && inherited && !inherited.empty?
+            mapping = inherited[JvmTsHelpers.java_type_name(node, class_name, source)]?
           end
+          mapping ||= ClassMapping.new([] of String, [] of String)
+          prefixes = mapping.paths.empty? ? [""] : mapping.paths
         end
-        verbs = (outer_verbs + mapping.verbs).uniq
-        params = outer_params + mapping.params
 
-        if body = Noir::TreeSitter.field(node, "body")
-          Noir::TreeSitter.each_named_child(body) do |member|
-            case Noir::TreeSitter.node_type(member)
-            when "method_declaration"
-              collect_method_routes(member, source, class_name, prefixes, verbs, params, routes, constants, meta_mappings, unresolved) unless skip_methods
-            when "class_declaration", "interface_declaration", "record_declaration"
-              walk_classes(member, source, prefixes, verbs, params, routes, constants, meta_mappings, inert_annotations, inherited, unresolved)
-            end
+        Noir::TreeSitter.each_named_child(body) do |member|
+          case Noir::TreeSitter.node_type(member)
+          when "method_declaration"
+            next unless mapping && prefixes
+            collect_method_routes(member, source, class_name, prefixes, mapping.verbs, mapping.params, routes, constants, meta_mappings, mapping.prefix_unresolved?)
+          when "class_declaration", "interface_declaration", "record_declaration"
+            walk_classes(member, source, routes, constants, meta_mappings, inert_annotations, inherited, depth + 1)
           end
         end
         return
       end
 
       Noir::TreeSitter.each_named_child(node) do |child|
-        walk_classes(child, source, outer_prefixes, outer_verbs, outer_params, routes, constants, meta_mappings, inert_annotations, inherited, outer_unresolved)
+        walk_classes(child, source, routes, constants, meta_mappings, inert_annotations, inherited, depth + 1)
       end
     end
 
@@ -504,16 +524,16 @@ module Noir
                                       depth : Int32 = 0)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
 
-      # Both interfaces and `abstract` base classes can declare routes
-      # that a concrete controller inherits, so index either under its
-      # simple name.
+      # Interfaces and abstract bases can both declare inherited routes.
+      # Keep nested contracts distinct from same-named top-level types.
       ty = Noir::TreeSitter.node_type(node)
       indexable = ty == "interface_declaration" || (ty == "class_declaration" && abstract_class?(node, source))
       if indexable
         type_name = class_simple_name(node, source)
         mapping = class_mapping(node, source, constants, type_name, meta_mappings)
+        key = JvmTsHelpers.java_type_name(node, type_name, source)
         if contracts
-          contracts[type_name] = Contract.new(contract_parameters(node, source), contract_parents(node, source), mapping)
+          contracts[key] = Contract.new(contract_parameters(node, source), contract_parents(node, source), mapping)
           mapping = nil
         end
         mapping ||= ClassMapping.new([] of String, [] of String)
@@ -522,13 +542,15 @@ module Noir
 
         if body = Noir::TreeSitter.field(node, "body")
           Noir::TreeSitter.each_named_child(body) do |member|
-            next unless Noir::TreeSitter.node_type(member) == "method_declaration"
-            collect_method_routes(member, source, type_name, prefixes, mapping.verbs, mapping.params, routes[type_name], constants, meta_mappings, mapping.prefix_unresolved?)
+            case Noir::TreeSitter.node_type(member)
+            when "method_declaration"
+              collect_method_routes(member, source, type_name, prefixes, mapping.verbs, mapping.params, routes[key], constants, meta_mappings, mapping.prefix_unresolved?)
+            when "interface_declaration", "class_declaration", "record_declaration"
+              walk_interface_routes(member, source, routes, constants, meta_mappings, contracts, depth + 1)
+            end
           end
         end
-        # Interfaces never enclose a controller; an abstract class might
-        # nest one, so keep descending for the class case.
-        return if ty == "interface_declaration"
+        return
       end
 
       Noir::TreeSitter.each_named_child(node) do |child|
@@ -550,7 +572,7 @@ module Noir
           mapping = class_mapping(node, source, constants, class_name, meta_mappings)
           implementations << ControllerInterfaceImplementation.new(
             class_name, parents, mapping, Noir::TreeSitter.node_start_row(node),
-            spring_mapped_methods(node, source, meta_mappings)
+            spring_mapped_methods(node, source, meta_mappings), JvmTsHelpers.java_type_name(node, class_name, source)
           )
         end
       end
@@ -714,7 +736,7 @@ module Noir
         # four routes.
         paths.each do |path|
           class_prefixes.each do |class_prefix|
-            full = Noir::URLPath.join_absorbing(class_prefix, path)
+            full = combine_paths(class_prefix, path)
             verbs.each do |verb|
               routes << Route.new(verb, full, class_name, method_name, ann_line, route_params, signature_line, unresolved, LibTreeSitter.ts_node_start_byte(method))
             end

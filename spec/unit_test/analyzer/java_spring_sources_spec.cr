@@ -31,6 +31,78 @@ ensure
 end
 
 describe "Java Spring route source selection" do
+  it "uses Spring path combination for inherited interface and abstract base methods" do
+    spring_source_scan({
+      "Orders.java" => <<-JAVA,
+        package demo;
+        import org.springframework.web.bind.annotation.*;
+        @RequestMapping("/shop/*")
+        interface Orders { @GetMapping("/orders") String list(); }
+
+        @RestController class Store implements Orders {
+          public String list() { return ""; }
+        }
+        JAVA
+      "Archive.java" => <<-JAVA,
+        package demo;
+        import org.springframework.web.bind.annotation.*;
+        abstract class Base { @GetMapping("/old") String old() { return ""; } }
+
+        @RestController @RequestMapping("/archive/**") class Archive extends Base {}
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map(&.url).sort!.should eq(["/archive/old", "/shop/orders"])
+    end
+  end
+
+  it "resolves nested contracts in the declaring scope without replacing package-level contracts" do
+    spring_source_scan({
+      "Module.java" => <<-JAVA,
+        package demo;
+        import org.springframework.web.bind.annotation.*;
+        @RequestMapping("/top")
+        interface Api { @GetMapping("/top-level") String list(); }
+        @RestController class Top implements Api { public String list() { return ""; } }
+
+        interface Module {
+          @RequestMapping("/nested/*")
+          interface Api { @GetMapping("/items") String list(); }
+          interface Catalog extends Api {}
+          @RestController class Store implements Catalog {
+            public String list() { return ""; }
+            @PostMapping("/new") void create() {}
+          }
+        }
+        @RestController @RequestMapping("/other")
+        class Other implements Module.Api { public String list() { return ""; } }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map(&.url).sort!.should eq(["/nested/items", "/nested/new", "/other/items", "/top/top-level"])
+    end
+  end
+
+  it "resolves an imported enclosing type when the implementation names its nested API" do
+    spring_source_scan({
+      "Endpoints.java" => <<-JAVA,
+        package contracts;
+        import org.springframework.web.bind.annotation.*;
+        public interface Endpoints {
+          interface Api { @GetMapping("/items") String list(); }
+        }
+        JAVA
+      "Store.java" => <<-JAVA,
+        package demo;
+        import contracts.Endpoints;
+        import org.springframework.web.bind.annotation.*;
+        @RestController class Store implements Endpoints.Api {
+          public String list() { return ""; }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map(&.url).should eq(["/items"])
+    end
+  end
+
   it "leaves unrelated classes out of the contract and route passes while keeping module resources" do
     spring_source_scan({
       "Service.java"           => "package demo; class Service { int total() { return 3; } }",
