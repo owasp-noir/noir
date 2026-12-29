@@ -128,7 +128,7 @@ class ReportIntegrity(unittest.TestCase):
                 compare_raw([A], ambiguous)
 
     def test_escaped_duplicate_key(self):
-        raw = r'{"schema_version":1,"errors":[1],"erro\u0072s":[],"endpoints":[]}'
+        raw = r'{"schema_version":1,"errors":[1],"error\u0073":[],"endpoints":[]}'
         with self.assertRaisesRegex(ValueError, "duplicate.*errors"):
             compare_raw([A], raw)
 
