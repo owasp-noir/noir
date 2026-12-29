@@ -30,6 +30,7 @@ FunctionalTester.new("fixtures/zig/cli_args/", {:techs => 1, :endpoints => args_
 inline_args_endpoints = [
   build.call("cli://tool", [
     Param.new("color", "", "flag"),
+    Param.new("verbose", "", "flag"),
     Param.new("dry-run", "", "flag"),
     Param.new("test", "", "flag"),
     Param.new("output", "", "flag"),

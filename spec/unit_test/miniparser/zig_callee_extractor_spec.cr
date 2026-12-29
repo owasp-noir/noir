@@ -228,6 +228,30 @@ describe Noir::ZigCalleeExtractor do
     Noir::ZigCalleeExtractor.callees_for_body(inner[:body], "main.zig", inner[:start_line]).map(&.[0]).should eq ["shared", "hidden"]
   end
 
+  it "keeps calls in local tests out of the enclosing function" do
+    body = <<-ZIG
+      beginWork();
+      const Local = struct {
+          test "한글 }" { if (ok()) { shared(); } }
+          test @"test" { hidden(); }
+          test { check(); }
+          fn @"test"() void { separate(); }
+      };
+      shared();
+      Local.@"test"();
+      ZIG
+    Noir::ZigCalleeExtractor.callees_for_body(body, "app.zig", 10).should eq [
+      {"beginWork", "app.zig", 10},
+      {"shared", "app.zig", 17},
+      {"Local.@\"test\"", "app.zig", 18},
+    ]
+  end
+
+  it "skips a local test even when there are no local functions" do
+    body = "const Local = struct { test { skip(); } };\r\ncontest();"
+    Noir::ZigCalleeExtractor.callees_for_body(body, "app.zig", 1).should eq [{"contest", "app.zig", 2}]
+  end
+
   it "counts CRLF across filtered calls, duplicates and multiline access" do
     source = "go();\r\nstd.debug.print(\"한글\", .{});\r\ngo();\r\nqueue\r\n . push();\r\nendTask();"
     Noir::ZigCalleeExtractor.callees_for_body(source, "app.zig", 10).should eq [

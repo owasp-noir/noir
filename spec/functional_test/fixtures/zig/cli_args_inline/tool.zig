@@ -13,7 +13,15 @@ fn other() void {
 }
 
 fn parseMore() void {
-    const Options = struct { @"dry-run": bool, @"test": bool };
+    const Options = struct {
+        pub fn init() @This() {
+            return .{};
+        }
+
+        verbose: bool = false,
+        @"dry-run": bool = false,
+        @"test": bool = false,
+    };
     _ = alt.parse(Options, allocator, .print);
     _ = unrelated.alt.parse(struct { foreign: bool }, allocator, .print);
 }
