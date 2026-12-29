@@ -14,7 +14,8 @@ module Noir::Keystone
     return configs if factories.empty?
     JSHandlerTable.each_module_call(source, path, false) do |call, bindings|
       fn = TreeSitter.field(call, "function") || next
-      next unless factories.includes?(TreeSitter.node_text(fn, source))
+      callee = bindings.static_callee(fn) || next
+      next unless factories.includes?(callee)
       args = TreeSitter.field(call, "arguments") || next
       arg = TreeSitter.first_named_arg(args) || next
       options = bindings.resolve_value(arg)

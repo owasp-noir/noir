@@ -20,7 +20,7 @@ class Noir::PythonNiceGUI
       target = @index.import_target(call.callee, call.scope, call.row)
       if target == "nicegui.ui.run"
         run = call
-      elsif !call.scope && target.try(&.starts_with?("nicegui.ui.")) && ELEMENTS.includes?(call.name)
+      elsif !call.scope && (widget = target.try(&.lchop?("nicegui.ui."))) && ELEMENTS.includes?(widget)
         element = true
       end
       row = call.definition_row || next

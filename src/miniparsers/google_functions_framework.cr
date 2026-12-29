@@ -22,7 +22,8 @@ module Noir::GoogleFunctionsFramework
 
     JSHandlerTable.each_module_call(source, path, callees) do |call, bindings|
       func = TreeSitter.field(call, "function") || next
-      next unless names.includes?(TreeSitter.node_text(func, source).delete(" \t\n\r"))
+      callee = bindings.static_callee(func) || next
+      next unless names.includes?(callee)
       args = TreeSitter.field(call, "arguments") || next
       parts = [] of LibTreeSitter::TSNode
       TreeSitter.each_named_arg(args) { |arg| parts << arg }

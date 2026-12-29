@@ -50,4 +50,17 @@ describe Noir::Keystone do
     configs.map(&.ui).should eq ["/desk", "/", nil]
     configs.map(&.graphql).uniq!.should eq ["/api/graphql"]
   end
+
+  it "follows static namespace config calls without guessing computed factories" do
+    source = <<-JS
+      import * as ks from '@keystone-6/core'
+      ks['config']({ui:{basePath:'/portal'}})
+      ks /* admin */ .config({ui:{basePath:'/editor'}})
+      const key = 'config' as const
+      ks[key]({ui:{basePath:'/typed'}})
+      ks[choose()]({})
+      ks.local.config({})
+      JS
+    Noir::Keystone.extract(source, "keystone.ts").map(&.ui).should eq %w[/portal /editor /typed]
+  end
 end

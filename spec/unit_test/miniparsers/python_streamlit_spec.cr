@@ -81,4 +81,17 @@ describe Noir::PythonStreamlit do
     app.page_scripts.should eq ["sections/2_Sales.py"]
     app.pages.map(&.path).should eq ["", "Sales"]
   end
+
+  it "matches the full Page expression and resolves constant query keys" do
+    app = streamlit_app(<<-PY)
+      import streamlit as st
+      KEY = 'tags'
+      st.query_params.get_all(KEY)
+      saved = st.Page('목록.py')
+      other = st.Page('discard.py').other()
+      st.navigation(['home.py', saved, other, st.Page('skip.py').other()])
+      PY
+    app.pages.map(&.path).should eq ["", "목록"]
+    app.query_keys.should eq ["tags"]
+  end
 end
