@@ -99,6 +99,13 @@ module Analyzer::Rust
 
     ROUTE_EVIDENCE_RE = /(?:\b(?:route|api_route(?:_with)?|route_service|nest_service|fallback(?:_service)?)\s*[(\/]|RouteBuilder|RouterBuilder|utoipa::path)/
 
+    # On small files without cfg there is no shared masking cost to
+    # amortize. Let the AST reject stray comment and string matches.
+    private def evidence_view(source : String) : String?
+      return if source.bytesize < 32 * 1024 && !source.includes?("cfg")
+      Noir::RustCodeView.byte_view(source)
+    end
+
     # A cheap raw match can come from documentation, a string, or an
     # entire cfg(test) module. Reuse the byte-aligned view for cfg offsets.
     private def active_evidence?(code : String, pattern : Regex, regions : Array(ByteRange)) : Bool
@@ -116,9 +123,9 @@ module Analyzer::Rust
       # forms can emit locally, regardless of trivia before their arguments.
       return endpoints unless source.matches?(ROUTE_EVIDENCE_RE)
       source = production_source(path, source)
-      code = Noir::RustCodeView.byte_view(source)
+      code = evidence_view(source)
       test_regions = Noir::RustCfg.test_regions(source, code)
-      return endpoints unless active_evidence?(code, ROUTE_EVIDENCE_RE, test_regions)
+      return endpoints if code && !active_evidence?(code, ROUTE_EVIDENCE_RE, test_regions)
       include_callee = callees_needed?
 
       Noir::TreeSitter.parse_rust(source) do |root|
@@ -132,11 +139,10 @@ module Analyzer::Rust
         bindings = Noir::RustBindings.new(source, test_regions)
         forwarders = route_forwarders(function_index, source, ambiguous)
         merged_router_names = Set(String).new
-        # Ordinary flat routers do not need three whole-tree mount walks.
-        has_mounts = active_evidence?(code, CROSS_NEST_EVIDENCE_RE, test_regions)
+        # Ordinary flat routers do not need whole-tree mount walks.
+        has_mounts = active_evidence?(code || source, CROSS_NEST_EVIDENCE_RE, test_regions)
         if has_mounts
-          mounted_router_names = collect_mounted_router_names(root, source, path, test_regions, bindings, ambiguous, merged_router_names)
-          mounted_router_ranges = mounted_router_value_ranges(root, source, path, test_regions, bindings)
+          mounted_router_names, mounted_router_ranges = collect_router_mounts(root, source, path, test_regions, bindings, ambiguous, merged_router_names)
         else
           mounted_router_names = Set(String).new
           mounted_router_ranges = [] of ByteRange
@@ -460,13 +466,14 @@ module Analyzer::Rust
       {prefix, args[1]}
     end
 
-    private def collect_mounted_router_names(root : LibTreeSitter::TSNode,
-                                             source : String, path : String,
-                                             test_regions : Array(Tuple(Int32, Int32)),
-                                             bindings : Noir::RustBindings,
-                                             ambiguous : Set(String),
-                                             merged : Set(String)) : Set(String)
+    private def collect_router_mounts(root : LibTreeSitter::TSNode,
+                                      source : String, path : String,
+                                      test_regions : Array(Tuple(Int32, Int32)),
+                                      bindings : Noir::RustBindings,
+                                      ambiguous : Set(String),
+                                      merged : Set(String)) : Tuple(Set(String), Array(ByteRange))
       names = Set(String).new
+      ranges = [] of ByteRange
 
       walk(root) do |node|
         next unless Noir::TreeSitter.node_type(node) == "call_expression"
@@ -474,6 +481,7 @@ module Analyzer::Rust
 
         mount = extract_mount_call(node, source, path) || next
         router = mounted_router(mount[1], source, bindings)
+        ranges << node_byte_range(router) unless router == mount[1]
         name = local_router_function_call_name(router, source) || next
         unless mount[0]
           # A merged function defined twice cannot be queued by bare name.
@@ -483,30 +491,13 @@ module Analyzer::Rust
         names.add(name)
       end
 
-      names
-    end
-
-    private def mounted_router_value_ranges(root : LibTreeSitter::TSNode,
-                                            source : String, path : String,
-                                            test_regions : Array(Tuple(Int32, Int32)),
-                                            bindings : Noir::RustBindings) : Array(ByteRange)
-      ranges = [] of ByteRange
-      walk(root) do |node|
-        next unless Noir::TreeSitter.node_type(node) == "call_expression"
-        next if RustEngine.inside_test_region?(node, test_regions)
-
-        _, nested_router = extract_mount_call(node, source, path) || next
-        value = mounted_router(nested_router, source, bindings)
-        ranges << node_byte_range(value) unless value == nested_router
-      end
-
       # AST spans are disjoint or contained. Keep only the outermost spans
       # so both builder walks can check membership by binary search.
       outer = [] of ByteRange
       ranges.sort_by! { |s, e| {s, -e} }.each do |span|
         outer << span if outer.empty? || span[0] >= outer.last[1]
       end
-      outer
+      {names, outer}
     end
 
     private def collect_nested_router_prefixes(root : LibTreeSitter::TSNode,
@@ -804,12 +795,11 @@ module Analyzer::Rust
         when "identifier"
           node = bindings.lookup(node).try(&.value) || break
         when "call_expression"
-          if receiver = wrapped_router(node, source)
-            node = receiver
+          fn_node = Noir::TreeSitter.field(node, "function") || break
+          unless Noir::TreeSitter.node_type(fn_node) == "identifier"
+            node = wrapped_router(node, source) || break
             next
           end
-          fn_node = Noir::TreeSitter.field(node, "function")
-          break unless fn_node && Noir::TreeSitter.node_type(fn_node) == "identifier"
           name = Noir::TreeSitter.node_text(fn_node, source)
           break if normalize_method_verb(name) || on_method_filter_call?(name)
           body = router_functions[name]? || break
@@ -1474,11 +1464,13 @@ module Analyzer::Rust
         base = crate_scope_for(fpath)
         file_mod = primary_module(fpath)
         begin
-          code = Noir::RustCodeView.byte_view(src)
+          code = evidence_view(src)
           test_regions = Noir::RustCfg.test_regions(src, code)
-          cross_nest_evidence &&= active_evidence?(code, CROSS_NEST_EVIDENCE_RE, test_regions)
-          utoipa_evidence &&= active_evidence?(code, UTOIPA_INDEX_EVIDENCE_RE, test_regions)
-          next unless cross_nest_evidence || utoipa_evidence
+          if code
+            cross_nest_evidence &&= active_evidence?(code, CROSS_NEST_EVIDENCE_RE, test_regions)
+            utoipa_evidence &&= active_evidence?(code, UTOIPA_INDEX_EVIDENCE_RE, test_regions)
+            next unless cross_nest_evidence || utoipa_evidence
+          end
 
           Noir::TreeSitter.parse_rust(src) do |root|
             ranges = NestRanges.new
