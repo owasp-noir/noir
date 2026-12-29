@@ -156,4 +156,84 @@ describe Noir::ZigCalleeExtractor do
     bodies["make"][:body].should contain("build")
     bodies["make"][:body].should_not contain("x: u32")
   end
+
+  it "skips backing types and initializers in return types" do
+    [
+      "enum(u8) { red, green }",
+      "packed struct(u32) { value: u32 }",
+      "error{Invalid}!union(enum(u16)) { ok: u32, empty }",
+      "union // tag\n (Tag) { a: u32, b: u8 }",
+      "Result(.{ .options = .{ .enabled = true } })",
+      "[size(.{ .count = 1 })]u8",
+      "callconv(.{ .x86_64_sysv = .{} }) void",
+      "*const fn (struct { value: u32 }) void",
+      "Tinystruct",
+    ].each do |signature|
+      source = "fn make() #{signature} { return build(); }"
+      info = Noir::ZigCalleeExtractor.function_table(source, "main.zig").first
+      info[:body].should eq " return build(); "
+      info[:open].should eq source.index!("{ return")
+    end
+  end
+
+  it "does not index prototypes or cross the end of an incomplete container" do
+    source = <<-ZIG
+      extern fn other() enum(u8) { ready, done };
+      const Local = struct {
+          fn incomplete() void
+      };
+      fn real() void {}
+      ZIG
+    Noir::ZigCalleeExtractor.function_table(source, "main.zig").map(&.[:name]).should eq ["real"]
+  end
+
+  it "keeps quoted names distinct from builtins and bare keywords" do
+    source = <<-ZIG
+      fn @"write-item"() void {
+          _ = @intCast(1);
+          @"intCast"();
+          @"error".@"404"();
+          writer
+              . @"write-item"();
+          return .init();
+      }
+      ZIG
+    body = Noir::ZigCalleeExtractor.function_bodies(source, "main.zig")["@\"write-item\""]
+    Noir::ZigCalleeExtractor.callees_for_body(body[:body], "main.zig", body[:start_line]).should eq [
+      {"@\"intCast\"", "main.zig", 3},
+      {"@\"error\".@\"404\"", "main.zig", 4},
+      {"writer.@\"write-item\"", "main.zig", 5},
+    ]
+  end
+
+  it "attributes direct calls to their own function and preserves first-use lines" do
+    source = <<-ZIG
+      fn outer() void {
+          const Local = struct {
+              extern fn read() Result(u8);
+              fn inner() void { shared(); hidden(); }
+          };
+          Local.inner();
+          shared();
+          shared();
+      }
+      ZIG
+    bodies = Noir::ZigCalleeExtractor.function_bodies(source, "main.zig")
+    outer = bodies["outer"]
+    inner = bodies["inner"]
+    Noir::ZigCalleeExtractor.callees_for_body(outer[:body], "main.zig", outer[:start_line]).should eq [
+      {"Local.inner", "main.zig", 6},
+      {"shared", "main.zig", 7},
+    ]
+    Noir::ZigCalleeExtractor.callees_for_body(inner[:body], "main.zig", inner[:start_line]).map(&.[0]).should eq ["shared", "hidden"]
+  end
+
+  it "counts CRLF across filtered calls, duplicates and multiline access" do
+    source = "go();\r\nstd.debug.print(\"한글\", .{});\r\ngo();\r\nqueue\r\n . push();\r\nendTask();"
+    Noir::ZigCalleeExtractor.callees_for_body(source, "app.zig", 10).should eq [
+      {"go", "app.zig", 10},
+      {"queue.push", "app.zig", 13},
+      {"endTask", "app.zig", 15},
+    ]
+  end
 end

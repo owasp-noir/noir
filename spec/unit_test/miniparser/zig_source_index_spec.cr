@@ -61,4 +61,23 @@ describe Noir::ZigSourceIndex do
     syntax = Noir::ZigSourceIndex.new(%q({ pub const names = .{}; @"dry-run": bool, @"test": T = .{.inner = 0}, }))
     syntax.field_names(0).should eq ["dry-run", "test"]
   end
+
+  it "matches standalone function boundaries when reusing delimiter pairs" do
+    source = <<-ZIG
+      // 설명
+      test @"check-me" { fake(); }
+      extern fn proto() union(enum) { ok, err };
+      fn @"load-data"() Result(.{ .name = "}" }) {
+          return build();
+      }
+      fn status() enum(u8) { ready, done } { return .ready; }
+      ZIG
+    syntax = Noir::ZigSourceIndex.new(source)
+    syntax.in_test?(source.index!("fake")).should be_true
+    functions = syntax.functions("app.zig")
+    functions.should eq Noir::ZigCalleeExtractor.function_table(source, "app.zig")
+    functions.map(&.[:name]).should eq ["@\"load-data\"", "status"]
+    functions.first[:body].strip.should eq "return build();"
+    functions.last[:body].strip.should eq "return .ready;"
+  end
 end

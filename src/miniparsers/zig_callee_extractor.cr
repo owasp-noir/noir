@@ -40,11 +40,6 @@ module Noir::ZigCalleeExtractor
     "while",
   }
 
-  # Receiver roots whose calls are pure noise for endpoint review context.
-  # `std.*` (std.debug.print, std.mem.eql, std.fmt.*) appears in nearly
-  # every handler and drowns the meaningful callees.
-  NOISE_ROOTS = Set{"std"}
-
   # A `.zig` file that belongs to a *vendored copy of a framework* checked into
   # the source tree (`zig-pkg/zap/…`, `src/deps/tokamak/…`) rather than to the
   # application. Such trees ship the framework's own tests and examples
@@ -64,7 +59,7 @@ module Noir::ZigCalleeExtractor
 
   # Zig tests may have a descriptive string, a declaration identifier
   # (including a quoted keyword), or no name. Strings are blank in code.
-  TEST_BLOCK_RE = /(?<![A-Za-z0-9_.@])test(?:\s+(?:[A-Za-z_]\w*|@(?:"\w+")?))?\s*\{/
+  TEST_BLOCK_RE = /(?<![A-Za-z0-9_.@])test(?:\s+(?:[A-Za-z_]\w*|@(?:"[\w-]+")?))?\s*\{/
 
   # Character ranges of test blocks, brace-matched on the string-blanked source so a
   # `{`/`}` inside a literal can't throw the matching off. `in_test_block?`
@@ -120,16 +115,11 @@ module Noir::ZigCalleeExtractor
     index >= 0 && ranges[index].max_stop > offset
   end
 
-  # A call expression: an optional `@` (builtin) + identifier, then any number
-  # of `.identifier` accessors, immediately followed by `(`. The lookbehind
-  # stops the match from starting in the middle of an identifier or chain, so
-  # `foo.bar(` yields `foo.bar` once, not also `bar`.
-  CALL_REGEX = /(?<![A-Za-z0-9_.@])(@?[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*\(/
-
-  # `(?:pub )? (modifiers)* fn name (` — captures the function name. The
-  # `extern "C"` calling-convention string is already blanked by
-  # `strip_non_code`, so only the keyword spacing has to be tolerated.
-  FUNCTION_REGEX = /(?<![A-Za-z0-9_.])fn\s+(?:([A-Za-z_][A-Za-z0-9_]*)|@"([^"]+)")\s*\(/
+  # Quoted identifiers can name keywords. Keep the full spelling so
+  # @"error" and an unquoted keyword follow different filtering rules.
+  IDENTIFIER     = /(?:[A-Za-z_]\w*|@"[\w-]+")/
+  CALL_REGEX     = /(?<![\w.@])((#{IDENTIFIER})(?:\s*\.\s*#{IDENTIFIER})*)\s*\(/
+  FUNCTION_REGEX = /(?<![\w.@])fn\s+(#{IDENTIFIER})\s*\(/
 
   # ---- public entry points (String overloads) -----------------------------
 
@@ -201,14 +191,11 @@ module Noir::ZigCalleeExtractor
     # source again for every definition in a file with ASCII code.
     single_byte = stripped_str.bytesize == stripped.size
     stripped_str.scan(FUNCTION_REGEX) do |match|
-      name = match[1]? || "@\"#{match[2]}\""
-      paren = match.end(0)
-      next if paren.nil?
-      open_paren = paren - 1
+      open_paren = match.end(0) - 1
       close_paren = pairs ? pairs[open_paren]? : find_matching(stripped, open_paren, '(', ')')
       next if close_paren.nil?
 
-      brace = function_body_open(stripped, close_paren + 1)
+      brace = function_body_open(stripped, close_paren + 1, pairs)
       next if brace.nil?
       close_brace = pairs ? pairs[brace]? : find_matching(stripped, brace, '{', '}')
       next if close_brace.nil?
@@ -216,7 +203,7 @@ module Noir::ZigCalleeExtractor
       body = single_byte ? stripped_str.byte_slice(brace + 1, close_brace - brace - 1) : stripped[(brace + 1)...close_brace].join
       declaration = match.begin(0)
       table << {
-        name:             name,
+        name:             match[1],
         body:             body,
         declaration:      declaration,
         declaration_line: line_at(starts, declaration),
@@ -250,40 +237,47 @@ module Noir::ZigCalleeExtractor
     entries = [] of Entry
     seen = Set(String).new
 
-    # Blank comments/strings so a call-shaped token inside them is never
-    # surfaced. Idempotent on the already-stripped bodies the analyzers pass
-    # in (spaces stay spaces, newlines and length are preserved so line
-    # math is unaffected). Fast-path skip when the body has no markers.
     body = strip_non_code(body)
-    starts = nil.as(Array(Int32)?)
+    body = without_nested_definitions(body) if body.includes?("fn")
 
+    # Matches arrive in source order. Count newlines once, up to each
+    # retained call, without building a character array or a line index.
+    cursor = 0
+    line = start_line
+    bytes = body.to_slice
     body.scan(CALL_REGEX) do |match|
-      raw = match[1]
-      name = raw.gsub(/\s+/, "")
-      offset = match.begin(0) || 0
-      next unless callable?(name)
-      next if seen.includes?(name)
+      root = match[2]
+      next if root == "std" || KEYWORDS.includes?(root)
+      name = match.byte_end(1) == match.byte_end(2) ? root : match[1]
+      name = name.delete(&.ascii_whitespace?) if name.each_byte.any? { |b| b <= 32 }
+      next unless seen.add?(name)
 
-      seen << name
-      line_index = starts ||= line_starts(body.chars)
-      entries << {name, file_path, start_line + line_at(line_index, offset) - 1}
+      offset = match.byte_begin(0)
+      while cursor < offset
+        line += 1 if bytes[cursor] == '\n'.ord
+        cursor += 1
+      end
+      entries << {name, file_path, line}
     end
-
     entries
   end
 
-  # ---- filtering -----------------------------------------------------------
-
-  private def callable?(name : String) : Bool
-    return false if name.empty?
-    return false if name.starts_with?('@') # builtins (@import, @field, …)
-    root = name.includes?('.') ? name.split('.', 2).first : name
-    return false if KEYWORDS.includes?(root)
-    return false if NOISE_ROOTS.includes?(root)
-    # A bare keyword call like `if(` (no chain) is filtered above via root;
-    # a chained access whose first segment is a keyword is unusual but the
-    # root check already covers it.
-    true
+  # A local container may define its own functions. Neither those
+  # declarations nor their calls belong to the enclosing function.
+  private def without_nested_definitions(body : String) : String
+    chars = nil.as(Array(Char)?)
+    stop = -1
+    body.scan(FUNCTION_REGEX) do |match|
+      start = match.begin(0)
+      next if start <= stop
+      code = chars ||= body.chars
+      paren = find_matching(code, match.end(0) - 1, '(', ')') || next
+      # Mask the whole signature, including type expressions in prototypes.
+      finish = signature_end(code, paren + 1, nil) || paren
+      stop = code[finish] == '{' ? (find_matching(code, finish, '{', '}') || paren) : finish
+      (start..stop).each { |i| code[i] = ' ' unless code[i] == '\n' }
+    end
+    chars.try(&.join) || body
   end
 
   # ---- structural primitives (Array(Char), O(1) indexing) ------------------
@@ -325,14 +319,11 @@ module Noir::ZigCalleeExtractor
   # resolve them; ordinary string literals remain blanked as before.
   private def plain_quoted_identifier_close(chars : Array(Char), quote : Int32) : Int32?
     index = quote + 1
-    return if index >= chars.size || !(chars[index].ascii_letter? || chars[index] == '_')
-
-    index += 1
-    while index < chars.size && (chars[index].ascii_alphanumeric? || chars[index] == '_')
+    while index < chars.size && (chars[index].ascii_alphanumeric? || chars[index] == '_' || chars[index] == '-')
       index += 1
     end
 
-    return if index >= chars.size
+    return if index == quote + 1 || index >= chars.size
     chars[index] == '"' ? index : nil
   end
 
@@ -356,45 +347,60 @@ module Noir::ZigCalleeExtractor
     nil
   end
 
-  # The first `{` at or after `from` that opens a function body. An anonymous
-  # struct/enum/union/error return type can carry its own `{` before the body
-  # brace; skip past it so we land on the real body opener.
-  # The first `{` after a function signature that starts its body, skipping
-  # anonymous struct/enum/union/error return types.
-  def function_body_open(chars : Array(Char), from : Int32) : Int32?
+  # A signature can contain initializers inside type expressions and
+  # anonymous containers with optional backing types, e.g. union(enum).
+  # Only a brace outside those expressions starts the function body.
+  def function_body_open(chars : Array(Char), from : Int32, pairs : Hash(Int32, Int32)? = nil) : Int32?
+    finish = signature_end(chars, from, pairs)
+    finish if finish && chars[finish] == '{'
+  end
+
+  private def signature_end(chars : Array(Char), from : Int32, pairs : Hash(Int32, Int32)?) : Int32?
     i = from
-    n = chars.size
-    while i < n
+    type_args = nil.as(Int32?)
+    while i < chars.size
       ch = chars[i]
-      if ch == '{'
-        if container_keyword_before?(chars, i)
-          inner = find_matching(chars, i, '{', '}')
-          return if inner.nil?
-          i = inner + 1
-          next
-        end
+      case ch
+      when '(', '['
+        close = pairs ? pairs[i]? : find_matching(chars, i, ch, ch == '(' ? ')' : ']')
+        return unless close
+        type_args = ch == '(' ? i : nil
+        i = close
+      when '{'
+        return i unless container_keyword_before?(chars, type_args || i)
+        close = pairs ? pairs[i]? : find_matching(chars, i, '{', '}')
+        return unless close
+        i = close
+        type_args = nil
+      when ';'
         return i
+      when '}'
+        return
+      else
+        type_args = nil unless ch.whitespace?
       end
-      # A `;` before any `{` means this was a declaration/prototype, not a
-      # definition with a body.
-      return if ch == ';'
       i += 1
     end
     nil
   end
 
-  private def container_keyword_before?(chars : Array(Char), brace_index : Int32) : Bool
-    j = brace_index - 1
-    while j >= 0 && chars[j].whitespace?
-      j -= 1
+  CONTAINER_KEYWORDS = %w[struct enum union opaque error]
+
+  # Avoid allocating a slice and joining the return type for every fn.
+  private def container_keyword_before?(chars : Array(Char), pos : Int32) : Bool
+    last = pos - 1
+    while last >= 0 && chars[last].whitespace?
+      last -= 1
     end
-    return false if j < 0
-    word_end = j + 1
-    while j >= 0 && (chars[j].ascii_alphanumeric? || chars[j] == '_')
-      j -= 1
+    return false if last < 0
+    first = last
+    while first > 0 && (chars[first - 1].ascii_alphanumeric? || chars[first - 1] == '_')
+      first -= 1
     end
-    word = chars[(j + 1)...word_end].join
-    word == "struct" || word == "enum" || word == "union" || word == "opaque" || word == "error"
+    size = last - first + 1
+    CONTAINER_KEYWORDS.any? do |word|
+      word.bytesize == size && size.times.all? { |i| chars[first + i].ord == word.byte_at(i) }
+    end
   end
 
   # Character offsets in Zig analyzer matches are resolved against this
