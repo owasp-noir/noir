@@ -7,7 +7,7 @@ module Noir::SwiftRequestExtractor
   alias Field = Tuple(String, String)
   alias Properties = Hash(Tuple(Int32, String), Field)
 
-  ACCESSOR = /(?<![\w.$])([\w$]+)((?:\s*\.\s*[\w$]+)+|(?=\s*\[))\s*(\[|\()?/
+  ACCESSOR = /(?<![\w.$])([\w$]+)(?:\s*\.\s*([\w$]+(?:\s*\.\s*[\w$]+)*)|(?=\s*\[))\s*(\[|\()?/
 
   # Standard Swift HTTP field constants only. A custom static member
   # need not have the same wire name as its Swift spelling.
@@ -21,11 +21,17 @@ module Noir::SwiftRequestExtractor
     "accessControlRequestMethod" => "Access-Control-Request-Method",
     "accessControlRequestHeaders" => "Access-Control-Request-Headers",
     "referer" => "Referer", "userAgent" => "User-Agent", "ifNoneMatch" => "If-None-Match",
+    "contentLanguage" => "Content-Language", "contentLocation" => "Content-Location",
+    "contentRange" => "Content-Range", "date" => "Date", "pragma" => "Pragma",
+    "connection" => "Connection", "upgrade" => "Upgrade", "expect" => "Expect",
+    "transferEncoding" => "Transfer-Encoding", "via" => "Via", "forwarded" => "Forwarded",
+    "proxyAuthorization" => "Proxy-Authorization", "maxForwards" => "Max-Forwards",
     "ifModifiedSince" => "If-Modified-Since", "range" => "Range",
   }
 
   private def header_name(text : String) : String?
-    if match = text.match(/\A(?:HTTPField\.Name|HTTPHeaders\.Name)?\.(\w+)\z/)
+    return unless text.starts_with?('.') || text.starts_with?("HTTP") || text.starts_with?("NIOHTTP1")
+    if match = text.match(/\A(?:(?:(?:HTTPTypes\s*\.\s*)?HTTPField|(?:NIOHTTP1\s*\.\s*)?HTTPHeaders)\s*\.\s*Name\s*)?\.\s*(\w+)\z/)
       HEADER_NAMES[match[1]]?
     end
   end
@@ -60,9 +66,12 @@ module Noir::SwiftRequestExtractor
         position = parameters.index(receiver) || next
         prefix = ""
       end
-      member = match[2]
-      member = member.gsub(/\s+/, "") if member.each_char.any?(&.whitespace?)
-      member = member.empty? ? prefix.rchop('.') : prefix + member.lchop('.')
+      if member = match[2]?
+        member = member.gsub(/\s+/, "") if member.each_char.any?(&.whitespace?)
+        member = prefix + member unless prefix.empty?
+      else
+        member = prefix.rchop('.')
+      end
       delimiter = match[3]?.try(&.[0]) || '\0'
       if properties && delimiter == '\0' && (field = properties[{position, member}]?)
         fields << field unless assignment?(view, stop)
@@ -74,6 +83,7 @@ module Noir::SwiftRequestExtractor
       end
       next unless kind
       if kind == "body"
+        next if delimiter == '\0' && assignment?(view, stop)
         fields << {"body", "json"}
         next
       end
@@ -81,10 +91,17 @@ module Noir::SwiftRequestExtractor
       finish = view.matching_delimiter(open) || next
       next if delimiter == '[' && assignment?(view, finish + 1)
       text = view.code_slice(open + 1, finish)
-      if key = Noir::SwiftSourceIndex.string_literal(text.strip)
+      stripped = text.strip
+      if key = Noir::SwiftSourceIndex.string_literal(stripped)
         fields << {key, kind}
         next
       end
+      if kind == "header" && (name = header_name(stripped))
+        fields << {name, kind}
+        next
+      end
+      # A single dynamic subscript has no statically known key.
+      next if delimiter == '[' && !text.includes?(',') && !text.includes?(':')
       mask = view.masked_slice(open + 1, finish)
       arguments = Noir::SwiftSourceIndex.arguments(text, mask)
       selector = arguments.find(&.label.in?("at", "name")) || arguments.find(&.label.nil?)
@@ -98,6 +115,6 @@ module Noir::SwiftRequestExtractor
       next unless key
       fields << {key, kind}
     end
-    fields.uniq
+    fields.size <= 1 ? fields : fields.uniq
   end
 end
