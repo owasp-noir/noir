@@ -1,10 +1,34 @@
 """Read the fields used by the two Go evaluation scripts from a v1 JSON report."""
 
+import json
+
 
 def _text(record, key, context):
     if not isinstance(record, dict) or not isinstance(record.get(key), str):
         raise ValueError(f"{context}: expected a string for {key}")
     return record[key]
+
+
+def _unique_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate key {key!r}")
+        obj[key] = value
+    return obj
+
+
+def _invalid_constant(value):
+    raise ValueError(f"invalid constant {value}")
+
+
+def read_rows(raw, context):
+    """Reject ambiguous JSON before extracting rows. Keep duplicate array entries."""
+    try:
+        report = json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
+    except ValueError as error:
+        raise ValueError(f"{context}: invalid JSON report: {error}") from error
+    return report_rows(report, context)
 
 
 def report_rows(report, context):

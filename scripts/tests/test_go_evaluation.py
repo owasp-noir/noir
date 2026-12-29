@@ -1,9 +1,11 @@
 """Offline checks for the Go example and memory comparison scripts."""
 from contextlib import redirect_stdout
+import errno
 import io
 import json
-from subprocess import Popen
+from subprocess import CalledProcessError, Popen
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -21,7 +23,11 @@ def report(*rows):
 
 
 def compare(labels, result):
-    with patch.object(examples.subprocess, "check_output", return_value=json.dumps(result)):
+    return compare_raw(labels, json.dumps(result))
+
+
+def compare_raw(labels, raw):
+    with patch.object(examples.subprocess, "check_output", return_value=raw):
         with redirect_stdout(io.StringIO()):
             return examples.compare("unused", "case", labels)
 
@@ -100,7 +106,40 @@ BAD_REPORTS = {
 }
 
 
+def sample(raw, exit_code=0):
+    # Exercise the real subprocess reader with a local JSON emitter.
+    def emit(command, stdout):
+        code = "import sys; print(sys.argv[1]); sys.exit(int(sys.argv[2]))"
+        return Popen([sys.executable, "-c", code, raw, str(exit_code)], stdout=stdout)
+
+    with patch.object(memory.subprocess, "Popen", emit):
+        return memory.scan("unused", [])
+
+
 class ReportIntegrity(unittest.TestCase):
+    def test_ambiguous_json(self):
+        raw = json.dumps(report(row("/a", Q)))
+        for key, value in (("errors", '[{"message":"partial"}]'), ("endpoints", "[]"),
+                           ("method", '"POST"'), ("params", "[]"), ("name", '"other"'),
+                           ("param_type", '"header"')):
+            field = json.dumps(key) + ":"
+            ambiguous = raw.replace(field, f"{field}{value},{field}", 1)
+            with self.subTest(key), self.assertRaisesRegex(ValueError, "case.*duplicate.*" + key):
+                compare_raw([A], ambiguous)
+
+    def test_escaped_duplicate_key(self):
+        raw = r'{"schema_version":1,"errors":[1],"erro\u0072s":[],"endpoints":[]}'
+        with self.assertRaisesRegex(ValueError, "duplicate.*errors"):
+            compare_raw([A], raw)
+
+    def test_invalid_json(self):
+        valid = json.dumps(report(row("/a", Q)))
+        invalid = [valid[:-1]]  # truncated before the closing brace
+        invalid.extend(valid[:-1] + ', "value": ' + n + '}' for n in ("NaN", "Infinity", "-Infinity"))
+        for raw in invalid:
+            with self.subTest(raw), self.assertRaisesRegex(ValueError, "case.*JSON"):
+                compare_raw([A], raw)
+
     def test_incomplete_scores(self):
         for name, result in BAD_REPORTS.items():
             with self.subTest(name), self.assertRaisesRegex(ValueError, "case"):
@@ -108,24 +147,78 @@ class ReportIntegrity(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires wait4 and /proc")
     def test_memory_samples(self):
-        # Exercise the real subprocess reader with a local JSON emitter.
-        def sample(result):
-            def emit(command, stdout):
-                return Popen([sys.executable, "-c", "import sys; print(sys.argv[1])", json.dumps(result)], stdout=stdout)
-
-            with patch.object(memory.subprocess, "Popen", emit):
-                return memory.scan("unused", [])[0]
-
         for name, result in BAD_REPORTS.items():
             with self.subTest(name), self.assertRaises(ValueError):
-                sample(result)
-        self.assertEqual(sample(report(row("/a", Q, H, Q))),
-                         [("GET", "/a", [("id", "header"), ("id", "query"), ("id", "query")])])
+                sample(json.dumps(result))
+        keys, _ = sample(json.dumps(report(row("/a", Q, H, Q))))
+        self.assertEqual(keys, [("GET", "/a", [("id", "header"), ("id", "query"), ("id", "query")])])
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "requires wait4 and /proc")
+class ProcessSamples(unittest.TestCase):
+    def test_duplicate_errors(self):
+        with self.assertRaisesRegex(ValueError, "unused.*duplicate.*errors"):
+            sample('{"schema_version":1,"errors":[1],"errors":[],"endpoints":[]}')
+
+    def test_failed_process(self):
+        with self.assertRaises(CalledProcessError) as failure:
+            sample("incomplete", 7)
+        self.assertEqual(failure.exception.returncode, 7)
+
+    def test_missing_rss(self):
+        with patch.object(memory.Path, "read_text", return_value="Name: child"):
+            _, stats = sample(json.dumps(report()))
+        self.assertIsNone(stats["sampled_anon_kib"])
+
+    def test_sampling(self):
+        for readings, expected in [(["RssAnon: 0 kB"], 0),
+                                   (["RssAnon: 28 kB", "RssAnon: 12 kB", FileNotFoundError()], 28),
+                                   ([PermissionError(), ProcessLookupError()], None)]:
+            with self.subTest(readings):
+                process = SimpleNamespace(pid=77)
+                waits = [(0, 0, None)] * len(readings) + [(77, 0, "usage")]
+                denied = PermissionError(errno.EPERM, "pidfd unavailable")
+                with patch.object(memory.os, "wait4", side_effect=waits), \
+                        patch.object(memory.Path, "read_text", side_effect=readings), \
+                        patch.object(memory.os, "pidfd_open", side_effect=denied, create=True), \
+                        patch.object(memory.select, "poll") as poll:
+                    self.assertEqual(memory.wait_with_rss(process), ("usage", expected))
+                    poll.return_value.register.assert_not_called()
+                    self.assertEqual(poll.return_value.poll.call_count, len(readings))
+                    self.assertEqual(process.returncode, 0)
+
+    def test_descriptor_exhaustion(self):
+        failure = OSError(errno.EMFILE, "no more descriptors")
+        with patch.object(memory.os, "pidfd_open", side_effect=failure, create=True):
+            with self.assertRaises(OSError) as caught:
+                memory.wait_with_rss(SimpleNamespace(pid=77))
+        self.assertEqual(caught.exception.errno, errno.EMFILE)
+
+    def test_exit_notification(self):
+        process = SimpleNamespace(pid=77)
+        waits = [(0, 0, None), (77, 9, "usage")]
+        with patch.object(memory.os, "wait4", side_effect=waits), \
+                patch.object(memory.Path, "read_text", return_value="RssAnon: 24 kB"), \
+                patch.object(memory.os, "pidfd_open", return_value=42, create=True), \
+                patch.object(memory.os, "close") as close, patch.object(memory.select, "poll") as poll:
+            self.assertEqual(memory.wait_with_rss(process), ("usage", 24))
+            poll.return_value.register.assert_called_once_with(42, memory.select.POLLIN)
+            poll.return_value.poll.assert_called_once_with(10)
+            close.assert_called_once_with(42)
+            self.assertEqual(process.returncode, -9)
 
 
 class BenchmarkPairs(unittest.TestCase):
     binaries = {"baseline": "old", "candidate": "new"}
     keys = [("GET", "/a", [])]
+
+    def test_incomplete_memory_median(self):
+        samples = [(self.keys, {"ms": n, "sampled_anon_kib": rss})
+                   for n, rss in enumerate((5, 5, None, 10, 20, 10))]
+        with patch.object(memory, "scan", side_effect=samples):
+            result = memory.compare(self.binaries, "examples", [], None, 2)
+        self.assertEqual(result["medians"]["candidate"], {"ms": 3.5, "sampled_anon_kib": None})
+        self.assertEqual(result["medians"]["baseline"], {"ms": 3.5, "sampled_anon_kib": 15})
 
     def test_empty_reference(self):
         with patch.object(memory, "scan", return_value=([], {"ms": 1})), self.assertRaises(ValueError):

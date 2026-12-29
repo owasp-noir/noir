@@ -6,14 +6,13 @@ Only Noir runs. Each example is scanned separately so identical paths in
 different applications cannot satisfy one another's expectations.
 """
 import argparse
-import json
 from pathlib import Path
 import subprocess
 
 if __package__:
-    from .go_report import report_rows
+    from .go_report import read_rows
 else:
-    from go_report import report_rows
+    from go_report import read_rows
 
 # Each entry is a method and path followed by zero or more source:name
 # pairs. Labels come from the handlers, including explicit middleware reads.
@@ -125,7 +124,7 @@ def compare(binary, directory, labels):
     expected = read_labels(directory, labels)
     raw = subprocess.check_output([binary, "scan", directory, "-f", "json", "--no-log"])
     actual = {}
-    for method, url, params in report_rows(json.loads(raw), directory):
+    for method, url, params in read_rows(raw, directory):
         key = method, url
         if key in actual:
             raise ValueError(f"Duplicate route in {directory}: {key}")
