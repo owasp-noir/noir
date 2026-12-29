@@ -49,4 +49,21 @@ describe Noir::PythonBentoML do
       PY
     Noir::PythonBentoML.new(source).apis.map(&.path).should eq ["/api/query"]
   end
+
+  it "uses Python positional separators, ignoring lookalikes in strings and comments" do
+    source = <<-PY
+      import bentoml as b
+      @b.service
+      class Model:
+          @b.api
+          def run(self, x=", /)"): return x
+          @b.api
+          def data(self, y): return ", /)"
+          @b.api
+          def root(self, payload, # root input
+                   /): pass
+      PY
+    apis = Noir::PythonBentoML.new(source).apis
+    apis.map(&.keys).should eq [["x"], ["y"], [] of String]
+  end
 end

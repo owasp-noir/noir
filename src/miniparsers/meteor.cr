@@ -102,6 +102,8 @@ module Noir
                  TS.node_text(key, @source)
                when "string"
                  bindings.literal(key)
+               when "computed_property_name"
+                 TS.first_named_arg(key).try { |expr| bindings.literal(expr) }
                end
         next if !name || name.empty?
         add("ws://meteor/method/#{name}", "SEND", value, member, bindings)

@@ -34,4 +34,13 @@ describe Noir::Meteor do
       JS
     routes.map(&.path).should eq ["ws://meteor/method/live", "ws://meteor/method/ok"]
   end
+
+  it "resolves static computed names without guessing runtime keys" do
+    routes = Noir::Meteor.new(<<-JS).extract("server.js")
+      const name = 'preview'
+      Meteor.methods({['save.item'](id){}, [name]: function(page){}, [getName()](){} })
+      JS
+    routes.map(&.path).should eq ["ws://meteor/method/save.item", "ws://meteor/method/preview"]
+    routes.map(&.arguments).should eq [["id"], ["page"]]
+  end
 end

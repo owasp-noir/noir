@@ -72,6 +72,21 @@ class Noir::FastStream
     @index.string_argument(key, constructor)
   end
 
+  # Many subscribers share the same models. Group their annotated fields
+  # once, and keep class metadata out of the message payload.
+  private getter model_fields : Hash(Int32, Array(String)) do
+    groups = Hash(Int32, Array(String)).new { |h, k| h[k] = [] of String }
+    @index.fields.each do |field|
+      scope = field.scope || next
+      next unless @index.class_rows.has_key?(scope)
+      next if field.name.starts_with?('_')
+      field_type = field.type.partition('[')[0].strip
+      next if @index.import_target(field_type, scope, field.row).in?("typing.ClassVar", "typing_extensions.ClassVar")
+      groups[scope] << field.name
+    end
+    groups
+  end
+
   private def payload(fn)
     fields = [] of String
     fn.params.each do |param|
@@ -83,9 +98,7 @@ class Noir::FastStream
       next if injection.in?("faststream.Context", "faststream.Depends", "faststream.Header", "faststream.Path")
       binding = @index.visible_binding(param.type, fn.scope, fn.row)
       if binding.is_a?(PythonSourceIndex::Declaration) && binding.bases.any? { |base| @index.import_target(base, binding.scope, binding.row) == "pydantic.BaseModel" }
-        @index.fields.each do |field|
-          fields << field.name if field.scope == binding.row && !field.name.starts_with?('_')
-        end
+        fields.concat(model_fields[binding.row])
       else
         fields << param.name
       end

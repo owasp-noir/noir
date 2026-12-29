@@ -45,4 +45,20 @@ describe Noir::Jsf do
     view.form_line.should_not be_nil
     view.fields.should be_empty
   end
+
+  it "prunes hidden forms and keeps sibling form fields separate" do
+    view = Noir::Jsf.view(<<-XML).not_nil!
+      <h:body xmlns:h="jakarta.faces.html">
+        <h:form rendered="FALSE" id="hidden"><h:inputText id="a"/></h:form>
+        <h:form id="one">
+          <h:inputText disabled="TRUE" id="b"/>
+          <h:panelGroup><h:inputText id="c"/></h:panelGroup>
+        </h:form>
+        <h:inputText id="unbound"/>
+        <h:form id="two"><h:inputText id="c"/></h:form>
+      </h:body>
+      XML
+    view.form_line.should eq 3
+    view.fields.should eq ["one:c", "two:c"]
+  end
 end

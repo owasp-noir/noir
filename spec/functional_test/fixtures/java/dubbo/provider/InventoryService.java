@@ -18,5 +18,8 @@ public class InventoryService implements Inventory {
         return 0;
     }
 
+    // A public overload outside the interface is not an exported operation.
+    public String find(String id) { return id; }
+
     public void helper() {}
 }

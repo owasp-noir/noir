@@ -39,17 +39,17 @@ module Analyzer::Java
 
       providers.each do |path, service|
         contract = contracts[service.name]?
+        # Match by Java name and arity once per service. Ambiguous overloads
+        # still export RPC methods, but cannot supply REST annotations.
+        signatures = contract.try &.methods.group_by { |method| {method.name, method.inputs.size} }
         service.methods.each do |operation|
-          if contract
-            matches = contract.methods.select do |candidate|
-              candidate.name == operation.name && candidate.inputs.size == operation.inputs.size
-            end
-            next if matches.empty?
-            # Avoid borrowing REST annotations from an ambiguous overload.
-            declaration = matches.first if matches.size == 1
-          else
-            next unless operation.override || operation.mapping
-          end
+          declaration = if signatures
+                          matches = signatures[{operation.name, operation.inputs.size}]? || next
+                          matches.first if matches.size == 1
+                        else
+                          next unless operation.override || operation.mapping
+                          nil
+                        end
           details = Details.new(PathInfo.new(path, operation.line))
           inputs = operation.inputs.map { |arg| Param.new(arg.name, "", "json") }
           endpoint = Endpoint.new("dubbo://#{service.name}/#{operation.name}", "RPC", inputs, details)

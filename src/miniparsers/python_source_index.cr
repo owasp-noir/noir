@@ -74,10 +74,12 @@ module Noir
       getter name : String, row : Int32, end_row : Int32, scope : Int32?
       getter bases : Array(String), params : Array(Parameter), body : String, body_row : Int32, return_type : String
 
-      def initialize(@name, @row, @end_row, @scope, @bases, @params, @body, @body_row, @return_type)
+      getter? positional_only : Bool
+
+      def initialize(@name, @row, @end_row, @scope, @bases, @params, @body, @body_row, @return_type, @positional_only = false)
       end
 
-      def_equals_and_hash @name, @row, @end_row, @scope, @bases, @params, @body, @body_row, @return_type
+      def_equals_and_hash @name, @row, @end_row, @scope, @bases, @params, @body, @body_row, @return_type, @positional_only
     end
 
     # A write can be definite within its selected arm but conditional for
@@ -1554,9 +1556,13 @@ module Noir
       if supers = TS.field(node, "superclasses")
         TS.each_named_arg(supers) { |base| bases << TS.node_text(base, source) }
       end
+      positional_only = false
       if params
         TS.each_named_arg(params) do |param|
           name = case TS.python_node_type(param)
+                 when "positional_separator"
+                   positional_only = true
+                   next
                  when "identifier", "list_splat_pattern", "dictionary_splat_pattern" then param
                  when "typed_parameter"                                              then TS.first_named_arg(param)
                  else                                                                     TS.field(param, "name")
@@ -1569,7 +1575,7 @@ module Noir
       body = TS.field(node, FIELD_BODY) || node
       name = lambda_id ? "<lambda>" : AST.field_text(node, "name", source)
       Declaration.new(name, lambda_id || TS.node_start_row(node), TS.node_end_row(node),
-        scope, bases, parameters, TS.node_text(body, source), TS.node_start_row(body), AST.field_text(node, "return_type", source))
+        scope, bases, parameters, TS.node_text(body, source), TS.node_start_row(body), AST.field_text(node, "return_type", source), positional_only)
     end
 
     private def collect_imports(node : Node, source : String, scope : Int32?, branch : Branch)
