@@ -1,6 +1,5 @@
 require "./perl_callee_extractor"
 require "./perl_literals"
-require "../utils/char_offsets"
 
 module Noir
   # Source character offsets match PerlCalleeExtractor, including in UTF-8
@@ -23,23 +22,32 @@ module Noir
       end
     end
 
-    record Statement, text : String, start : Int32, row : Int32, depth : Int32
+    # Only statement boundaries need random access. Keep character offsets
+    # for callers and byte positions to slice bodies without scanning
+    # from the beginning of a non-ASCII file.
+    record Statement, text : String, start : Int32, row : Int32, depth : Int32, byte_start : Int32
     getter statements = [] of Statement
     getter ends = {} of Int32 => Int32
-    @source : CharOffsets
+    @source : String
+    @extra_bytes = 0
+    @row = 1
     # Each block remembers the grouping depth outside its opening brace.
     # A callback can itself be an argument, as in get('/x' => sub { ... }).
     @blocks = [] of Tuple(Int32, Int32)
 
-    BLOCK = /(?:\bsub\b|\A\s*(?:BEGIN|END|if|else|elsif|unless|while|for|foreach|given|when)\b)/
+    SUB_HEAD     = /\G(?<![$@%&:])(?<!->)\bsub\b(?!\s*=>)/
+    CONTROL_HEAD = /\G\s*(?:BEGIN|END|if|else|elsif|unless|while|for|foreach|given|when)\b/
 
     # Return the exact sanitized span, preserving physical newlines for
     # callees. An unbound or incomplete declaration has no body.
     def body(index : Int32) : Tuple(String, Int32)?
       return unless finish = @ends[index]?
       statement = @statements[index]
-      start = statement.start + statement.text.size
-      {@source.slice(start, @statements[finish].start), @source.line(start)}
+      start = statement.byte_start + statement.text.bytesize
+      # Statement text has flattened line breaks. Recover the physical
+      # opening row from just the declaration, without allocating a slice.
+      row = statement.row + @source.to_slice[statement.byte_start...start].count('\n'.ord.to_u8)
+      {@source.byte_slice(start...@statements[finish].byte_start), row}
     end
 
     def named_subs : Hash(String, Int32)
@@ -54,50 +62,77 @@ module Noir
     end
 
     def initialize(cleaned : String, nested_callbacks : Bool = false)
-      text, code = PerlLiterals.views(cleaned)
-      @source = CharOffsets.new(text)
-      mask = CharOffsets.new(code)
+      @source, code = PerlLiterals.views(cleaned, file: true)
       braces = [] of Bool
+      utf = code.valid_encoding? ? Regex::MatchOptions::NO_UTF_CHECK : Regex::MatchOptions::None
       start = depth = 0
-      mask.content.each_char.with_index do |ch, i|
-        case ch
-        when '(', '['
+      sub_depth = nil
+      checked_start = -1
+      code.to_slice.each_with_index do |byte, i|
+        case byte
+        when '('.ord, '['.ord
           depth += 1
-        when ')', ']'
+        when ')'.ord, ']'.ord
           depth -= 1 if depth > 0
-        when '{'
-          block = (braces.empty? || braces.last) && (depth.zero? || nested_callbacks) &&
-                  mask.slice(start, i).matches?(depth.zero? ? BLOCK : /\bsub\b/)
+        when 's'.ord
+          # The body starts at the same grouping depth as the sub keyword.
+          # A signature default such as sub f ($arg = {}) has its own braces.
+          next unless (depth.zero? || nested_callbacks) && (braces.empty? || braces.last)
+          next unless i + 2 < code.bytesize && code.byte_at(i + 1) == 'u'.ord
+          sub_depth = depth if SUB_HEAD.matches_at_byte_index?(code, i, utf)
+        when '{'.ord
+          block = false
+          if braces.empty? || braces.last
+            block = sub_depth == depth
+            # Check a control keyword once, even for long hash chains.
+            if !block && depth.zero? && checked_start != start
+              checked_start = start
+              block = CONTROL_HEAD.matches_at_byte_index?(code, start, utf)
+            end
+          end
           braces << block
           next unless block
           append(start, i + 1)
           @blocks << {@statements.size - 1, depth}
           depth = 0
           start = i + 1
-        when '}'
+          sub_depth = nil
+        when '}'.ord
           next unless braces.pop?
           append(start, i)
           opener, depth = @blocks.pop
           @ends[opener] = @statements.size
           append(i, i + 1)
           start = i + 1
-        when ';'
+          sub_depth = nil
+        when ';'.ord
           next unless depth.zero? && (braces.empty? || braces.last)
           append(start, i + 1)
           start = i + 1
+          sub_depth = nil
         end
       end
-      append(start, mask.content.size)
+      append(start, code.bytesize)
     end
 
+    # Statement spans are visited in order without gaps. Account for
+    # leading whitespace here, before flattening the statement's lines.
     private def append(start : Int32, finish : Int32)
-      while start < finish && @source.ascii_whitespace?(start)
+      while start < finish && @source.byte_at(start).unsafe_chr.ascii_whitespace?
+        @row += 1 if @source.byte_at(start) == '\n'.ord
         start += 1
       end
       return if start == finish
-      text = @source.slice(start, finish)
-      text = text.tr("\r\n", "  ") if text.includes?('\n') || text.includes?('\r')
-      @statements << Statement.new(text, start, @source.line(start), @blocks.size)
+
+      row = @row
+      offset = start - @extra_bytes
+      text = @source.byte_slice(start...finish)
+      @extra_bytes += text.bytesize - text.size
+      if text.includes?('\n') || text.includes?('\r')
+        @row += text.count('\n')
+        text = text.tr("\r\n", "  ")
+      end
+      @statements << Statement.new(text, offset, row, @blocks.size, start)
     end
   end
 end

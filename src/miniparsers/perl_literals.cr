@@ -1,44 +1,65 @@
 module Noir
-  # Use the same delimiters for comment stripping, statement boundaries
-  # and matching request accessors. Span offsets are bytes, while the
-  # masked text preserves character positions for PerlSourceIndex.
+  # Shared lexer for Perl statement boundaries and expressions.
   module PerlLiterals
-    # Build the statement text lazily, only if a comment has to be
-    # removed. The structural view always blanks strings as well. Walking
-    # the entire file also protects hashes inside multiline literals.
-    def self.views(text : String) : Tuple(String, String)
+    # In a file, keep both views byte-aligned for slicing. In an expression
+    # keep character positions for regex matches against the original text.
+    # Comments and POD are blanked in both views. Replacing each character
+    # there with one space preserves the public offsets even for UTF-8.
+    def self.views(text : String, file : Bool = false) : Tuple(String, String)
       cursor = plain_start = 0
       plain = nil.as(String::Builder?)
+      limit = text.bytesize
       masked = String.build(text.bytesize) do |output|
-        each_span(text) do |start, finish, comment|
+        limit = each_span(text, documents: file) do |start, finish, comment|
           output.write(text.to_slice[cursor...start])
-          span = text.byte_slice(start...finish)
-          span.each_char { |ch| output << (ch == '\n' ? '\n' : ' ') }
           if comment
             builder = plain ||= String::Builder.new(text.bytesize)
             builder.write(text.to_slice[plain_start...start])
-            span.size.times { builder << ' ' }
+            text.byte_slice(start...finish).each_char do |ch|
+              blank = ch == '\n' ? '\n' : ' '
+              output << blank
+              builder << blank
+            end
             plain_start = finish
+          elsif file
+            # A literal's bytes are intact in the statement text.
+            text.to_slice[start...finish].each { |byte| output << (byte == '\n'.ord ? '\n' : ' ') }
+          else
+            text.byte_slice(start...finish).each_char { |ch| output << (ch == '\n' ? '\n' : ' ') }
           end
           cursor = finish
         end
-        output.write(text.to_slice[cursor..])
+        output.write(text.to_slice[cursor...limit])
       end
       if builder = plain
-        builder.write(text.to_slice[plain_start..])
+        builder.write(text.to_slice[plain_start...limit])
         text = builder.to_s
+      elsif limit < text.bytesize
+        text = text.byte_slice(0, limit)
       end
       {text, masked}
     end
 
     # A hash inside a string, regex, or $#array is not a comment.
-    def self.each_span(line : String, &)
+    # Return the byte offset where code ends, before any data section.
+    def self.each_span(line : String, documents : Bool = false, &) : Int32
       size = line.bytesize
       i = 0
       while i < size
         start = i
         byte = line.byte_at(i)
-        if byte == '"'.ord || byte == '\''.ord
+        if documents && byte == '='.ord && i + 1 < size && line.byte_at(i + 1).unsafe_chr.ascii_letter? && line_start?(line, i)
+          i = pod_end(line, i)
+          yield start, i, true
+          next
+        elsif documents && byte == '_'.ord && line_start?(line, i) && data_marker?(line, i)
+          return i
+        elsif byte == '"'.ord || byte == '\''.ord || byte == '`'.ord
+          # Perl special scalars such as $" and $` do not open strings.
+          if i > 0 && line.byte_at(i - 1) == '$'.ord
+            i += 1
+            next
+          end
           i = skip_perl_delimited(line, i + 1, byte, 0_u8, 1)
           yield start, i, false
           next
@@ -52,7 +73,7 @@ module Noir
             k += 1
           end
           if k - i <= 2 && (parts = PERL_QUOTE_LIKE_PARTS[line.byte_slice(i, k - i)]?) &&
-             (d = perl_quote_delimiter(line, k)) && !sub_name?(line, i)
+             (d = perl_quote_delimiter(line, i, k)) && !sub_name?(line, i)
             delimiter = line.byte_at(d)
             closer = PERL_DELIMITER_CLOSERS[delimiter]? || delimiter
             i = skip_perl_delimited(line, d + 1, closer, closer == delimiter ? 0_u8 : delimiter, parts)
@@ -67,6 +88,48 @@ module Noir
           next
         end
         i += 1
+      end
+      size
+    end
+
+    # Check directives only between tokens. Text such as __END__ or =pod
+    # on a continuation line inside a string is part of that string.
+    private def self.line_start?(text : String, index : Int32) : Bool
+      while index > 0
+        byte = text.byte_at(index - 1)
+        return true if byte == '\n'.ord
+        return false unless byte == ' '.ord || byte == '\t'.ord
+        index -= 1
+      end
+      true
+    end
+
+    private def self.data_marker?(text : String, index : Int32) : Bool
+      tail = text.to_slice[index..]
+      size = if tail.size >= 7 && tail[0, 7] == "__END__".to_slice
+               7
+             elsif tail.size >= 8 && tail[0, 8] == "__DATA__".to_slice
+               8
+             else
+               return false
+             end
+      return true if tail.size == size
+      char = tail[size].unsafe_chr
+      char != '_' && !char.ascii_alphanumeric?
+    end
+
+    private def self.pod_end(text : String, index : Int32) : Int32
+      loop do
+        finish = text.byte_index('\n'.ord, index) || text.bytesize
+        if finish - index >= 4 && text.to_slice[index, 4] == "=cut".to_slice &&
+           (index + 4 == finish || text.byte_at(index + 4).unsafe_chr.ascii_whitespace?)
+          return finish
+        end
+        return finish if finish == text.bytesize
+        index = finish + 1
+        while index < text.bytesize && (text.byte_at(index) == ' '.ord || text.byte_at(index) == '\t'.ord)
+          index += 1
+        end
       end
     end
 
@@ -101,7 +164,7 @@ module Noir
     # Offset of the opening delimiter after a quote-like word ending at
     # `index`, or nil when the word is a plain name (`s => 1`, `y;`). A `#`
     # delimiter must follow immediately; brackets and `/` may follow spaces.
-    private def self.perl_quote_delimiter(line : String, index : Int32) : Int32?
+    private def self.perl_quote_delimiter(line : String, start : Int32, index : Int32) : Int32?
       return if index >= line.bytesize
       char = line.byte_at(index).unsafe_chr
       if char.ascii_whitespace?
@@ -111,6 +174,12 @@ module Noir
         end
         return if k >= line.bytesize
         return {'(', '[', '{', '<', '/'}.includes?(line.byte_at(k).unsafe_chr) ? k : nil
+      end
+      # Punctuation immediately after a q operator may delimit a string.
+      # Keep the fat comma in hash pairs such as (q => 1) as code.
+      if line.byte_at(start) == 'q'.ord && {',', ';', '='}.includes?(char)
+        return if char == '=' && index + 1 < line.bytesize && line.byte_at(index + 1) == '>'.ord
+        return index
       end
       return if char.ascii_alphanumeric? || line.byte_at(index) >= 0x80 ||
                 {'_', '=', ',', ';', ')', ']', '}', '>'}.includes?(char)

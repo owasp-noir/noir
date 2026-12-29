@@ -114,38 +114,7 @@ module Analyzer::Perl
       # Mask the statement text as well as its separators. Otherwise a
       # heredoc becomes the head of the next statement, hiding real routes.
       content = Noir::PerlCalleeExtractor.code_chars(content).join if content.includes?("<<")
-      if content.includes?("__END__") || content.includes?("__DATA__") || content.matches?(/(?:\A|\n)[ \t]*=[A-Za-z]/)
-        raw = content.split('\n')
-        lines = sanitize_lines(raw)
-        lines.each_with_index { |line, i| lines[i] = line.ljust(raw[i].size) if line.empty? }
-        content = lines.join('\n')
-      end
       Noir::PerlSourceIndex.new(content, nested_callbacks)
-    end
-
-    def self.sanitize_lines(lines : Array(String)) : Array(String)
-      in_pod = false
-      ended = false
-      lines.map do |line|
-        stripped = line.lstrip
-        if ended
-          ""
-        elsif stripped.starts_with?("__END__") || stripped.starts_with?("__DATA__")
-          ended = true
-          ""
-        elsif in_pod
-          if stripped.starts_with?("=cut")
-            in_pod = false
-          end
-          ""
-        elsif stripped.size >= 2 && stripped[0] == '=' && stripped[1].ascii_letter?
-          # POD directives: =head1, =head2, =item, =over, =pod, =for, =begin, =encoding ...
-          in_pod = true
-          ""
-        else
-          line
-        end
-      end
     end
 
     def self.strip_line_comment(line : String) : String
