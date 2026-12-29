@@ -191,7 +191,6 @@ module Analyzer::Crystal
       last_endpoint : Endpoint? = nil
       # The route block's argument, which its param reads go through.
       param_receiver = "env"
-      param_lines = crystal_param_lines(lines)
       loop_bindings = crystal_loop_bindings(source)
       path_constants = crystal_path_constants(lines)
 
@@ -201,7 +200,7 @@ module Analyzer::Crystal
 
         # Collect public folder / serve_static info (used by post-pass)
         if (static_match = code_line.match(SERVE_STATIC_DISABLED_RE)) &&
-           crystal_code_position?(code_line, static_match.begin(0))
+           crystal_code_position?(code_line, static_match.byte_begin(0))
           @static_disabled_bases << file_base
         end
 
@@ -288,7 +287,7 @@ module Analyzer::Crystal
         last_endpoint = nil if line.matches?(DEF_LINE_RE)
 
         # Parse params
-        param = line_to_param(param_lines[index], param_receiver)
+        param = line_to_param(line, param_receiver)
         unless param.name.empty?
           if le = last_endpoint
             unless le.method.empty?
@@ -346,13 +345,14 @@ module Analyzer::Crystal
       line.gsub(/\{\{\s*(\w+)\s*\}\}/) { |whole| macro_vars[$~[1]]? || whole }
     end
 
-    # `<receiver>.<accessor>["name"]` reads, in the order they are tried.
-    PARAM_ACCESSORS = {
-      {"params.query[", "query"}, {"params.json[", "json"}, {"params.body[", "form"},
-      {"request.headers[", "header"}, {"request.cookies[", "cookie"},
-    }
+    # Match the receiver and key together. Checking only that a marker
+    # occurs in code and splitting at its first occurrence can take a key
+    # from a documentation string earlier on the same line.
+    PARAM_INDEX_RE = /(?<![.\w@:])(\w+)\.(?:params\.(query|json|body)|request\.(headers|cookies))\[\s*(?:"([^"]+)"|'([^']+)')\s*\]/
+    PARAM_TYPES    = {"query" => "query", "json" => "json", "body" => "form", "headers" => "header", "cookies" => "cookie"}
+    COOKIE_RAW_RE  = /\bcookies\.get_raw\(\s*(?:"([^"]+)"|'([^']+)')\s*\)/
     # `env.params.query.fetch_all("page")` / `env.params.body.fetch("name", "")`.
-    PARAM_FETCH_RE = /\b(\w+)\.params\.(query|json|body)\.fetch(?:_all)?\s*\(\s*["']([^"']+)["']/
+    PARAM_FETCH_RE = /(?<![.\w@:])(\w+)\.params\.(query|json|body)\.fetch(?:_all)?\s*\(\s*["']([^"']+)["']/
     DEF_LINE_RE    = /^\s*(?:(?:private|protected)\s+)?def\b/
     # The block argument a route hands its handler: `do |ctx|`, `{ |ctx| … }`.
     # The last one: `ws "/s" do |socket, ctx|` passes the context second.
@@ -363,26 +363,25 @@ module Analyzer::Crystal
     def line_to_param(content : String, receiver : String = "env") : Param
       content = Noir::CrystalCalleeExtractor.strip_comment(content)
 
-      # Most source lines never touch params; bail before the chain of
-      # includes?/split probes when none of the accessor prefixes appear.
-      return Param.new("", "", "") unless content.includes?(receiver) || content.includes?("cookies.")
+      if content.includes?(".params.") || content.includes?(".request.")
+        content.scan(PARAM_INDEX_RE) do |match|
+          next unless match[1] == receiver && crystal_code_position?(content, match.byte_begin(1))
+          return Param.new(match[4]? || match[5], "", PARAM_TYPES[match[2]? || match[3]])
+        end
 
-      PARAM_ACCESSORS.each do |accessor, type|
-        marker = "#{receiver}.#{accessor}"
-        if crystal_code_marker?(content, marker)
-          param = content.split(marker)[1].split("]")[0].gsub("\"", "").gsub("'", "")
-          return Param.new(param, "", type)
+        if content.includes?(".fetch")
+          content.scan(PARAM_FETCH_RE) do |match|
+            next unless match[1] == receiver && crystal_code_position?(content, match.byte_begin(1))
+            return Param.new(match[3], "", PARAM_TYPES[match[2]])
+          end
         end
       end
 
-      if content.includes?(".fetch") && (match = content.match(PARAM_FETCH_RE)) &&
-         match[1] == receiver && crystal_code_position?(content, match.begin(0))
-        return Param.new(match[3], "", match[2] == "body" ? "form" : match[2])
-      end
-
-      if crystal_code_marker?(content, "cookies.get_raw(")
-        param = content.split("cookies.get_raw(")[1].split(")")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "cookie")
+      if content.includes?("cookies.get_raw(")
+        content.scan(COOKIE_RAW_RE) do |match|
+          next unless crystal_code_position?(content, match.byte_begin(0))
+          return Param.new(match[1]? || match[2], "", "cookie")
+        end
       end
 
       Param.new("", "", "")
@@ -417,7 +416,7 @@ module Analyzer::Crystal
       content = Noir::CrystalCalleeExtractor.strip_comment(content)
       if content.includes?('.')
         content.scan(ROUTER_ROUTE_PATTERN) do |match|
-          next unless crystal_code_position?(content, match.begin(1))
+          next unless crystal_code_position?(content, match.byte_begin(1))
           next unless routers.includes?(match[1])
           verb = match[2]
           endpoint = Endpoint.new(normalize_crystal_interpolation(match[3]), verb.in?("ws", "sse") ? "GET" : verb.upcase)
@@ -442,7 +441,7 @@ module Analyzer::Crystal
       content = Noir::CrystalCalleeExtractor.strip_comment(content)
       if content.includes?("add_route")
         content.scan(ADD_ROUTE_RE) do |match|
-          next unless crystal_code_position?(content, match.begin(0))
+          next unless crystal_code_position?(content, match.byte_begin(0))
 
           return Endpoint.new(normalize_crystal_interpolation(match[2]), match[1].upcase)
         end

@@ -79,7 +79,6 @@ module Analyzer::Crystal
       # Stack of `{prefix, finish}` for open `routes "/scope"`/`namespace`
       # blocks. The path scope is the concatenation of every open prefix.
       scope_stack = [] of NamedTuple(prefix: String, finish: Int32)
-      param_lines = crystal_param_lines(lines)
 
       lines.each_with_index do |line, index|
         stripped = Noir::CrystalCalleeExtractor.strip_comment(line)
@@ -120,7 +119,7 @@ module Analyzer::Crystal
           last_endpoint = endpoint
         end
 
-        param = line_to_param(param_lines[index])
+        param = line_to_param(line)
         unless param.name.empty?
           unless last_endpoint.method.empty?
             last_endpoint.push_param(param)
@@ -128,7 +127,7 @@ module Analyzer::Crystal
         end
 
         if (static_match = stripped.match(SERVE_STATIC_DISABLED_RE)) &&
-           crystal_code_position?(stripped, static_match.begin(0))
+           crystal_code_position?(stripped, static_match.byte_begin(0))
           @static_disabled_bases << file_base
         end
 
@@ -340,7 +339,7 @@ module Analyzer::Crystal
 
       # Controller-action form first (Amber's primary DSL).
       content.scan(CONTROLLER_ROUTE_RE) do |match|
-        next unless crystal_code_position?(content, match.begin(1))
+        next unless crystal_code_position?(content, match.byte_begin(1))
 
         verb = match[1]
         path = normalize_crystal_interpolation(match[2])

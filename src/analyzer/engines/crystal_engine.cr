@@ -3,7 +3,6 @@ require "../../models/skipped_files"
 require "./file_scan_engine"
 require "../../miniparsers/crystal_callee_extractor"
 require "../../miniparsers/crystal_source_index"
-require "../../utils/call_fold"
 require "../../utils/top_level_split"
 
 module Analyzer::Crystal
@@ -157,7 +156,7 @@ module Analyzer::Crystal
     protected def expand_crystal_route_constant(line : String, constants : Hash(String, String)) : String
       return line if constants.empty?
       match = line.match(CRYSTAL_ROUTE_CONSTANT_RE)
-      return line unless match && crystal_code_position?(line, match.begin(1))
+      return line unless match && crystal_code_position?(line, match.byte_begin(1))
       path = constants[match[2]]?
       return line unless path
 
@@ -319,21 +318,6 @@ module Analyzer::Crystal
       return false unless following
 
       !following.in?('=', '~', '>')
-    end
-
-    # Comment-cut `lines` for the per-line param scan, with an accessor read
-    # wrapped over lines (`env.params.query[` / `"q"` / `]`) folded onto its
-    # first line (see `Noir::CallFold`). Same size as `lines`.
-    protected def crystal_param_lines(lines : Array(String)) : Array(String)
-      needs_fold = lines.any? do |line|
-        line.includes?("params") || line.includes?("request.") ||
-          line.includes?("cookies") || line.includes?("fetch_")
-      end
-      unless needs_fold
-        return lines.map { |line| Noir::CrystalCalleeExtractor.strip_comment(line).rstrip }
-      end
-
-      Noir::CallFold.fold(lines) { |line| Noir::CrystalCalleeExtractor.strip_comment(line) }
     end
 
     # A genuine Kemal/Lucky/Amber route path always begins with `/`
@@ -525,7 +509,7 @@ module Analyzer::Crystal
     # executable code rather than text inside a string literal.
     protected def crystal_code_marker?(content : String, marker : String) : Bool
       offset = 0
-      while position = content.index(marker, offset)
+      while position = content.byte_index(marker, offset)
         return true if crystal_code_position?(content, position)
         offset = position + marker.bytesize
       end
@@ -558,7 +542,7 @@ module Analyzer::Crystal
       extra.each do |method, pattern|
         next unless content.includes?(method.downcase)
         content.scan(pattern) do |match|
-          next unless crystal_code_position?(content, match.begin(0))
+          next unless crystal_code_position?(content, match.byte_begin(0))
 
           return Endpoint.new(normalize_crystal_interpolation(match[1]), method)
         end

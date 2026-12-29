@@ -697,3 +697,20 @@ describe "kemal params read through the route's block argument" do
     FileUtils.rm_rf(temp_dir) if temp_dir
   end
 end
+
+describe "Kemal parameter literals" do
+  analyzer = Analyzer::Crystal::Kemal.new(create_test_options)
+
+  it "reads the key at the executable match after documentation" do
+    analyzer.line_to_param(%q(%q[한글 env.params.query["fake"]] + env.params.query["page"])).name.should eq "page"
+    analyzer.line_to_param(%q(%q[env.params.body.fetch("fake")] + env.params.body.fetch("name", ""))).name.should eq "name"
+    analyzer.line_to_param(%q(%q[cookies.get_raw("fake")] + cookies.get_raw("session"))).name.should eq "session"
+  end
+
+  it "requires the block receiver and a literal key" do
+    analyzer.line_to_param(%q(other_env.params.json["fake"])).name.should be_empty
+    analyzer.line_to_param(%q(obj.env.request.headers["fake"])).name.should be_empty
+    analyzer.line_to_param(%q(env.params.query[key])).name.should be_empty
+    analyzer.line_to_param(%q(ctx.params.body[ "item[]" ]), "ctx").name.should eq "item[]"
+  end
+end
