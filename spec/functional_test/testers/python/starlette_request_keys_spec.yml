@@ -1,0 +1,20 @@
+fixture: fixtures/python/starlette_request_keys/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - url: /read
+    method: GET
+    params:
+      - {name: page, type: query}
+      - {name: X-Trace, type: header}
+  - url: /scoped
+    method: GET
+    params:
+      - {name: session, type: cookie}
+  - url: /dynamic
+    method: GET
+    params:
+      - {name: field, type: query}
+  - url: /detail
+    method: GET
+    params:
+      - {name: X-Trace, type: header}

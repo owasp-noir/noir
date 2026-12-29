@@ -864,6 +864,9 @@ module Noir
           # Defaults, annotations and class bases are evaluated where the
           # declaration is defined. Only its body introduces the new scope.
           in_body = body.try(&.id) == child.id
+          # The module retains the signature events. A handler slice
+          # starts after them, when the request argument is in scope.
+          start = @events.size if in_body
           visit(child, source, in_body ? scope : enclosing_scope, parent, decorator, container,
             in_body ? conditional : enclosing_conditional, node, kind, branch)
         end

@@ -1,0 +1,8 @@
+fixture: fixtures/python/fastapi_request_model/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: /model
+    method: POST
+    params:
+      - {name: headers, type: json}
+      - {name: command, type: json}
