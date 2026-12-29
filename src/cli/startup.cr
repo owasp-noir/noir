@@ -59,6 +59,13 @@ module Noir::CLI::Router
       args = argv.dup
       args.delete_at(lead)
       case head
+      when "rules"
+        # Only local directory queries can finish before network setup.
+        # Leave updates to the regular router after the CA store is ready.
+        parsed = RulesCommand.parse_argv(strip_global_flags(args))
+        return {head, args} unless parsed.action.in?("path", "list")
+        RulesCommand.run(parsed)
+      when "tui"        then TuiCommand.run(strip_global_flags(args))
       when "list"       then ListCommand.run(strip_global_flags(args))
       when "version"    then VersionCommand.run(strip_global_flags(args))
       when "completion" then CompletionCommand.run(strip_global_flags(args))
