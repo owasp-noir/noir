@@ -33,6 +33,7 @@ module Noir::Redact
   private URL_TAIL = %r{\A([a-z][a-z0-9+.\-]*://[^/?#]+)[/?#].+\z}i
 
   def self.option(key : String, value : YAML::Any) : String
+    return MASK if key == "spring_config" && !value.raw.nil?
     if SECRET_KEYS.includes?(key)
       return value.to_s.empty? ? "" : MASK
     end
