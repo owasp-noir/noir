@@ -14,7 +14,7 @@ module Noir
     end
 
     def kind : String
-      TS.node_type(@node)
+      TS.scala_node_type(@node)
     end
 
     def text : String
@@ -62,7 +62,7 @@ module Noir
     def children : Array(ScalaSyntax)
       result = [] of ScalaSyntax
       TS.each_named_child(@node) do |node|
-        next if TS.node_type(node).in?("comment", "block_comment")
+        next if TS.scala_node_type(node).in?("comment", "block_comment")
         result << ScalaSyntax.new(node, @source)
       end
       result
@@ -70,8 +70,34 @@ module Noir
 
     def each(*kinds : String, &block : ScalaSyntax ->) : Nil
       TS.walk(@node) do |node|
-        block.call(ScalaSyntax.new(node, @source)) if kinds.includes?(TS.node_type(node))
+        block.call(ScalaSyntax.new(node, @source)) if kinds.includes?(TS.scala_node_type(node))
       end
+    end
+
+    # Visit the scope of an existing binding. A nested lambda may capture
+    # it, or hide it with a parameter of its own. The caller supplies the
+    # declaring scope, so only descendants can shadow it.
+    def each_in_scope(binding : String?, *kinds : String, &block : ScalaSyntax ->) : Nil
+      walk_scope(binding) { |node| block.call(node) if kinds.includes?(node.kind) }
+    end
+
+    protected def walk_scope(binding : String?, &block : ScalaSyntax ->) : Nil
+      block.call(self)
+      TS.each_named_child(@node) do |child|
+        node = ScalaSyntax.new(child, @source)
+        next if binding && node.shadows?(binding)
+        node.walk_scope(binding, &block)
+      end
+    end
+
+    protected def shadows?(binding : String) : Bool
+      params = case kind
+               when "lambda_expression" then field("parameters")
+               when "colon_argument"    then field("lambda_start")
+               end
+      return false unless params
+      return params.text == binding if params.kind == "identifier"
+      params.children.any? { |param| param.field("name").try(&.text) == binding }
     end
 
     def each_call(&block : ScalaSyntax ->) : Nil
@@ -94,6 +120,22 @@ module Noir
       elsif value.size >= 2 && value.ends_with?('"')
         value[1...-1]
       end
+    end
+
+    # Request keys must be known literals. Interpolated routes use
+    # string_value separately to preserve their dynamic segments.
+    def literal_key : String?
+      string_value if kind == "string"
+    end
+
+    def unwrap_pattern : ScalaSyntax
+      node = self
+      while node.kind == "tuple_pattern"
+        parts = node.children
+        break unless parts.size == 1
+        node = parts.first
+      end
+      node
     end
 
     def operator : String?
@@ -124,6 +166,22 @@ module Noir
     def name : String
       fn = function
       (fn.field("field") || fn).text
+    end
+
+    # A type argument may itself have nested brackets and commas.
+    def type_argument : String?
+      field("type_arguments").try(&.text[1...-1].strip)
+    end
+
+    def receiver : ScalaSyntax?
+      field("value") if kind == "field_expression"
+    end
+
+    # Match the whole reference, including an optional explicit this.
+    # Do not let a suffix like other.request pass for request.
+    def reference?(identifier : String) : Bool
+      return text == identifier if kind == "identifier"
+      field("field").try(&.text) == identifier && receiver.try(&.text) == "this"
     end
 
     def args : Array(ScalaSyntax)

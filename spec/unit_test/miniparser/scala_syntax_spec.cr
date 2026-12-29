@@ -27,6 +27,26 @@ describe Noir::ScalaSyntax do
     calls.should eq(["path", "get", "parameter"])
   end
 
+  it "keeps captures but skips nested lambdas that rebind a request" do
+    source = <<-SCALA
+      val reads = values.map { item =>
+        val keep = request.queryParam("first")
+        xs.map { (request: Other) => request.queryParam("wrong") }
+        xs.map { x => request.queryParam("second") }
+        xs.map: request =>
+          request.queryParam("hidden")
+      }
+      SCALA
+    keys = [] of String
+    Noir::ScalaSyntax.parse(source) do |root|
+      root.each_in_scope("request", "call_expression") do |call|
+        next unless call.name == "queryParam"
+        call.args.first.literal_key.try { |key| keys << key }
+      end
+    end
+    keys.should eq(["first", "second"])
+  end
+
   it "reads Scala 3 colon blocks and wrapped case patterns" do
     cases = [] of String
     Noir::ScalaSyntax.parse("object R:\n  val routes = serve:\n    case GET -> Root /\n      \"ok\" => success\n") do |root|
