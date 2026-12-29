@@ -184,6 +184,12 @@ describe "Noir::CLI::ConfigCommand::ACTIONS" do
 end
 
 describe "Noir::CLI::ConfigCommand.detect_legacy_keys" do
+  it "lists repeated and indented keys once in migration order across blank lines" do
+    body = "\tuse_matchers : x\r\n" + "\r\n" * 1_000 +
+           "   send_es: yes\nsend_es: no\nsend_req_extra: ignored\nsend_req: yes"
+    Noir::CLI::ConfigCommand.detect_legacy_keys(body).keys.should eq(%w[send_req send_es use_matchers])
+  end
+
   # `noir config show` reads the file from disk and prints it
   # verbatim. v0 configs still load because the migration runs at
   # parse time, but the surface text on stdout still shows v0
