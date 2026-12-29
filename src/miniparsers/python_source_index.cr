@@ -1528,11 +1528,12 @@ module Noir
 
     private def declaration(node : Node, source : String, scope : Int32?, lambda_id : Int32? = nil) : Declaration
       bases = [] of String
-      parameters = [] of Parameter
+      params = TS.field(node, FIELD_PARAMETERS)
+      parameters = Array(Parameter).new(params ? LibTreeSitter.ts_node_named_child_count(params).to_i : 0)
       if supers = TS.field(node, "superclasses")
         TS.each_named_arg(supers) { |base| bases << TS.node_text(base, source) }
       end
-      if params = TS.field(node, FIELD_PARAMETERS)
+      if params
         TS.each_named_arg(params) do |param|
           name = case TS.python_node_type(param)
                  when "identifier", "list_splat_pattern", "dictionary_splat_pattern" then param
@@ -1540,7 +1541,8 @@ module Noir
                  else                                                                     TS.field(param, "name")
                  end
           next unless name
-          parameters << Parameter.new(TS.node_text(name, source), AST.field_text(param, "type", source), AST.field_text(param, "value", source))
+          param_type = TS.field(param, "type").try { |part| name_text(part, source) }.to_s
+          parameters << Parameter.new(name_text(name, source), param_type, AST.field_text(param, "value", source))
         end
       end
       body = TS.field(node, FIELD_BODY) || node

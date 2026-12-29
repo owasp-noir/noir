@@ -14,7 +14,12 @@ module Noir::PythonDependencyFactory
   record Invocation, marker : String, target : String, call : PythonSourceIndex::Call, method : String? = nil
   record Signature, row : Int32, params : Array(PythonSourceIndex::Parameter), aliases : Hash(String, String)
 
-  private record Arguments, column : Proc(String, String?)?,
+  # The second argument identifies the formal only for a single, direct
+  # query alias. Other expressions require a proven column name.
+  alias ColumnLookup = Proc(String, String?, String?)
+  alias MarkerCache = Hash(String, Index::Call?)
+
+  private record Arguments, column : ColumnLookup?, markers : MarkerCache?, single : Bool,
     values = {} of String => String?, attributes = {} of String => String
 
   # Only a call which is itself the dependency argument qualifies. A nested
@@ -42,7 +47,7 @@ module Noir::PythonDependencyFactory
   end
 
   def bind(index : Index, factory : Index::Declaration, invocation : Invocation,
-           caller : Index, row : Int32, column : Proc(String, String?)? = nil) : Signature?
+           caller : Index, row : Int32, column : ColumnLookup? = nil, markers : MarkerCache? = nil) : Signature?
     offset = invocation.method ? 1 : 0
     if decorators = index.decorators[factory.row]?
       return unless factory.scope && index.class_rows.has_key?(factory.scope)
@@ -60,7 +65,7 @@ module Noir::PythonDependencyFactory
     return if args.any?(&.kind.in?("list_splat", "dictionary_splat"))
     params = factory.params
     # A known None may select a fallback. An unknown argument may not.
-    inputs = Arguments.new(column)
+    inputs = Arguments.new(column, markers, inner.params.size == 1)
     params.each_with_index do |param, i|
       next if i < offset
       arg = invocation.call.argument(i - offset, param.name)
@@ -89,6 +94,7 @@ module Noir::PythonDependencyFactory
   end
 
   private def bind_parameter(param, index, scope, row, inputs, aliases) : Index::Parameter?
+    query = inputs.single
     expression = param.default
     # A local marker is captured at the point of its assignment. Branches
     # with the same location and alias can differ in default value.
@@ -98,16 +104,17 @@ module Noir::PythonDependencyFactory
         return if binding.conditional
         row = binding.row
         if choices = binding.choices
-          first = marker(choices[0]) || return
-          other = marker(choices[1]) || return
+          first = marker(choices[0], inputs.markers) || return
+          other = marker(choices[1], inputs.markers) || return
           return unless first.name == other.name && alias_expression(first).try(&.value) == alias_expression(other).try(&.value)
+          query = false unless first.callee == other.callee && direct_query_alias?(other)
           expression = choices[0]
           # Only the input location and name are common to both arms.
           param = param.copy_with(default: "#{first.name}()")
           call = first
         else
           expression = binding.value
-          call = marker(expression) || return
+          call = marker(expression, inputs.markers) || return
           param = param.copy_with(default: expression)
         end
       elsif index.local_names(scope).try(&.includes?(expression))
@@ -116,15 +123,29 @@ module Noir::PythonDependencyFactory
     end
     expression = param.type if param.type.includes?("Annotated[") && !expression.includes?("alias")
     return param unless expression.includes?("alias")
-    call ||= marker(expression) || return param
+    call ||= marker(expression, inputs.markers) || return param
     arg = alias_expression(call) || return param
-    key = arg.literal || wire_name(arg.value, index, scope, row, inputs)
+    key = arg.literal
+    unless key
+      query = query && direct_query_alias?(call) &&
+              index.import_target(call.callee, scope, row).in?("fastapi.Query", "fastapi.params.Query")
+      key = wire_name(arg.value, index, scope, row, inputs, query)
+    end
     return if key.nil? || key.empty?
     aliases[param.name] = key
     param
   end
 
-  private def marker(expression : String) : Index::Call?
+  # Cache syntax only. Bind the marker against each invocation separately.
+  private def marker(expression : String, cache : MarkerCache?) : Index::Call?
+    if cache && expression.bytesize <= 1024
+      return cache[expression] if cache.has_key?(expression)
+      return cache[expression] = parse_marker(expression) if cache.size < 128
+    end
+    parse_marker(expression)
+  end
+
+  private def parse_marker(expression : String) : Index::Call?
     calls = Index.new(expression).calls.select { |call| !call.parent && MARKERS.includes?(call.name) }
     calls.first if calls.size == 1
   end
@@ -133,13 +154,19 @@ module Noir::PythonDependencyFactory
     call.args.find(&.keyword.==("validation_alias")) || call.args.find(&.keyword.==("alias"))
   end
 
-  private def wire_name(expression : String, index, scope, row, inputs) : String?
+  private def direct_query_alias?(call)
+    call.name == "Query" && alias_expression(call).try(&.keyword) == "alias" &&
+      !call.args.any?(&.kind.in?("list_splat", "dictionary_splat"))
+  end
+
+  private def wire_name(expression : String, index, scope, row, inputs, query) : String?
     if expression.ends_with?(".name")
-      return column_alias(expression, index, scope, row, inputs)
+      return column_alias(expression, index, scope, row, inputs, query)
     end
     # Accept simple substitutions only. Conversions, format expressions
     # and arbitrary attribute lookups do not prove a wire name.
     if match = expression.match(/\A[fF](["'])([\w.-]*)\{([A-Za-z_]\w*)\}([\w.-]*)\1\z/)
+      query = false
       name = match[3]
     else
       return unless expression.matches?(NAME)
@@ -152,9 +179,9 @@ module Noir::PythonDependencyFactory
       if binding.scope == scope && (fallback = binding.value.match(/\A#{Regex.escape(name)}\s+or\s+(.+)\z/))
         return unless inputs.values.has_key?(name)
         return if reassigned?(index, scope, binding.row, name)
-        value = value.try(&.presence) || column_alias(fallback[1], index, scope, binding.row, inputs)
+        value = value.try(&.presence) || column_alias(fallback[1], index, scope, binding.row, inputs, query)
       elsif binding.scope == scope && binding.value.ends_with?(".name")
-        value = column_alias(binding.value, index, scope, binding.row, inputs)
+        value = column_alias(binding.value, index, scope, binding.row, inputs, query)
       else
         value = binding.literal
       end
@@ -172,13 +199,13 @@ module Noir::PythonDependencyFactory
     index.assignments.any? { |a| a.scope == scope && a.name == name && a.row < row }
   end
 
-  private def column_alias(expression, index, scope, row, inputs) : String?
+  private def column_alias(expression, index, scope, row, inputs, query) : String?
     column = inputs.column || return
     return unless expression.ends_with?(".name")
     name = expression.rchop(".name")
     reference = inputs.attributes[name]? || return
     return if reassigned?(index, scope, row, name)
     return unless index.visible_binding(name, scope, row) == :unknown
-    column.call(reference)
+    column.call(reference, query ? name : nil)
   end
 end
