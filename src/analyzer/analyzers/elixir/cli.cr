@@ -3,14 +3,15 @@ require "../../../models/analyzer"
 require "../../engines/cli_endpoint_support"
 
 module Analyzer::Elixir
-  # Surfaces the command-line attack surface of Elixir programs as `cli://`
-  # endpoints: stdlib OptionParser (switches), System.argv and System.get_env.
-  # Line-scan; one root endpoint per binary (stdlib OptionParser has no
-  # subcommands), params flag/argument/env, merged by URL.
+  # One command per binary. OptionParser declares flags, while argv and
+  # Optimus also identify CLI modules that read environment variables.
   class Cli < Analyzer
     analyzer_for "elixir_cli"
 
     include CliEndpointSupport
+
+    private alias Index = Noir::ElixirSourceIndex
+    private MODULE_OWNER = ["defmodule"]
 
     def analyze
       endpoints = {} of String => Endpoint
@@ -20,24 +21,17 @@ module Analyzer::Elixir
         next if file_role(path, Noir::FileRole::CLI_TEST).test?
         begin
           content = read_file_content(path)
-          # Cheap reject before the full MARKERS regex: every alternative
-          # contains one of these literals.
-          next unless content.includes?("OptionParser") ||
-                      content.includes?("System.argv") ||
-                      content.includes?("Optimus")
-          syntax = Noir::ElixirSourceIndex.parse(content)
-          next unless syntax.calls.any? { |call| call.target.in?("OptionParser.parse", "OptionParser.parse!", "OptionParser.next", "System.argv", "Optimus.new", "Optimus.new!") }
-          root_url = "cli://#{cli_binary_name(path)}"
-          web = syntax.calls.any? { |call| call.target.in?("use", "import") && call.value(0).to_s.partition('.').first.in?("Phoenix", "Plug", "Bandit") }
-          syntax.calls.each do |call|
-            if switches = call.options["switches"]?
-              switches.keys.each do |key|
-                fetch_endpoint(endpoints, root_url, path, call.row + 1).push_param(Param.new(key, "", "flag"))
-              end
-            end
-            next if web || !call.target.in?("System.get_env", "System.fetch_env", "System.fetch_env!")
-            key = call.literal(0) || next
-            fetch_endpoint(endpoints, root_url, path, call.row + 1).push_param(Param.new(key, "", "env"))
+          # An argv read alone cannot contribute a flag or an env name.
+          env = content.includes?("get_env") || content.includes?("fetch_env")
+          parser = content.includes?("OptionParser")
+          next unless (parser && (content.includes?("switches") || content.includes?("strict"))) ||
+                      (env && (parser || content.includes?("System.argv") || content.includes?("Optimus")))
+
+          syntax = Index.parse(content)
+          endpoint = nil
+          each_input(syntax, env) do |name, type, line|
+            current = endpoint ||= fetch_endpoint(endpoints, "cli://#{cli_binary_name(path)}", path, line)
+            current.push_param(Param.new(name, "", type))
           end
         rescue e
           logger.debug "Error analyzing #{path}: #{e}"
@@ -46,6 +40,54 @@ module Analyzer::Elixir
       end
       @result.concat(cli_endpoints(endpoints))
       @result
+    end
+
+    private def each_input(syntax : Index, env : Bool, & : String, String, Int32 ->) : Nil
+      scopes = env ? env_scopes(syntax) : nil
+      syntax.each_unquoted_call do |call|
+        if Index.option_parser?(call.target) && call.arity == 2
+          option = call.options["strict"]? || call.options["switches"]? || next
+          option.keys.each do |key|
+            # OptionParser converts --dry-run to the atom :dry_run.
+            name = key.includes?('_') ? key.gsub('_', '-') : key
+            yield name, "flag", call.row + 1
+          end
+        elsif scopes && env_read?(call)
+          key = call.literal(0) || next
+          next unless scopes.includes?(module_id(syntax, call))
+          yield key, "env", call.row + 1
+        end
+      end
+    end
+
+    private def module_id(syntax : Index, call : Index::Call) : Int32
+      syntax.owner(call, MODULE_OWNER).try(&.id) || -1
+    end
+
+    # Reads can precede argv. A sibling module neither supplies the CLI
+    # marker nor suppresses this module's inputs by importing a web library.
+    private def env_scopes(syntax : Index) : Set(Int32)
+      cli = Set(Int32).new
+      web = Set(Int32).new
+      syntax.each_unquoted_call do |call|
+        target = call.target.lchop("Elixir.")
+        if (Index.option_parser?(call.target) && call.arity.in?(1, 2)) ||
+           (target == "System.argv" && call.arity == 0) || target.in?("Optimus.new", "Optimus.new!")
+          cli << module_id(syntax, call)
+        elsif target.in?("use", "import") && call.value(0).to_s.lchop("Elixir.").partition('.').first.in?("Phoenix", "Plug", "Bandit")
+          web << module_id(syntax, call)
+        end
+      end
+      cli - web
+    end
+
+    private def env_read?(call : Index::Call) : Bool
+      return false if call.pipe_input
+      case call.target.lchop("Elixir.")
+      when "System.get_env"                        then call.arity.in?(1, 2)
+      when "System.fetch_env", "System.fetch_env!" then call.arity == 1
+      else                                              false
+      end
     end
 
     private def cli_binary_name(path : String) : String

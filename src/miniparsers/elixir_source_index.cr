@@ -121,9 +121,35 @@ module Noir
       end
     end
 
+    # A quoted example can contain entire modules. Skip its preorder
+    # span in one step, including declarations inside those modules.
+    def each_unquoted_call(& : Call ->) : Nil
+      i = 0
+      while i < calls.size
+        call = calls[i]
+        if call.target == "quote" && (body = @bodies[i]?)
+          # Options such as bind_quoted: are evaluated outside the
+          # quoted body. Their own nested quotes are still syntax.
+          (i + 1...body.calls.begin).each do |j|
+            arg = calls[j]
+            yield arg unless quoted?(arg.owner, call.owner)
+          end
+          i = body.calls.end
+        else
+          yield call
+          i += 1
+        end
+      end
+    end
+
+    def self.option_parser?(target : String) : Bool
+      target.lchop("Elixir.").in?("OptionParser.parse", "OptionParser.parse!", "OptionParser.parse_head",
+        "OptionParser.parse_head!", "OptionParser.next")
+    end
+
     # A quote nested inside a handler produces syntax, not a request read.
     # Stop at the requested body so a macro's own quoted routes still work.
-    private def quoted?(owner : Int32?, body : Int32) : Bool
+    private def quoted?(owner : Int32?, body : Int32?) : Bool
       while owner && owner != body
         enclosing = @calls[owner]
         return true if enclosing.target == "quote"
@@ -226,7 +252,7 @@ module Noir
     end
 
     private def visit_call(node : Node, source : String, owner : Int32?, nested : Bool, pipe_input : String? = nil) : Nil
-      target = TS.field(node, FIELD_TARGET) || return
+      target = TS.node_text(TS.field(node, FIELD_TARGET) || return, source)
       args = nil
       options = {} of String => Argument
       inner = nil
@@ -240,7 +266,17 @@ module Noir
           TS.each_named_child(child) do |arg|
             kind = TS.elixir_node_type(arg)
             next if kind == "comment"
+            # OptionParser accepts both parse(argv, strict: ...) and
+            # parse(argv, [strict: ...]). Only unwrap the options argument.
+            if kind == "list" && (args.try(&.size) || 0) + (pipe_input ? 1 : 0) == 1 &&
+               ElixirSourceIndex.option_parser?(target) && (group = TS.first_named_arg(arg)) && TS.node_type?(group, "keywords")
+              arg = group
+              kind = "keywords"
+            end
             if kind == "keywords"
+              # OptionParser only consumes the direct flag names, never
+              # the nested lists of type modifiers as DSL declarations.
+              list_items = !ElixirSourceIndex.option_parser?(target)
               TS.each_named_child(arg) do |pair|
                 key = keyword(pair, source) || next
                 value = TS.field(pair, FIELD_VALUE) || next
@@ -248,7 +284,7 @@ module Noir
                   block = value
                   inline = true
                 else
-                  option = argument(value, source, list_option: true)
+                  option = argument(value, source, list_option: list_items)
                   options[key] = option
                   (inner ||= [] of Node) << value if descend?(value, option)
                 end
@@ -265,7 +301,7 @@ module Noir
       row = TS.node_start_row(node)
       body = block.try { |part| BodyText.from(part, source) }
       body_row = block.try { |part| TS.node_start_row(part) } || row
-      call = Call.new(@calls.size, TS.node_text(target, source), args || [] of Argument, options, row, TS.node_end_row(node),
+      call = Call.new(@calls.size, target, args || [] of Argument, options, row, TS.node_end_row(node),
         owner, nested, !block.nil?, inline, body, body_row, pipe_input)
       @calls << call
       inner.try &.each { |arg| visit(arg, source, owner, true) }
@@ -285,7 +321,11 @@ module Noir
 
     private def keyword(pair : Node, source : String) : String?
       key = TS.field(pair, FIELD_KEY) || return
-      TS.node_text(key, source).strip.rchop(':')
+      name = TS.node_text(key, source).strip.rchop(':')
+      return name unless TS.node_type?(key, "quoted_keyword")
+      return if name.bytesize < 2 || TS.node_has_error?(key)
+      TS.each_named_child(key) { |child| return if TS.node_type?(child, "interpolation") }
+      decode_escapes(name.byte_slice(1, name.bytesize - 2))
     end
 
     # Keep the immediate entries of list-valued DSL options. Nested
@@ -313,6 +353,10 @@ module Noir
               end
               entries << ListItem.new(key, options: opts)
             end
+          when "tuple"
+            # A keyword list can also spell an entry as {:name, value}.
+            next unless TS.named_arg_count(item) == 2 && (key = TS.first_named_arg(item)) && TS.node_type?(key, "atom")
+            keys << TS.node_text(key, source).lchop(':')
           when "atom"
             entries << ListItem.new(TS.node_text(item, source)) if entries
           when "call"

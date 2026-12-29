@@ -59,11 +59,13 @@ Cli:
   key: elixir_cli
   files: {extensions: [.ex, .exs]}
   match:
-    regex: '\bOptionParser\.(?:parse|parse!|next)\b|\bSystem\.argv\b|\bOptimus\.new!?\b|\buse\s+Optimus\b'
+    regex: '\bOptionParser\.(?:parse(?:_head)?|next)\b|\bSystem\.argv\b|\bOptimus\.new!?\b|\buse\s+Optimus\b'
   examples:
     match:
       - {path: 'app.ex', content: "OptionParser.parse(System.argv())"}
+      - {path: 'tool.exs', content: "OptionParser.parse_head!(args, strict: [quiet: :boolean])"}
     no_match:
+      - {path: 'tool.exs', content: "OptionParser.parse_header(args)"}
       - {path: 'app.ex', content: "IO.puts(\"ready\")"}
 
 Phoenix:
