@@ -2,6 +2,22 @@ require "../../spec_helper"
 require "../../../src/analyzer/engines/rust_engine"
 
 describe Analyzer::Rust::RustEngine do
+  it "matches Rust grammar names for builder chains and recovered syntax" do
+    seen = Set(String).new
+    Noir::TreeSitter.parse_rust(<<-RUST) do |root|
+      fn routes() -> Router { Router::new().route("/a", get(list)) }
+      fn broken() { let = ???; }
+      RUST
+      Noir::TreeSitter.walk(root) do |node|
+        kind = Noir::TreeSitter.node_type(node)
+        Noir::TreeSitter.rust_node_type(node).should eq(kind)
+        seen.add(kind)
+      end
+    end
+    seen.should contain("call_expression")
+    seen.should contain("ERROR")
+  end
+
   it "checks the route attribute name even on qualified paths" do
     pattern = Analyzer::Rust::RustEngine::ROUTE_ATTRIBUTE
     "#[tokio::test] #[rocket::async_test] #[tracing::instrument()]".matches?(pattern).should be_false

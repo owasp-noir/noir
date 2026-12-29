@@ -994,8 +994,13 @@ module Analyzer::Rust
     protected def rust_imports(file : String, source : String? = nil) : Noir::RustUseImports::Imports
       cached = @rust_resolve_mutex.synchronize { @rust_imports_by_file[file]? }
       return cached if cached
-      imports = Noir::RustUseImports.parse(source || rust_source(file))
+      imports = parse_rust_imports(file, source || rust_source(file))
       @rust_resolve_mutex.synchronize { @rust_imports_by_file[file] ||= imports }
+    end
+
+    # Adapters can collect owned metadata while the import tree is live.
+    protected def parse_rust_imports(file : String, source : String) : Noir::RustUseImports::Imports
+      Noir::RustUseImports.parse(source)
     end
 
     # Expanded path => scanned path of every `.rs` file in the scan.

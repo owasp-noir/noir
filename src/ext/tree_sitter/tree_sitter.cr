@@ -537,6 +537,13 @@ module Noir::TreeSitter
   private PYTHON_NODE_TYPES = node_types(LibTreeSitter.tree_sitter_python)
   private RUBY_NODE_TYPES   = node_types(LibTreeSitter.tree_sitter_ruby)
   private GO_NODE_TYPES     = node_types(LibTreeSitter.tree_sitter_go)
+  private RUST_NODE_TYPES   = node_types(LibTreeSitter.tree_sitter_rust)
+
+  # Rust parse trees only. Fall back for recovery symbols outside the table.
+  @[AlwaysInline]
+  def self.rust_node_type(node : LibTreeSitter::TSNode) : String
+    RUST_NODE_TYPES[LibTreeSitter.ts_node_symbol(node).to_i]? || node_type(node)
+  end
 
   # Java parse trees only. Error symbols fall outside the grammar table.
   @[AlwaysInline]
