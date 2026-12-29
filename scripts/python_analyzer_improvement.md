@@ -2591,3 +2591,179 @@ examples, eight Python tests and a strict 136-endpoint Crystal smoke
 scan. Serial `just test-compact` passed 47,416 runner, 2,303 component
 and 13,298 core examples (63,017 total). The Python functional filter
 passed 546 examples. Local counts and measurements precede the rebase.
+
+## FastAPI query aliases without model sources (rounds 773–822)
+
+Base `657d6677f` on `origin/main`. When a dependency factory uses
+`column.name`, a declared SQLAlchemy column still provides the best
+evidence. A literal alias wins over the fallback. If a model resolves
+but its member is ambiguous, the analyzer leaves that alias unknown.
+
+When the model import cannot be resolved, inference requires all of
+the following.
+
+- An unambiguous class-like import and an unmodified public attribute.
+- A factory argument annotated with a supported SQLAlchemy column
+  type. A conditional type import must be under a verified positive
+  `typing.TYPE_CHECKING` guard.
+- A single parameter in the returned callable and a FastAPI `Query`
+  alias derived from the column name. Conditional markers must agree.
+- A `Depends` argument with the same name as the attribute.
+
+The JSON inventory marks these fields `conditional` with tagger
+`python_fastapi`. OpenAPI includes the inferred names. A missing model
+can still map the attribute to a different physical name. Supplying
+the model is the way to settle that ambiguity.
+
+### Generated applications
+
+Run `python scripts/check_python_column_inputs.py bin/noir` with
+FastAPI 0.115.12 and SQLAlchemy 2.0.41. The script generates each
+application locally and calls FastAPI's OpenAPI builder without
+starting a server. It scans each application twice, first with the
+API alone and then with the model. The analyzer never executes it.
+
+Each numbered cell covers one generated application. The columns
+exercise direct access, local assignment, omitted fallback argument,
+explicit `None`, empty string and a conditional marker respectively.
+
+| Type in the factory | Direct | Assigned | Omitted | None | Empty | Conditional |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Imported Column | 773 | 774 | 775 | 776 | 777 | 778 |
+| Qualified Column | 779 | 780 | 781 | 782 | 783 | 784 |
+| Aliased ColumnElement | 785 | 786 | 787 | 788 | 789 | 790 |
+| Guarded ColumnElement | 791 | 792 | 793 | 794 | 795 | 796 |
+| Guarded alias via typing.TYPE_CHECKING | 797 | 798 | 799 | 800 | 801 | 802 |
+
+The base missed `state` in all 30 API-only scans. The candidate
+recovers it in all 30. Both preserve the explicit alias `client`.
+The `/renamed` control intentionally has a different handler name.
+Its query key `physical` remains unknown in each API-only scan.
+Both builds find all three inputs once the model is supplied.
+
+| Round | Check | Expected result |
+| ---: | --- | --- |
+| 803 | Dynamic physical name on an available model | Omit |
+| 804 | Explicit physical name on an available model | Use the mapped name |
+| 805 | Imported Annotated alias | Match the consuming argument |
+| 806 | Rebound model or overwritten attribute | Omit |
+| 807 | Unrelated type or missing annotation | Omit |
+| 808 | Unverified guard or opposite branch | Omit |
+| 809 | Conflicting type imports or assignments | Omit |
+| 810 | Unknown fallback argument | Omit |
+| 811 | Reassigned column argument | Omit |
+| 812 | Decorator dependency or Security | No name inference |
+| 813 | Header or unrelated Query | No name inference |
+| 814 | Formatted name | Require a resolved column |
+| 815 | Extra parameter on returned callable | Keep independent inputs |
+| 816 | Unpacked options or different marker on second arm | No name inference |
+| 817 | Shared marker with different call arguments | Keep aliases separate |
+| 818 | Long or numerous marker expressions | Bound syntax cache |
+| 819 | Airflow Core API | Compare both exported formats |
+| 820 | Airflow UI | Validate additional keys independently |
+| 821 | Existing fixtures and runtime comparisons | Check for regressions |
+| 822 | Allocations, elapsed time, CPU and RSS | Compare matched builds |
+
+### Airflow Core 3.0.6
+
+Use the same 156 Python files and the same eight additional model
+files as in the previous round. Keep both reference documents outside
+the scanned trees. Compare method, path, name and location for query,
+header, cookie and path parameters. Request bodies are outside this
+comparison.
+
+| Reference and source set | Base TP / FP / FN | Candidate TP / FP / FN |
+| --- | ---: | ---: |
+| Public v2 API alone, OpenAPI 2 and 3 | 305 / 0 / 30 | 335 / 0 / 0 |
+| Public v2 API with models, OpenAPI 2 and 3 | 335 / 0 / 0 | 335 / 0 / 0 |
+| UI alone, JSON and both exports | 52 / 0 / 3 | 55 / 0 / 0 |
+| UI with models, JSON and both exports | 54 / 0 / 1 | 55 / 0 / 0 |
+
+All 99 public operations match. The 30 recovered inputs come from
+seven GET operations covering asset events (5), DAG warnings (2),
+DAG runs (2), task instances (6), mapped instances (5), DAG versions
+(3) and event logs (7). They share one factory. Exactly these 30
+public inputs carry the inference tag without model files. None
+carry it with the models. Both JSON inventories still contain 226
+logging-only reads and the additional `section` input described above.
+
+The separate `_private_ui.yaml` reference confirms `dag_id` on
+`/ui/backfills` and `state` and `run_type` on `/ui/grid/{dag_id}`.
+The eight model files cover the grid fields but omit Backfill.
+
+### Allocation and CLI measurements
+
+The analyzer retains at most 128 parsed marker expressions of up to
+1,024 bytes each. Each invocation binds arguments independently. The
+source index sizes parameter arrays from the syntax tree and reuses
+its existing short-name pool for parameter names and annotations.
+
+For a separate allocation check, prepare 1,000 invocations of
+`Depends(make("filterN"))` and bind them against one factory with
+`Query(alias=key, default=None) if key else Query(alias=key)`.
+Start with an empty marker cache on the candidate, check each alias
+and measure the change in `GC.stats.total_bytes` across the loop.
+The median of nine samples fell from 4,981,744 to 742,528 bytes.
+This includes binding and excludes parsing the invocations.
+
+With a fresh `PythonSourceIndex.new` per source, the corresponding
+median allocated bytes changed from 5,216,208 to 5,102,480 for the
+request workload, 5,063,648 to 5,068,816 for Flask, 4,164,944 to
+4,050,592 for logging and 3,238,112 to 3,165,120 for factories.
+
+Use the same CLI workloads and procedure as rounds 723–772. For
+factories, generate 1,000 GET handlers with distinct `filterN`
+aliases as above and verify each key against its route. Pin fresh
+debug builds to CPU 2, alternate the order for 12 pairs and validate
+every output. Time columns show medians in ms. RSS is the median
+process peak in KiB from `wait4`.
+
+| Input | Format | Base wall | New wall | Base CPU | New CPU | Base RSS | New RSS |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| FastAPI request | JSON | 599.34 | 576.86 | 583.75 | 569.02 | 71588 | 72698 |
+| Plain Flask | JSON | 653.22 | 616.85 | 637.98 | 613.09 | 77856 | 79390 |
+| FastAPI logging | JSON | 626.15 | 558.46 | 572.99 | 556.39 | 71358 | 72720 |
+| FastAPI logging | OpenAPI 3 | 637.33 | 620.93 | 622.51 | 615.26 | 72518 | 73396 |
+| FastAPI factories | JSON | 960.86 | 919.18 | 927.35 | 901.63 | 71494 | 70366 |
+| Airflow with models | OpenAPI 3 | 2222.56 | 2219.30 | 2169.21 | 2175.81 | 114782 | 116320 |
+| Airflow API alone | OpenAPI 3 | 1846.86 | 1859.48 | 1800.01 | 1801.36 | 95996 | 97690 |
+
+The factory workload saved 4.3% elapsed time and 1,128 KiB peak
+RSS. The API-only scan took 0.7% longer and used 1,694 KiB more
+peak RSS. The direction of peak RSS varied by workload.
+
+Measure JSON scans separately with `scripts/profile_python_rss.py`
+and eight runs per binary. Values are median KiB at the highest
+sampled RSS in each run.
+
+| Input | Base anonymous | New anonymous | Base executable | New executable |
+| --- | ---: | ---: | ---: | ---: |
+| FastAPI request | 37672 | 37572 | 26064 | 27072 |
+| Plain Flask | 45326 | 45464 | 24250 | 25242 |
+| FastAPI logging | 37048 | 36906 | 26024 | 27130 |
+| FastAPI factories | 36492 | 34322 | 26536 | 27708 |
+| Airflow with models | 71520 | 71452 | 31486 | 32842 |
+| Airflow API alone | 55382 | 55424 | 31472 | 33232 |
+
+The factory sample saved 2,170 KiB of anonymous memory. Other
+anonymous medians changed by −142 to +138 KiB. The largest increases
+were in file-backed executable pages. Sampling can miss peaks.
+
+To check repeatability, copy the two binaries from rounds 723–772,
+verify each copy with `cmp` and rerun the four earlier JSON profiles.
+The change in resident executable pages ranged from −578 to +136 KiB
+on this rerun, compared with +2,002 to +3,420 KiB previously. The
+earlier size of that increase did not reproduce.
+
+### Verification
+
+Both builds matched all 419 routes and 504 fields in the 58 labeled
+fixtures. The same 133 fixture directories produced identical sorted
+route and field lists across 1,323 endpoints. The httpbin inventory
+was unchanged. The ASGI, Flask and logging checks passed. The local
+run passed `just check`, `just build`, 69 focused examples, eight
+Python tests and a strict 136-endpoint Crystal smoke scan.
+Serial `just test-compact` passed 47,446 runner, 2,319 component
+and 13,324 core examples (63,089 total). The Python functional
+filter passed 546 examples. The five new FastAPI integration
+examples also passed separately.
