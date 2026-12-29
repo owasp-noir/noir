@@ -10,14 +10,25 @@ An endpoint file now keeps its directly exported names. A star lookup can rule o
 
 The reference is the Effect runtime registry for the five contract scopes pinned in the [first evaluation](typescript-effect-projects.md) and the [re-export evaluation](typescript-effect-reexports.md). Use the same source directories, versions and [reader](../scripts/evaluate_effect_projects.mjs). Compare exact method and path pairs, then top-level request keys and locations per pair. This sample measures declared contracts only.
 
-Both revisions matched all 147 routes and 293 fields, with zero extra or missing entries. A default CLI scan retained the same Effect paths, fields and source locations as the baseline Effect-only scan. Excluding each of the five files of the `effect_exports` fixture individually preserved the baseline results, including the unprefixed groups when the index was excluded.
+Both revisions in [#4858](https://github.com/owasp-noir/noir/pull/4858) matched all 147 routes and 293 fields in the five unmodified projects, with zero extra or missing entries. Count each project separately. One method and path combination occurred in three projects and the other 144 occurred in one project each. Dropping the project from the key would collapse 147 observations into 145 distinct pairs. The archived reports contained no duplicate route or field keys within a project.
+
+A default CLI scan retained the same Effect paths, fields and source locations as the baseline Effect-only scan. Excluding each of the five files of the `effect_exports` fixture individually preserved the baseline results, including the unprefixed groups when the index was excluded.
 
 For two controlled experiments, start each run with a fresh copy of JSON Resume's source tree. Select one of the 30 groups in the order of the parent API's `.add` calls. Preserve other imports, including other names imported from the same file. Compare the entire result with the original 110 routes and 177 fields each time.
 
 1. Repeat the [30 forwarding variations](typescript-effect-reexports.md#independent-regression-checks), alternating a renamed export with a namespace import.
 2. In another 30 runs, use a namespace import from a new module with two star exports. One forwards the selected group's module. The other forwards a file containing only `export default function GroupName() {}`, substituting the selected identifier. Mount the group through the namespace. A star omits the default export, so that function's local name cannot hide the group. Two distinct named exports would be ambiguous.
 
-Both versions passed all 30 forwarding runs. The baseline missed the selected prefix in every default-function run. Summed across those 30 runs, it reported 110 extra routes and missed 110 expected routes. The new version matched the complete route and field sets in all 30 runs. These synthetic changes are separate from the unmodified project totals.
+Each experiment compares all 110 JSON Resume routes in each of 30 runs. Each route belongs to exactly one of the 30 groups, so it is selected once and serves as a control in the other 29 runs. These repeated observations are separate from the five project totals.
+
+| Experiment | Revision | Exact runs (routes and fields) | Selected routes matched | All route observations (TP / FP / FN) |
+|---|---|---:|---:|---:|
+| Forwarding | Before | 30/30 | 110/110 | 3,300 / 0 / 0 |
+| Forwarding | After | 30/30 | 110/110 | 3,300 / 0 / 0 |
+| Default function | Before | 0/30 | 0/110 | 3,190 / 110 / 110 |
+| Default function | After | 30/30 | 110/110 | 3,300 / 0 / 0 |
+
+The default-function baseline matched all 3,190 control observations and missed every selected prefix. This gives 96.67% recall across all observations and 0% recall on the selected groups. Each misplaced route counts once as an extra and once as missing. Thus 110 false positives and 110 false negatives describe 110 misplaced routes.
 
 ## Benchmark
 
