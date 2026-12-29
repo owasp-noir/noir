@@ -117,7 +117,7 @@ module Noir::CLI::CacheCommand
       Noir::CLI.die("Unknown cache action: #{parsed.action}. Valid: #{ACTIONS.join(", ")}.#{Noir::CLI.suggestion(parsed.action, ACTIONS)}")
     end
   rescue ex : File::Error
-    # `Dir.children` raises (rather than returning empty) when the cache
+    # `Dir.each_child` raises (rather than returning empty) when the cache
     # directory or an ancestor can't be read — a permission-denied parent,
     # a stale mount. Fail like every other subcommand: one clean line, not
     # a raw Crystal stack trace.
