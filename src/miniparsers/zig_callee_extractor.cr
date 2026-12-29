@@ -121,29 +121,45 @@ module Noir::ZigCalleeExtractor
   CALL_REGEX     = /(?<![\w.@])((#{IDENTIFIER})(?:\s*\.\s*#{IDENTIFIER})*)\s*\(/
   FUNCTION_REGEX = /(?<![\w.@])fn\s+(#{IDENTIFIER})\s*\(/
 
+  NESTED_DECLARATION = /#{FUNCTION_REGEX}|#{TEST_BLOCK_RE}/
+
   # ---- public entry points (String overloads) -----------------------------
 
-  # Produce both views in one lexical walk. Only allocate a second
-  # character buffer when the literal-preserving view needs edits.
+  # Only defer string spans when the other view may need comments removed.
+  # Otherwise mask strings immediately and keep the original text.
   alias Prepared = NamedTuple(comments: String, non_code: String, non_code_chars: Array(Char), line_starts: Array(Int32))
 
   def prepare(source : String) : Prepared
     chars = source.chars
-    comments = nil.as(Array(Char)?)
+    literals = nil.as(Array(Tuple(Int32, Int32))?)
     changed = false
-    if strip_non_code_needed?(source)
+    may_have_comments = strip_comments_needed?(source)
+    if may_have_comments || source.includes?('"')
       each_mask(chars) do |start, count, literal|
-        (comments ||= source.chars).fill(' ', start, count) unless literal
-        chars.fill(' ', start, count)
-        changed = true
+        if literal && may_have_comments
+          (literals ||= [] of Tuple(Int32, Int32)) << {start, count}
+        else
+          chars.fill(' ', start, count)
+          changed = true
+        end
       end
     end
+    code = changed ? masked_string(chars, source.bytesize) : source
+    text = may_have_comments ? code : source
+    if spans = literals
+      spans.each { |start, count| chars.fill(' ', start, count) }
+      code = masked_string(chars, source.bytesize)
+    end
     {
-      comments:       comments.try(&.join) || source,
-      non_code:       changed ? chars.join : source,
+      comments:       text,
+      non_code:       code,
       non_code_chars: chars,
       line_starts:    line_starts(chars),
     }
+  end
+
+  private def masked_string(chars : Array(Char), capacity : Int32) : String
+    String.build(capacity) { |io| chars.each { |ch| io << ch } }
   end
 
   def strip_non_code(source : String) : String
@@ -153,7 +169,7 @@ module Noir::ZigCalleeExtractor
     return source unless strip_non_code_needed?(source)
     chars = source.chars
     each_mask(chars) { |start, count, _| chars.fill(' ', start, count) }
-    chars.join
+    masked_string(chars, source.bytesize)
   end
 
   # Like `strip_non_code` but keeps the contents of double-quoted string
@@ -166,7 +182,7 @@ module Noir::ZigCalleeExtractor
     return source unless strip_comments_needed?(source)
     chars = source.chars
     each_mask(chars) { |start, count, literal| chars.fill(' ', start, count) unless literal }
-    chars.join
+    masked_string(chars, source.bytesize)
   end
 
   def function_table(source : String, file_path : String) : Array(FunctionInfo)
@@ -238,7 +254,7 @@ module Noir::ZigCalleeExtractor
     seen = Set(String).new
 
     body = strip_non_code(body)
-    body = without_nested_definitions(body) if body.includes?("fn")
+    body = without_nested_definitions(body) if body.includes?("fn") || body.includes?("test")
 
     # Matches arrive in source order. Count newlines once, up to each
     # retained call, without building a character array or a line index.
@@ -262,22 +278,27 @@ module Noir::ZigCalleeExtractor
     entries
   end
 
-  # A local container may define its own functions. Neither those
+  # A local container may define its own functions and tests. Neither those
   # declarations nor their calls belong to the enclosing function.
   private def without_nested_definitions(body : String) : String
     chars = nil.as(Array(Char)?)
     stop = -1
-    body.scan(FUNCTION_REGEX) do |match|
+    body.scan(NESTED_DECLARATION) do |match|
       start = match.begin(0)
       next if start <= stop
       code = chars ||= body.chars
-      paren = find_matching(code, match.end(0) - 1, '(', ')') || next
-      # Mask the whole signature, including type expressions in prototypes.
-      finish = signature_end(code, paren + 1, nil) || paren
-      stop = code[finish] == '{' ? (find_matching(code, finish, '{', '}') || paren) : finish
+      open = match.end(0) - 1
+      if code[open] == '{'
+        stop = find_matching(code, open, '{', '}') || next
+      else
+        paren = find_matching(code, open, '(', ')') || next
+        # Mask the whole signature, including type expressions in prototypes.
+        finish = signature_end(code, paren + 1, nil) || paren
+        stop = code[finish] == '{' ? (find_matching(code, finish, '{', '}') || paren) : finish
+      end
       (start..stop).each { |i| code[i] = ' ' unless code[i] == '\n' }
     end
-    chars.try(&.join) || body
+    chars ? masked_string(chars, body.bytesize) : body
   end
 
   # ---- structural primitives (Array(Char), O(1) indexing) ------------------

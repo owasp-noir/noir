@@ -18,6 +18,37 @@ describe Noir::ZigSourceIndex do
     syntax.scope_at(source.index!("other")).should eq functions[1][:open]
   end
 
+  it "restores the parent on closing braces across siblings and top-level blocks" do
+    syntax = Noir::ZigSourceIndex.new("{{}{{}}}{}")
+    (0...10).map { |i| syntax.scope_at(i) }.should eq [0, 1, 0, 3, 4, 3, 0, -1, 8, -1]
+    scopes = [] of Int32
+    syntax.each_scope(4) { |pos| scopes << pos }
+    scopes.should eq [4, 3, 0, -1]
+  end
+
+  it "reads the first field after a declaration without a semicolon" do
+    [
+      "pub fn init() Self { return .{}; }",
+      "test { const T = struct { hidden: u8 }; }",
+      "comptime { _ = @sizeOf(u32); }",
+    ].each do |declaration|
+      syntax = Noir::ZigSourceIndex.new("{ #{declaration} // }\n enabled: bool, size: u32 }")
+      syntax.field_names(0).should eq ["enabled", "size"]
+    end
+    syntax = Noir::ZigSourceIndex.new(%q({ fn run() void {} @"nice label": u8, }))
+    syntax.field_names(0).should eq ["nice label"]
+  end
+
+  it "keeps both source views aligned regardless of the first masked token" do
+    ["// 한글\r\n", %q("한글"), %q("a" 'x' "b"), "// x\n\"b\" // y", %q(@"test")].each do |source|
+      syntax = Noir::ZigSourceIndex.new(source)
+      syntax.text.should eq Noir::ZigCalleeExtractor.strip_comments(source)
+      syntax.code.should eq Noir::ZigCalleeExtractor.strip_non_code(source)
+      syntax.chars.should eq syntax.code.chars
+      syntax.text.size.should eq source.size
+    end
+  end
+
   it "reads direct fields past nested literals, comments and function types" do
     syntax = Noir::ZigSourceIndex.new("{ first: T = .{ .nested = 1 }, // }\n second: fn (u8, u8) void, }")
     syntax.field_names(0).should eq ["first", "second"]

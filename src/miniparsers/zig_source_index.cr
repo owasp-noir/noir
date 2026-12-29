@@ -12,8 +12,12 @@ module Noir
     getter line_starts : Array(Int32)
     getter pairs = {} of Int32 => Int32
     getter tests : Array(ZigCalleeExtractor::TestBlockRange) { ZigCalleeExtractor.test_block_ranges(@code, @pairs) }
-    @scopes = [] of Tuple(Int32, Int32)
-    @parents = {} of Int32 => Int32
+
+    # Each brace records the opening event active at that position.
+    # The event immediately before an opening holds its parent.
+    private record ScopeEvent, offset : Int32, active : Int32
+
+    @scopes = [] of ScopeEvent
 
     def initialize(source : String)
       views = ZigCalleeExtractor.prepare(source)
@@ -28,17 +32,16 @@ module Noir
         when '{', '(', '['
           stack << i
           if ch == '{'
-            @parents[i] = scope
-            scope = i
-            @scopes << {i, scope}
+            scope = @scopes.size
+            @scopes << ScopeEvent.new(i, scope)
           end
         when '}', ')', ']'
           open = stack.last? || next
           next unless (ch == '}' && @chars[open] == '{') || (ch == ')' && @chars[open] == '(') || (ch == ']' && @chars[open] == '[')
           @pairs[stack.pop] = i
           if ch == '}'
-            scope = @parents[open]
-            @scopes << {i, scope}
+            scope = active_before(scope)
+            @scopes << ScopeEvent.new(i, scope)
           end
         end
       end
@@ -62,18 +65,27 @@ module Noir
       ZigCalleeExtractor.function_table_from(@chars, path, @line_starts, @pairs, @code)
     end
 
+    private def active_before(event_index : Int32) : Int32
+      event_index.zero? ? -1 : @scopes[event_index - 1].active
+    end
+
+    private def scope_index_at(pos : Int32) : Int32
+      after = @scopes.bsearch_index { |event| event.offset > pos } || @scopes.size
+      active_before(after)
+    end
+
     def scope_at(pos : Int32) : Int32
-      after = @scopes.bsearch_index { |entry| entry[0] > pos } || @scopes.size
-      after.zero? ? -1 : @scopes[after - 1][1]
+      scope = scope_index_at(pos)
+      scope == -1 ? -1 : @scopes[scope].offset
     end
 
     def each_scope(pos : Int32, &)
-      scope = scope_at(pos)
-      loop do
-        yield scope
-        break if scope == -1
-        scope = @parents[scope]
+      scope = scope_index_at(pos)
+      until scope == -1
+        yield @scopes[scope].offset
+        scope = active_before(scope)
       end
+      yield -1
     end
 
     # Move directly over nested initializers, parameter lists and types.
@@ -106,12 +118,16 @@ module Noir
           while i < finish && @chars[i].whitespace?
             i += 1
           end
-          names << @chars[start...stop].join if i < finish && @chars[i] == ':'
+          if i < finish && @chars[i] == ':'
+            names << (@code.bytesize == @chars.size ? @code.byte_slice(start, stop - start) : @chars[start...stop].join)
+          end
           first = false
           next
         end
-        first = ch == ',' || ch == ';'
-        i = (@pairs[i]? || i) + 1
+        # Methods, tests and comptime blocks end without a semicolon.
+        close = @pairs[i]?
+        first = ch == ',' || ch == ';' || (ch == '{' && !close.nil?)
+        i = (close || i) + 1
       end
       names
     end
