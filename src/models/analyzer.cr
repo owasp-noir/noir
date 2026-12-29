@@ -184,13 +184,15 @@ class Analyzer
 
   # Reads a boolean option the orchestrator sets on this analyzer's behalf.
   #
-  # The one remaining caller is the CFML components-only flag, which
-  # `analysis_endpoints` injects. Analyzers have no other business reaching
-  # into the options hash — `callees_needed?` and `worker_count` cover
-  # everything else the layer needs, and
-  # `spec/unit_test/analyzer/options_boundary_spec.cr` keeps it that way.
+  # Used by the CFML components-only flag that `analysis_endpoints` injects.
+  # Keep direct option reads here, as checked by options_boundary_spec.cr.
   protected def option_flag?(key : String) : Bool
     any_to_bool(@raw_options[key]?)
+  end
+
+  # Optional deployment inputs for Spring route analysis.
+  protected def spring_config_option : YAML::Any?
+    @raw_options["spring_config"]?
   end
 
   # Worker-fiber count for this analyzer's file walk.

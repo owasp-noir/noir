@@ -317,6 +317,7 @@ class ConfigInitializer
       "base"                         => YAML::Any.new([] of YAML::Any),
       "color"                        => YAML::Any.new(true),
       "config_file"                  => YAML::Any.new(""),
+      "spring_config"                => YAML::Any.new(nil),
       "concurrency"                  => YAML::Any.new(default_concurrency),
       "debug"                        => YAML::Any.new(false),
       "verbose"                      => YAML::Any.new(false),
@@ -405,6 +406,15 @@ class ConfigInitializer
 
       # The configuration file to use
       config_file: "#{options["config_file"]}"
+
+      # Optional offline Spring deployment settings for route analysis.
+      # Only include non-sensitive values that may appear in endpoint output.
+      # spring_config:
+      #   environment:
+      #     SPRING_PROFILES_ACTIVE: staging
+      #   imports:
+      #     "configserver:https://config.example":
+      #       api.path: /catalog
 
       # The number of concurrent operations to perform
       # Default: CPU count clamped to 4-32 (or NOIR_CONCURRENCY). Uncomment to pin.

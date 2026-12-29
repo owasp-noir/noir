@@ -432,16 +432,22 @@ module Analyzer::Java
       values
     end
 
+    @spring_inputs : Noir::SpringConfigInputs?
+
+    private def spring_inputs : Noir::SpringConfigInputs
+      @spring_inputs ||= Noir::SpringConfigInputs.new(spring_config_option)
+    end
+
     # Flattened `application.properties` / `.yml` / `.yaml` keys of one
     # Spring module (`spring.data.rest.base-path`, `vaadin.endpoint.prefix`, ...).
     private def spring_config_values_for(project_root : String) : Hash(String, String)
-      Noir::SpringConfig.new do |path|
+      Noir::SpringConfig.new(spring_inputs) do |path|
         read_file_content(path) if CodeLocator.instance.source_file?(path)
       end.load(project_root)
     end
 
     private def spring_endpoint(properties : Hash(String, String), path : String, *args) : Endpoint
-      url, unread = SpringPropertyPath.resolve_with_status(path, properties)
+      url, unread = SpringPropertyPath.resolve_with_status(path, properties, spring_inputs.environment)
       endpoint = Endpoint.new(url, *args)
       endpoint.mark_resolution("prefix") if unread
       endpoint

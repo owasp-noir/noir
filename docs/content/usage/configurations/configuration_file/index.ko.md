@@ -108,6 +108,27 @@ noir scan /path/to/my/project -f json -T --include callee --ai-context
 | `exclude_techs` | CSV | `--exclude-techs` | 탐지 후 최종 집합에서 기술 제거 |
 | `concurrency` | int | `--concurrency` / `NOIR_CONCURRENCY` | 워커 수 (기본값: CPU 수, 4-32 범위로 제한). 우선순위: 플래그 > `NOIR_CONCURRENCY` > 설정 파일 > 기본값 |
 
+### Spring 배포 설정
+
+배포 환경의 경로를 오프라인에서 확인하려면 YAML 파일에 `spring_config`를 지정하고 `noir scan . --config-file ./staging.yaml`을 실행합니다. 한 번의 스캔에 포함된 모든 Spring 모듈에 같은 설정이 적용됩니다. 배포 환경에 따라 값이 다르면 스캔을 나누세요.
+
+```yaml
+spring_config:
+  environment:
+    SPRING_PROFILES_ACTIVE: staging
+    SERVER_SERVLET_CONTEXT_PATH: /store
+    CATALOG_VERSION: v2
+  imports:
+    "configserver:https://config.example":
+      catalog.path: books
+```
+
+애플리케이션에 `spring.config.import=optional:configserver:https://config.example`이 선언돼 있으면 컨트롤러의 `/${catalog.version:v1}/${catalog.path:items}` 경로를 `/store/v2/books`로 해석합니다.
+
+- `environment`에 경로 변수, 프로필, 경로 접두어에 사용할 값을 지정합니다. Boot의 `env:NAME`이나 `env:NAME[.yaml]`로 가져올 설정 텍스트도 지정할 수 있습니다. 기본 형식은 properties입니다.
+- `imports`의 키는 `optional:`을 제외한 정확한 위치입니다. 값은 속성 이름과 값의 목록 또는 `propertySources[].source`를 포함한 Config Server 응답입니다. 첫 번째 소스가 우선합니다. 활성화된 가져오기 선언과 일치하는 사본만 적용합니다. 사본이 없으면 값을 추가하지 않습니다.
+- Noir는 Spring 설정을 해석할 때 스캐너의 환경 변수를 읽거나 서버에 접속하거나 가져오기 선언에 적힌 파일을 열지 않습니다. 해석한 값이 엔드포인트 결과에 표시될 수 있으므로 민감한 정보는 제외하세요.
+
 ### 출력
 
 | 키 | 타입 | CLI 대응 | 설명 |
