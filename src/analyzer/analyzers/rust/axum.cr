@@ -473,8 +473,24 @@ module Analyzer::Rust
       return unless NEST_NAMES.includes?(name)
       args = named_arguments(call)
       return unless args.size >= 2
-      prefix = resolve_rust_str(args[0], source, path) || return
+      prefix = resolve_rust_str(args[0], source, path) || local_mount_literal(args[0], source) || return
       {prefix, args[1]}
+    end
+
+    # A function-local path constant is invisible to file-level lookup.
+    # Only accept literals from the immediate block, never an outer alias.
+    private def local_mount_literal(node : RouterNode, source : String) : String?
+      return unless Noir::TreeSitter.rust_node_type(node) == "identifier"
+      name = Noir::TreeSitter.node_text(node, source)
+      while parent = Noir::TreeSitter.parent(node)
+        node = parent
+        next unless Noir::TreeSitter.rust_node_type(node) == "block"
+        imports = Noir::RustUseImports.parse(node, source)
+        return if imports.names.has_key?(name) || imports.ambiguous.includes?(name)
+        value = imports.consts[name]? || return
+        return value.text.presence unless value.alias
+        return
+      end
     end
 
     private def collect_router_mounts(mounts : Array(MountTarget),
@@ -682,8 +698,8 @@ module Analyzer::Rust
     # * `route(path, verb(handler))` — usual case; returns one or
     #   more verbs from the `get(...)`/`post(...)` chain.
     # * `route_service(path, svc)` / `nest_service(prefix, svc)` —
-    #   service-shaped mounts; verb is `ANY` because tower services
-    #   don't restrict methods.
+    #   service-shaped mounts default to `ANY`. Known file services
+    #   and `get_service` restrict the methods to GET and HEAD.
     # * `fallback(handler)` / `fallback_service(svc)` — catch-all
     #   registration; we emit at `/*` so the endpoint surfaces in
     #   downstream tooling without colliding with a real path.
@@ -706,33 +722,29 @@ module Analyzer::Rust
         path = resolve_rust_str(named[0], source, file_path)
         return unless path
         {path, decode_handler(resolve_method_router(named[1], source, bindings, router_functions), source)}
-      when "route_service"
-        args = Noir::TreeSitter.field(call, "arguments")
-        return unless args
-        named = named_children(args)
-        return if named.size < 1
-        path = resolve_rust_str(named[0], source, file_path)
-        return unless path
-        {path, [{SERVICE_METHOD, nil.as(String?)}]}
-      when "nest_service"
-        args = Noir::TreeSitter.field(call, "arguments")
-        return unless args
-        named = named_children(args)
-        return if named.size < 1
-        prefix = resolve_rust_str(named[0], source, file_path)
-        return unless prefix
-        {nest_join(prefix, "/*"), [{SERVICE_METHOD, nil.as(String?)}]}
-      when "fallback", "fallback_service"
-        args = Noir::TreeSitter.field(call, "arguments")
-        return unless args
-        named = named_children(args)
-        if kind == "fallback_service" && named.size == 1 && file_or_get_service?(named[0], source, bindings)
-          return {"/*", [{"GET", nil.as(String?)}, {"HEAD", nil.as(String?)}]}
+      when "route_service", "nest_service"
+        named = named_arguments(call)
+        return if named.empty?
+        path = resolve_rust_str(named[0], source, file_path) || return
+        path = nest_join(path, "/*") if kind == "nest_service"
+        if named.size == 2 && file_or_get_service?(named[1], source, bindings, file_path)
+          return {path, [{"GET", nil.as(String?)}, {"HEAD", nil.as(String?)}]}
         end
+        {path, [{SERVICE_METHOD, nil.as(String?)}]}
+      when "fallback", "fallback_service"
+        named = named_arguments(call)
         # A standalone `let files = ServeDir::new(...).fallback(...)`
         # configures a service. Its mount, if any, supplies the path.
-        if kind == "fallback" && (receiver = chain_receiver(call)) && file_or_get_service?(receiver, source, bindings, receiver_only: true)
+        if kind == "fallback" && (receiver = chain_receiver(call)) && file_or_get_service?(receiver, source, bindings, file_path, receiver_only: true)
           return
+        end
+        if named.size == 1
+          limited = if kind == "fallback_service"
+                      file_or_get_service?(named[0], source, bindings, file_path)
+                    else
+                      get_dispatch?(named[0], source, bindings, allow_handler: true)
+                    end
+          return {"/*", [{"GET", nil.as(String?)}, {"HEAD", nil.as(String?)}]} if limited
         end
         # Router-level `.fallback(handler)` (one arg) and the rare
         # path-scoped `.fallback("/api/*", handler)` (two args, only
@@ -751,9 +763,7 @@ module Analyzer::Rust
         case field_call_name(builder, source)
         when "layer"
           layer = named_arguments(builder).first? || return false
-          ref = factory_reference(layer, source) || return false
-          full = bindings.resolve_import(layer, ref) || return false
-          return false unless full.matches?(/^(?:::)?tower_http::set_header::SetResponseHeaderLayer::(?:overriding|if_not_present|appending)$/)
+          return false unless response_header_layer?(layer, source, bindings)
           builder = chain_receiver(builder) || return false
         when nil
           ref = factory_reference(builder, source) || return false
@@ -765,36 +775,86 @@ module Analyzer::Rust
       false
     end
 
+    private def response_header_layer?(layer : RouterNode, source : String, bindings : RouterBindings) : Bool
+      ref = factory_reference(layer, source) || return false
+      full = bindings.resolve_import(layer, ref) || return false
+      full.matches?(/^(?:::)?tower_http::set_header::SetResponseHeaderLayer::(?:overriding|if_not_present|appending)$/)
+    end
+
+    private def get_dispatch?(node : RouterNode, source : String, bindings : RouterBindings, *, allow_handler = false) : Bool
+      service = bindings.immutable.resolve(node)
+      if field_call_name(service, source) == "handle_error"
+        service = chain_receiver(service) || return false
+      end
+      ref = factory_reference(service, source) || return false
+      target = bindings.resolve_import(service, ref).try(&.lchop("::"))
+      return false unless target == "axum::routing::get_service" || (allow_handler && target == "axum::routing::get")
+      fn = Noir::TreeSitter.field(service, "function") || return false
+      !bindings.lookup(unwrap_generic_function(fn)) && named_arguments(service).size == 1
+    end
+
+    # Follow only straight-line service factories. Even a single early
+    # return can bypass the method check in the final expression.
+    private def service_factory?(call : RouterNode, ref : String, source : String, bindings : RouterBindings,
+                                 path : String, depth : Int32) : Bool
+      fn = Noir::TreeSitter.field(call, "function") || return false
+      return false if bindings.lookup(unwrap_generic_function(fn))
+      return false if !ref.includes?("::") && !bindings.resolve_import(call, ref)
+      return false if rust_block_scoped?(call, ref.partition("::")[0], source)
+      file, name, line = resolve_rust_fn(ref, path) || return false
+      with_rust_function(file, name, line) do |function, code, _|
+        body = Noir::TreeSitter.field(function, "body") || next
+        tail = block_tail_expression(body) || next
+        Noir::TreeSitter.each_named_child(body) do |stmt|
+          break if LibTreeSitter.ts_node_end_byte(stmt) > LibTreeSitter.ts_node_start_byte(tail)
+          kind = Noir::TreeSitter.rust_node_type(stmt)
+          next if kind.ends_with?("comment") || kind == "use_declaration"
+          return false unless kind == "let_declaration"
+          return false if Noir::TreeSitter.node_text(stmt, code).includes?("return")
+        end
+        scoped = RouterBindings.new(code, Noir::RustCfg.test_regions(code), nil, rust_imports(file))
+        return file_or_get_service?(tail, code, scoped, file, depth + 1)
+      end
+      false
+    end
+
     # ServeDir and ServeFile reject non-GET/HEAD by default. A custom
     # service can handle those requests if explicitly enabled. Unknown
     # transforms or dynamic settings retain the general service behavior.
-    private def file_or_get_service?(node : RouterNode, source : String, bindings : RouterBindings, *, receiver_only = false) : Bool
-      return false unless source.includes?("tower_http") || source.includes?("get_service")
+    private def file_or_get_service?(node : RouterNode, source : String, bindings : RouterBindings,
+                                     path : String, depth = 0, *, receiver_only = false) : Bool
+      return false if depth >= 8
       unless receiver_only
         node = bindings.immutable.resolve(node)
-        if field_call_name(node, source) == "service"
+        case field_call_name(node, source)
+        when "service", "layer"
           builder = chain_receiver(node) || return false
-          return false unless header_only_builder?(builder, source, bindings)
-          node = named_arguments(node).first? || return false
-        end
-        # get_service itself checks the method, including when mutually
-        # exclusive cfg branches bind the same service name differently.
-        if source.includes?("get_service")
-          service = bindings.immutable.resolve(node)
-          if field_call_name(service, source) == "handle_error"
-            service = chain_receiver(service) || return false
+          if field_call_name(node, source) == "service"
+            return false unless header_only_builder?(builder, source, bindings)
+          else
+            return false unless response_header_layer?(builder, source, bindings)
           end
-          if (ref = factory_reference(service, source)) && bindings.resolve_import(service, ref).try(&.lchop("::")) == "axum::routing::get_service"
-            fn = Noir::TreeSitter.field(service, "function") || return false
-            return !bindings.lookup(unwrap_generic_function(fn)) && named_arguments(service).size == 1
-          end
+          nested = named_arguments(node).first? || return false
+          return file_or_get_service?(nested, source, bindings, path, depth + 1)
+        when "nest_service"
+          # A router consisting solely of a root get_service mount.
+          builder = chain_receiver(node) || return false
+          ref = factory_reference(builder, source) || return false
+          return false unless bindings.resolve_import(builder, ref).try(&.lchop("::")) == "axum::Router::new"
+          args = named_arguments(node)
+          return args.size == 2 && string_content(args[0], source) == "/" && get_dispatch?(args[1], source, bindings)
         end
+        return true if get_dispatch?(node, source, bindings)
       end
       checked_override = false
+      direct_factory = !receiver_only
       32.times do
         node = bindings.immutable.resolve(node)
         return false unless Noir::TreeSitter.rust_node_type(node) == "call_expression"
         if method = field_call_name(node, source)
+          # A factory may return a MethodRouter, where .fallback can
+          # dispatch additional methods. Only clone is safe for both.
+          direct_factory = false unless method == "clone"
           case method
           when "call_fallback_on_method_not_allowed"
             unless receiver_only || checked_override
@@ -814,7 +874,9 @@ module Analyzer::Rust
         end
         ref = factory_reference(node, source) || return false
         owner, _, constructor = ref.rpartition("::")
-        return false unless constructor.in?("new", "new_with_mime")
+        unless constructor.in?("new", "new_with_mime")
+          return direct_factory && service_factory?(node, ref, source, bindings, path, depth)
+        end
         owner = bindings.resolve_import(node, owner) || return false
         return owner.matches?(/^(?:::)?tower_http::services::(?:fs::)?Serve(?:Dir|File)$/)
       end
@@ -1678,7 +1740,7 @@ module Analyzer::Rust
       # after collecting all of the inline spans.
       owners = [] of Tuple(UInt32, NestScopedKey)
       pending = [] of Tuple(NestScopedKey, RouterNode, String?, RouterNode)
-      ranges = {} of ByteRange => Array(String)
+      ranges = {} of ByteRange => Array(Tuple(RouterNode, String))
       walk(root) do |node|
         case Noir::TreeSitter.rust_node_type(node)
         when "function_item"
@@ -1702,20 +1764,20 @@ module Analyzer::Rust
             # mount. Its child routers share the enclosing argument's prefix.
             method = field_call_name(target, source)
             if method == "merge" || (method && NEST_NAMES.includes?(method)) || bindings.updates.includes?(node_byte_range(target)) || inline_router_chain?(target, source)
-              add_inline_range(ranges, target, relative || "")
+              (ranges[node_byte_range(target)] ||= [] of Tuple(RouterNode, String)) << {node, relative || ""}
             elsif relative && !bindings.forwarded.includes?(node_byte_range(target))
               # A router factory can receive a composed sub-router, e.g.
               # nest("/api", app(state, core().merge(extra::routes()))).
               # Limit the prefix to that argument, excluding other factory inputs.
               named_arguments(target).each do |input|
                 next unless field_call_name(input, source) == "merge"
-                add_inline_range(ranges, input, relative)
+                (ranges[node_byte_range(input)] ||= [] of Tuple(RouterNode, String)) << {node, relative}
               end
             end
           end
         end
       end
-      inline_ranges = ranges.to_a.sort_by!(&.[0])
+      inline_ranges = compose_inline_ranges(ranges)
       pending.each do |parent, call, relative, child|
         enclosing_nest_prefixes(call, inline_ranges).each do |outer|
           mounted = relative ? Noir::URLPath.join(outer, relative, :trim_seam) : outer
@@ -1734,9 +1796,21 @@ module Analyzer::Rust
       inline_ranges
     end
 
-    private def add_inline_range(ranges : Hash(ByteRange, Array(String)), router : LibTreeSitter::TSNode, prefix : String)
-      bucket = (ranges[node_byte_range(router)] ||= [] of String)
-      bucket << prefix unless bucket.includes?(prefix)
+    # A let initializer can be merged into a later initializer which
+    # is itself mounted. Visit later ranges first, so their prefixes are
+    # available at the use site. Lexically enclosing ranges are already
+    # applied at emission and must not be counted twice.
+    private def compose_inline_ranges(ranges : Hash(ByteRange, Array(Tuple(RouterNode, String)))) : NestRanges
+      result = ranges.keys.sort!.map { |range| {range, [] of String} }
+      result.reverse_each do |range, prefixes|
+        ranges[range].each do |call, relative|
+          enclosing_nest_prefixes(call, result, range[1]).each do |outer|
+            prefixes << Noir::URLPath.join(outer, relative, :trim_seam)
+          end
+        end
+        prefixes.uniq!
+      end
+      result
     end
 
     # A chain that starts from a constructor (`Router::new()`,
@@ -1752,13 +1826,16 @@ module Analyzer::Rust
 
     # Every prefix the inline nests enclosing `call` compose to, outermost
     # first; `[""]` outside any. A chain nested under two prefixes yields two.
-    private def enclosing_nest_prefixes(call : LibTreeSitter::TSNode, ranges : NestRanges) : Array(String)
+    private def enclosing_nest_prefixes(call : LibTreeSitter::TSNode, ranges : NestRanges, from_byte = 0) : Array(String)
       result = [""]
       return result if ranges.empty?
       start_byte = LibTreeSitter.ts_node_start_byte(call).to_i
+      return result if start_byte < from_byte
       ranges.each do |(s, e), prefixes|
         break if s > start_byte
-        next if start_byte >= e
+        next if s < from_byte || start_byte >= e
+        # Bound the product on repeated mounts of a shared initializer.
+        return result if result.size * prefixes.size.to_i64 > 5000
         result = result.flat_map { |outer| prefixes.map { |p| Noir::URLPath.join(outer, p, :trim_seam) } }.uniq!
       end
       result
@@ -2020,7 +2097,8 @@ module Analyzer::Rust
       getter functions : Hash(String, RouterNode)?
       getter? inline_modules : Bool
 
-      def initialize(source : String, regions : Array(ByteRange), @functions : Hash(String, RouterNode)?)
+      def initialize(source : String, regions : Array(ByteRange), @functions : Hash(String, RouterNode)?,
+                     @file_imports : Noir::RustUseImports::Imports? = nil)
         super(source, regions)
         @has_mut = source.includes?("mut")
         @inline_modules = !!@functions.try(&.each_key.any?(&.includes?("::")))
@@ -2037,6 +2115,14 @@ module Analyzer::Rust
         while parent = Noir::TreeSitter.parent(node)
           node = parent
           kind = Noir::TreeSitter.rust_node_type(node)
+          if tail.empty? && kind.in?("function_item", "closure_expression")
+            if params = Noir::TreeSitter.field(node, "parameters")
+              Noir::TreeSitter.each_named_child(params) do |param|
+                pattern = Noir::TreeSitter.field(param, "pattern") || param
+                return if Noir::TreeSitter.node_text(pattern, @source) == head
+              end
+            end
+          end
           if kind == "declaration_list"
             owner = Noir::TreeSitter.parent(node) || return
             next unless Noir::TreeSitter.rust_node_type(owner) == "mod_item"
@@ -2044,7 +2130,9 @@ module Analyzer::Rust
             next
           end
           key = {LibTreeSitter.ts_node_start_byte(node).to_i, LibTreeSitter.ts_node_end_byte(node).to_i}
-          imports = scopes[key] ||= Noir::RustUseImports.parse(node, @source)
+          # A re-parsed function slice lacks the module's use declarations.
+          imports = scopes[key] ||= (kind == "source_file" ? @file_imports : nil) || Noir::RustUseImports.parse(node, @source)
+          return if tail.empty? && kind == "block" && (imports.fns.has_key?(head) || imports.ambiguous_fns.includes?(head))
           return if imports.ambiguous.includes?(head) || imports.declared_types.includes?(head) || imports.mods.includes?(head)
           if imported = imports.names[head]?
             return tail.empty? ? imported : "#{imported}::#{tail}"
