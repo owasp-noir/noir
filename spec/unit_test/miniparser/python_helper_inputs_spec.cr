@@ -172,3 +172,56 @@ describe "Python dictionary mutations" do
       PYTHON
   end
 end
+
+private def qualified_calls(handler : String, approved = true)
+  index = Noir::PythonSourceIndex.parse(handler)
+  calls = Noir::PythonRequestFields::HelperCalls.new
+  sites = Set(Int32).new if approved
+  index.calls.each_with_index { |call, i| sites.try &.add(i) if call.callee == "fields.read" }
+  Noir::PythonRequestFields.extract(index, "request", {"args" => "query"}, helper_sites: sites, helper_calls: calls)
+  calls.keys.map { |i| index.calls[i].callee }
+end
+
+describe "Python qualified request helpers" do
+  it "requires explicit resolution for an object method" do
+    qualified_calls("def view(): return fields.read(request.args)", false).should be_empty
+  end
+
+  it "follows only the approved receiver" do
+    qualified_calls("def view(): return fields.read(request.args), other.read(request.args)").should eq(["fields.read"])
+  end
+
+  it "ignores an unrelated local with the same member name" do
+    qualified_calls("def view(read): return fields.read(request.args)").should eq(["fields.read"])
+  end
+
+  it "respects a parameter shadowing the module" do
+    qualified_calls("def view(fields): return fields.read(request.args)").should be_empty
+  end
+
+  it "respects a replacement of the member" do
+    qualified_calls("def view(): fields.read = local; return fields.read(request.args)").should be_empty
+  end
+
+  it "keeps a call made before the member was replaced" do
+    qualified_calls("def view(): fields.read(request.args); fields.read = local").should eq(["fields.read"])
+  end
+
+  it "ignores a nested call even when it has a resolved site" do
+    qualified_calls("def view():\n    def child(): return fields.read(request.args)").should be_empty
+  end
+end
+
+describe "Python helper module bindings" do
+  it "keeps an import across unreachable assignments" do
+    index = Noir::PythonSourceIndex.parse("import fields\nif False:\n    fields = other\n    fields.read = local")
+    index.unique_module_binding("fields").should be_a(Noir::PythonSourceIndex::Import)
+    index.module_binds?("fields.read").should be_false
+  end
+
+  it "rejects a possible replacement" do
+    index = Noir::PythonSourceIndex.parse("import fields\nif enabled:\n    fields = other\n    fields.read = local")
+    index.unique_module_binding("fields").should be_nil
+    index.module_binds?("fields.read").should be_true
+  end
+end

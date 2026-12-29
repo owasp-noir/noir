@@ -228,7 +228,8 @@ module Noir::PythonRequestFields
         end
         type = mapping_type(index, ~event.index, assignment.receiver, state, readers, attrs, constructors)
         if !type && mapping_returns && assignment.kind == "call" &&
-           (match = assignment.value.match(/\A(\w+)\s*\(\s*\)\z/)) && !state.has_key?(match[1])
+           (match = assignment.value.match(/\A(\w+(?:\.\w+)?)\s*\(\s*\)\z/)) &&
+           !state.has_key?(match[1]) && !state.has_key?(match[1].partition('.')[0])
           # Never share the mutable mapping identity across calls.
           type = copy_mapping(mapping_returns[match[1]]?)
         end
@@ -267,9 +268,11 @@ module Noir::PythonRequestFields
         next if getters.empty? && !json_helpers && !forwarded && !helper_calls && !body_methods
         call = index.calls[event.index]
         next if bindings && index.non_comprehension_scope(call.scope) != root_scope
-        if helper_calls && call.receiver.empty? && call.scope == root_scope && (!helper_sites || helper_sites.includes?(event.index))
+        # A qualified site must first be resolved to a project module by
+        # the caller. Ordinary object methods are not free functions.
+        if helper_calls && call.scope == root_scope && (helper_sites ? helper_sites.includes?(event.index) : call.receiver.empty?)
           state = state_for(index, call.scope, states, accessor)
-          unless state.has_key?(call.name)
+          if !state.has_key?(call.callee) && (call.receiver.empty? || !state.has_key?(call.receiver))
             helper_calls[event.index] = call.args.map do |arg|
               binding_type(argument_receiver(arg), state, readers, attrs) ||
                 key_binding(arg.kind, arg.value, arg.literal, state, constants, key_functions)

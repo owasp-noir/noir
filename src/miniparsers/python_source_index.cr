@@ -340,7 +340,10 @@ module Noir
     end
 
     def module_binds?(name : String) : Bool
-      each_binding(nil, name) { return true }
+      each_binding(nil, name) do |record|
+        next if record.is_a?(Assignment) && record.branch.inactive?
+        return true
+      end
       !!@invalidations.try(&.any? { |entry| !entry.scope && entry.names.includes?(name) })
     end
 
@@ -392,6 +395,8 @@ module Noir
     def unique_module_binding(name : String)
       result = nil.as(VisibleBinding?)
       each_binding(nil, name) do |record|
+        # A dead module assignment cannot replace an imported helper.
+        next if record.is_a?(Assignment) && record.branch.inactive?
         return if result
         return if record.is_a?(Assignment | Import) && !record.branch.always?
         return if record.is_a?(Assignment) && record.conditional

@@ -11,10 +11,20 @@ import tempfile
 import time
 
 
-def generate_flask(root, count, files):
+def generate_flask(root, count, files, helpers=False):
     for part in range(files):
         code = ["from flask import Flask, request\napp = Flask(__name__)\n"]
         for i in range(part, count, files):
+            if helpers:
+                code.append(f"""
+def read_{i}(params):
+    return params.get("page"), request.headers.get("X-Trace")
+
+@app.get("/items/{i}")
+def items_{i}():
+    return read_{i}(request.args)
+""")
+                continue
             code.append(f"""
 @app.get("/items/{i}")
 def items_{i}():
@@ -84,11 +94,14 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--framework", choices=["flask", "fastapi"], default="flask")
     parser.add_argument("--programmatic", action="store_true", help="use FastAPI add_api_route registrations")
+    parser.add_argument("--helpers", action="store_true", help="use a separate Flask helper per route")
     parser.add_argument("--calls", type=int, default=0, help="extra calls per FastAPI handler")
     parser.add_argument("--routes", type=int, default=1000)
     parser.add_argument("--files", type=int, default=1)
     parser.add_argument("--pairs", type=int, default=8)
     args = parser.parse_args()
+    if args.helpers and args.framework != "flask":
+        parser.error("--helpers requires --framework flask")
     if args.programmatic and args.framework != "fastapi":
         parser.error("--programmatic requires --framework fastapi")
     if args.calls < 0 or (args.calls and args.framework != "fastapi"):
@@ -105,14 +118,14 @@ def main():
         if args.framework == "fastapi":
             generate_fastapi(root, args.routes, args.files, args.programmatic, args.calls)
         else:
-            generate_flask(root, args.routes, args.files)
+            generate_flask(root, args.routes, args.files, args.helpers)
         for pair in range(args.pairs):
             for name, binary in (reversed(binaries) if pair % 2 else binaries):
                 samples[name].append(measure(binary, root, args.routes))
     medians = {name: {key: statistics.median(row[key] for row in rows) for key in rows[0]}
                for name, rows in samples.items()}
     print(json.dumps({"framework": args.framework, "programmatic": args.programmatic, "calls": args.calls,
-                      "routes": args.routes, "files": args.files, "medians": medians,
+                      "helpers": args.helpers, "routes": args.routes, "files": args.files, "medians": medians,
                       "samples": samples}, indent=2))
 
 
