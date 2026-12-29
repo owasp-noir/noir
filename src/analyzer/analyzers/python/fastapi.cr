@@ -8,6 +8,7 @@ require "./python_helper"
 require "./asgi_request_inputs"
 require "./fastapi_pagination"
 require "./fastapi_dependency_factories"
+require "../../../miniparsers/python_dependency_list"
 require "../../../miniparsers/python_logging_dependency"
 require "../../../miniparsers/python_declarations"
 require "../../../miniparsers/python_factory_call"
@@ -742,13 +743,16 @@ module Analyzer::Python
               # FastAPI copies dependencies on include_router. A mounted
               # sub-application below starts a separate dependency graph.
               dependencies = inherited
-              unless registration.scope || guarded || target.guessed || factory_prefix
+              unless registration.scope || guarded || target.guessed
                 if (constructor = @constructor_deps[{file, instance_name}]?) && constructor.row < registration.row
                   dependencies = Router::DependencySite.new(file, constructor, dependencies)
                 end
                 if registration.keyword("dependencies")
                   dependencies = Router::DependencySite.new(file, registration, dependencies)
                 end
+              end
+              if local_site = factory_prefix.try(&.dependencies)
+                dependencies = Router::DependencySite.new(local_site.file, local_site.call, dependencies)
               end
               configure_router_prefix(target.key[0], include_router_map, app_base_path, mounted.join_prefix(prefix.prefix), target.key[1], visited, inherited_guess || prefix.guessed? || target.guessed, own_prefix: factory_prefix, conditional: conditional || guarded, inherited: dependencies)
             end
@@ -1117,7 +1121,20 @@ module Analyzer::Python
       end.first? || return
       constructor_call = join_until_python_call_closes(lines, constructor, lines[constructor]).partition('(')[2]
       raw_prefix = extract_python_keyword_expression(constructor_call, "prefix")
-      return {RouterReference.new({factory_file, router_name}), Router.new("", scope: scope)} unless raw_prefix
+      syntax = python_syntax(lines)
+      site = syntax.calls.find { |item| item.row == constructor && item.binding == router_name && item.scope == def_line }
+      mount = Router.new("", scope: scope)
+      # Only the constructor of the returned local supplies dependencies.
+      # Two builders often use the same local name with different inputs.
+      if site && site.keyword("dependencies") && site.branch.always? &&
+         syntax.import_target(site.callee, def_line, site.row).in?("fastapi.APIRouter", "fastapi.routing.APIRouter")
+        binding = syntax.visible_binding(router_name, def_line, body.end + 1)
+        if binding.is_a?(Noir::PythonSourceIndex::Assignment) && binding.start_byte == site.start_byte
+          mount.dependencies = Router::DependencySite.new(factory_file, site, nil)
+        end
+      end
+      reference = RouterReference.new({factory_file, router_name})
+      return {reference, mount} unless raw_prefix
 
       factory_modules = find_fastapi_imported_modules(fastapi_base_path_for(factory_file, @fastapi_project_roots), factory_file, factory_source)
       params = parse_function_def(lines, def_line).try(&.params) || [] of FunctionParameter
@@ -1137,9 +1154,10 @@ module Analyzer::Python
         end
       end
 
-      site = Noir::PythonSourceIndex.parse(factory_source).calls.find { |item| item.row == constructor && item.binding == router_name }
       prefix = router_prefix(substitute_factory_params(raw_prefix, bindings), factory_source, factory_modules, site, keep_leading_literal: true)
-      {RouterReference.new({factory_file, router_name}), Router.new(prefix.prefix, prefix.guessed?, scope: scope)}
+      resolved = Router.new(prefix.prefix, prefix.guessed?, scope: scope)
+      resolved.dependencies = mount.dependencies
+      {reference, resolved}
     end
 
     # Follow module-level wrappers and service methods across import
@@ -2626,6 +2644,9 @@ module Analyzer::Python
       end
     end
 
+    @last_dependency_list : Noir::PythonDependencyList?
+    @dependency_lists = Hash(Tuple(::String, Int32, ::String), Array(Noir::PythonDependencyList::Entry)).new
+
     # FastAPI resolves each entry in `dependencies=[...]` like a
     # parameter's `Depends(...)`. An item may be a name bound to one in the
     # same file (`internal = Depends(require_internal)`).
@@ -2633,28 +2654,46 @@ module Analyzer::Python
                                             path : ::String, base_path : ::String, row : Int32, lines : Array(::String)) : Array(Param)
       params = [] of Param
       list = decorator.keyword("dependencies") || return params
-      list = list.strip
-      return params unless list.starts_with?('[') && list.ends_with?(']')
       syntax = python_syntax(lines)
-      strict = !decorator.definition_row
-      split_python_arguments(list[1...-1]).each do |item|
-        item = item.strip
+      # Every mounted endpoint may share a declaration, but its final
+      # path can bind different names. Cache only unevaluated entries.
+      key = {path, decorator.start_byte, list}
+      entries = @dependency_lists.fetch(key) do
+        resolver = @last_dependency_list
+        unless resolver && resolver.index.same?(syntax)
+          @last_dependency_list = resolver = Noir::PythonDependencyList.new(syntax)
+        end
+        Noir::ExtractionResultCache.store_capped(@dependency_lists, key, resolver.resolve(list, decorator.scope, row), 256)
+      end
+      entries.each do |entry|
+        item = entry.expression
+        strict = !decorator.definition_row || entry.row != row
         # Only a verified Depends used for its side effects is eligible.
         # Keep Security, value dependencies and unresolved markers intact.
         marker = item.match(/\A((?:\w+\.)?(?:Depends|Security))\s*\(/).try(&.[1])
-        verified = !!(marker && dependency_marker?(syntax, marker, decorator.scope, row))
+        next unless marker
+        verified = dependency_marker?(syntax, marker, entry.scope, entry.row)
         next if strict && !verified
-        side_effect = !!(verified && marker.try(&.ends_with?("Depends")))
+        side_effect = verified && marker.ends_with?("Depends")
         if item.matches?(DEPENDENCY_FACTORY_RE)
-          params.concat(dependency_factory_params(item, row, route_path, source, path, base_path, 0, side_effect: side_effect))
+          params.concat(dependency_factory_params(item, entry.row, route_path, source, path, base_path, 0, side_effect: side_effect))
           next
         end
         callee = item.match(DEPENDS_CALLEE_RE).try(&.[1])
-        if callee.nil? && item.matches?(VAR_NAME_FULL_RE)
-          callee = source.match(/^[ \t]*#{Regex.escape(item)}[ \t]*(?::[^=\n]+)?=[ \t]*([^\n]*)/m).try(&.[1].match(DEPENDS_CALLEE_RE)).try(&.[1])
-        end
         next unless callee
-        bound = verified && visible_dependency?(syntax, callee, decorator.scope, row)
+        # A factory-local dependency captures this function, even when
+        # another factory (or the module) declares the same name. Do not
+        # put a local signature in the module-level callee cache.
+        if verified && entry.scope && !callee.includes?('.')
+          local = syntax.visible_binding(callee, entry.scope, entry.row)
+          if local.is_a?(Noir::PythonSourceIndex::Declaration) && local.scope && syntax.function_rows.has_key?(local.row)
+            next if syntax.decorators.has_key?(local.row)
+            imports = find_fastapi_imported_modules(base_path, path, source)
+            params.concat(extract_fastapi_handler_params(lines, local.row, route_path, source, imports, path, base_path, 1, side_effect: side_effect))
+            next
+          end
+        end
+        bound = verified && visible_dependency?(syntax, callee, entry.scope, entry.row)
         next if strict && !bound
         params.concat(dependency_callee_params(callee, route_path, source, path, base_path, 0, bound, side_effect: side_effect))
       end
@@ -3069,6 +3108,11 @@ module Analyzer::Python
       end
       return if ancestors.size + depth >= 8
       type = fastapi_peeled_type(type_hint) || type_hint.strip
+      # A forward reference can wrap the entire annotation or just an
+      # array element. Only inspect type positions, never Literal values.
+      if (type.starts_with?('"') || type.starts_with?('\'')) && (inner = python_literal_value(type))
+        return fastapi_annotation_schema(inner, source, path, base_path, ancestors, depth + 1)
+      end
       if array = type.match(/\A(?:typing\.)?(?:list|List|set|Set|frozenset|FrozenSet|Sequence|tuple|Tuple)\[(.+)\]\z/m)
         arguments = split_python_top_level(array[1], ',').map(&.strip).reject(&.empty?)
         item_type = arguments.first?

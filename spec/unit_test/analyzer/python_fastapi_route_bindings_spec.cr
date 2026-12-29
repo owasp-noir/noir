@@ -1365,4 +1365,140 @@ describe "FastAPI model and dependency inputs" do
       PY
     endpoints.first.params.map { |p| {p.name, p.param_type} }.should eq([{"page", "json"}])
   end
+
+  it "resolves FastAPI dependency sequences at their original evaluation sites" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from fastapi import FastAPI, Depends, Security, Header, Cookie
+      app = FastAPI()
+      def trace(x_tag: str = Header()): pass
+      def user(sid: str = Cookie()): pass
+      def page(limit: int): pass
+      marker = Depends(trace)
+      initial = [marker]
+      extra = (Security(user),)
+      items = [*initial]
+      @app.get("/before", dependencies=items)
+      def before(): pass
+      items.extend(extra)
+      items.append(Depends(page))
+      @app.get("/after", dependencies=items + [*initial])
+      def after(): pass
+      @app.get("/again", dependencies=(*extra, marker))
+      def again(): pass
+      PY
+    endpoints.size.should eq(3)
+    names = endpoints.to_h { |ep| {ep.url, ep.params.map(&.name).sort!} }
+    names["/before"].should eq(["x-tag"])
+    names["/after"].should eq(["limit", "sid", "x-tag"])
+    names["/again"].should eq(["sid", "x-tag"])
+  end
+
+  it "drops stale or uncertain FastAPI dependency entries but preserves independent inputs" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from fastapi import FastAPI, Depends
+      import other
+      def previous(hidden: str): pass
+      def current(visible: str): pass
+      app = FastAPI()
+      stale = [Depends(previous)]
+      stale.clear()
+      deleted = [Depends(previous)]
+      del deleted[0]
+      updated = [Depends(previous)]
+      updated[0] = Depends(current)
+      escaped = [Depends(previous)]
+      mutate(escaped)
+      choice = [Depends(previous)]
+      if enabled:
+          choice.append(Depends(current))
+      fake = [other.Depends(previous)]
+      @app.get("/items", dependencies=[*stale, *deleted, *updated, *escaped, *choice, *fake, Depends(current)])
+      def items(): pass
+      PY
+    endpoints.first.params.map(&.name).should eq(["visible"])
+  end
+
+  it "isolates FastAPI router factory constructors by scope and include" do
+    files = {
+      "views.py" => <<-PY,
+        from fastapi import APIRouter, Depends, Header
+        def trace(x_trace: str = Header()): pass
+        def private():
+            deps = [Depends(trace)]
+            router = APIRouter(dependencies=deps)
+            @router.get("/items")
+            def items(): pass
+            return router
+        def public(prefix):
+            router = APIRouter(prefix=prefix)
+            @router.get("/items")
+            def items(): pass
+            return router
+        PY
+    }
+    endpoints = fastapi_linked_endpoints(<<-PY, files)
+      from fastapi import FastAPI, Depends
+      from views import private, public
+      def trace(wrong: int): pass
+      def page(limit: int): pass
+      defaults = [Depends(page)]
+      app = FastAPI()
+      app.include_router(private(), prefix="/a", dependencies=defaults)
+      app.include_router(private(), prefix="/b")
+      app.include_router(public("/c"))
+      PY
+    endpoints.size.should eq(3)
+    names = endpoints.to_h { |ep| {ep.url, ep.params.map(&.name).sort!} }
+    names["/a/items"].should eq(["limit", "x-trace"])
+    names["/b/items"].should eq(["x-trace"])
+    names["/c/items"].should be_empty
+  end
+
+  it "resolves quoted FastAPI model references inside arrays without expanding cycles or literals" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from typing import Literal
+      from fastapi import FastAPI
+      from pydantic import BaseModel, Field
+      class Item(BaseModel):
+          count: int = Field(alias="n")
+      class Group(BaseModel):
+          items: list["Item"]
+          child: "Item | None"
+          parent: "Group"
+          label: Literal["Item"]
+      app = FastAPI()
+      @app.post("/items")
+      def save(body: Group): pass
+      PY
+    params = endpoints.first.params.to_h { |p| {p.name, p.schema} }
+    params["items"].not_nil!.items.not_nil!.properties.not_nil!.map(&.name).should eq(["n"])
+    params["child"].not_nil!.properties.not_nil!.map(&.name).should eq(["n"])
+    params["parent"].should be_nil
+    params["label"].not_nil!.enum_values.should eq(["Item"])
+  end
+
+  it "binds a named FastAPI marker to the function local to its app factory" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from fastapi import FastAPI, Depends, Header
+      def check(wrong: int): pass
+      def build_a():
+          first = FastAPI()
+          def check(x_name: str = Header()): pass
+          marker = Depends(check)
+          @first.get("/a", dependencies=[marker])
+          def route(): pass
+          return first
+      def build_b():
+          second = FastAPI()
+          def check(page: int): pass
+          marker = Depends(check)
+          @second.get("/b", dependencies=[marker])
+          def route(): pass
+          return second
+      PY
+    endpoints.size.should eq(2)
+    names = endpoints.to_h { |ep| {ep.url, ep.params.map(&.name)} }
+    names["/a"].should eq(["x-name"])
+    names["/b"].should eq(["page"])
+  end
 end
