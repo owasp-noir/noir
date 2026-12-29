@@ -32,4 +32,29 @@ describe Noir::LuaSourceIndex do
     index.fields(0).map(&.[0]).should eq ["/x"]
     index.fields(10).map(&.[0]).should eq ["GET", "config"]
   end
+
+  it "folds only complete literal concatenations, including named arguments and keys" do
+    index = Noir::LuaSourceIndex.new(<<-LUA)
+      app:get("/prefix/" .. name, h)
+      app:get("name", "/book" .. -- comment
+        [=[/list]=], h)
+      app:get('/it\\'s', h)
+      return {["/a" .. "/b"] = h, ["/a" .. id] = h}
+      LUA
+    index.calls.map(&.first.try(&.text)).should eq [nil, "name", "/it's", nil]
+    index.calls[1].second.try(&.text).should eq "/book/list"
+    keys = [] of String
+    index.each_string_key { |key, _, _| keys << key }
+    keys.should eq ["/a/b"]
+  end
+
+  it "keeps whitespace around a field access distinct from concatenation" do
+    index = Noir::LuaSourceIndex.new(%(obj . app:get("/fake", h)\nreturn a .. app:get("/real", h)))
+    index.calls.map(&.first.try(&.text)).should eq ["/real"]
+  end
+
+  it "skips closure locals and assignments between direct fields" do
+    index = Noir::LuaSourceIndex.new(%({GET=function() local x, POST = 1, 2; PATCH = f end; ["HEAD"]=h}))
+    index.fields(0).map(&.[0]).should eq %w[GET HEAD]
+  end
 end

@@ -1,3 +1,4 @@
+require "../utils/char_offsets"
 require "../models/endpoint"
 require "./callee_extractor_base"
 
@@ -53,25 +54,30 @@ module Noir::LuaCalleeExtractor
   # the real characters. Public String entry points are kept as thin overloads.
 
   def function_bodies(source : String, file_path : String) : Hash(String, FunctionBody)
+    offsets = Noir::CharOffsets.new(source)
+    function_bodies(offsets, Noir::CharOffsets.new(strip_non_code(offsets.chars)), file_path)
+  end
+
+  def function_bodies(offsets : Noir::CharOffsets, mask : Noir::CharOffsets, file_path : String) : Hash(String, FunctionBody)
     bodies = {} of String => FunctionBody
-    chars = source.chars
-    stripped = strip_non_code(chars)
+    chars = offsets.chars
+    stripped = mask.content
 
     stripped.scan(/\bfunction\s+([A-Za-z_][A-Za-z0-9_]*(?:(?:[:.])[A-Za-z_][A-Za-z0-9_]*)*)\s*\(/) do |match|
-      function_index = match.begin(0) || 0
+      function_index = mask.begin(match)
       next unless function_keyword_at?(chars, function_index)
 
-      if body = extract_function_at(chars, function_index)
+      if body = extract_function_at(chars, function_index, offsets: offsets)
         name = match[1]
         add_function_body(bodies, name, body, file_path)
       end
     end
 
     stripped.scan(/(?:^|[\n,{])\s*(?:local\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*function\b/) do |match|
-      function_index = (match.begin(0) || 0) + match[0].rindex!("function")
+      function_index = mask.end(match) - "function".size
       next unless function_keyword_at?(chars, function_index)
 
-      if body = extract_function_at(chars, function_index)
+      if body = extract_function_at(chars, function_index, offsets: offsets)
         add_function_body(bodies, match[1], body, file_path)
       end
     end
@@ -94,11 +100,15 @@ module Noir::LuaCalleeExtractor
                              start_index : Int32,
                              search_limit : Int32 = source.size,
                              body_limit : Int32 = source.size) : Tuple(String, Int32)?
-    chars = source.chars
+    extract_function_after(source.chars, start_index, search_limit, body_limit)
+  end
+
+  def extract_function_after(chars : Array(Char), start_index : Int32, search_limit : Int32,
+                             body_limit : Int32, offsets : Noir::CharOffsets? = nil) : Tuple(String, Int32)?
     function_index = find_keyword(chars, "function", start_index, search_limit)
     return unless function_index
 
-    extract_function_at(chars, function_index, body_limit)
+    extract_function_at(chars, function_index, body_limit, offsets)
   end
 
   # `{search_limit, body_limit}` for the handler of a route call whose URL
@@ -135,7 +145,7 @@ module Noir::LuaCalleeExtractor
 
   def extract_function_at(chars : Array(Char),
                           function_index : Int32,
-                          limit : Int32 = chars.size) : Tuple(String, Int32)?
+                          limit : Int32 = chars.size, offsets : Noir::CharOffsets? = nil) : Tuple(String, Int32)?
     return unless function_keyword_at?(chars, function_index)
 
     body_start = function_body_start(chars, function_index, limit)
@@ -143,6 +153,7 @@ module Noir::LuaCalleeExtractor
     return unless body_end
     return if body_end < body_start
 
+    return {offsets.slice(body_start, body_end), offsets.line(body_start)} if offsets
     {chars[body_start...body_end].join, line_number_for(chars, body_start)}
   end
 
@@ -160,7 +171,7 @@ module Noir::LuaCalleeExtractor
     moonscript_value_region(source.chars, value_start)
   end
 
-  def moonscript_value_region(chars : Array(Char), value_start : Int32) : Tuple(String, Int32)?
+  def moonscript_value_region(chars : Array(Char), value_start : Int32, offsets : Noir::CharOffsets? = nil) : Tuple(String, Int32)?
     return if value_start >= chars.size
 
     header_line_start = line_start_for(chars, value_start)
@@ -185,6 +196,7 @@ module Noir::LuaCalleeExtractor
     end
 
     return if region_end <= value_start
+    return {offsets.slice(value_start, region_end), offsets.line(value_start)} if offsets
     {chars[value_start...region_end].join, line_number_for(chars, value_start)}
   end
 
@@ -246,7 +258,7 @@ module Noir::LuaCalleeExtractor
         next
       elsif char == '"' || char == '\''
         finish = skip_short_string(chars, index, chars.size)
-        append_string_placeholder(stripped, chars, index, finish, "#{char}#{char}")
+        append_string_placeholder(stripped, chars, index, finish, char == '"' ? %("") : "''")
         index = finish
         next
       end
@@ -393,6 +405,10 @@ module Noir::LuaCalleeExtractor
     function_index + "function".size
   end
 
+  def function_end_at(chars : Array(Char), index : Int32, limit : Int32) : Int32?
+    matching_function_end(chars, index, limit) if function_keyword_at?(chars, index)
+  end
+
   private def matching_function_end(chars : Array(Char), function_index : Int32, limit : Int32) : Int32?
     depth = 0
     pending_do = 0
@@ -488,7 +504,10 @@ module Noir::LuaCalleeExtractor
   end
 
   private def function_keyword_at?(chars : Array(Char), index : Int32) : Bool
-    return false unless chars[index, "function".size]?.try(&.join) == "function"
+    return false unless chars[index]? == 'f' && index + "function".size <= chars.size
+    "function".each_char_with_index do |char, offset|
+      return false unless chars[index + offset] == char
+    end
     before = index > 0 ? chars[index - 1] : '\0'
     after_index = index + "function".size
     after = after_index < chars.size ? chars[after_index] : '\0'
