@@ -29,385 +29,174 @@ module Noir
 
     getter code : Array(Char)
 
-    @chars : Array(Char)
     @masked_lines : Array(String)?
     @code_lines : Array(String)?
 
     def initialize(source : String)
-      @chars = source.chars
-      @size = @chars.size
-      @masked = @chars.dup
-      @code = @chars.dup
+      # Scanning only rewrites consumed characters. The unread suffix of
+      # the code view is also the input, so no third character array is needed.
+      @code = source.chars
+      @size = @code.size
+      @masked = @code.dup
       @spans = [] of Tuple(Symbol, Int32, Int32)
       @skip_ranges = nil
       @masked_lines = nil
       @code_lines = nil
-      scan
+      @source_bytesize = source.bytesize
+      scan(0)
     end
 
-    # Emit one source character to both views.
-    private def emit(index : Int32, struct_c : Char, code_c : Char)
-      @masked[index] = struct_c
-      @code[index] = code_c
-    end
-
-    private def scan
-      i = 0
+    # A hole is code again, including nested interpolators. Record spans only
+    # at file scope so an interpolated literal remains one contiguous span.
+    private def scan(i : Int32, *, hole : Bool = false, multiline : Bool = false) : Tuple(Int32, Bool)
+      depth = 1
       while i < @size
-        c = @chars[i]
-        nxt = i + 1 < @size ? @chars[i + 1] : '\0'
-
-        if c == '/' && nxt == '/'
+        start = i
+        c = @code[i]
+        if c == '/' && i + 1 < @size && @code[i + 1] == '/'
           i = mask_line_comment(i)
-        elsif c == '/' && nxt == '*'
+          @spans << {:comment, start, i} unless hole
+        elsif c == '/' && i + 1 < @size && @code[i + 1] == '*'
           i = mask_block_comment(i)
-        elsif c == '"' && nxt == '"' && (i + 2 < @size ? @chars[i + 2] : '\0') == '"'
-          i = mask_triple_string(i)
+          @spans << {:comment, start, i} unless hole
         elsif c == '"'
-          i = mask_string(i)
-        elsif c == '\'' && char_literal?(i)
-          i = mask_char_literal(i)
+          i, closed = mask_string(i)
+          @spans << {:string, start, i} unless hole
+          return {i, false} if hole && !closed
+        elsif c == '`'
+          i = scan_identifier(i)
+        elsif c == '\'' && (finish = char_literal_end(i))
+          while i < finish
+            @masked[i] = ' '
+            i += 1
+          end
+          @spans << {:string, start, i} unless hole
         else
           i += 1
+          if hole
+            case c
+            when '{' then depth += 1
+            when '}'
+              depth -= 1
+              return {i, true} if depth == 0
+            when '\n'
+              # Recover incomplete holes at a column-zero declaration. Each
+              # blank line is visited once. Comments and literals consume
+              # their own newlines before this check can see them.
+              return {i, false} if depth == 1 && bailout_line?(i, multiline)
+            end
+          end
         end
       end
+      {i, !hole}
     end
 
-    private def mask_line_comment(start : Int32) : Int32
-      i = start
-      while i < @size && @chars[i] != '\n'
-        emit(i, ' ', ' ')
+    private def blank(i : Int32)
+      @masked[i] = @code[i] = ' '
+    end
+
+    private def mask_line_comment(i : Int32) : Int32
+      while i < @size && @code[i] != '\n'
+        blank(i) unless @code[i] == '\r'
         i += 1
       end
-      @spans << {:comment, start, i}
       i
     end
 
-    # Scala block comments NEST: `/* /* */ */`. Track depth.
-    private def mask_block_comment(start : Int32) : Int32
+    private def mask_block_comment(i : Int32) : Int32
       depth = 0
-      i = start
       while i < @size
-        c = @chars[i]
-        nxt = i + 1 < @size ? @chars[i + 1] : '\0'
-        if c == '/' && nxt == '*'
+        c = @code[i]
+        if c == '/' && i + 1 < @size && @code[i + 1] == '*'
           depth += 1
-          emit(i, ' ', ' ')
-          emit(i + 1, ' ', ' ')
+          blank(i)
+          blank(i + 1)
           i += 2
-        elsif c == '*' && nxt == '/'
+        elsif c == '*' && i + 1 < @size && @code[i + 1] == '/'
           depth -= 1
-          emit(i, ' ', ' ')
-          emit(i + 1, ' ', ' ')
+          blank(i)
+          blank(i + 1)
           i += 2
           break if depth == 0
         else
-          emit(i, (c == '\n' ? '\n' : ' '), (c == '\n' ? '\n' : ' '))
+          blank(i) unless c == '\r' || c == '\n'
           i += 1
         end
       end
-      @spans << {:comment, start, i}
       i
     end
 
-    # `start` points at the first of `"""`. Triple-quoted strings are raw and
-    # may span lines; close on the next `"""`. Blanked in BOTH views.
-    private def mask_triple_string(start : Int32) : Int32
-      interpolated = interpolated_string?(start)
-      if interpolated
-        k = start - 1
-        while k >= 0 && ident_char?(@chars[k])
-          @masked[k] = ' '
-          k -= 1
-        end
+    # Both literal forms can contain interpolation holes. Only ordinary
+    # strings preserve their raw spelling in the code view.
+    private def mask_string(start : Int32) : Tuple(Int32, Bool)
+      k = start - 1
+      while k >= 0 && ident_char?(@code[k])
+        @masked[k] = ' '
+        k -= 1
       end
-      emit(start, ' ', ' ')
-      emit(start + 1, ' ', ' ')
-      emit(start + 2, ' ', ' ')
-      i = start + 3
-      while i < @size
-        if @chars[i] == '"' && i + 2 < @size && @chars[i + 1] == '"' && @chars[i + 2] == '"'
-          emit(i, ' ', ' ')
-          emit(i + 1, ' ', ' ')
-          emit(i + 2, ' ', ' ')
-          i += 3
-          break
-        end
-        if interpolated && escaped_dollar?(i)
-          emit(i, ' ', ' ')
-          emit(i + 1, ' ', ' ')
-          i += 2
-        elsif interpolated && interpolation_hole?(i)
-          new_i, closed = skip_interpolation(i, true)
-          i = new_i
-          break unless closed
-        else
-          ch = @chars[i] == '\n' ? '\n' : ' '
-          emit(i, ch, ch)
-          i += 1
-        end
-      end
-      @spans << {:string, start, i}
-      i
-    end
-
-    # Regular `"…"` string. Blanked in the structural view; PRESERVED (quotes
-    # and content) in the code view so route literals stay readable.
-    private def mask_string(start : Int32) : Int32
-      interpolated = interpolated_string?(start)
-      if interpolated
-        k = start - 1
-        while k >= 0 && ident_char?(@chars[k])
-          @masked[k] = ' '
-          k -= 1
-        end
-      end
-      emit(start, ' ', '"')
+      interpolated = k < start - 1
+      triple = start + 2 < @size && @code[start + 1] == '"' && @code[start + 2] == '"'
       i = start + 1
-      escaped = false
-      while i < @size
-        c = @chars[i]
-        if c == '\n'
-          emit(i, '\n', '\n')
-          i += 1
-          break # unterminated single-line string
-        end
-
-        if interpolated && !escaped && escaped_dollar?(i)
-          # `$$` is how an interpolated string writes a literal `$`; it does
-          # not open a hole.
-          emit(i, ' ', c)
-          emit(i + 1, ' ', '$')
-          i += 2
-        elsif interpolated && !escaped && interpolation_hole?(i)
-          new_i, closed = skip_interpolation(i, true)
-          i = new_i
-          break unless closed
-        else
-          # The `$ident` short form needs nothing special — it carries no
-          # delimiters, so it is plain string content either way.
-          emit(i, ' ', c)
-          if escaped
-            escaped = false
-          elsif c == '\\'
-            escaped = true
-          elsif c == '"'
-            i += 1
-            break
-          end
-          i += 1
-        end
+      if triple
+        3.times { |offset| blank(start + offset) }
+        i += 2
+      else
+        @masked[start] = ' '
       end
-      @spans << {:string, start, i}
-      i
-    end
 
-    # `s"…"` / `f"…"` / `raw"…"` and any custom interpolator glue the opening
-    # quote straight onto an identifier; a plain literal never does.
-    private def interpolated_string?(start : Int32) : Bool
-      return false if start == 0
-      ident_char?(@chars[start - 1])
-    end
-
-    private def escaped_dollar?(i : Int32) : Bool
-      @chars[i] == '$' && i + 1 < @size && @chars[i + 1] == '$'
-    end
-
-    private def interpolation_hole?(i : Int32) : Bool
-      @chars[i] == '$' && i + 1 < @size && @chars[i + 1] == '{'
-    end
-
-    # `${…}` inside an interpolated string is a nested CODE region, not string
-    # content. Without tracking it, the first `"` inside the hole closed the
-    # literal, the rest of the expression was lexed as code, and the next `"`
-    # re-opened a string — so `s"x ${cfg("k")} y"` produced two string spans
-    # with a stray `k` token between them, and any parenthesis that landed on
-    # the wrong side of that split skewed the structural depth permanently
-    # (`foo(s"${f("(")}")` left an unmatched `(` in the masked view).
-    #
-    # The code inside the hole is kept visible in both views (so the callee
-    # extractor finds callees inside it) while keeping braces balanced in the
-    # structural view. Nested string literals inside the hole have their content
-    # and quotes blanked in the structural view.
-    #
-    # An unclosed hole is bailed out when reaching a line that starts at column 0
-    # with `val `, `def `, `object `, `class `, `}` or a blank line followed by
-    # such a line, treating the string as ended there.
-    private def skip_interpolation(start : Int32, keep_code : Bool) : Tuple(Int32, Bool)
-      emit(start, ' ', keep_code ? '$' : ' ')
-      emit(start + 1, '{', '{')
-      i = start + 2
-      depth = 1
       while i < @size
-        c = @chars[i]
-        nxt = i + 1 < @size ? @chars[i + 1] : '\0'
-
-        if c == '\n'
-          emit(i, '\n', '\n')
-          if unclosed_bailout?(i + 1)
-            clean_unclosed_hole(start, i)
-            return {i + 1, false}
-          end
-          i += 1
-        elsif c == '/' && nxt == '/'
-          while i < @size && @chars[i] != '\n'
-            emit(i, ' ', ' ')
-            i += 1
-          end
-          if i < @size && @chars[i] == '\n'
-            emit(i, '\n', '\n')
-            if unclosed_bailout?(i + 1)
-              clean_unclosed_hole(start, i)
-              return {i + 1, false}
+        c = @code[i]
+        if interpolated && c == '$' && i + 1 < @size
+          case @code[i + 1]
+          when '$'
+            @masked[i] = @masked[i + 1] = ' '
+            @code[i] = @code[i + 1] = ' ' if triple
+            i += 2
+            next
+          when '{'
+            @masked[i] = ' '
+            hole_start = i
+            i, closed = scan(i + 2, hole: true, multiline: triple)
+            unless closed
+              clean_unclosed_hole(hole_start, i - 1)
+              return {i, false}
             end
-            i += 1
+            next
           end
-        elsif c == '/' && nxt == '*'
-          comment_depth = 0
-          while i < @size
-            cc = @chars[i]
-            nn = i + 1 < @size ? @chars[i + 1] : '\0'
-            if cc == '/' && nn == '*'
-              comment_depth += 1
-              emit(i, ' ', ' ')
-              emit(i + 1, ' ', ' ')
-              i += 2
-            elsif cc == '*' && nn == '/'
-              comment_depth -= 1
-              emit(i, ' ', ' ')
-              emit(i + 1, ' ', ' ')
-              i += 2
-              break if comment_depth == 0
-            else
-              if cc == '\n'
-                emit(i, '\n', '\n')
-                if unclosed_bailout?(i + 1)
-                  clean_unclosed_hole(start, i)
-                  return {i + 1, false}
-                end
-              else
-                emit(i, ' ', ' ')
-              end
+        end
+
+        if triple
+          # In a run of quotes the last three close the literal. Any
+          # preceding quotes belong to the content.
+          if c == '"' && i + 2 < @size && @code[i + 1] == '"' && @code[i + 2] == '"'
+            while i < @size && @code[i] == '"'
+              blank(i)
               i += 1
             end
-          end
-        elsif c == '"'
-          # A literal inside the hole: consume it whole so its quotes and
-          # braces cannot be mistaken for the hole's terminator.
-          new_i, closed = skip_nested_literal(i, keep_code)
-          i = new_i
-          unless closed
-            clean_unclosed_hole(start, i - 1)
-            return {i, false}
-          end
-        elsif c == '\'' && char_literal?(i)
-          len = @chars[i + 1] == '\\' ? 4 : 3
-          len.times do |k|
-            emit(i + k, ' ', keep_code ? @chars[i + k] : ' ')
-          end
-          i += len
-        else
-          if c == '{'
-            depth += 1
-            emit(i, '{', keep_code ? '{' : ' ')
-          elsif c == '}'
-            depth -= 1
-            emit(i, '}', keep_code ? '}' : ' ')
-            if depth == 0
-              return {i + 1, true}
-            end
-          else
-            emit(i, c, keep_code ? c : ' ')
-          end
-          i += 1
-        end
-      end
-
-      clean_unclosed_hole(start, @size - 1)
-      {@size, false}
-    end
-
-    # A `"…"` / `"""…"""` literal nested inside an interpolation hole.
-    # Blanked structurally so strings inside the hole cannot affect structural depth.
-    private def skip_nested_literal(start : Int32, keep_code : Bool) : Tuple(Int32, Bool)
-      i = start
-      if start + 2 < @size && @chars[start + 1] == '"' && @chars[start + 2] == '"'
-        interpolated = interpolated_string?(start)
-        3.times do |k|
-          emit(start + k, ' ', ' ')
-        end
-        i = start + 3
-        while i < @size
-          if @chars[i] == '"' && i + 2 < @size && @chars[i + 1] == '"' && @chars[i + 2] == '"'
-            3.times do |k|
-              emit(i + k, ' ', ' ')
-            end
-            return {i + 3, true}
-          end
-          if @chars[i] == '\n'
-            emit(i, '\n', '\n')
-            if unclosed_bailout?(i + 1)
-              return {i + 1, false}
-            end
-            i += 1
-          elsif interpolated && escaped_dollar?(i)
-            emit(i, ' ', ' ')
-            emit(i + 1, ' ', ' ')
-            i += 2
-          elsif interpolated && interpolation_hole?(i)
-            new_i, closed = skip_interpolation(i, keep_code)
-            i = new_i
-            return {i, false} unless closed
-          else
-            ch = @chars[i] == '\n' ? '\n' : ' '
-            emit(i, ch, ch)
-            i += 1
-          end
-        end
-        return {@size, false}
-      end
-
-      interpolated = interpolated_string?(start)
-      emit(start, ' ', keep_code ? '"' : ' ')
-      i = start + 1
-      escaped = false
-      while i < @size
-        c = @chars[i]
-        if c == '\n'
-          emit(i, '\n', '\n')
-          if unclosed_bailout?(i + 1)
-            return {i + 1, false}
-          end
-          i += 1
-          break
-        end
-
-        if interpolated && !escaped && escaped_dollar?(i)
-          emit(i, ' ', keep_code ? '$' : ' ')
-          emit(i + 1, ' ', keep_code ? '$' : ' ')
-          i += 2
-        elsif interpolated && !escaped && interpolation_hole?(i)
-          new_i, closed = skip_interpolation(i, keep_code)
-          i = new_i
-          return {i, false} unless closed
-        else
-          emit(i, ' ', keep_code ? c : ' ')
-          i += 1
-          if escaped
-            escaped = false
-          elsif c == '\\'
-            escaped = true
-          elsif c == '"'
             return {i, true}
           end
+          blank(i) unless c == '\n' || c == '\r'
+        else
+          return {i + 1, false} if c == '\n'
+          @masked[i] = ' ' unless c == '\r'
+          return {i + 1, true} if c == '"'
+          if c == '\\' && i + 1 < @size && @code[i + 1] != '\n' && @code[i + 1] != '\r'
+            i += 1
+            @masked[i] = ' '
+          end
         end
+        i += 1
       end
-      {i, true}
+      {i, false}
     end
 
-    private def bailout_line?(pos : Int32) : Bool
+    private def bailout_line?(pos : Int32, multiline : Bool) : Bool
       return false if pos >= @size
-      return true if @chars[pos] == '}'
+      if @code[pos] == '}'
+        # A closing brace followed by more string content or the closing
+        # quote completes a valid multiline interpolation.
+        return pos + 1 == @size || (!multiline && @code[pos + 1].in?('\n', '\r'))
+      end
       starts_with_keyword?(pos, "val ") ||
         starts_with_keyword?(pos, "def ") ||
         starts_with_keyword?(pos, "object ") ||
@@ -417,41 +206,13 @@ module Noir
     private def starts_with_keyword?(pos : Int32, kw : String) : Bool
       return false if pos + kw.size > @size
       kw.each_char_with_index do |ch, idx|
-        return false if @chars[pos + idx] != ch
+        return false if @code[pos + idx] != ch
       end
       true
     end
 
-    private def unclosed_bailout?(pos : Int32) : Bool
-      return false if pos >= @size
-      return true if bailout_line?(pos)
-
-      p = pos
-      while p < @size && (@chars[p] == ' ' || @chars[p] == '\t' || @chars[p] == '\r')
-        p += 1
-      end
-      if p < @size && @chars[p] == '\n'
-        p += 1
-        while p < @size
-          next_line_start = p
-          while p < @size && (@chars[p] == ' ' || @chars[p] == '\t' || @chars[p] == '\r')
-            p += 1
-          end
-          if p < @size && @chars[p] == '\n'
-            p += 1
-          else
-            return bailout_line?(next_line_start)
-          end
-        end
-      end
-
-      false
-    end
-
     private def clean_unclosed_hole(start : Int32, end_pos : Int32)
-      s = Math.max(0, start)
-      e = Math.min(@size - 1, end_pos)
-      s.upto(e) do |k|
+      start.upto(end_pos) do |k|
         ch = @masked[k]
         if ch == '{' || ch == '}' || ch == '(' || ch == ')' || ch == '[' || ch == ']'
           @masked[k] = ' '
@@ -459,23 +220,50 @@ module Noir
       end
     end
 
-    # True when the `'` at `pos` opens a real char literal (`'x'` or `'\x'`)
-    # rather than a `'symbol` literal.
-    private def char_literal?(pos : Int32) : Bool
-      return false if pos + 2 >= @size
-      if @chars[pos + 1] == '\\'
-        # '\n' style: '  \  x  '
-        pos + 3 < @size && @chars[pos + 3] == '\''
-      else
-        @chars[pos + 1] != '\'' && @chars[pos + 2] == '\''
+    # A backticked identifier is code. Ignore embedded quotes and comment
+    # markers and hide just the characters used by the structural helpers.
+    private def scan_identifier(start : Int32) : Int32
+      i = start + 1
+      while i < @size
+        case @code[i]
+        when '`'
+          return i + 1
+        when '\r', '\n'
+          break
+        when '(', ')', '[', ']', '{', '}', ';'
+          @masked[i] = ' '
+        end
+        i += 1
       end
+      i
     end
 
-    private def mask_char_literal(start : Int32) : Int32
-      len = @chars[start + 1] == '\\' ? 4 : 3
-      len.times { |k| emit(start + k, ' ', @chars[start + k]) }
-      @spans << {:string, start, start + len}
-      start + len
+    # A Scala symbol such as 'name has no closing quote. Consume only a
+    # single character or escape followed immediately by a quote.
+    private def char_literal_end(start : Int32) : Int32?
+      i = start + 1
+      return if i + 1 >= @size
+      case @code[i]
+      when '\r', '\n', '\''
+        return
+      when '\\'
+        i += 1
+        return if @code[i] == '\r' || @code[i] == '\n'
+        if @code[i] == 'u'
+          while i < @size && @code[i] == 'u'
+            i += 1
+          end
+          4.times do
+            return unless i < @size && @code[i].ascii_number?(16)
+            i += 1
+          end
+        else
+          i += 1
+        end
+      else
+        i += 1
+      end
+      i + 1 if i < @size && @code[i] == '\''
     end
 
     # ---- structural helpers (character indices, over the structural view) ---
@@ -483,15 +271,21 @@ module Noir
     # `matching_delimiter`, `statement_end`, `skip_ranges` and `in_code?` come
     # from `Noir::MaskedLexer`. Only the Scala-specific views live here.
 
+    # Masking can only reduce the UTF-8 byte count. Reserve space once
+    # rather than growing the buffer while joining individual characters.
+    private def render_lines(chars : Array(Char)) : Array(String)
+      String.build(@source_bytesize) { |io| chars.each { |char| io << char } }.lines
+    end
+
     # Structural masked source split into lines (1:1 with `String#lines`).
     def masked_lines : Array(String)
-      @masked_lines ||= @masked.join.lines
+      @masked_lines ||= render_lines(@masked)
     end
 
     # Code masked source split into lines (1:1 with `String#lines`). Comments
     # and triple-quote bodies are blanked; regular strings and chars kept.
     def code_lines : Array(String)
-      @code_lines ||= @code.join.lines
+      @code_lines ||= render_lines(@code)
     end
   end
 end
