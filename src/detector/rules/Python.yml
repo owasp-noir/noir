@@ -350,6 +350,22 @@ MCP:
       - {path: 'unrelated.py', content: "from another_sdk import Tool\nentry = Tool(name='x', input_schema={})"}
       - {path: 'server.txt', content: 'from mcp.server.mcpserver import MCPServer'}
 
+FastStream:
+  key: python_faststream
+  files: {extensions: [.py]}
+  match:
+    all:
+      - contains: faststream
+      - regex: '(?m)^[ \t]*(?:from[ \t]+faststream(?:\.\w+)*[ \t]+import\b|import[ \t]+(?:[\w.]+\s*,\s*)*faststream\b)'
+  examples:
+    match:
+      - {path: app.py, content: "from faststream.kafka import KafkaBroker"}
+      - {path: main.py, content: "import faststream.rabbit as rabbit"}
+    no_match:
+      - {path: helper.py, content: "# import faststream"}
+      - {path: other.py, content: "import faststream_tools"}
+      - {path: app.txt, content: "import faststream"}
+
 Flask:
   key: python_flask
   files: {extensions: [.py]}

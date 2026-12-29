@@ -201,6 +201,17 @@ python_mcp:
     websocket: false
   context: {callee: true}
 
+python_faststream:
+  framework: "FastStream"
+  language: "Python"
+  similar: ["faststream", "python-faststream", "python_faststream"]
+  supported:
+    endpoint: true
+    method: false
+    params: {query: false, path: false, body: true, header: false, cookie: false}
+    static_path: false
+    websocket: false
+
 python_flask:
   tier: core
   framework: "Flask"
