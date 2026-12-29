@@ -88,4 +88,14 @@ describe Noir::ScalaCalleeExtractor do
       {"svc.lookup", 12},
     ])
   end
+
+  it "keeps byte offsets and source order across UTF-8 and CRLF" do
+    body = "val café = load()\r\nservice .\r\n  send(café)\r\nfinish()"
+    calls = Noir::ScalaCalleeExtractor.callees_for_body(body, "Api.scala", 7)
+    calls.map { |name, _, line| {name, line} }.should eq([
+      {"load", 7},
+      {"service.send", 9},
+      {"finish", 10},
+    ])
+  end
 end

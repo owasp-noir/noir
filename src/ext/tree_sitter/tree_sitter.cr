@@ -539,6 +539,12 @@ module Noir::TreeSitter
   private RUBY_NODE_TYPES   = node_types(LibTreeSitter.tree_sitter_ruby)
   private GO_NODE_TYPES     = node_types(LibTreeSitter.tree_sitter_go)
   private RUST_NODE_TYPES   = node_types(LibTreeSitter.tree_sitter_rust)
+  private SCALA_NODE_TYPES  = node_types(LibTreeSitter.tree_sitter_scala)
+
+  @[AlwaysInline]
+  def self.scala_node_type(node : LibTreeSitter::TSNode) : String
+    SCALA_NODE_TYPES[LibTreeSitter.ts_node_symbol(node).to_i]? || node_type(node)
+  end
 
   @[AlwaysInline]
   def self.elixir_node_type(node : LibTreeSitter::TSNode) : String

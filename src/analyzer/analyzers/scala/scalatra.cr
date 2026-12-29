@@ -4,6 +4,8 @@ module Analyzer::Scala
   class Scalatra < ScalaEngine
     analyzer_for "scala_scalatra"
 
+    alias Syntax = Noir::ScalaSyntax
+
     HTTP_METHODS = %w[get post put delete patch head options]
 
     # Servlet/filter class name -> mount prefix, harvested from
@@ -22,6 +24,7 @@ module Analyzer::Scala
       content = read_file_content(path)
       # Finatra controllers share the `get("/x") { ... }` DSL; scala_finatra owns them.
       return [] of Endpoint if content.includes?("com.twitter.finatra.http")
+      return [] of Endpoint unless content.includes?('"') && HTTP_METHODS.any? { |verb| content.includes?(verb) }
       extract_routes_from_content(path, content, callees_needed?)
     end
 
@@ -54,10 +57,18 @@ module Analyzer::Scala
     private def extract_routes_from_content(path : String, content : String, include_callee : Bool) : Array(Endpoint)
       endpoints = [] of Endpoint
       Noir::ScalaSyntax.parse(content) do |root|
-        root.each_call do |call|
-          method = call.function.text
+        root.each("call_expression") do |call|
+          # A route applies a second argument list (usually a block).
+          # A lone get("/key") can be an ordinary lookup. Checking the
+          # function here also avoids a parent lookup for every call.
+          registration = call.field("function") || next
+          next unless registration.kind == "call_expression"
+          fn = registration.function
+          next unless fn.kind == "identifier"
+          method = fn.text
           next unless HTTP_METHODS.includes?(method)
-          argument = call.args.first? || next
+          argument = registration.args.first? || next
+          body = call.body || call.field("arguments") || next
           route_path = argument.string_value || next
           next unless route_path.starts_with?("/")
           route_path = normalize_scala_route_interpolations(route_path) unless argument.kind == "string"
@@ -66,10 +77,8 @@ module Analyzer::Scala
           endpoint = create_endpoint(full_path, method.upcase, path, call.row + 1)
           Noir::URLPath.add_params(endpoint, route_path, Noir::URLPath::COLON_WORD)
           endpoint.push_param(Param.new("splat", "", "path")) if route_path.includes?('*')
-          if body = call.body
-            extract_params_from_block(endpoint, Noir::ScalaLexer.new(body.text).code.join)
-            attach_route_callees(endpoint, body.text.lchop('{').rchop('}'), path, body.row + 1) if include_callee
-          end
+          extract_params_from_block(endpoint, body)
+          attach_route_callees(endpoint, body.text.lchop('{').rchop('}'), path, body.row + 1) if include_callee
           endpoints << endpoint
         end
       end
@@ -81,51 +90,41 @@ module Analyzer::Scala
       attach_scala_callees(endpoint, callees)
     end
 
-    # Extract parameters from a code block
-    private def extract_params_from_block(endpoint : Endpoint, block : String)
-      # Extract query parameters: params("name")
-      # Note: Only add as query param if it's not already a path param
-      block.scan(/params\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match|
-        param_name = match[1]
-        # Check if this is already a path parameter
-        is_path_param = endpoint.params.any? { |p| p.name == param_name && p.param_type == "path" }
-        unless is_path_param
-          endpoint.push_param(Param.new(param_name, "", "query"))
+    private def extract_params_from_block(endpoint : Endpoint, body : Syntax)
+      raw_body = false
+      body_type = nil
+      body.each("call_expression", "generic_function", "field_expression") do |node|
+        case node.kind
+        when "field_expression"
+          raw_body = true if node.field("field").try(&.text) == "body" && node.receiver.try(&.reference?("request"))
+        when "generic_function"
+          fn = node.function
+          if fn.name == "extract" && fn.receiver.try(&.reference?("parsedBody"))
+            body_type ||= node.type_argument
+          end
+        when "call_expression"
+          fn = node.function
+          name = fn.name
+          source = if name.in?("get", "getOrElse", "apply")
+                     fn.receiver || next
+                   else
+                     fn
+                   end
+          type = if source.reference?("params") || source.reference?("multiParams")
+                   "query"
+                 elsif source.reference?("cookies")
+                   "cookie"
+                 elsif name.in?("getHeader", "getHeaders") && fn.receiver.try(&.reference?("request"))
+                   "header"
+                 else
+                   next
+                 end
+          key = node.args.first?.try(&.literal_key) || next
+          next if type == "query" && endpoint.params.any? { |p| p.name == key && p.param_type == "path" }
+          endpoint.push_param(Param.new(key, "", type))
         end
       end
-
-      # Extract multiParams: multiParams("tags")
-      # Note: Skip if it's "splat" as that's a path param
-      block.scan(/multiParams\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match|
-        param_name = match[1]
-        # Skip "splat" as it's a path parameter
-        next if param_name == "splat"
-        endpoint.push_param(Param.new(param_name, "", "query"))
-      end
-
-      # Extract request body: parsedBody.extract[User]
-      if entity_match = block.match(/parsedBody\.extract\[([^\]]+)\]/)
-        endpoint.push_param(Param.new("body", entity_match[1], "json"))
-      end
-
-      # Extract request body alternative: request.body
-      if block.includes?("request.body") && !endpoint.params.any? { |p| p.name == "body" }
-        endpoint.push_param(Param.new("body", "", "json"))
-      end
-
-      # Extract headers: request.getHeader("Authorization")
-      block.scan(/request\.getHeader\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match|
-        param_name = match[1]
-        endpoint.push_param(Param.new(param_name, "", "header"))
-      end
-
-      # Extract cookies: cookies.get("session")
-      block.scan(/cookies\.get\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |match|
-        param_name = match[1]
-        endpoint.push_param(Param.new(param_name, "", "cookie"))
-      end
-
-      endpoint.params.uniq! { |param| {param.name, param.param_type} }
+      endpoint.push_param(Param.new("body", body_type.to_s, "json")) if body_type || raw_body
     end
 
     private def apply_mount_prefix(prefix : String, route : String) : String
