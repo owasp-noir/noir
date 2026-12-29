@@ -179,6 +179,19 @@ module Noir
     def array_entries(open : Int32) : Array(ArrayEntry)?
       return unless close = close_of(open)
       entries = [] of ArrayEntry
+      each_entry(open, close) do |start, arrow, stop|
+        if arrow && !arrow_fn_at?(start)
+          entries << ArrayEntry.new(start...trim_blank(start, arrow), skip_blank(arrow + 2, stop)...stop)
+        else
+          entries << ArrayEntry.new(nil, start...stop)
+        end
+      end
+      entries
+    end
+
+    # Calls share array expression boundaries. Yield offsets directly so
+    # collecting arguments needs no temporary Array(ArrayEntry) per call.
+    private def each_entry(open : Int32, close : Int32, & : Int32, Int32?, Int32 ->) : Nil
       pos = open + 1
       while (start = skip_blank(pos, close)) < close
         stop = start
@@ -197,14 +210,9 @@ module Noir
           end
           stop += 1
         end
-        if arrow && !arrow_fn_at?(start)
-          entries << ArrayEntry.new(start...trim_blank(start, arrow), skip_blank(arrow + 2, stop)...trim_blank(start, stop))
-        else
-          entries << ArrayEntry.new(nil, start...trim_blank(start, stop))
-        end
+        yield start, arrow, trim_blank(start, stop)
         pos = stop + 1
       end
-      entries
     end
 
     # ---- pass ---------------------------------------------------------------
@@ -758,20 +766,26 @@ module Noir
     end
 
     # Whitespace and comments, not a string literal (also blank in `@m`).
-    private def blank?(pos : Int32) : Bool
-      @m[pos].whitespace? && !@lexer.literal?(pos)
-    end
-
     private def skip_blank(pos : Int32, to : Int32) : Int32
-      while pos < to && blank?(pos)
-        pos += 1
+      while pos < to && @m[pos].whitespace?
+        if span = @lexer.span_at(pos)
+          break unless span[0].in?(:comment, :html)
+          pos = Math.min(span[2], to)
+        else
+          pos += 1
+        end
       end
       pos
     end
 
     private def trim_blank(start : Int32, stop : Int32) : Int32
-      while stop > start && blank?(stop - 1)
-        stop -= 1
+      while stop > start && @m[stop - 1].whitespace?
+        if span = @lexer.span_at(stop - 1)
+          break unless span[0].in?(:comment, :html)
+          stop = Math.max(start, span[1])
+        else
+          stop -= 1
+        end
       end
       stop
     end

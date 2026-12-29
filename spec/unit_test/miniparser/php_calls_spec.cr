@@ -40,6 +40,57 @@ describe Noir::PhpBlockParser do
     parser.literal(parser.calls.first.argument(0, "pattern")).should be_nil
     parser.calls.first.args.last.name.should be_nil
   end
+
+  it "ignores declarations returning by reference and keeps the call" do
+    parser = Noir::PhpBlockParser.new(<<-PHP)
+      <?php
+      FUNCTION &sample() {}
+      class Factory { public function /* comment */ & /* comment */ build() {} }
+      sample();
+      PHP
+    parser.calls.map(&.name).should eq(["sample"])
+    parser.calls.first.start.should eq(parser.lexer.masked.join.rindex!("sample"))
+  end
+
+  it "distinguishes grouping after language constructs from calls" do
+    parser = Noir::PhpBlockParser.new(<<-PHP)
+      <?php
+      function g() { yield (value()); return (result()); }
+      echo (first()); print (second()); include (path()); REQUIRE_ONCE (fileName());
+      $obj->print(); $echo(); Example::yield();
+      PHP
+    parser.calls.map(&.name).should eq(%w[value result first second path fileName print echo yield])
+  end
+
+  it "keeps nullsafe links and stops at an unrelated receiver" do
+    parser = Noir::PhpBlockParser.new(<<-PHP)
+      <?php $a?->first() /* note */ ?->next()->last(); $b->other();
+      PHP
+    first = parser.calls.first
+    first.receiver.should eq("$a")
+    first.operator.should eq("?->")
+    parser.chain(first).map(&.name).should eq(%w[first next last])
+  end
+
+  it "only binds local assignments, including explicitly global calls" do
+    parser = Noir::PhpBlockParser.new(<<-'PHP')
+      <?php $$x = foo(); $obj->$x = foo(); X:: /* note */ $x = foo(); $x = \foo();
+      PHP
+    parser.calls.map { |call| parser.binding(call) }.should eq([nil, nil, nil, "x"])
+  end
+
+  it "keeps opaque values and named arrow functions intact between comments" do
+    src = "<?php f(/* before */ `x,y)` /* after */, \"{$a[\")\"]}\", cb: fn($x) => g($x), '끝');"
+    parser = Noir::PhpBlockParser.new(src)
+    call = parser.calls.first
+    parser.calls.map(&.name).should eq(%w[f g])
+    call.args.map { |arg| parser.text(arg.value) }.should eq([
+      "`x,y)`", "\"{$a[\")\"]}\"", "fn($x) => g($x)", "'끝'",
+    ])
+    call.args[2].name.should eq("cb")
+    parser.literal(call.args.first.value).should be_nil
+    parser.literal(call.args.last.value).should eq("끝")
+  end
 end
 
 require "../../../src/miniparsers/php_route_extractor"
