@@ -14,7 +14,7 @@ module Noir::CHttpSupport
 
   # `#define NAME "/p"` (or `PREFIX "/p"` or `ALIAS`), `static const char NAME[] = "/p";`,
   # `const char *NAME = "/p";`, `char const *NAME = "/p";`
-  DEFINE_RE = /#[ \t]*define[ \t]+([A-Za-z_]\w*)[ \t]+([^\n]*"[^\n]*|[A-Za-z_]\w*[ \t]*)(?=\r?\n|\z)|\b(?:const\s+char|char\s+const)\s*(?:\*\s*(?:const\s+)?)?([A-Za-z_]\w*)\s*(?:\[\s*\d*\s*\])?\s*=\s*((?:[ \t]*+(?:"(?:[^"\\\r\n]|\\.)*+"|[A-Za-z_]\w*+))++)\s*;/
+  DEFINE_RE = /#[ \t]*define[ \t]+([A-Za-z_]\w*)[ \t]+([^\r\n]+)|\b(?:const\s+char|char\s+const)\s*(?:\*\s*(?:const\s+)?)?([A-Za-z_]\w*)\s*(?:\[\s*\d*\s*\])?\s*=\s*((?:[ \t]*+(?:"(?:[^"\\\r\n]|\\.)*+"|[A-Za-z_]\w*+))++)\s*;/
   # Possessive throughout: a long identifier must not be re-split into
   # shorter adjacent "identifiers" when the match fails.
   STRING_EXPR = /\A(?:\s*+(?:"(?:[^"\\]|\\.)*+"|[A-Za-z_]\w*+))++\s*+\z/
@@ -23,7 +23,7 @@ module Noir::CHttpSupport
   # `strcmp("GET", method)`, `strcmp(method, MHD_HTTP_METHOD_POST)`, `method == "POST"`.
   # Negated compares count too: `if (0 != strcmp(method, "GET")) return MHD_NO;` is
   # how a handler says it only serves GET.
-  METHOD_RE = /method\s*(?:,|[!=]=)\s*(?:(?:mg_str(?:_s|_n)?|mg_mk_str|MG_STR|std::string)\s*\(\s*)?"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)"|"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)"\s*(?:,|[!=]=)\s*[&\w>.\-]*method\b|MHD_HTTP_METHOD_(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\b/
+  METHOD_RE = /(?:\b|_)method\b(?:\s*\.\s*(?:buf|ptr)\b)?\s*(?:,|[!=]=)\s*(?:(?:mg_str(?:_s|_n)?|mg_mk_str|MG_STR|std::string)\s*\(\s*)?"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)"|"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)"\s*(?:,|[!=]=)\s*[&\w>.\-]*(?:\b|_)method\b|MHD_HTTP_METHOD_(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\b/
   # Mongoose `mg_http_get_var(&hm->query, "q", ...)` and CivetWeb
   # `mg_get_var(qs, len, "q", ...)`: the source buffer says query vs form.
   VAR_RE   = /\bmg_(?:http_get_var|get_http_var|http_var|get_var2?)\s*\(\s*([^,]*),(?:[^,"]*,)?\s*(?:(?:mg_str(?:_s)?|mg_mk_str|MG_STR)\s*\(\s*)?"([^"]+)"/
@@ -62,7 +62,7 @@ module Noir::CHttpSupport
     def defines : Hash(String, String)
       @defines ||= begin
         defs = {} of String => String
-        @source.scan(DEFINE_RE) { |m| m[1]? ? (defs[m[1]] = m[2]) : (defs[m[3]] = m[4]) }
+        CHttpSupport.each_code_match(@source, DEFINE_RE) { |m| m[1]? ? (defs[m[1]] = m[2]) : (defs[m[3]] = m[4]) }
         defs
       end
     end
@@ -108,58 +108,87 @@ module Noir::CHttpSupport
     Unit.new(strip_disabled_blocks(stripped))
   end
 
-  FALSE_DIRECTIVE_RE = /^[ \t]*#[ \t]*(?:if|elif)\b[ \t]*+(?:0|false|\([ \t]*(?:0|false)[ \t]*\))[ \t]*\r?$/m
-  CONDITIONAL_RE     = /^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|elifdef|elifndef|else|endif)\b([^\r\n]*)/m
-  FALSE_CONDITION_RE = /\A(?:0|false|\([ \t]*(?:0|false)[ \t]*\))\z/
-  TRUE_CONDITION_RE  = /\A(?:1|\([ \t]*1[ \t]*\))\z/
+  CONDITIONAL_RE  = /^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|elifdef|elifndef|else|endif)\b([^\r\n]*)/m
+  INTEGER_LITERAL = /\A(0x[0-9a-f]+|0b[01]+|[0-9]+)(?:u(?:ll?)?|ll?u?)?\z/i
 
-  # Mask branches known to be inactive, retaining all possible branches of
-  # conditions we cannot evaluate. Keep byte offsets and line endings intact.
+  private def unsigned_literal(value : String) : UInt64?
+    digits = value.match(INTEGER_LITERAL).try(&.[1]) || return
+    case
+    when digits.starts_with?("0x") || digits.starts_with?("0X") then digits.byte_slice(2).to_u64?(16)
+    when digits.starts_with?("0b") || digits.starts_with?("0B") then digits.byte_slice(2).to_u64?(2)
+    when digits.starts_with?('0')                               then digits.to_u64?(8)
+    else                                                             digits.to_u64?
+    end
+  end
+
+  # Only decide literal tests. Macro-dependent or compound expressions must
+  # keep both branches. Bound the work for deeply parenthesized input.
+  private def literal_condition(condition : String) : Bool?
+    value = condition.strip
+    negate = false
+    8.times do
+      if value.starts_with?('!')
+        negate = !negate
+        value = value.lchop.lstrip
+      elsif value.starts_with?('(') && value.ends_with?(')')
+        value = value.lchop.rchop.strip
+      else
+        case value
+        when "false" then return negate
+        when "true"  then return !negate
+        else
+          number = unsigned_literal(value) || return
+          return (number != 0) != negate
+        end
+      end
+    end
+    nil
+  end
+
+  # Mask only the inactive ranges between directives. Don't materialize
+  # lines or retain match objects for the entire translation unit.
   def strip_disabled_blocks(source : String) : String
-    return source unless source.includes?('#') && source.matches?(FALSE_DIRECTIVE_RE)
-
-    directives = {} of Int32 => Regex::MatchData
-    each_code_match(source, CONDITIONAL_RE) { |match| directives[match.byte_begin(0)] = match }
+    return source unless source.includes?('#') && source.includes?("if")
 
     bytes = nil.as(Bytes?)
     frames = [] of Tuple(Bool, Bool) # Parent active, a preceding branch is guaranteed.
     active = true
-    offset = 0
-    continued = false
-
-    source.each_line(chomp: false) do |line|
-      match = continued ? nil : directives[offset]?
-      continued = line.chomp.ends_with?('\\')
-      if match
-        directive, condition = match[1], match[2].strip
-        case directive
-        when "if", "ifdef", "ifndef"
-          known = directive == "if"
-          frames << {active, known && condition.matches?(TRUE_CONDITION_RE)}
-          active &&= !known || !condition.matches?(FALSE_CONDITION_RE)
-        when "endif"
-          if frame = frames.pop?
-            active = frame[0]
-          end
-        else
-          if frame = frames.last?
-            known = directive == "elif"
-            active = frame[0] && !frame[1] && (!known || !condition.matches?(FALSE_CONDITION_RE))
-            if directive == "else" || (known && condition.matches?(TRUE_CONDITION_RE))
-              frames[-1] = {frame[0], true}
-            end
-          end
+    start = 0
+    each_code_match(source, CONDITIONAL_RE) do |match|
+      offset = match.byte_begin(0)
+      next if offset >= 2 && (source.byte_at(offset - 2) == '\\'.ord ||
+              (offset >= 3 && source.byte_at(offset - 2) == '\r'.ord && source.byte_at(offset - 3) == '\\'.ord))
+      unless active
+        bytes = blank_range(bytes, source, start, offset)
+      end
+      start = match.byte_end(0)
+      directive = match[1]
+      condition = literal_condition(match[2]) if directive.in?("if", "elif")
+      case directive
+      when "if", "ifdef", "ifndef"
+        frames << {active, condition == true}
+        active &&= condition != false
+      when "endif"
+        if frame = frames.pop?
+          active = frame[0]
         end
-      elsif !active
-        buf = (bytes ||= source.to_slice.dup)
-        line.each_byte.with_index do |byte, i|
-          buf[offset + i] = ' '.ord.to_u8 unless byte.in?('\r'.ord, '\n'.ord)
+      else
+        if frame = frames.last?
+          active = frame[0] && !frame[1] && condition != false
+          frames[-1] = {frame[0], true} if directive == "else" || condition == true
         end
       end
-      offset += line.bytesize
     end
+    bytes = blank_range(bytes, source, start, source.bytesize) unless active
+    bytes.try { |buffer| String.new(buffer) } || source
+  end
 
-    bytes ? String.new(bytes) : source
+  private def blank_range(buffer : Bytes?, source : String, start : Int32, stop : Int32) : Bytes
+    bytes = buffer || source.to_slice.dup
+    (start...stop).each do |i|
+      bytes[i] = ' '.ord.to_u8 unless bytes[i].in?('\r'.ord, '\n'.ord)
+    end
+    bytes
   end
 
   # Yields each match of `regex` in `source` whose start offset is outside
@@ -316,7 +345,7 @@ module Noir::CHttpSupport
 
   STR_WRAPPER_RE = /\A(?:mg_str|mg_str_s|mg_mk_str|MG_STR|std::string)\s*\((.*)\)\z/m
   STR_N_RE       = /\Amg_str_n\s*\((.+),\s*(\d+)\s*\)\z/m
-  CAST_PREFIX_RE = /\A\(\s*(?:const\s+)?char\s*\*\s*\)\s*/
+  CAST_PREFIX_RE = /\A\(\s*(?:const\s+char|char(?:\s+const)?)\s*\*\s*\)\s*/
 
   # A string argument: literals, `mg_str("...")`, `mg_str_s(...)`, `mg_str_n(...)`,
   # `std::string("...")`, `(const char *)"..."`, `#define`d names and adjacent
@@ -328,7 +357,9 @@ module Noir::CHttpSupport
       s = s.byte_slice(cast.byte_end(0)).strip
     end
     if s.ends_with?(')')
-      if m = s.match(STR_WRAPPER_RE)
+      if s.starts_with?('(') && CppCalleeExtractor.find_matching_delimiter(s, 0, '(', ')') == s.bytesize - 1
+        return string_value(s.lchop.rchop, unit, depth + 1)
+      elsif m = s.match(STR_WRAPPER_RE)
         s = m[1].strip
       elsif s.starts_with?("mg_str_n")
         m = s.match(STR_N_RE) || return
@@ -341,6 +372,9 @@ module Noir::CHttpSupport
         return prefix if prefix.valid_encoding?
         return
       end
+    end
+    if s.starts_with?("u8\"") || s.starts_with?("R\"") || s.starts_with?("u8R\"")
+      return CppCalleeExtractor.string_literal_value(s)
     end
     return unless s.matches?(STRING_EXPR)
     # Fast path for a single quoted string literal: avoids regex scan + builder.
@@ -369,6 +403,33 @@ module Noir::CHttpSupport
     return unless raw && raw.starts_with?('/')
     return if raw.matches?(NON_ROUTE_PATH_RE)
     raw.rchop('$').gsub("**", "*").gsub('#', '*')
+  end
+
+  # Only the two compared operands can provide the URI or its pattern.
+  # Capture arrays and length arguments can themselves mention "uri".
+  def comparison_path(args : Array(String), unit : Unit, uri : Regex, prefix : Bool) : String?
+    return if args.size < 2
+    2.times do |i|
+      operand = args[i]
+      next if operand.includes?('"') || !operand.matches?(uri)
+      literal = string_value(args[1 - i], unit) || next
+      if prefix && (length = args[2]?.try { |arg| unsigned_literal(arg.strip) })
+        return if length.zero?
+        # Including the NUL terminator requires an exact match. For escaped
+        # source text the byte count isn't known, so keep the old wildcard.
+        unless literal.includes?('\\')
+          if length > literal.bytesize
+            prefix = false
+          elsif length < literal.bytesize
+            literal = literal.byte_slice(0, length.to_i)
+            return unless literal.valid_encoding?
+          end
+        end
+      end
+      url = route_path(literal) || next
+      return prefix && !url.ends_with?('*') ? url + "*" : url
+    end
+    nil
   end
 
   def methods_in(text : String) : Array(String)

@@ -36,15 +36,8 @@ module Analyzer::C
         raw_args = source.byte_slice(open_paren + 1, close - open_paren - 1)
         next unless raw_args.matches?(URI_ARG_RE)
         args = Noir::TopLevelSplit.split(raw_args, ',', Noir::TopLevelSplit::Rules::CPP)
-        next unless args.size >= 2
-        url = nil
-        args.first(2).each_with_index do |arg, i|
-          other = args[1 - i]
-          url ||= Noir::CHttpSupport.string_value(arg, unit) if !other.includes?('"') && other.matches?(URI_ARG_RE)
-        end
-        url = Noir::CHttpSupport.route_path(url) || next
-        # `strncmp(url, "/api/", 5)` / `memcmp(url, "/api/", 5)` matches the whole subtree.
-        url += "*" if (match[0].starts_with?("strn") || match[0].starts_with?("mem")) && !url.ends_with?('*')
+        prefix = match[0].starts_with?("strn") || match[0].starts_with?("mem")
+        url = Noir::CHttpSupport.comparison_path(args, unit, URI_ARG_RE, prefix) || next
         endpoints.concat Noir::CHttpSupport.compared_route(unit, path, url, call_start, close, include_callee)
       end
       return endpoints unless endpoints.empty?

@@ -27,7 +27,6 @@ module Analyzer::CSharp
     }
 
     private record HubInfo,
-      name : String,
       methods : Array(HubMethod),
       path : String,
       line : Int32
@@ -38,12 +37,11 @@ module Analyzer::CSharp
       line : Int32
 
     def analyze
-      routes = {} of String => String # HubType => "/route"
-      hubs = {} of String => HubInfo  # HubType => info
-      map_hub_types = Set(String).new # types named in MapHub<T>
+      routes = {} of String => Set(String)
+      hubs = {} of String => HubInfo
 
       files = get_files_by_extension(".cs").reject do |path|
-        Common.csharp_test_path?(base_relative_path(path)) || !File.exists?(path)
+        Common.csharp_test_path?(base_relative_path(path))
       end
 
       # Pass 1 — routes + mounted types across every file. A hub class and
@@ -56,29 +54,21 @@ module Analyzer::CSharp
         next unless content.includes?("MapHub")
         # Comments blanked: `MapHub<T>(/* x */ "/hub")` must still match.
         Noir::CSharpDeclParser.calls(content, ["MapHub"]).each do |call|
-          hub_type = call.type_args.try(&.split('.').last) || next
+          hub_type = call.type_args.try { |type| Noir::CSharpDecl.simple_name(type).lchop('@') } || next
           route = call.argument("pattern").try(&.literal) || next
-          map_hub_types << hub_type
-          routes[hub_type] = route
+          (routes[hub_type] ||= Set(String).new) << route.strip('/')
         end
       rescue e
         logger.debug "Error scanning SignalR routes in #{path}: #{e}"
         next
       end
 
-      # A file is worth lexing only if it declares a hub base or a type named
-      # in a `MapHub<T>` mount. `includes?("Hub")` alone matched every file
-      # that so much as mentions `IHubContext`, and each of those paid for a
-      # full `CSharpLexer` pass.
-      mounted_re = map_hub_types.empty? ? nil : Regex.union(map_hub_types.to_a.map { |t| /\b#{Regex.escape(t)}\b/ })
-
       # Pass 2 — hub classes and their callable methods.
       files.each do |path|
         content = read_file_content(path)
         next unless content.includes?("class")
-        next unless content.includes?("Hub") ||
-                    (mounted_re && content_matches?(content, mounted_re))
-        collect_hubs(content, path, hubs, map_hub_types)
+        next unless content.includes?("Hub") || mounted_class?(content, routes)
+        collect_hubs(content, path, hubs, routes)
       rescue e
         logger.debug "Error analyzing SignalR hub in #{path}: #{e}"
         next
@@ -88,41 +78,53 @@ module Analyzer::CSharp
       @result
     end
 
+    # Avoid compiling one regex per mounted type. A comment between the
+    # keyword and name needs the full lexer to identify the class.
+    private def mounted_class?(content : String, routes : Hash(String, Set(String))) : Bool
+      return false if routes.empty?
+      content.scan(/\bclass\b\s*(@?\w+|\/)/) do |m|
+        return true if m[1] == "/" || routes.has_key?(m[1].lchop('@'))
+      end
+      false
+    end
+
     private def collect_hubs(content : String, path : String,
-                             hubs : Hash(String, HubInfo), map_hub_types : Set(String))
+                             hubs : Hash(String, HubInfo), routes : Hash(String, Set(String)))
       unit = Noir::CSharpDeclParser.parse(Noir::CSharpLexer.new(content))
       unit.types.each do |type|
         next if type.modifiers.includes?("abstract")
         next unless type.kind == "class"
-        next unless type.base_name.in?("Hub", "DynamicHub") || map_hub_types.includes?(type.name)
+        next unless type.base_name.in?("Hub", "DynamicHub") || routes.has_key?(type.name)
         seen = Set(String).new
         methods = type.methods.compact_map do |method|
           next unless method.public?
           next if method.static? || method.modifiers.includes?("override")
-          next if NON_EVENT_METHODS.includes?(method.name) || !seen.add?(method.name)
+          next if NON_EVENT_METHODS.includes?(method.name)
+          alias_attr = method.attributes.find { |attr| attr.name == "HubMethodName" }
+          name = alias_attr.try(&.argument("name")).try(&.literal) || method.name
+          next unless seen.add?(name)
           params = method.params.compact_map do |param|
+            next if param.attributes.any? { |attr| attr.name.in?("FromServices", "FromKeyedServices") }
             next if Common.csharp_service_type?(param.type)
             Param.new(param.name, "", "json")
           end
-          HubMethod.new(method.name, params, method.line + 1)
+          HubMethod.new(name, params, method.line + 1)
         end
-        hubs[type.name] ||= HubInfo.new(type.name, methods, path, type.line + 1)
+        hubs[type.name] ||= HubInfo.new(methods, path, type.line + 1)
       end
     end
 
-    private def emit(hubs : Hash(String, HubInfo), routes : Hash(String, String))
+    private def emit(hubs : Hash(String, HubInfo), routes : Hash(String, Set(String)))
       hubs.each do |name, hub|
-        route = routes[name]? || "/#{name}"
-        surface = route.lstrip('/')
-        surface = name if surface.empty?
-
-        if hub.methods.empty?
-          @result << build_endpoint("ws://#{surface}", [] of Param, hub.path, hub.line)
-          next
-        end
-
-        hub.methods.each do |method|
-          @result << build_endpoint("ws://#{surface}/#{method.name}", method.params, hub.path, method.line)
+        (routes[name]? || [name]).each do |route|
+          surface = route.empty? ? name : route
+          if hub.methods.empty?
+            @result << build_endpoint("ws://#{surface}", [] of Param, hub.path, hub.line)
+          else
+            hub.methods.each do |method|
+              @result << build_endpoint("ws://#{surface}/#{method.name}", method.params.dup, hub.path, method.line)
+            end
+          end
         end
       end
     end
