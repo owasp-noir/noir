@@ -1,0 +1,31 @@
+fixture: fixtures/python/flask_helper_chains/
+counts: {techs: 1, endpoints: 14}
+endpoints:
+  - url: /guard
+    method: GET
+    params: [{name: page, type: query}]
+  - url: /guard
+    method: POST
+    params: [{name: title, type: form}]
+  - url: /siblings
+    method: GET
+    params: [{name: first, type: query}, {name: Second, type: header}]
+  - url: /factory
+    method: GET
+    params: [{name: Third, type: header}]
+  - {url: /shadow, method: GET, params: []}
+  - {url: /parameter, method: GET, params: []}
+  - {url: /unreachable, method: GET, params: []}
+  - {url: /nested, method: GET, params: []}
+  - {url: /discarded, method: GET, params: []}
+  - {url: /import, method: GET, params: []}
+  - {url: /local, method: GET, params: []}
+  - url: /same
+    method: GET
+    params: [{name: session, type: cookie}]
+  - url: /recursive
+    method: GET
+    params: [{name: cursor, type: query}]
+  - url: /overwritten
+    method: GET
+    params: [{name: remote, type: query}]

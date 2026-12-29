@@ -839,3 +839,530 @@ describe "FastAPI factory registrations" do
     endpoints.first.params.map { |p| {p.name, p.required} }.should eq([{"id", false}, {"label", true}, {"factor", false}])
   end
 end
+
+describe "FastAPI logging dependencies" do
+  it "prefers handler and guard inputs in either order and isolates cached dependency uses" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      import logging
+      from fastapi import Depends, FastAPI, Request, Security
+      app = FastAPI()
+
+      def observe(req: Request):
+          logging.info(req.query_params.get("trace"))
+
+      def validate(req: Request):
+          if not req.query_params.get("trace"):
+              raise ValueError()
+
+      @app.get("/only", dependencies=[Depends(observe)])
+      def only(): pass
+
+      @app.get("/first", dependencies=[Depends(observe), Depends(validate)])
+      def first(): pass
+
+      @app.get("/last", dependencies=[Depends(validate), Depends(observe)])
+      def last(): pass
+
+      @app.get("/explicit", dependencies=[Depends(observe)])
+      def explicit(trace: str): pass
+
+      @app.get("/security", dependencies=[Security(observe)])
+      def security(): pass
+
+      @app.get("/value")
+      def value(result=Depends(observe)): pass
+
+      @app.get("/again", dependencies=[Depends(observe)])
+      def again(): pass
+      PY
+    endpoints.size.should eq(7)
+    endpoints.each do |endpoint|
+      endpoint.params.map(&.name).should eq(["trace"])
+      endpoint.params.first.logging_only?.should eq(endpoint.url.in?("/only", "/again"))
+    end
+  end
+
+  it "distinguishes a persisted record from declared, nested and middleware inputs" do
+    files = {
+      "audit.py" => <<-PY,
+        from models import AuditLog
+        from fastapi import Depends, Request
+
+        def check(req: Request):
+            if not req.headers.get("token"):
+                raise ValueError()
+            return pool.session
+
+        def make_audit():
+            def save(req: Request, page: int, session=Depends(check)):
+                data = {**req.query_params, **req.path_params}
+                entry = AuditLog(event="read", trace=data.get("trace"))
+                session.add(entry)
+            return save
+        PY
+    }
+    endpoints = fastapi_linked_endpoints(<<-PY, files)
+      from fastapi import Depends, FastAPI, Request
+      from audit import make_audit
+      app = FastAPI()
+
+      @app.middleware("http")
+      async def middleware(req, call_next):
+          print(req.headers.get("internal"))
+          return await call_next(req)
+
+      @app.get("/events", dependencies=[Depends(make_audit())])
+      def events(req: Request):
+          return req.headers.get("trace")
+      PY
+    endpoints.size.should eq(1)
+    fields = endpoints.first.params.map { |param| {param.name, param.param_type, param.logging_only?} }
+    fields.sort_by { |field| {field[0], field[1]} }.should eq([
+      {"page", "query", false},
+      {"token", "header", false},
+      {"trace", "header", false},
+      {"trace", "query", true},
+    ])
+  end
+end
+
+describe "FastAPI external column aliases" do
+  filters = <<-PY
+    from __future__ import annotations
+    from typing import Annotated, TYPE_CHECKING
+    from fastapi import Depends, Query
+    from models import Item as I
+    if TYPE_CHECKING:
+        from sqlalchemy.sql import ColumnElement
+
+    def make(col: ColumnElement, key=None):
+        key = key or col.name
+        marker = Query(alias=key, default=None) if flag else Query(alias=key)
+        def read(value: str = marker): return value
+        return read
+
+    State = Annotated[str, Depends(make(I.state))]
+    PY
+  main = <<-PY
+    from fastapi import FastAPI, Depends
+    from filters import State, make
+    from models import Item
+    app = FastAPI()
+    @app.get("/items")
+    def items(state: State, owner=Depends(make(Item.owner)), custom=Depends(make(Item.custom, "client"))): pass
+    PY
+
+  it "marks matching query names while keeping explicit aliases independent" do
+    fields = fastapi_linked_endpoints(main, {"filters.py" => filters}).first.params
+    fields.map(&.name).sort!.should eq(%w[client owner state])
+    fields.each do |field|
+      field.param_type.should eq("query")
+      field.tags.any? { |tag| tag.name == "conditional" && tag.tagger == "python_fastapi" }.should eq(field.name != "client")
+    end
+  end
+
+  it "prefers a mapped name and stops at unknown columns on an available model" do
+    model = <<-PY
+      from sqlalchemy import Column, String
+      class Item(Base):
+          __tablename__ = "items"
+          state = Column("status", String)
+          owner = Column(dynamic(), String)
+      PY
+    fields = fastapi_linked_endpoints(main, {"filters.py" => filters, "models.py" => model}).first.params
+    fields.map(&.name).sort!.should eq(%w[client status])
+    fields.flat_map(&.tags).map(&.name).should_not contain("conditional")
+  end
+
+  it "does not infer through untyped arguments, unrelated markers or string transformations" do
+    source = main.sub(%q(, custom=Depends(make(Item.custom, "client"))), "")
+    variants = [
+      filters.sub(": ColumnElement", ""),
+      filters.sub("from sqlalchemy.sql", "from other"),
+      filters.sub("if TYPE_CHECKING:", "if enabled:"),
+      filters.sub("from fastapi import Depends, Query", "from fastapi import Depends\nfrom other import Query"),
+      filters.gsub("alias=key", "alias=f'x_{key}'"),
+      filters.gsub("Query", "Header"),
+      filters.sub("    key = key", "    col = other\n    key = key"),
+    ]
+    variants.each do |modified|
+      fastapi_linked_endpoints(source, {"filters.py" => modified}).first.params.should be_empty
+    end
+  end
+
+  it "checks the marker and argument list on both arms before inferring a name" do
+    ["Query(alias=key, **options)", "other.Query(alias=key)", "Query(validation_alias=key)"].each do |arm|
+      modified = filters.sub("else Query(alias=key)", "else #{arm}")
+      fields = fastapi_linked_endpoints(main, {"filters.py" => modified}).first.params
+      fields.map(&.name).should eq(["client"])
+    end
+  end
+
+  it "requires matching names, a known fallback and a handler argument" do
+    source = <<-PY
+      from fastapi import FastAPI, Depends, Security
+      from filters import make
+      from models import Item
+      app = FastAPI()
+      @app.get("/items", dependencies=[Depends(make(Item.audit))])
+      def items(other=Depends(make(Item.owner)), state=Depends(make(Item.state, runtime())), token=Security(make(Item.token))): pass
+      PY
+    fastapi_linked_endpoints(source, {"filters.py" => filters}).first.params.should be_empty
+  end
+end
+
+describe "FastAPI model and dependency inputs" do
+  it "keeps the header conversion policy per use of a model" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from fastapi import FastAPI, Header, Query
+      from pydantic import BaseModel, Field
+      from typing import Annotated
+      class Common(BaseModel):
+          if_modified_since: str
+          user_id: str = Field(alias="X_Client")
+          keep_me: str = Header(convert_underscores=False)
+      app = FastAPI()
+      @app.get("/default")
+      def normal(data: Common = Header()): pass
+      @app.get("/raw")
+      def raw(data: Annotated[Common, Header(convert_underscores=False)]): pass
+      @app.get("/query")
+      def query(data: Common = Query()): pass
+      PY
+    endpoints.size.should eq(3)
+    endpoints.each do |endpoint|
+      names = endpoint.params.map(&.name).sort!
+      names.should eq(["X_Client", endpoint.url == "/default" ? "if-modified-since" : "if_modified_since", "keep_me"])
+      endpoint.params.map(&.param_type).uniq!.should eq([endpoint.url == "/query" ? "query" : "header"])
+    end
+  end
+
+  it "replaces inherited aliases by attribute and excludes imported ClassVars" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      import typing
+      from typing import Annotated, ClassVar as Static
+      from fastapi import FastAPI
+      from pydantic import BaseModel, Field
+      class Parent(BaseModel):
+          value: str = Field(alias="old")
+          limit: int = Field(alias="oldLimit")
+          unchanged: str
+      class Child(Parent):
+          value: Annotated[str, Field(validation_alias="client")]
+          limit: int
+          version: Static[int] = 1
+          table: typing.ClassVar[str] = "items"
+      app = FastAPI()
+      @app.post("/items")
+      def save(item: Child): pass
+      PY
+    endpoints.first.params.map(&.name).sort!.should eq(%w[client limit unchanged])
+  end
+
+  it "reads a verified dataclass from another module and skips its KW_ONLY sentinel" do
+    files = {
+      "models.py" => <<-PY,
+        import dataclasses as dc
+        @dc.dataclass
+        class Base:
+            name: str
+        @dc.dataclass(kw_only=True)
+        class Record(Base):
+            marker: dc.KW_ONLY
+            tags: list[str] = dc.field(default_factory=list)
+        PY
+    }
+    endpoints = fastapi_linked_endpoints(<<-PY, files)
+      from fastapi import FastAPI
+      from models import Record
+      app = FastAPI()
+      @app.post("/items")
+      def save(item: Record): pass
+      PY
+    fields = endpoints.first.params
+    fields.map(&.name).sort!.should eq(%w[name tags])
+    fields.find!(&.name.==("tags")).required.should be_false
+  end
+
+  it "does not expand a bare class with an unrelated decorator" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from other import dataclass
+      from fastapi import FastAPI
+      @dataclass
+      class Item:  # (internal)
+          internal: str
+      app = FastAPI()
+      @app.post("/items")
+      def save(item: Item): pass
+      PY
+    endpoints.first.params.map(&.name).should eq(["body"])
+  end
+
+  it "reads an imported callable's bound signature without its constructor arguments" do
+    files = {
+      "filters.py" => <<-PY,
+        from fastapi import Header
+        class Filter:
+            def __init__(self, settings: str): pass
+            async def __call__(instance, x_filter: str = Header()): pass
+        check = Filter("fixed")
+        PY
+    }
+    endpoints = fastapi_linked_endpoints(<<-PY, files)
+      from fastapi import FastAPI, Depends
+      from filters import check as selected
+      app = FastAPI()
+      @app.get("/items")
+      def items(result=Depends(selected)): pass
+      PY
+    endpoints.first.params.map(&.name).should eq(["x-filter"])
+  end
+
+  it "declines rebound and decorated callable instances" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from fastapi import FastAPI, Depends
+      class Filter:
+          def __call__(self, hidden: str): pass
+      class Other:
+          @custom
+          def __call__(self, private: str): pass
+      first = Filter()
+      first = replacement
+      second = Other()
+      app = FastAPI()
+      @app.get("/items", dependencies=[Depends(first), Depends(second)])
+      def items(): pass
+      PY
+    endpoints.first.params.should be_empty
+  end
+
+  it "scopes constructor dependencies to direct routes and deduplicates declared inputs" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from fastapi import FastAPI, Depends, Header
+      def verify(x_tenant: str = Header()): pass
+      scoped = FastAPI(dependencies=[Depends(verify)])
+      public = FastAPI()
+      @scoped.get("/one")
+      def one(x_tenant: str = Header()): pass
+      @public.get("/two")
+      def two(): pass
+      def three(): pass
+      scoped.add_api_route("/three", three, methods=["GET"])
+      PY
+    endpoints.size.should eq(3)
+    endpoints.each do |endpoint|
+      endpoint.params.map(&.name).should eq(endpoint.url == "/two" ? [] of String : ["x-tenant"])
+    end
+  end
+
+  it "keeps instance lookup local to the evaluation site even across cache hits" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from fastapi import FastAPI, Depends
+      app = FastAPI()
+      class Check:
+          def __call__(self, limit: int): pass
+      check = Check()
+      @app.get("/normal")
+      def normal(value=Depends(check)): pass
+      def register(check):
+          @app.get("/local")
+          def local(value=Depends(check)): pass
+      @app.get("/later")
+      def later(value=Depends(late)): pass
+      late = Check()
+      PY
+    endpoints.size.should eq(3)
+    endpoints.each do |endpoint|
+      endpoint.params.map(&.name).should eq(endpoint.url == "/normal" ? ["limit"] : [] of String)
+    end
+  end
+
+  it "resolves named dependencies in the defining module and omits injected values" do
+    files = {
+      "deps.py" => <<-PY,
+        from fastapi import Depends, Header
+        def get_context(x_context: str = Header()): pass
+        def missing(): pass
+        Context = Depends(get_context)
+        Empty = Depends(missing)
+        PY
+    }
+    endpoints = fastapi_linked_endpoints(<<-PY, files)
+      from fastapi import FastAPI, Depends
+      from deps import Context as Config, Empty
+      def get_context(wrong: int): pass
+      def check(context=Config, injected=Empty): pass
+      app = FastAPI(dependencies=[Depends(check)])
+      @app.get("/items")
+      def items(): pass
+      PY
+    endpoints.first.params.map(&.name).should eq(["x-context"])
+  end
+
+  it "ignores constructor markers from another library" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from fastapi import FastAPI
+      from other import Depends
+      def check(hidden: str): pass
+      app = FastAPI(dependencies=[Depends(check)])
+      @app.get("/items")
+      def items(): pass
+      PY
+    endpoints.first.params.should be_empty
+  end
+
+  it "keeps nested FastAPI dependencies on their own include paths across files" do
+    files = {
+      "views.py" => <<-PY,
+        from fastapi import APIRouter
+        def check(wrong: int): pass
+        leaf = APIRouter(prefix="/leaf")
+        @leaf.get("/items")
+        def items(): pass
+        PY
+      "group.py" => <<-PY,
+        from fastapi import APIRouter, Cookie, Depends
+        from views import leaf
+        def check(locale: str = Cookie()): pass
+        def query(page: int): pass
+        group = APIRouter(dependencies=[Depends(query)])
+        group.include_router(leaf, dependencies=[Depends(check)])
+        PY
+    }
+    endpoints = fastapi_linked_endpoints(<<-PY, files)
+      from fastapi import FastAPI, Header, Depends, Security
+      from group import group
+      from views import leaf
+      def check(x_trace: str = Header()): pass
+      def tenant(org: str): pass
+      app = FastAPI(dependencies=[Depends(check)])
+      app.include_router(group, prefix="/a/{org}", dependencies=[Security(tenant)])
+      app.include_router(group, prefix="/b", dependencies=[Depends(tenant)])
+      public = FastAPI()
+      public.include_router(leaf, prefix="/c")
+      PY
+    endpoints.size.should eq(3)
+    keys = endpoints.to_h { |ep| {ep.url, ep.params.map { |p| "#{p.param_type}:#{p.name}" }.sort!} }
+    common = ["cookie:locale", "header:x-trace", "query:page"]
+    keys["/a/{org}/leaf/items"].reject(&.starts_with?("path:")).should eq(common)
+    keys["/b/leaf/items"].should eq((common + ["query:org"]).sort!)
+    keys["/c/leaf/items"].should be_empty
+  end
+
+  it "stops FastAPI dependency inheritance at a mounted application" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from fastapi import APIRouter, Depends, FastAPI
+      def outer(hidden: int): pass
+      def inner(visible: int): pass
+      app = FastAPI(dependencies=[Depends(outer)])
+      child = FastAPI(dependencies=[Depends(inner)])
+      router = APIRouter()
+      @router.get("/items")
+      def items(): pass
+      child.include_router(router)
+      app.mount("/service", child)
+      PY
+    endpoints.map(&.url).should eq(["/service/items"])
+    endpoints.first.params.map(&.name).should eq(["visible"])
+  end
+
+  it "combines FastAPI programmatic and included inputs once while ignoring unverified markers" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from fastapi import FastAPI, APIRouter, Depends, Header
+      import other
+      def marker(x_code: str = Header()): pass
+      def invalid(hidden: str): pass
+      def handler(limit: int): pass
+      app = FastAPI()
+      router = APIRouter()
+      router.add_api_route("/items", handler, dependencies=[Depends(marker)])
+      app.include_router(router, prefix="/a", dependencies=[Depends(marker), other.Depends(invalid)])
+      app.include_router(router, prefix="/b")
+      PY
+    endpoints.size.should eq(2)
+    endpoints.each { |ep| ep.params.map(&.name).sort!.should eq(["limit", "x-code"]) }
+  end
+
+  it "selects the leftmost inherited FastAPI field unless the child overrides it" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from fastapi import FastAPI
+      from pydantic import BaseModel, Field
+      class Left(BaseModel):
+          key: str = Field(alias="first")
+          left: int
+      class Right(BaseModel):
+          key: str = Field(validation_alias="second")
+          right: int
+      class A(Left, Right):
+          pass
+      class B(Right, Left):
+          pass
+      class C(A):
+          key: str = Field(alias="own")
+      app = FastAPI()
+      @app.post("/a")
+      def a(item: A): pass
+      @app.post("/b")
+      def b(item: B): pass
+      @app.post("/c")
+      def c(item: C): pass
+      PY
+    endpoints.size.should eq(3)
+    keys = {"/a" => "first", "/b" => "second", "/c" => "own"}
+    endpoints.each { |ep| ep.params.map(&.name).sort!.should eq(["left", "right", keys[ep.url]].sort!) }
+  end
+
+  it "keeps inherited FastAPI aliases through a diamond and a dataclass annotation" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from dataclasses import dataclass
+      from typing import ClassVar
+      from fastapi import FastAPI
+      from pydantic import BaseModel, Field
+      class Base(BaseModel):
+          key: str = Field(alias="base")
+          label: str
+      class Left(Base):
+          pass
+      class Right(Base):
+          key: str = Field(alias="other")
+      class Hidden(Base):
+          key: ClassVar[int] = 0
+      class Joined(Left, Right):
+          pass
+      class Removed(Hidden, Right):
+          pass
+      @dataclass
+      class Record:
+          key: str = Field(alias="record")
+      @dataclass
+      class Child(Record):
+          key: str
+      app = FastAPI()
+      @app.post("/joined")
+      def joined(item: Joined): pass
+      @app.post("/hidden")
+      def removed(item: Removed): pass
+      @app.post("/child")
+      def child(item: Child): pass
+      PY
+    endpoints.size.should eq(3)
+    keys = endpoints.to_h { |ep| {ep.url, ep.params.map(&.name).sort!} }
+    keys["/joined"].should eq(["base", "label"])
+    keys["/hidden"].should eq(["label"])
+    keys["/child"].should eq(["record"])
+  end
+
+  it "keeps a model named Request separate from FastAPI request reads" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from fastapi import FastAPI
+      from pydantic import BaseModel
+      class Request(BaseModel):
+          page: int
+      app = FastAPI()
+      @app.post("/body")
+      def save(data: Request):
+          return data.page
+      PY
+    endpoints.first.params.map { |p| {p.name, p.param_type} }.should eq([{"page", "json"}])
+  end
+end

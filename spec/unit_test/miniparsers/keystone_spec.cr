@@ -26,4 +26,28 @@ describe Noir::Keystone do
       config.ui.should be_nil
     end
   end
+
+  it "checks each destructured import against the same literal mask and module boundary" do
+    source = <<-JS
+      const doc = "const { config: fake } = require('@keystone-6/core')"
+      const {config: nested} = require('@keystone-6/core')['other']
+      const {config: real} = require('@keystone-6/core')
+      fake({})
+      nested({})
+      real({})
+      JS
+    Noir::Keystone.extract(source, "keystone.js").map(&.line).should eq [6]
+  end
+
+  it "resolves computed section and path keys and preserves unknown overrides" do
+    configs = Noir::Keystone.extract(<<-JS, "keystone.js")
+      import { config } from '@keystone-6/core'
+      const key = 'basePath'
+      config({ ['ui']: { [key]: '/desk' } })
+      config({ ui: { basePath: '' } })
+      config({ ui: { [key]: '/unknown', [other]: value } })
+      JS
+    configs.map(&.ui).should eq ["/desk", "/", nil]
+    configs.map(&.graphql).uniq!.should eq ["/api/graphql"]
+  end
 end

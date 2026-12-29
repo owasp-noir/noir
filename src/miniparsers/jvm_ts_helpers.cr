@@ -286,6 +286,21 @@ module Noir
       end
     end
 
+    JAVA_TYPE_DECLARATIONS = Set{"class_declaration", "interface_declaration", "enum_declaration", "record_declaration", "annotation_type_declaration"}
+
+    # Source name within the package, including enclosing types. Nested
+    # DTOs and MVC contracts share this spelling (Outer.Inner).
+    def self.java_type_name(decl : LibTreeSitter::TSNode, name : String, source : String) : String
+      qualified = name
+      node = decl
+      while node = Noir::TreeSitter.parent(node)
+        next unless JAVA_TYPE_DECLARATIONS.includes?(Noir::TreeSitter.node_type(node))
+        next unless outer = Noir::TreeSitter.field(node, "name")
+        qualified = "#{Noir::TreeSitter.node_text(outer, source)}.#{qualified}"
+      end
+      qualified
+    end
+
     # Java declaration and annotation node readers: JAX-RS and Micronaut.
     module JavaDecls
       private def walk_classes(node : LibTreeSitter::TSNode, &block : LibTreeSitter::TSNode ->)

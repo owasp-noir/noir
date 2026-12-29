@@ -74,10 +74,12 @@ module Noir
       getter name : String, row : Int32, end_row : Int32, scope : Int32?
       getter bases : Array(String), params : Array(Parameter), body : String, body_row : Int32, return_type : String
 
-      def initialize(@name, @row, @end_row, @scope, @bases, @params, @body, @body_row, @return_type)
+      getter? positional_only : Bool
+
+      def initialize(@name, @row, @end_row, @scope, @bases, @params, @body, @body_row, @return_type, @positional_only = false)
       end
 
-      def_equals_and_hash @name, @row, @end_row, @scope, @bases, @params, @body, @body_row, @return_type
+      def_equals_and_hash @name, @row, @end_row, @scope, @bases, @params, @body, @body_row, @return_type, @positional_only
     end
 
     # A write can be definite within its selected arm but conditional for
@@ -340,7 +342,10 @@ module Noir
     end
 
     def module_binds?(name : String) : Bool
-      each_binding(nil, name) { return true }
+      each_binding(nil, name) do |record|
+        next if record.is_a?(Assignment) && record.branch.inactive?
+        return true
+      end
       !!@invalidations.try(&.any? { |entry| !entry.scope && entry.names.includes?(name) })
     end
 
@@ -392,6 +397,8 @@ module Noir
     def unique_module_binding(name : String)
       result = nil.as(VisibleBinding?)
       each_binding(nil, name) do |record|
+        # A dead module assignment cannot replace an imported helper.
+        next if record.is_a?(Assignment) && record.branch.inactive?
         return if result
         return if record.is_a?(Assignment | Import) && !record.branch.always?
         return if record.is_a?(Assignment) && record.conditional
@@ -406,6 +413,27 @@ module Noir
         remaining -= 1
       end
       result
+    end
+
+    # Resolve only a direct literal or a definite assignment at this call.
+    # A call expression can have a reference too, but its result is unknown.
+    def string_argument(arg : Argument, call : Call) : String?
+      return arg.literal if arg.literal
+      return unless arg.kind == "identifier"
+      value = visible_binding(arg.value, call.scope, call.row)
+      value.literal if value.is_a?(Assignment) && !value.conditional
+    end
+
+    # Calls are visited outside-in, but comprehensions need not be in source
+    # order. Keep the outermost call at each offset and avoid copying Call records.
+    private getter call_positions : Hash(Int32, Int32) do
+      positions = Hash(Int32, Int32).new(initial_capacity: @calls.size)
+      @calls.each_with_index { |call, i| positions[call.start_byte] ||= i }
+      positions
+    end
+
+    def call_at_byte(offset : Int32) : Call?
+      call_positions[offset]?.try { |i| @calls[i] }
     end
 
     # Resolve a read at its evaluation site. A later local write makes
@@ -859,6 +887,9 @@ module Noir
           # Defaults, annotations and class bases are evaluated where the
           # declaration is defined. Only its body introduces the new scope.
           in_body = body.try(&.id) == child.id
+          # The module retains the signature events. A handler slice
+          # starts after them, when the request argument is in scope.
+          start = @events.size if in_body
           visit(child, source, in_body ? scope : enclosing_scope, parent, decorator, container,
             in_body ? conditional : enclosing_conditional, node, kind, branch)
         end
@@ -1520,25 +1551,31 @@ module Noir
 
     private def declaration(node : Node, source : String, scope : Int32?, lambda_id : Int32? = nil) : Declaration
       bases = [] of String
-      parameters = [] of Parameter
+      params = TS.field(node, FIELD_PARAMETERS)
+      parameters = Array(Parameter).new(params ? LibTreeSitter.ts_node_named_child_count(params).to_i : 0)
       if supers = TS.field(node, "superclasses")
         TS.each_named_arg(supers) { |base| bases << TS.node_text(base, source) }
       end
-      if params = TS.field(node, FIELD_PARAMETERS)
+      positional_only = false
+      if params
         TS.each_named_arg(params) do |param|
           name = case TS.python_node_type(param)
+                 when "positional_separator"
+                   positional_only = true
+                   next
                  when "identifier", "list_splat_pattern", "dictionary_splat_pattern" then param
                  when "typed_parameter"                                              then TS.first_named_arg(param)
                  else                                                                     TS.field(param, "name")
                  end
           next unless name
-          parameters << Parameter.new(TS.node_text(name, source), AST.field_text(param, "type", source), AST.field_text(param, "value", source))
+          param_type = TS.field(param, "type").try { |part| name_text(part, source) }.to_s
+          parameters << Parameter.new(name_text(name, source), param_type, AST.field_text(param, "value", source))
         end
       end
       body = TS.field(node, FIELD_BODY) || node
       name = lambda_id ? "<lambda>" : AST.field_text(node, "name", source)
       Declaration.new(name, lambda_id || TS.node_start_row(node), TS.node_end_row(node),
-        scope, bases, parameters, TS.node_text(body, source), TS.node_start_row(body), AST.field_text(node, "return_type", source))
+        scope, bases, parameters, TS.node_text(body, source), TS.node_start_row(body), AST.field_text(node, "return_type", source), positional_only)
     end
 
     private def collect_imports(node : Node, source : String, scope : Int32?, branch : Branch)

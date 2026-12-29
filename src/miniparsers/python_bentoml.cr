@@ -7,7 +7,6 @@ class Noir::PythonBentoML
   @index : PythonSourceIndex
 
   def initialize(source : String)
-    @lines = source.lines
     @index = PythonSourceIndex.parse(source)
   end
 
@@ -60,15 +59,15 @@ class Noir::PythonBentoML
   end
 
   private def option(call, name, fallback)
-    arg = call.try &.args.find(&.keyword.==(name))
+    return fallback unless call
+    arg = call.args.find(&.keyword.==(name))
     return fallback if !arg || arg.value == "None"
-    arg.literal
+    @index.string_argument(arg, call)
   end
 
   # A positional-only input is the root payload, without a JSON field name.
   private def input_keys(fn)
-    header = @lines[fn.row..fn.body_row].join("\n")
-    return [] of String if header.matches?(/,\s*\/\s*[,)]/)
+    return [] of String if fn.positional_only?
     fn.params.compact_map do |param|
       next if param.name == "self" || param.name.starts_with?('*')
       if param.name.in?("ctx", "context")

@@ -41,13 +41,16 @@ module Noir
     # callbacks. In particular, do not descend into client simulation stubs.
     private def visit(node : Node, bindings) : Nil
       case TS.node_type(node)
-      when "program", "statement_block", "expression_statement"
+      when "program", "statement_block", "expression_statement", "else_clause"
         TS.each_named_arg(node) { |child| visit(child, bindings) }
       when "if_statement"
         condition = TS.field(node, "condition") || return
         test = TS.node_text(condition, @source).gsub(/\s+/, "")
-        return unless @meteor.any? { |name| test.in?("(#{name}.isServer)", "(!#{name}.isClient)") }
-        TS.field(node, "consequence").try { |body| visit(body, bindings) }
+        if @meteor.any? { |name| test.in?("(#{name}.isServer)", "(!#{name}.isClient)") }
+          TS.field(node, "consequence").try { |body| visit(body, bindings) }
+        elsif @meteor.any? { |name| test.in?("(#{name}.isClient)", "(!#{name}.isServer)") }
+          TS.field(node, "alternative").try { |body| visit(body, bindings) }
+        end
       when "call_expression"
         fn = TS.field(node, "function") || return
         parts = TS.node_text(fn, @source).gsub(/\s+/, "").split('.')
@@ -99,6 +102,8 @@ module Noir
                  TS.node_text(key, @source)
                when "string"
                  bindings.literal(key)
+               when "computed_property_name"
+                 TS.first_named_arg(key).try { |expr| bindings.literal(expr) }
                end
         next if !name || name.empty?
         add("ws://meteor/method/#{name}", "SEND", value, member, bindings)

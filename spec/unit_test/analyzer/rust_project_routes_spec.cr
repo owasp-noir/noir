@@ -6,11 +6,12 @@ require "../../../src/analyzer/analyzers/rust/rocket"
 require "../../../src/analyzer/analyzers/rust/salvo"
 require "../../../src/analyzer/analyzers/rust/warp"
 
-private def rust_project_routes(klass, source : String, other : String? = nil, *, callees = false)
+private def rust_project_routes(klass, source : String, other : String? = nil, *, callees = false, modules = {} of String => String)
   root = File.expand_path("virtual-rust-app")
   CodeLocator.instance.clear_all
   CodeLocator.instance.register_file(File.join(root, "src/main.rs"), source)
   CodeLocator.instance.register_file(File.join(root, "src/users.rs"), other) if other
+  modules.each { |name, body| CodeLocator.instance.register_file(File.join(root, "src", name), body) }
   options = create_test_options
   options["base"] = YAML::Any.new([YAML::Any.new(root)])
   options["include_callee"] = YAML::Any.new(callees)
@@ -63,6 +64,599 @@ describe "Rust project route composition", tags: "functional" do
       fn new() -> Router { Router::new().route("/free", get(free)) }
       USERS
     routes.map(&.url).sort!.should eq(["/free", "/staff/list", "/users/me"])
+  end
+
+  it "mounts Axum updates only on snapshots that can see them" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      fn app() -> Router {
+          let mut api = Router::new().route("/read", get(read));
+          let early = api.clone();
+          #[cfg(test)] api = api.route("/fake", get(fake));
+          api = api.route("/write", post(write));
+          Router::new().nest("/early", early)
+              .nest("/one", api.clone()).nest("/two", api)
+      }
+      RUST
+    routes.map { |ep| {ep.method, ep.url} }.sort!.should eq([
+      {"GET", "/early/read"}, {"GET", "/one/read"}, {"GET", "/two/read"},
+      {"POST", "/one/write"}, {"POST", "/two/write"},
+    ])
+  end
+
+  it "discards superseded Axum registrations without changing an earlier clone" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      fn app() -> Router {
+          let mut api = Router::new().route("/one", get(read));
+          let original = api.clone();
+          api = api.route("/gone", post(write));
+          api = Router::new().route("/two", get(other));
+          Router::new().nest("/before", original).nest("/after", api)
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/after/two", "/before/one"])
+  end
+
+  it "resolves replacement Axum bindings and factories at their write sites" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      fn replacement() -> Router { Router::new().route("/two", post(write)) }
+      fn app() -> Router {
+          let mut api = Router::new().route("/old", get(old));
+          let next = Router::new().route("/one", get(read));
+          api = next;
+          let saved = api.clone();
+          api = replacement();
+          Router::new().nest("/before", saved).nest("/after", api)
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/after/two", "/before/one"])
+  end
+
+  it "keeps Axum updates on shadowed bindings in their own blocks" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      fn app() -> Router {
+          let mut api = Router::new();
+          {
+              let mut api = Router::new();
+              api = api.route("/inside", post(write));
+              let inner = Router::new().nest("/inner", api);
+          }
+          api = api.route("/outside", get(read));
+          Router::new().nest("/outer", api)
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/inner/inside", "/outer/outside"])
+  end
+
+  it "follows Axum inputs by position through two factories and a reassignment" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      fn combine(left: Router, right: Router) -> Router {
+          Router::new().nest("/l", left).nest("/r", right)
+      }
+      fn swap(a: Router, b: Router) -> Router {
+          let saved = b;
+          combine(saved, a)
+      }
+      fn app() -> Router {
+          let mut api = Router::new().route("/one", get(one));
+          let other = Router::new().route("/two", get(two));
+          api = swap(api, other);
+          Router::new().nest("/api", api)
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/api/l/two", "/api/r/one"])
+  end
+
+  it "uses the returned Axum router without descending into unused inputs" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      fn select(unused: Router, r: Router) -> Router { r.layer(middleware) }
+      fn app() -> Router {
+          Router::new().nest("/api", select(
+              Router::new().route("/unused", get(unused)),
+              Router::new().route("/live", post(write)),
+          ))
+      }
+      RUST
+    routes.map(&.url).should eq(["/api/live"])
+  end
+
+  it "composes an updated Axum router with a helper imported from another module" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, <<-USERS)
+      mod users;
+      use users::wrap as install;
+      fn app() -> Router {
+          let mut api = Router::new().route("/one", get(one));
+          api = api.route("/two", post(two));
+          Router::new().nest("/api", install(state, api))
+      }
+      RUST
+      pub fn wrap(state: State, input: Router) -> Router {
+          Router::new().nest("/users", input).route("/status", get(status))
+      }
+      USERS
+    routes.map(&.url).sort!.should eq(["/api/status", "/api/users/one", "/api/users/two"])
+  end
+
+  it "prefixes Axum subrouters merged by assignment across files" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, <<-USERS)
+      mod users;
+      fn app() -> Router {
+          let mut api = Router::new();
+          api = api.merge(users::routes());
+          Router::new().nest("/api", api)
+      }
+      RUST
+      pub fn routes() -> Router { Router::new().route("/me", get(me)) }
+      USERS
+    routes.map(&.url).should eq(["/api/me"])
+  end
+
+  it "carries an outer prefix through a local Axum builder into a merged module" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, <<-USERS)
+      mod users;
+      fn api() -> Router {
+          Router::new().route("/ping", get(ping))
+              .nest("/users", users::read().merge(users::write()))
+      }
+      fn app() -> Router { Router::new().nest("/v1", api()) }
+      RUST
+      pub fn read() -> Router { Router::new().route("/list", get(list)) }
+      pub fn write() -> Router { Router::new().route("/add", post(add)) }
+      USERS
+    routes.map(&.url).sort!.should eq(["/v1/ping", "/v1/users/add", "/v1/users/list"])
+  end
+
+  it "preserves inline routes across conditional Axum block declarations" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      fn app() -> Router {
+          Router::new().nest("/api", {
+              let r = Router::new().route("/one", get(one));
+              #[cfg(feature = "extra")]
+              let r = r.route("/two", post(two));
+              #[cfg(test)]
+              let r = Router::new().route("/fake", get(fake));
+              r
+          })
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/api/one", "/api/two"])
+  end
+
+  it "keeps every production alternative of a feature-gated Axum block" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, <<-USERS)
+      mod users;
+      fn app() -> Router {
+          Router::new().nest("/api", {
+              #[cfg(test)]
+              { Router::new().route("/fake", get(fake)) }
+              #[cfg(feature = "metrics")]
+              { users::routes() }
+              #[cfg(not(feature = "metrics"))]
+              { Router::new().route("/basic", get(basic)) }
+          })
+      }
+      RUST
+      pub fn routes() -> Router { Router::new().route("/metrics", get(metrics)) }
+      USERS
+    routes.map(&.url).sort!.should eq(["/api/basic", "/api/metrics"])
+  end
+
+  it "keeps the outer Axum prefix on the block receiver of a longer chain" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, <<-USERS)
+      mod users;
+      fn app() -> Router {
+          Router::new().nest("/admin", {
+              let r = users::routes().route("/metrics", get(metrics));
+              #[cfg(feature = "profiling")]
+              let r = r.route("/profile", get(profile));
+              #[cfg(feature = "logging")]
+              let r = r.layer(log);
+              r
+          }.nest("/more", users::other()).layer(auth))
+      }
+      RUST
+      pub fn routes() -> Router { Router::new().route("/list", get(list)) }
+      pub fn other() -> Router { Router::new().route("/item", post(item)) }
+      USERS
+    routes.map(&.url).sort!.should eq(["/admin/list", "/admin/metrics", "/admin/more/item", "/admin/profile"])
+  end
+
+  it "mounts only the returned Axum factory from a block" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, <<-USERS)
+      mod users;
+      fn app() -> Router {
+          Router::new().nest("/group", {
+              let _other = users::other();
+              let selected = users::routes();
+              selected
+          })
+      }
+      RUST
+      pub fn routes() -> Router { Router::new().route("/list", get(list)) }
+      pub fn other() -> Router { Router::new().route("/other", get(other)) }
+      USERS
+    routes.map(&.url).sort!.should eq(["/group/list", "/other"])
+  end
+
+  it "keeps same-named inline Axum factories and handlers under their own mounts" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      mod users {
+          pub fn router() -> Router { Router::new().route("/me", get(show)) }
+          async fn show() {}
+      }
+      mod jobs {
+          pub fn router() -> Router { Router::new().route("/next", post(show)) }
+          async fn show() {}
+      }
+      fn router() -> Router { Router::new().route("/root", get(home)) }
+      fn app() -> Router {
+          let people = users::router();
+          router().nest("/u", people).nest("/j", jobs::router().layer(auth))
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/j/next", "/root", "/u/me"])
+    routes.find! { |e| e.url == "/u/me" }.handler.not_nil!.line.should eq(3)
+    routes.find! { |e| e.url == "/j/next" }.handler.not_nil!.line.should eq(7)
+  end
+
+  it "resolves nested inline Axum modules relative to each mounting function" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      fn app() -> Router { Router::new().nest("/v1", api::router()) }
+      mod api {
+          pub fn router() -> Router { Router::new().nest("/docs", self::docs::router()).merge(health::router()) }
+          mod docs {
+              pub fn router() -> Router { Router::new().nest("/all", super::pages::router()) }
+          }
+          mod pages {
+              pub fn router() -> Router { Router::new().route("/index", get(index)) }
+          }
+          mod health {
+              pub fn router() -> Router { Router::new().route("/ping", get(ping)) }
+          }
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/v1/docs/all/index", "/v1/ping"])
+  end
+
+  it "carries an inline Axum mount into an external module without a root copy" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, <<-USERS)
+      mod users;
+      fn app() -> Router { Router::new().nest("/v1", api::router()) }
+      mod api {
+          pub fn router() -> Router { Router::new().nest("/people", crate::users::router()) }
+      }
+      RUST
+      pub fn router() -> Router { Router::new().route("/list", get(list)) }
+      USERS
+    routes.map(&.url).should eq(["/v1/people/list"])
+  end
+
+  it "resolves imported aliases of inline Axum factories without mixing up their leaf names" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      use crate::one::router as first;
+      mod one { pub fn router() -> Router { Router::new().route("/a", get(a)) } }
+      mod two { pub fn router() -> Router { Router::new().route("/b", get(b)) } }
+      fn app() -> Router {
+          use two::router as second;
+          Router::new().nest("/first", first()).nest("/second", second())
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/first/a", "/second/b"])
+  end
+
+  it "limits tower-http file fallbacks to GET and HEAD at the mounted prefix" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      use tower_http::services::{ServeDir as Assets, ServeFile};
+      fn app() -> Router {
+          let dir = Assets::new("dist").fallback(ServeFile::new("index.html"));
+          Router::new().nest("/app", Router::new().fallback_service(dir.clone()))
+              .nest("/doc", Router::new().fallback_service(ServeFile::new("doc.html")))
+      }
+      RUST
+    routes.map { |e| {e.url, e.method} }.sort!.should eq([
+      {"/app/*", "GET"}, {"/app/*", "HEAD"}, {"/doc/*", "GET"}, {"/doc/*", "HEAD"},
+    ])
+  end
+
+  it "follows get_service and response headers around file fallbacks inside an impl" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      use axum::routing::get_service;
+      use tower::ServiceBuilder;
+      use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer as Header};
+      impl App {
+          fn build() -> Router {
+              let files = get_service(ServeDir::new("assets")).handle_error(handle);
+              let spa = ServiceBuilder::new()
+                  .layer(Header::if_not_present(name, value))
+                  .service(ServeDir::new("dist"));
+              let custom = ServiceBuilder::new().layer(proxy).service(ServeDir::new("other"));
+              Router::new().nest("/assets", Router::new().fallback_service(files))
+                  .nest("/spa", Router::new().fallback_service(spa))
+                  .nest("/custom", Router::new().fallback_service(custom))
+          }
+      }
+      RUST
+    routes.size.should eq(11)
+    ["/assets/*", "/spa/*"].each do |prefix|
+      routes.select { |e| e.url == prefix }.map(&.method).sort!.should eq(%w[GET HEAD])
+    end
+    routes.count { |e| e.url == "/custom/*" }.should eq(7)
+  end
+
+  it "respects the Axum get_service filter across cfg branches and local shadowing" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      use axum::routing::get_service;
+      use tower_http::services::ServeDir;
+      fn app() -> Router {
+          let files = ServeDir::new("dist");
+          #[cfg(feature = "errors")]
+          let files = get_service(files).handle_error(handle);
+          #[cfg(not(feature = "errors"))]
+          let files = get_service(files);
+          let get_service = custom_builder;
+          Router::new().nest("/files", Router::new().fallback_service(files))
+              .nest("/other", Router::new().fallback_service(get_service(proxy)))
+      }
+      RUST
+    routes.select { |e| e.url == "/files/*" }.map(&.method).sort!.should eq(%w[GET HEAD])
+    routes.count { |e| e.url == "/other/*" }.should eq(7)
+  end
+
+  it "keeps an uncertain file service broad and ignores a shadowed tower_http module" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      mod tower_http { pub mod services { pub struct ServeDir; } }
+      fn app() -> Router {
+          let mut svc = ::tower_http::services::ServeDir::new("dist");
+          svc = custom_service();
+          Router::new().nest("/a", Router::new().fallback_service(svc))
+              .nest("/b", Router::new().fallback_service(tower_http::services::ServeDir::new("docs")))
+      }
+      RUST
+    routes.size.should eq(14)
+    routes.select { |e| e.method == "POST" }.map(&.url).sort!.should eq(["/a/*", "/b/*"])
+  end
+
+  it "preserves generic fallback methods for custom services and method delegation" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      use custom::ServeDir;
+      fn app() -> Router {
+          let files = tower_http::services::ServeDir::new("dist")
+              .fallback(proxy).call_fallback_on_method_not_allowed(true);
+          Router::new().nest("/app", Router::new().fallback_service(files))
+              .nest("/custom", Router::new().fallback_service(ServeDir::new("docs")))
+      }
+      RUST
+    routes.size.should eq(14)
+    ["/app/*", "/custom/*"].each do |prefix|
+      routes.select { |e| e.url == prefix }.map(&.method).sort!.should eq(%w[DELETE GET HEAD OPTIONS PATCH POST PUT])
+    end
+  end
+
+  it "uses the exact Axum declaration for a returned factory even with warm imports" do
+    root = File.expand_path("virtual-axum-returns")
+    CodeLocator.instance.clear_all
+    CodeLocator.instance.register_file(File.join(root, "src/main.rs"), <<-RUST)
+      mod users;
+      fn app() -> Router {
+          Router::new().nest("/one", users::first()).nest("/two", users::second())
+      }
+      RUST
+    CodeLocator.instance.register_file(File.join(root, "src/users.rs"), <<-RUST)
+      pub fn first() -> Router { left() } pub fn second() -> Router { right().with_state(state) }
+      #[cfg(test)]
+      pub fn first() -> Router { right() }
+      fn left() -> Router { Router::new().route("/left", get(read)) }
+      fn right() -> Router { Router::new().route("/right", post(write)) }
+      RUST
+    options = create_test_options
+    options["base"] = YAML::Any.new([YAML::Any.new(root)])
+    analyzer = Analyzer::Rust::Axum.new(options)
+    2.times do
+      # Keep the import cache but score one scan at a time.
+      analyzer.result.clear
+      analyzer.analyze.map(&.url).sort!.should eq(["/one/left", "/two/right"])
+    end
+  ensure
+    CodeLocator.instance.clear_all
+  end
+
+  it "follows an inherent factory returned by a mounted Axum function" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, <<-USERS)
+      mod users;
+      fn app() -> Router { Router::new().nest("/api", users::build()) }
+      RUST
+      struct Users;
+      impl Users {
+          fn new() -> Router { Router::new().route("/list", get(list)) }
+      }
+      pub fn build() -> Router { Users::new().layer(auth) }
+      USERS
+    routes.map(&.url).should eq(["/api/list"])
+  end
+
+  it "keeps real Axum mounts after raw router templates" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      const SAMPLE: &str = r##"Router::new().nest("/fake", api())"##;
+      fn app() -> Router { Router::new().nest("/real", api()) }
+      fn api() -> Router { Router::new().route(r#"/items"#, get(list)) }
+      RUST
+    routes.map(&.url).should eq(["/real/items"])
+  end
+
+  it "follows Axum return aliases through modules without mounts at both prefixes" do
+    modules = {
+      "bridge.rs"     => "use super::users::build as inner; pub fn wrap() -> Router { inner().layer(auth) }",
+      "users.rs"      => "mod jobs; pub fn build() -> Router { let r = jobs::routes(); return r; }",
+      "users/jobs.rs" => %q(pub fn routes() -> Router { Router::new().route("/:id", get(show)) }),
+    }
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, modules: modules)
+      mod bridge;
+      mod users;
+      fn app() -> Router {
+          Router::new().nest("/tasks", bridge::wrap()).nest("/jobs", bridge::wrap())
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/jobs/:id", "/tasks/:id"])
+  end
+
+  it "distinguishes Axum re-exports from identically named routes files" do
+    modules = {
+      "auth/mod.rs"    => "mod routes; pub use routes::router;",
+      "auth/routes.rs" => %q(pub fn router() -> Router { Router::new().route("/sign-in", post(login)) }),
+      "user/mod.rs"    => "mod routes; pub use routes::router;",
+      "user/routes.rs" => %q(pub fn router() -> Router { Router::new().route("/me", get(me)) }),
+    }
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, modules: modules)
+      mod auth;
+      mod user;
+      fn app() -> Router {
+          Router::new().nest("/auth", auth::router()).nest("/user", user::router())
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/auth/sign-in", "/user/me"])
+  end
+
+  it "excludes state and shadowed calls from returned Axum routers" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, <<-USERS)
+      mod users;
+      fn inner() -> Router { Router::new().route("/other", get(other)) }
+      fn wrap() -> Router { users::build().with_state(users::state()) }
+      fn shadow() -> Router { let inner = factory; inner() }
+      fn app() -> Router { Router::new().nest("/v", wrap()).nest("/s", shadow()) }
+      RUST
+      pub fn build() -> Router { Router::new().route("/live", get(live)) }
+      pub fn state() -> Router { Router::new().route("/state", get(state)) }
+      USERS
+    routes.map(&.url).sort!.should eq(["/other", "/state", "/v/live"])
+  end
+
+  it "terminates cycles of returned Axum routers across modules" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, <<-USERS)
+      mod users;
+      fn first() -> Router { users::second() }
+      fn app() -> Router { Router::new().nest("/v", first()).route("/ok", get(ok)) }
+      RUST
+      pub fn second() -> Router { super::first() }
+      USERS
+    routes.map(&.url).should eq(["/ok"])
+  end
+
+  it "keeps a factory receiver's outer mount on nested Axum modules" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, <<-USERS)
+      mod users;
+      fn api() -> Router {
+          let group = users::list().nest("/:id", users::details()).layer(auth);
+          Router::new().nest("/users", group)
+      }
+      fn app() -> Router { Router::new().nest("/v1", api()) }
+      RUST
+      pub fn list() -> Router { Router::new().route("/list", get(all)) }
+      pub fn details() -> Router { Router::new().route("/details", get(details)) }
+      USERS
+    routes.map(&.url).sort!.should eq(["/v1/users/:id/details", "/v1/users/list"])
+  end
+
+  it "passes a local merge receiver's prefix to its external descendants" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, <<-USERS)
+      mod users;
+      fn read() -> Router { Router::new().merge(users::list()) }
+      fn write() -> Router { Router::new().route("/write", post(save)) }
+      fn api() -> Router { read().merge(write()) }
+      fn app() -> Router { Router::new().nest("/api", api()) }
+      RUST
+      pub fn list() -> Router { Router::new().route("/read", get(list_users)) }
+      USERS
+    routes.map(&.url).sort!.should eq(["/api/read", "/api/write"])
+  end
+
+  it "terminates recursive Axum forwarding without inventing a mounted argument" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      fn recurse(r: Router) -> Router { recurse(r) }
+      fn app() -> Router {
+          Router::new().nest("/api", recurse(Router::new().route("/unused", post(write))))
+              .route("/ok", get(ok))
+      }
+      RUST
+    routes.map(&.url).should eq(["/ok"])
+  end
+
+  it "mounts a stateful Axum router at every prefix without leaking its root" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      fn app() {
+          let api = Router::new().nest("/todos", Router::new().route("/all", get(list)));
+          let ready = api.with_state(state);
+          Router::new().nest("/one", ready.clone()).nest("/two", ready);
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/one/todos/all", "/two/todos/all"])
+  end
+
+  it "follows a wrapped Axum factory across files and ignores test and comment matches" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, <<-USERS)
+      mod users;
+      // 문서 Router::new().nest("/example", users::routes());
+      #[cfg(test)] fn test() { Router::new().nest("/test", users::routes()); }
+      fn app() {
+          let api = users::routes();
+          Router::new().nest /* mount */ ("/v1", api.with_state(state));
+      }
+      RUST
+      pub fn routes() -> Router { Router::new().route /* path */ ("/me", get(me)) }
+      USERS
+    routes.map(&.url).should eq(["/v1/me"])
+  end
+
+  it "keeps all verbs of cloned Axum method routers at the binding's declaration" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      fn app() {
+          let files = get(view).delete(remove);
+          let saved = (files).clone();
+          let files = post(upload);
+          Router::new()
+              .route("/browse", saved.clone(/* shared */))
+              .route("/write", files.with_state(state));
+      }
+      RUST
+    routes.map { |ep| {ep.method, ep.url} }.sort!.should eq([
+      {"DELETE", "/browse"}, {"GET", "/browse"}, {"POST", "/write"},
+    ])
+  end
+
+  it "retains the root merge when an Axum router is also nested by name" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      fn app() {
+          let shared = Router::new().route("/ping", get(ping));
+          Router::new().merge(shared.clone()).nest("/v1", shared.with_state(state));
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/ping", "/v1/ping"])
+  end
+
+  it "visits a shared Axum initializer once per prefix through repeated merges" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      fn app() {
+          let empty = Router::new();
+          let shared = Router::new().merge(empty.clone()).route("/ping", get(ping));
+          let pair = Router::new().merge(shared.clone()).merge(empty);
+          Router::new().nest("/one", pair).nest("/two", shared);
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/one/ping", "/two/ping"])
+  end
+
+  it "prefixes a cross-file merge passed to a nested Axum factory" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, <<-USERS)
+      mod users;
+      fn app() {
+          Router::new().nest("/api", wrap(state, core().merge(users::routes())));
+      }
+      fn wrap(state: State, extra: Router) -> Router { Router::new().merge(extra) }
+      RUST
+      pub fn routes() -> Router {
+          let api = Router::new().route("/me", get(me));
+          Router::new().nest("/users", api.clone()).nest("/accounts", api)
+      }
+      USERS
+    routes.map(&.url).sort!.should eq(["/api/accounts/me", "/api/users/me"])
   end
 
   it "composes local utoipa collectors with the outer Axum mount" do

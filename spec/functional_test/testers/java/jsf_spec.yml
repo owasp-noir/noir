@@ -1,0 +1,9 @@
+fixture: fixtures/java/jsf/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: /account/edit.jsf
+    method: GET
+    params: [{name: tab, type: query}]
+  - url: /account/edit.jsf
+    method: POST
+    params: [{name: "profile:name", type: form}, {name: "profile:bio", type: form}]

@@ -794,6 +794,24 @@ describe "noir CLI surface (built binary)" do
   end
 
   describe "scan" do
+    it "reports an XML skip in both modes and exits 2 only with --strict" do
+      dir = File.tempname("noir-xml-skip")
+      Dir.mkdir(dir)
+      begin
+        File.write(File.join(dir, "AndroidManifest.xml"), %(<manifest package="a" package="b"/>))
+        args = ["scan", dir, "-f", "json", "--no-log"]
+        [{args, 0}, {args + ["--strict"], 2}].each do |command, expected|
+          result = run_noir(command)
+          result.exit_code.should eq(expected)
+          errors = JSON.parse(result.stdout)["errors"].as_a
+          errors.map(&.["tech"].as_s).should eq(["android"])
+          errors.first["message"].as_s.should contain("AndroidManifest.xml")
+        end
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
     # Windows hands argv over as UTF-16, so invalid bytes arrive as U+FFFD
     # and a non-UTF-8 argument can't reach noir there.
     {% unless flag?(:win32) %}

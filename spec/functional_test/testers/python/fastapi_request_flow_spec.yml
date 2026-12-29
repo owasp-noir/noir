@@ -1,0 +1,41 @@
+fixture: fixtures/python/fastapi_request_flow/
+counts: {techs: 2, endpoints: 9}
+endpoints:
+  - url: /ordered
+    method: GET
+    params:
+      - {name: page, type: query}
+  - url: /aliases
+    method: GET
+    params:
+      - {name: X-Trace, type: header}
+      - {name: session, type: cookie}
+  - url: /copied
+    method: GET
+    params:
+      - {name: page, type: query}
+  - url: /body
+    method: POST
+    params:
+      - {name: name, type: json}
+  - url: /upload
+    method: POST
+    params:
+      - {name: file, type: form}
+  - url: /scopes
+    method: GET
+    params:
+      - {name: tag, type: query}
+  - url: /local
+    method: GET
+    params: []
+  - url: /merged/{item}
+    method: GET
+    params:
+      - {name: item, type: path}
+      - {name: page, type: query}
+  - url: /reverse/{item}
+    method: GET
+    params:
+      - {name: item, type: path}
+      - {name: item, type: query}

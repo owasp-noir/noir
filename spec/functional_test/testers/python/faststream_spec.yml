@@ -1,0 +1,19 @@
+fixture: fixtures/python/faststream/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - url: "kafka:///orders.created"
+    method: SUBSCRIBE
+    protocol: kafka
+    params: [{name: item, type: json}, {name: count, type: json}]
+  - url: "kafka:///orders.changed"
+    method: SUBSCRIBE
+    protocol: kafka
+    params: [{name: item, type: json}, {name: count, type: json}]
+  - url: "amqp:///receipts"
+    method: SUBSCRIBE
+    protocol: amqp
+    params: [{name: email, type: json}]
+  - url: "nats:///inventory.updated"
+    method: SUBSCRIBE
+    protocol: nats
+    params: [{name: sku, type: json}]

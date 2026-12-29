@@ -78,12 +78,9 @@ module Analyzer::Mobile
 
     private def parse_safely(path : String, &)
       return unless File.exists?(path)
-      content = read_file_content(path)
-      yield Noir::XmlComments.parse(content)
-    rescue e
-      # Source repos ship XML plists; compiled/binary plists fail here.
-      @logger.debug "Failed to parse iOS plist #{path}: #{e.message}"
-      @logger.debug_sub e
+      isolating_file_errors(path) do
+        yield Noir::XmlComments.parse(read_file_content(path))
+      end
     end
 
     private def parse_info_plist(doc : XML::Node, path : String)

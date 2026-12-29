@@ -7,6 +7,8 @@ require "../../../miniparsers/spring_path_prefix_extractor_ts"
 require "../../../miniparsers/java_loop_binding_ts"
 require "../../../miniparsers/java_router_suppliers"
 require "../../../miniparsers/java_router_handlers"
+require "../../../miniparsers/java_router_predicates"
+require "../../../utils/js_literal_scanner"
 require "../../../utils/spring_property_path"
 require "../../engines/java_engine"
 require "../../../utils/path_scope"
@@ -21,12 +23,20 @@ module Analyzer::Java
     include JavaEngine
     include Analyzer::Java::SpringAnnotationSupport
 
+    # Comment removal preserves the keywords but can introduce whitespace
+    # between them and the opening parenthesis. Check syntax only afterwards.
+    ROUTER_KEYWORDS = Regex.union("route", "nest", "andRoute", "andNest")
+
+    private record RouteSource, path : String, project_root : String, annotated : Bool, security : Bool
+
     REGEX_ROUTER_CODE_BLOCK = /route\(\)?.*?\);/m
     # Where a router statement starts: `route(` / `route()` and the
     # `RouterFunctions.nest(path(...), route()...)` form, whose prefix sits
     # before the `route(`.
-    ROUTER_BLOCK_START_RE = /(?<![\w$])(?:route|nest)\s*\(/
-    REGEX_ROUTE_CALL      = /((?:andRoute|route)\s*\(|\.)\s*(?:RequestPredicates\.)?(GET|POST|DELETE|PUT|PATCH|HEAD|OPTIONS)\s*\(/
+    ROUTER_BLOCK_START_RE = /(?<![\w$])(?:route|nest|andRoute|andNest)\s*\(/
+    # Do not consume route() itself: its builder can span several statements.
+    REGEX_ROUTE_CALL    = /(?<![\w$])(?:andRoute|route)\s*\((?=\s*(?:\(\s*)*(?:[\w$]+\s*\.\s*)*[\w$]+\s*\()|\.\s*(GET|POST|DELETE|PUT|PATCH|HEAD|OPTIONS)\s*\(/
+    ROUTER_PREDICATE_RE = /(?<![\w$])(?:methods?|path|GET|POST|DELETE|PUT|PATCH|HEAD|OPTIONS)\s*\(/
 
     SPRING_WEB_BIND_PACKAGE      = "org.springframework.web.bind.annotation."
     FEIGN_CLIENT_PACKAGE         = "org.springframework.cloud.openfeign.FeignClient"
@@ -150,7 +160,7 @@ module Analyzer::Java
         params = mapping.params + @route.params
         params.uniq! { |param| {param.name, param.param_type, param.value} }
         paths.each do |prefix|
-          path = Noir::URLPath.join_absorbing(prefix, @route.path)
+          path = Noir::TreeSitterJavaRouteExtractor.combine_paths(prefix, @route.path)
           verbs.each do |verb|
             bound = SpringRoute.new(verb, path, @route.class_name, @route.method_name, @route.line, params,
               @route.signature_line, mapping.prefix_unresolved? || @route.prefix_unresolved?, @route.declaration_byte)
@@ -180,11 +190,25 @@ module Analyzer::Java
         @contracts[{project_root, contract.name}] = contract
       end
 
-      private def lookup(project_root, package_name, imports, name) : SpringContract?
-        if name.includes?('.')
-          return @contracts[{project_root, name}]?
+      private def lookup(project_root, package_name, imports, owner, name) : SpringContract?
+        # Enclosing types take precedence over an import or a top-level
+        # contract with the same simple name.
+        scope = owner.rpartition('.')[0]
+        until scope.empty? || scope == package_name
+          if contract = @contracts[{project_root, "#{scope}.#{name}"}]?
+            return contract
+          end
+          scope = scope.rpartition('.')[0]
         end
-        if explicit = imports.find(&.ends_with?(".#{name}"))
+        if name.includes?('.')
+          if contract = @contracts[{project_root, name}]?
+            return contract
+          end
+          outer, _, rest = name.partition('.')
+          if imported = imports.find(&.ends_with?(".#{outer}"))
+            return @contracts[{project_root, "#{imported}.#{rest}"}]?
+          end
+        elsif explicit = imports.find(&.ends_with?(".#{name}"))
           return @contracts[{project_root, explicit}]?
         end
         local = package_name.empty? ? name : "#{package_name}.#{name}"
@@ -208,7 +232,8 @@ module Analyzer::Java
         queue = Deque(Tuple(SpringContract, Hash(String, String)?)).new
         seen = Set(String).new
         selected = Hash(Tuple(String, Array(String)), Tuple(String, UInt32?)).new
-        enqueue(queue, seen, project_root, package_name, imports, implementation.parents, nil)
+        owner = package_name.empty? ? implementation.scoped_name : "#{package_name}.#{implementation.scoped_name}"
+        enqueue(queue, seen, project_root, package_name, imports, owner, implementation.parents, nil)
         while item = queue.shift?
           contract, bindings = item
           mapping ||= contract.declaration.mapping
@@ -220,14 +245,14 @@ module Analyzer::Java
             selected[key] ||= origin
             entries << bound if selected[key] == origin
           end
-          enqueue(queue, seen, project_root, contract.package_name, contract.imports, contract.declaration.parents, bindings)
+          enqueue(queue, seen, project_root, contract.package_name, contract.imports, contract.name, contract.declaration.parents, bindings)
         end
         {mapping, entries}
       end
 
-      private def enqueue(queue, seen, root, package_name, imports, parents, bindings)
+      private def enqueue(queue, seen, root, package_name, imports, owner, parents, bindings)
         parents.each do |ref|
-          parent = lookup(root, package_name, imports, ref.name) || next
+          parent = lookup(root, package_name, imports, owner, ref.name) || next
           next unless seen.add?(parent.name)
           variables = parent.declaration.parameters
           resolved = nil
@@ -255,7 +280,7 @@ module Analyzer::Java
       # servlet paths come from `spring_path_config` (application.yml
       # / .properties under each project root).
       java_files = get_files_by_extension(".java").reject { |path| JavaEngine.test_path?(base_relative_path(path)) }
-      path_configs, spring_property_maps, stomp_prefixes, meta_annotation_index, interface_route_index, injected_annotation_index, converted_type_index, advice_binders, path_prefix_rules =
+      route_sources, path_configs, spring_property_maps, stomp_prefixes, meta_annotation_index, interface_route_index, injected_annotation_index, converted_type_index, advice_binders, path_prefix_rules =
         build_spring_indexes(java_files)
       # Class facts for `addPathPrefix` predicates, read only when a rule exists.
       prefix_types = Noir::SpringPathPrefix::TypeIndex.new
@@ -266,27 +291,22 @@ module Analyzer::Java
         end
       end
 
-      java_files.each do |path|
-        project_root = project_root_for(path)
-        path_config = path_configs[project_root]? || SpringPathConfig.new
-        spring_properties = spring_property_maps[project_root]? || {} of String => String
-        stomp_application_prefixes = stomp_prefixes[project_root]? || [""]
+      route_sources.each do |source|
+        path = source.path
+        project_root = source.project_root
+        path_config = path_configs[project_root]
+        spring_properties = spring_property_maps[project_root]
         configured_base_path = path_config.web_base_path
-        prefix_rules = path_prefix_rules[project_root]? || [] of Noir::SpringPathPrefix::Rule
-        injected_annotations = injected_annotation_index[project_root]?
-        resolver_bound = resolver_injected_annotations(path)
-        injected_annotations = (injected_annotations || Set(String).new) | resolver_bound unless resolver_bound.empty?
-        injected_types = resolver_injected_types(path)
-        converted_types = converted_type_index[project_root]?
         content = read_file_content(path)
-        @result.concat(spring_security_endpoints(path, path_config.filter_base_path))
+        @result.concat(spring_security_endpoints(path, path_config.filter_base_path, content)) if source.security
 
-        # Only files that mention Spring MVC / Feign bindings carry
-        # annotation-based routes. Reactive `router().route()` files
-        # land in the `else` branch below. `ANY_BINDING_RE` is the OR of
-        # every marker the branch below keys off, so one pass decides
-        # whether the per-flag scans are worth running at all.
-        if content_matches?(content, ANY_BINDING_RE)
+        if source.annotated
+          stomp_application_prefixes = stomp_prefixes[project_root]? || [""]
+          prefix_rules = path_prefix_rules[project_root]? || [] of Noir::SpringPathPrefix::Rule
+          injected_annotations = injected_annotation_index[project_root]?
+          resolver_bound, injected_types = resolver_supplied(path)
+          injected_annotations = (injected_annotations || Set(String).new) | resolver_bound unless resolver_bound.empty?
+          converted_types = converted_type_index[project_root]?
           has_websocket_bindings = content_matches?(content, WEBSOCKET_BINDING_RE)
           has_message_mapping_bindings = content_matches?(content, MESSAGE_MAPPING_BINDING_RE)
           has_resource_handler_bindings = content_matches?(content, RESOURCE_HANDLER_BINDING_RE)
@@ -301,11 +321,13 @@ module Analyzer::Java
             package_name = Noir::TreeSitterJavaParameterExtractor.extract_package_name_from(root, content)
 
             index_spring_annotations(root, content, path)
-            dto_index = with_jackson_defaults(dto_builder.build_for_with_root(path, content, root), path)
+            # A binding import alone (e.g. in advice or a mapping interface)
+            # need not pull every sibling and imported DTO into memory.
+            dto_index = nil.as(Noir::TreeSitterJavaDtoIndex::Index?)
             feign_clients = Noir::TreeSitterJavaParameterExtractor.extract_feign_client_classes_from(root, content)
             http_exchange_clients = Noir::TreeSitterJavaParameterExtractor.extract_http_exchange_client_classes_from(root, content)
-            visible_meta_mappings = visible_spring_mappings(path, content, package_name, meta_annotation_index)
             imports = java_imports(content)
+            visible_meta_mappings = visible_spring_mappings(path, imports, package_name, meta_annotation_index)
 
             # The file's String-constant table is identical for every
             # route in the file, so build it once here and thread it into
@@ -332,7 +354,7 @@ module Analyzer::Java
             inherited = Hash(String, SpringRouteMapping).new
             contracts = implementations.map do |impl|
               mapping, entries = interface_route_index.resolve(project_root, package_name, imports, impl)
-              inherited[impl.class_name] = mapping if mapping && !impl.mapping
+              inherited[impl.scoped_name] = mapping if mapping && !impl.mapping
               {mapping, entries}
             end
             Noir::TreeSitterJavaRouteExtractor.extract_routes_from(root, content, visible_meta_mappings, file_constants, inert_annotations, inherited).each do |route|
@@ -348,6 +370,7 @@ module Analyzer::Java
               # the extractor so an explicit `@RequestBody` resolves to
               # "json" rather than inheriting "form".
 
+              dto_index ||= with_jackson_defaults(dto_builder.build_for_with_root(path, content, root), path, spring_properties)
               parameters = Noir::TreeSitterJavaParameterExtractor.extract_method_parameters_from(
                 root, content, route.class_name, route.method_name, route.verb, parameter_format, dto_index, route.line,
                 constants: file_constants, index: param_index, injected_annotations: injected_annotations,
@@ -424,6 +447,8 @@ module Analyzer::Java
               end
               # A class verb can be shared by multiple method verbs.
               entries.uniq! { |entry| {entry.path, entry.route.declaration_byte, entry.route.path, entry.route.verb} }
+              next if entries.empty?
+              dto_index ||= with_jackson_defaults(dto_builder.build_for_with_root(path, content, root), path, spring_properties)
               entry_params = interface_route_params(entries, dto_builder, injected_annotations, converted_types, injected_types, dto_index)
               handler_prefix, prefix_how = Noir::SpringPathPrefix.prefix_for(prefix_rules, prefix_types.fqn_for(path, implementation.class_name), prefix_types)
               entries.each_with_index do |entry, entry_index|
@@ -504,10 +529,15 @@ module Analyzer::Java
               end
             end
           end
-        else
-          # Reactive routes declared via `router().route(...).andRoute(...)`
-          # — regex-scoped because the builder-pattern shape isn't
-          # worth a dedicated tree-sitter walk yet.
+        end
+
+        # A controller and a functional router may share a source file.
+        if !source.annotated || (content.includes?("RouterFunction") && content_matches?(content, ROUTER_KEYWORDS))
+          # Keep offsets intact and reject comment-only matches before the
+          # parser, constant extraction and per-handler tables.
+          content = JavaEngine.strip_comments(content)
+          next unless content_matches?(content, ROUTER_BLOCK_START_RE) && content_matches?(content, REGEX_ROUTE_CALL)
+
           # {verb calls, nest prefixes, offset of the block in `content`}.
           # The first two hold positions relative to the block, so the block's
           # own offset is what turns a call position into a file line.
@@ -521,10 +551,6 @@ module Analyzer::Java
           handler_params = {} of String => Array(Param)
           lambda_handler_texts = {} of Tuple(Int32, Int32) => String
           lambda_handler_params = {} of Tuple(Int32, Int32) => Array(Param)
-          # The block and verb-call scans are regexes: on the raw source a
-          # commented-out `.andRoute(GET(...))` was a route. Offsets and
-          # line numbers are kept.
-          content = JavaEngine.strip_comments(content)
 
           # Single tree-sitter parse for the whole reactive file: the
           # constant table and the `this::handler` callee resolution both
@@ -533,12 +559,11 @@ module Analyzer::Java
           # not once-per-block).
           mount_constants = {} of String => String
           Noir::TreeSitter.parse_java(content) do |root|
-            # Every non-annotation `.java` file lands here; only router
-            # files are worth seeding (a copy of) the project table into.
             project_constants = content_matches?(content, REGEX_ROUTER_CODE_BLOCK) ? java_project_constants(path) : nil
             constants = Noir::TreeSitterJavaRouteExtractor.extract_string_constants_from(root, content, project_constants)
             mount_constants = constants
-            each_router_block(content) do |method_code, block_offset|
+            predicates = Noir::JavaRouterPredicates.new(root, content, ->(arg : String) { resolve_router_path(arg, constants) })
+            each_router_block(content) do |method_code, block_offset, block_byte|
               # Pick up `nest(RequestPredicates.path("/prefix"), ...)`
               # / `nest(path("/prefix"), ...)` byte ranges so verb
               # calls inside the nested lambda get the prefix added.
@@ -547,8 +572,8 @@ module Analyzer::Java
               # `route().nest(path("/product"), builder ->
               # builder.GET("/name/{name}", ...))` surfaced as
               # `GET /name/{name}` instead of `GET /product/name/{name}`.
-              calls = collect_router_route_calls(method_code, constants)
-              route_blocks << {calls, collect_nest_prefixes(method_code, constants, root, content, block_offset), block_offset}
+              calls = collect_router_route_calls(method_code, constants, predicates, block_byte)
+              route_blocks << {calls, collect_nest_prefixes(method_code, constants, root, content, block_offset, predicates, block_byte), block_offset}
               calls.each do |call|
                 next unless lambda = call[5]
                 lambda_handler_texts[{block_offset, call[0]}] = lambda
@@ -567,10 +592,10 @@ module Analyzer::Java
             # ...and to the request inputs they read off `ServerRequest`.
             handlers = Noir::JavaRouterHandlers.bindings(root, content) unless wanted.empty?
             unless wanted.empty? && lambda_handler_texts.empty?
-              dto_index = dto_builder.build_for_with_root(path, content, root)
-              handler_params = reactive_handler_params(root, content, wanted, dto_index, local_params)
+              reactive_index = request_body_index(dto_builder, path, content, root)
+              handler_params = reactive_handler_params(root, content, wanted, reactive_index, local_params)
               other_class_handler_params(path, content, root, wanted, dto_builder).each { |name, params| handler_params[name] ||= params }
-              lambda_handler_texts.each { |key, handler| lambda_handler_params[key] = server_request_params(handler, dto_index) }
+              lambda_handler_texts.each { |key, handler| lambda_handler_params[key] = server_request_params(handler, reactive_index) }
             end
           end
 
@@ -578,7 +603,7 @@ module Analyzer::Java
           route_blocks.each do |calls, nest_prefixes, block_offset|
             mount = mounts.find { |from, to, _| block_offset >= from && block_offset < to }.try(&.[2])
             calls.each do |call|
-              pos, method, endpoint, handler_ref, verb_pos, _, inherits = call
+              pos, verb, endpoint, handler_ref, verb_pos, _, inherits = call
               enclosing = nest_prefixes.select { |start_b, end_b, _| pos >= start_b && pos < end_b }
               unresolved = enclosing.any? { |region| region[2].nil? }
               # A pattern-less verb matches any path its prefix leaves, so it
@@ -586,8 +611,10 @@ module Analyzer::Java
               next if inherits && (enclosing.empty? || unresolved)
               # Outermost first; a region with several alternatives (a prefix
               # bound by a loop over a literal table) multiplies the URLs.
-              nest_paths(enclosing).each do |nest_prefix|
-                composed = nest_prefix.empty? ? endpoint : Noir::URLPath.join_rooted(nest_prefix, endpoint)
+              nest_paths(enclosing).each do |branch|
+                next if inherits && !branch.path
+                target = branch.mount(verb, endpoint) || next
+                method, composed = target
                 composed = Noir::URLPath.join_rooted(mount, composed) if mount
                 details = Details.new(PathInfo.new(path, line_number_for_index(content, block_offset + verb_pos)))
                 reactive_endpoint = spring_endpoint(spring_properties,
@@ -597,7 +624,7 @@ module Analyzer::Java
 
                 # Once this::name is bound, only use that declaration's
                 # inputs and callees. Other routers can reuse the same name.
-                if (definition = handlers[block_offset + verb_pos]?) && definition.name == handler_ref
+                if (definition = handlers[block_offset + pos]?) && definition.name == handler_ref
                   reactive_endpoint.handler = Handler.new("#{definition.owner}.#{definition.name}", path, definition.line)
                   request_params = local_params[definition.offset]?
                   handler_callees = local_callees[definition.offset]?
@@ -633,8 +660,9 @@ module Analyzer::Java
     # Path roots + STOMP + meta annotations share one content walk and at
     # most one tree-sitter parse per file (previously three independent
     # passes). Interface routes need a complete meta index, so they run as
-    # a second pass over the same cached content.
+    # a second pass over just the interface and abstract class candidates.
     private def build_spring_indexes(java_files : Array(String)) : Tuple(
+      Array(RouteSource),
       Hash(String, SpringPathConfig),
       Hash(String, Hash(String, String)),
       Hash(String, Array(String)),
@@ -645,6 +673,8 @@ module Analyzer::Java
       Hash(String, Array(SpringBinder)),
       Hash(String, Array(Noir::SpringPathPrefix::Rule)),
     )
+      route_sources = [] of RouteSource
+      contract_files = [] of String
       path_configs = Hash(String, SpringPathConfig).new
       spring_property_maps = Hash(String, Hash(String, String)).new
       stomp_prefixes = Hash(String, Array(String)).new
@@ -668,6 +698,15 @@ module Analyzer::Java
         project_roots << project_root
 
         content = read_file_content(path)
+        # Keep source order and only retain paths, never whole file bodies
+        # or syntax trees. Every file still contributes to module indexes.
+        contract_files << path if content_matches?(content, INTERFACE_OR_ABSTRACT_RE)
+        annotated = content_matches?(content, ANY_BINDING_RE)
+        security = content_matches?(content, SPRING_SECURITY_FILE_RE)
+        if annotated || security || content_matches?(content, ROUTER_KEYWORDS)
+          route_sources << RouteSource.new(path, project_root, annotated, security)
+        end
+
         if content.includes?("implements")
           content.scan(CONVERTER_TARGET_RE) { |match| (converted_types[project_root] ||= Set(String).new) << match[1] }
         end
@@ -720,8 +759,8 @@ module Analyzer::Java
       end
 
       resolve_composed_mappings(pending, meta_index)
-      interface_index = collect_interface_route_index(java_files, meta_index)
-      {path_configs, spring_property_maps, stomp_prefixes, meta_index, interface_index, injected_annotations, converted_types, advice_binders, path_prefix_rules}
+      interface_index = collect_interface_route_index(contract_files, meta_index)
+      {route_sources, path_configs, spring_property_maps, stomp_prefixes, meta_index, interface_index, injected_annotations, converted_types, advice_binders, path_prefix_rules}
     end
 
     # Retry only files that gained a visible parent. Keep names, never
@@ -732,7 +771,7 @@ module Analyzer::Java
         pending.reject! do |path, (package_name, parents)|
           next false unless parents.any? { |name| index.names.includes?(name) }
           content = read_file_content(path)
-          visible = visible_spring_mappings(path, content, package_name, index)
+          visible = visible_spring_mappings(path, java_imports(content), package_name, index)
           next false unless parents.any? { |name| visible.has_key?(name) }
           parents.clear
           Noir::TreeSitter.parse_java(content) do |root|
@@ -752,15 +791,8 @@ module Analyzer::Java
                                               meta_annotation_index : SpringMappingIndex) : SpringInterfaceRouteIndex
       index = SpringInterfaceRouteIndex.new
 
-      # `java_files` is already extension-filtered and test-path-free.
       java_files.each do |path|
         content = read_file_content(path)
-        # Inheritable routes come from Java interfaces (Feign, Spring HTTP
-        # Interface, OpenAPI-style `*Api`) and from `abstract` base
-        # classes that concrete controllers extend. Files with neither
-        # keyword — the bulk of controller classes — can't contribute, so
-        # skip the parse before the annotation gate below.
-        next unless content_matches?(content, INTERFACE_OR_ABSTRACT_RE)
         # A contract may use only a local composed annotation. The
         # package/import lookup below still decides which one is visible.
         # An intermediate type may contribute only an inheritance edge.
@@ -772,12 +804,12 @@ module Analyzer::Java
         Noir::TreeSitter.parse_java(content) do |root|
           package_name = Noir::TreeSitterJavaParameterExtractor.extract_package_name_from(root, content)
 
-          visible_meta_mappings = visible_spring_mappings(path, content, package_name, meta_annotation_index)
+          imports = java_imports(content)
+          visible_meta_mappings = visible_spring_mappings(path, imports, package_name, meta_annotation_index)
           constants = Noir::TreeSitterJavaRouteExtractor.extract_string_constants_from(root, content, java_project_constants(path))
           index_spring_annotations(root, content, path)
           contracts = Hash(String, Noir::TreeSitterJavaRouteExtractor::Contract).new
           routes = Noir::TreeSitterJavaRouteExtractor.extract_interface_routes_from(root, content, visible_meta_mappings, constants, contracts)
-          imports = java_imports(content)
           param_index = nil
           contracts.each do |name, contract|
             entries = routes[name].map do |route|
@@ -795,11 +827,11 @@ module Analyzer::Java
     end
 
     private def visible_spring_mappings(path : String,
-                                        content : String,
+                                        imports : Array(String),
                                         package_name : String,
                                         index : SpringMappingIndex) : Hash(String, SpringRouteMapping)
       mappings = Hash(String, SpringRouteMapping).new
-      imports = java_imports(content)
+      return mappings if index.names.empty?
       on_demand, single_type = imports.partition(&.ends_with?(".*"))
       # The module's own declarations before the rest of the scan base; the
       # first entry for a name wins, so the order below is Java's: a
@@ -1204,46 +1236,60 @@ module Analyzer::Java
       nil
     end
 
-    # Collect every `nest(<predicate-with-path>, ...)` block in the
-    # router code along with the path prefix it carries and the
-    # byte range of its parenthesised argument list. Returns
-    # `[{start_byte, end_byte, prefix}, ...]`. Inner verb calls
-    # whose match position falls inside `[start, end)` should have
-    # `prefix` prepended.
-    # {match position, verb, path, handler method name, verb position,
-    #  inline lambda handler text, pattern-less builder call}.
+    # The registration position binds its handler and enclosing prefixes.
+    # The predicate position attributes each alternative to its own line.
+    # {registration, verb, path, handler, predicate, inline lambda, inherits}.
     alias RouterCall = Tuple(Int32, String, String, String, Int32, String?, Bool)
 
     private def collect_router_route_calls(code : String,
-                                           constants : Hash(String, String)) : Array(RouterCall)
+                                           constants : Hash(String, String),
+                                           predicates : Noir::JavaRouterPredicates,
+                                           block_byte : Int32) : Array(RouterCall)
       calls = [] of RouterCall
-
+      consumed = 0
       code.scan(REGEX_ROUTE_CALL) do |match|
-        open_idx = (match.end || 0) - 1
-        next if open_idx < 0
-        close_idx = JavaEngine.find_matching_paren(code, open_idx)
-        next unless close_idx
-
+        next if match.begin < consumed
+        open_idx = match.end(0) - 1
+        close_idx = JavaEngine.find_matching_paren(code, open_idx) || next
         args = code[(open_idx + 1)...close_idx]
         arg_list = top_level_arguments(args)
         first_arg = arg_list.first? || ""
-        # The first argument is the pattern when it is a string, or a
-        # predicate holding `path(...)` (`.GET(path("/x").and(..), h)`).
-        path = resolve_router_path(first_arg, constants) || path_predicate_prefix(first_arg, constants)
-        # Builder `.GET(handler)` and `.GET(accept(JSON), handler)` name no
-        # pattern: they match the enclosing `path(...)` / `nest(...)` prefix,
-        # and the emitter keeps them only under a known one.
+        handler_arg = arg_list[1]?
+        verb = match[1]?
+        pos = verb ? match.begin(1) : match.begin
+        # RequestPredicates.GET("/p") inside a nest is a predicate, not a builder call.
+        if verb && arg_list.size == 1
+          receiver = code[Math.max(0, match.begin - 64)...match.begin].rstrip
+          next if receiver.ends_with?("RequestPredicates")
+        end
+        path = resolve_router_path(first_arg, constants) if verb
+        # GET("/x", predicate, handler) and GET(predicate, handler)
+        # both constrain the predicate to GET.
+        predicate = path ? handler_arg : first_arg
+        has_pattern = verb && arg_list.size >= (path ? 3 : 2) && predicate &&
+                      !predicate.includes?("->") && predicate.matches?(ROUTER_PREDICATE_RE)
+
+        # A route predicate may contain several verbs. Consume the whole
+        # expression once so a qualified .GET() inside an OR or a negation
+        # never leaks into the independent builder scan.
+        if !verb || has_pattern
+          handler_arg = arg_list[2]? if path
+          next unless handler_arg
+          targets = predicates.targets(block_byte + match.byte_end(0) - 1, verb, path)
+          consumed = close_idx + 1
+          handler_ref = handler_method_reference(handler_arg)
+          lambda = handler_arg if handler_ref.empty? && handler_arg.includes?("->")
+          targets.each do |target|
+            line_pos = verb ? pos : (code.byte_index_to_char_index(target.offset - block_byte) || pos)
+            calls << {pos, target.verb, target.path.try(&.gsub(/\n/, "")) || "", handler_ref, line_pos, lambda, target.path.nil?}
+          end
+          next
+        end
+
         inherits = path.nil? && pattern_less_verb_call?(code, match, arg_list)
         path = "" if inherits
         next unless path
 
-        # The handler is the second argument of `.GET("/x", this::handle)`
-        # / `route(RequestPredicates.GET("/x"), this::handle)`. Capture a
-        # same-file method-reference name so the reactive branch can pull
-        # 1-hop callees out of that handler body (WebFlux/servlet-fn
-        # RouterFunction handlers carry the real behaviour worth surfacing
-        # for ai-context).
-        handler_arg = arg_list[1]?
         if inherits
           # Springdoc can follow a pattern-less handler with an operation
           # customizer. A predicate followed by a handler also takes two args.
@@ -1251,24 +1297,12 @@ module Analyzer::Java
             handler_arg = first_arg
           end
         elsif arg_list.size >= 3 && handler_arg.try(&.matches?(PATTERN_LESS_PREDICATE_RE))
-          # A media-type predicate can follow even an explicit empty path.
           handler_arg = arg_list[2]
         end
-        if handler_arg.nil? && match[1] != "."
-          outer_open = (match.end(1) || 0) - 1
-          if outer_close = JavaEngine.find_matching_paren(code, outer_open)
-            handler_arg = top_level_arguments(code[(outer_open + 1)...outer_close])[1]?
-          end
-        end
         handler_ref = handler_arg ? handler_method_reference(handler_arg) : ""
-        # Two positions: the match start decides which `nest(...)` range the
-        # call sits in, while the verb is where the route itself is written —
-        # `.route(\n  GET("/hello")` declares the route on the `GET` line, not
-        # on the `route(` line that opens the statement.
         lambda = handler_arg if handler_arg && handler_ref.empty? && handler_arg.includes?("->")
-        calls << {match.begin || 0, match[2], path.gsub(/\n/, ""), handler_ref, match.begin(2) || match.begin || 0, lambda, inherits}
+        calls << {pos, verb, path.gsub(/\n/, ""), handler_ref, pos, lambda, inherits}
       end
-
       calls
     end
 
@@ -1280,7 +1314,6 @@ module Analyzer::Java
     # lambda parameter (`b -> b.GET(...)`), so `RequestPredicates.GET(X)` or
     # an HTTP client's `client.GET(uri)` is not one.
     private def pattern_less_verb_call?(code : String, match : Regex::MatchData, arg_list : Array(String)) : Bool
-      return false unless match[1] == "."
       start = match.begin
       receiver = code[Math.max(0, start - 64)...start].rstrip
       unless receiver.ends_with?(')')
@@ -1370,7 +1403,7 @@ module Analyzer::Java
     # reuses ASCII bytes); the char offset handed to the block is counted
     # incrementally, so a non-ASCII file is not re-indexed per block.
 
-    private def each_router_block(code : String, & : String, Int32 ->) : Nil
+    private def each_router_block(code : String, & : String, Int32, Int32 ->) : Nil
       bytes = code.to_slice
       offset = 0
       char_offset = 0
@@ -1384,7 +1417,7 @@ module Analyzer::Java
         end
         char_offset += utf8_char_count(bytes, counted_to, start)
         counted_to = start
-        yield code.byte_slice(start, stop - start), char_offset
+        yield code.byte_slice(start, stop - start), char_offset, start
         offset = stop
       end
     end
@@ -1428,12 +1461,19 @@ module Analyzer::Java
     SERVER_REQUEST_BODY_RE   = /\b(\w+)\s*\.\s*(?:bodyToMono|bodyToFlux|body)\s*\(\s*([\w.]+)\s*\.\s*class\b/
     LAMBDA_RECEIVER_RE       = /\A\(?\s*(?:[\w.<>]+\s+)?(\w+)\s*\)?\s*->/
 
+    # Query and header reads do not need a DTO index. Building one can
+    # parse every sibling in the package, including unrelated routers.
+    private def request_body_index(builder : Noir::TreeSitterJavaDtoIndex, path : String,
+                                   content : String, root : LibTreeSitter::TSNode)
+      builder.build_for_with_root(path, content, root) if content_matches?(content, SERVER_REQUEST_BODY_RE)
+    end
+
     # `{method name => params}` for the wanted same-file handler methods:
     # what each reads off its `ServerRequest` parameter.
     private def reactive_handler_params(root : LibTreeSitter::TSNode,
                                         content : String,
                                         wanted : Set(String),
-                                        dto_index : Noir::TreeSitterJavaDtoIndex::Index,
+                                        dto_index : Noir::TreeSitterJavaDtoIndex::Index?,
                                         by_definition : Hash(UInt32, Array(Param))? = nil) : Hash(String, Array(Param))
       result = {} of String => Array(Param)
       # `users::get` / `orders::get` in one file: the bare name cannot say
@@ -1505,7 +1545,7 @@ module Analyzer::Java
       names_by_file.each do |file, names|
         source = read_file_content(file)
         Noir::TreeSitter.parse_java(source) do |handler_root|
-          result.merge!(reactive_handler_params(handler_root, source, names, dto_builder.build_for_with_root(file, source, handler_root)))
+          result.merge!(reactive_handler_params(handler_root, source, names, request_body_index(dto_builder, file, source, handler_root)))
         end
       end
       result
@@ -1516,7 +1556,7 @@ module Analyzer::Java
     # `r.bodyToMono(Dto.class)`). Without a receiver, `code` is an inline
     # `request -> ...` lambda and its parameter is the receiver.
     private def server_request_params(code : String,
-                                      dto_index : Noir::TreeSitterJavaDtoIndex::Index,
+                                      dto_index : Noir::TreeSitterJavaDtoIndex::Index?,
                                       receiver : String? = nil) : Array(Param)
       params = [] of Param
       receiver ||= code.match(LAMBDA_RECEIVER_RE).try(&.[1])
@@ -1528,6 +1568,7 @@ module Analyzer::Java
       code.scan(SERVER_REQUEST_HEADER_RE) do |match|
         params << Param.new(match[2], "", "header") if match[1] == receiver
       end
+      return params unless dto_index
       code.scan(SERVER_REQUEST_BODY_RE) do |match|
         next unless match[1] == receiver
         next unless fields = dto_index[match[2].split('.').last]?
@@ -1596,14 +1637,17 @@ module Analyzer::Java
     # `prefixes` holds one alternative per value the prefix can take (a loop
     # over a literal table gives several) and is nil when a prefix exists
     # but cannot be evaluated.
-    alias NestRegion = Tuple(Int32, Int32, Array(String)?)
+    private alias NestBranch = Noir::JavaRouterPredicates::Branch
+    alias NestRegion = Tuple(Int32, Int32, Array(NestBranch)?)
+
+    NO_NEST = [NestBranch.new]
 
     # A supplier builds its routes outside the nest's argument range.
     # Carry all enclosing prefixes to that builder as one outer region.
     private def apply_supplier_mounts(blocks : Array(Tuple(Array(RouterCall), Array(NestRegion), Int32)),
                                       bindings : Hash(Int32, Noir::JavaRouterSuppliers::Span))
       return if bindings.empty?
-      mounts = Hash(Noir::JavaRouterSuppliers::Span, Array(String)).new { |hash, span| hash[span] = [] of String }
+      mounts = Hash(Noir::JavaRouterSuppliers::Span, Array(NestBranch)).new { |hash, span| hash[span] = [] of NestBranch }
       blocks.each do |_, regions, offset|
         regions.each do |start, _, _|
           span = bindings[offset + start]? || next
@@ -1620,20 +1664,23 @@ module Analyzer::Java
       end
     end
 
-    private def nest_paths(enclosing : Array(NestRegion)) : Array(String)
-      paths = [""]
+    private def nest_paths(enclosing : Array(NestRegion)) : Array(NestBranch)
+      paths = nil
       enclosing.each do |region|
         next unless prefixes = region[2]
-        paths = paths.flat_map { |base| prefixes.map { |prefix| Noir::URLPath.join_rooted(base, prefix) } }
+        paths = paths ? Noir::JavaRouterPredicates.nest(paths, prefixes) : prefixes
+        break if paths.empty?
       end
-      paths
+      paths || NO_NEST
     end
 
     private def collect_nest_prefixes(code : String,
                                       constants : Hash(String, String),
                                       root : LibTreeSitter::TSNode,
                                       content : String,
-                                      offset : Int32) : Array(NestRegion)
+                                      offset : Int32,
+                                      predicates : Noir::JavaRouterPredicates,
+                                      block_byte : Int32) : Array(NestRegion)
       regions = [] of NestRegion
 
       # `nest(path("/p"), …)` / `.andNest(path("/p"), …)` carry the prefix
@@ -1644,20 +1691,18 @@ module Analyzer::Java
         close_idx = JavaEngine.find_matching_paren(code, open_idx)
         next unless close_idx
 
-        args = code[(open_idx + 1)...close_idx]
-        predicate = first_argument(args)
         if match[1]?
-          if prefix = path_predicate_prefix(predicate, constants)
-            regions << {open_idx, close_idx, [prefix]}
-          elsif top_level_arguments(args).size == 2 && !Spring.pattern_less_predicate?(predicate)
-            regions << {open_idx, close_idx, nil}
-          end
-        elsif args.includes?("->")
+          branches = predicates.prefixes(block_byte + match.byte_end(0) - 1)
+          regions << {open_idx, close_idx, branches}
+        else
+          args = code[(open_idx + 1)...close_idx]
+          next unless args.includes?("->")
+          predicate = first_argument(args)
           prefixes = resolve_router_path(predicate, constants).try { |prefix| [prefix] }
           arg_list = top_level_arguments(args)
           next unless prefixes || (arg_list.size == 2 && arg_list[1].matches?(/\A(?:\([^()]*\)|[\w$]+)\s*->/))
           prefixes ||= loop_bound_prefixes(predicate, root, content, offset + open_idx, constants)
-          regions << {open_idx, close_idx, prefixes}
+          regions << {open_idx, close_idx, prefixes.try &.map { |prefix| NestBranch.new(path: prefix) }}
         end
       end
 
@@ -1677,39 +1722,6 @@ module Analyzer::Java
 
     private def top_level_arguments(args : String) : Array(String)
       Noir::TopLevelSplit.split(JavaEngine.strip_comments(args), ',', Noir::TopLevelSplit::Rules::JVM_STRINGS).reject(&.empty?)
-    end
-
-    private def path_predicate_prefix(predicate : String,
-                                      constants : Hash(String, String)) : String?
-      offset = 0
-      while path_marker = predicate.index("path", offset)
-        offset = path_marker + 4
-        next unless path_call_name?(predicate, path_marker)
-
-        open_idx = predicate.index('(', path_marker)
-        next unless open_idx
-        close_idx = JavaEngine.find_matching_paren(predicate, open_idx)
-        next unless close_idx
-
-        args = predicate[(open_idx + 1)...close_idx]
-        path_arg = first_argument(args)
-        if path = resolve_router_path(path_arg, constants)
-          return path
-        end
-      end
-
-      nil
-    end
-
-    private def path_call_name?(code : String, path_marker : Int32) : Bool
-      before = path_marker.zero? ? '\0' : code[path_marker - 1]
-      return false if before.ascii_alphanumeric? || before == '_'
-
-      after_idx = path_marker + 4
-      while after_idx < code.size && code[after_idx].ascii_whitespace?
-        after_idx += 1
-      end
-      after_idx < code.size && code[after_idx] == '('
     end
 
     private def resolve_router_path(expression : String,

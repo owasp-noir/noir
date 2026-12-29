@@ -122,7 +122,7 @@ module Noir::PythonRequestFields
               key_functions : PythonRequestKeys::Functions? = nil,
               events : Slice(PythonSourceIndex::Event)? = nil,
               root_scope : Int32? = index.functions.first?.try(&.row),
-              constructors : Set(String)? = nil,
+              constructors : Set(String)? = nil, path_keys : Array(String)? = nil,
               alternate_accessor : String? = nil, body_methods : Hash(String, String)? = nil) : Array(Tuple(String, String))
     result = [] of Tuple(String, String)
     check_body = attrs["json_body"]? == "json"
@@ -226,9 +226,10 @@ module Noir::PythonRequestFields
           assignment.targets.each { |name| state[name] = nil } unless assignment.conditional_in_arm
           next
         end
-        type = mapping_type(index, ~event.index, assignment.receiver, state, readers, attrs, constructors)
+        type = mapping_type(index, ~event.index, assignment.receiver, state, readers, attrs, constructors, path_keys)
         if !type && mapping_returns && assignment.kind == "call" &&
-           (match = assignment.value.match(/\A(\w+)\s*\(\s*\)\z/)) && !state.has_key?(match[1])
+           (match = assignment.value.match(/\A(\w+(?:\.\w+)?)\s*\(\s*\)\z/)) &&
+           !state.has_key?(match[1]) && !state.has_key?(match[1].partition('.')[0])
           # Never share the mutable mapping identity across calls.
           type = copy_mapping(mapping_returns[match[1]]?)
         end
@@ -250,7 +251,7 @@ module Noir::PythonRequestFields
         next if bindings && index.non_comprehension_scope(read.scope) != root_scope
         state = state_for(index, read.scope, states, accessor)
         site = indirect ? PythonSourceIndex.key_site(event.index) : event.index
-        type = mapping_type(index, site, read.receiver, state, readers, attrs, constructors)
+        type = mapping_type(index, site, read.receiver, state, readers, attrs, constructors, path_keys)
         if indirect
           next unless types_of(type)
           # Dotted writes refer to a specific object. A later assignment
@@ -267,9 +268,11 @@ module Noir::PythonRequestFields
         next if getters.empty? && !json_helpers && !forwarded && !helper_calls && !body_methods
         call = index.calls[event.index]
         next if bindings && index.non_comprehension_scope(call.scope) != root_scope
-        if helper_calls && call.receiver.empty? && call.scope == root_scope && (!helper_sites || helper_sites.includes?(event.index))
+        # A qualified site must first be resolved to a project module by
+        # the caller. Ordinary object methods are not free functions.
+        if helper_calls && call.scope == root_scope && (helper_sites ? helper_sites.includes?(event.index) : call.receiver.empty?)
           state = state_for(index, call.scope, states, accessor)
-          unless state.has_key?(call.name)
+          if !state.has_key?(call.callee) && (call.receiver.empty? || !state.has_key?(call.receiver))
             helper_calls[event.index] = call.args.map do |arg|
               binding_type(argument_receiver(arg), state, readers, attrs) ||
                 key_binding(arg.kind, arg.value, arg.literal, state, constants, key_functions)
@@ -559,7 +562,7 @@ module Noir::PythonRequestFields
   end
 
   private def mapping_type(index : PythonSourceIndex, site : Int32, receiver : String, state : State, readers : Readers,
-                           attrs : Hash(String, String), constructors : Set(String)?) : Binding
+                           attrs : Hash(String, String), constructors : Set(String)?, path_keys : Array(String)?) : Binding
     options = index.mapping_options.try(&.[site]?)
     return binding_type(receiver, state, readers, attrs) unless options
     construction = index.constructions.try(&.[site]?)
@@ -577,7 +580,16 @@ module Noir::PythonRequestFields
       end
       result = merge_bindings(result, value)
     end
-    construction ? copy_mapping(result, construction.overrides) : result
+    return result unless construction
+    overrides = construction.overrides
+    # In {**req.query_params, **req.path_params}, every route placeholder
+    # is guaranteed to replace the corresponding query value. The reverse
+    # order still allows a query read, as does a separate direct access.
+    if path_keys && !path_keys.empty? && (last = options.last?) && last.ends_with?(".path_params") &&
+       !state.has_key?(last) && reader?(last.rchop(".path_params"), state, readers)
+      overrides = overrides | path_keys
+    end
+    copy_mapping(result, overrides)
   end
 
   private def copy_mapping(source : Binding, overrides : Array(String)? = nil, plain_dict : Bool = false) : Binding

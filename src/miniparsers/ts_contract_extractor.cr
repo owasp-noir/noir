@@ -21,7 +21,7 @@ module Noir
   # the file so the outer prefix applies, and are then not reported on
   # their own a second time.
   #
-  # Imported sub-routers keep their own prefixes because resolution stays within one file.
+  # Effect also links imports and re-exports from files selected for the same scan.
   module TSContractExtractor
     extend self
 
@@ -531,9 +531,9 @@ module Noir
         end
 
         if builder && property == "prefix" && (prefix = first_arg(call, ctx).try { |arg| string_value(arg, ctx) })
-          routes.each { |route| route.path = URLPath.join(prefix, route.path) }
+          routes.each { |route| route.path = effect_prefix(prefix, route.path) }
         elsif builder && !routes.empty? && (type = EFFECT_FIELDS[property]?) && (schema = first_arg(call, ctx))
-          fields = schema_fields(schema, ctx)
+          fields = effect_input_fields(schema, ctx)
           routes.each { |route| route.as(EffectRoute).set_input(type, fields) }
         else
           each_arg(call, ctx) { |arg| routes.concat(effect_routes(arg, ctx)) }
@@ -838,18 +838,20 @@ module Noir
     # Parses `source` and hands each top-level declaration to `collect`.
     # A declaration another router resolved is dropped from the result, so
     # it is reported once, under the outer router's prefix.
-    private def extract(source : String, path : String, *, effect = false, &collect : LibTreeSitter::TSNode, Context -> Array(Route)) : Array(Route)
+    private def extract(source : String, path : String, *, effect = false, file : EffectFile? = nil, &collect : LibTreeSitter::TSNode, Context -> Array(Route)) : Array(Route)
       result = [] of Route
       return result if source.empty?
 
       TreeSitter.parse_js_family(source, path) do |root|
         ctx = Context.new(source, root, path)
-        ctx.effect_bindings = EffectBindings.new(source) if effect
+        ctx.effect_bindings = EffectBindings.new(source, file) if effect
+        exports = Set(String).new if file
         roots = [] of Tuple(String?, LibTreeSitter::TSNode)
-        each_top_level(root, ctx) do |name, node|
+        each_top_level(root, ctx, exports) do |name, node|
           ctx.decls[name] = node if name
           roots << {name, node}
         end
+        effect_mounts(file, ctx) if file
         # Outer routers are usually declared after the parts they compose,
         # so walking last-to-first lets a sub-router consumed by a later
         # root be skipped instead of walked again; output keeps source order.
@@ -857,15 +859,22 @@ module Noir
           {name, name && ctx.used.includes?(name) ? [] of Route : collect.call(node, ctx)}
         end
         per_root.reverse_each do |name, routes|
-          result.concat(routes) unless name && ctx.used.includes?(name)
+          next if routes.empty? || (name && ctx.used.includes?(name))
+          if file
+            file.roots << {effect_group_name(name, exports, ctx), routes}
+          else
+            result.concat(routes)
+          end
         end
       end
       result
     end
 
-    private def each_top_level(root : LibTreeSitter::TSNode, ctx : Context, &)
+    private def each_top_level(root : LibTreeSitter::TSNode, ctx : Context, exports : Set(String)? = nil, &)
       TreeSitter.each_named_child(root) do |stmt|
+        exported = false
         if TreeSitter.node_type(stmt) == "export_statement"
+          exported = exports && !LibTreeSitter.ts_node_child_count(stmt).times.any? { |i| TreeSitter.node_type(LibTreeSitter.ts_node_child(stmt, i)) == "default" }
           stmt = TreeSitter.field(stmt, "declaration") || TreeSitter.field(stmt, "value") || stmt
         end
         ctx.effect_bindings.try(&.record(stmt))
@@ -876,6 +885,7 @@ module Noir
             value = TreeSitter.field(declarator, "value")
             next unless name && value
             if TreeSitter.node_type(name) == "identifier"
+              exports << text(name, ctx) if exports && exported
               ctx.constants << text(name, ctx) if ctx.source.byte_slice(LibTreeSitter.ts_node_start_byte(stmt).to_i, 5) == "const"
             elsif (bindings = ctx.effect_bindings) && TreeSitter.node_type(name) == "object_pattern"
               immutable = ctx.source.byte_slice(LibTreeSitter.ts_node_start_byte(stmt).to_i, 5) == "const"
@@ -885,7 +895,9 @@ module Noir
             yield (TreeSitter.node_type(name) == "identifier" ? text(name, ctx) : nil), TreeSitter.unwrap_expression(value)
           end
         when "class_declaration", "abstract_class_declaration"
-          yield TreeSitter.field(stmt, "name").try { |n| text(n, ctx) }, stmt
+          key = TreeSitter.field(stmt, "name").try { |n| text(n, ctx) }
+          exports << key if exports && exported && key
+          yield key, stmt
         else
           yield nil, stmt
         end
@@ -1266,3 +1278,5 @@ require "./ts_effect_bindings"
 require "./ts_effect_literals"
 require "./ts_effect_inputs"
 require "./ts_effect_fields"
+require "./ts_effect_project"
+require "./ts_effect_exports"

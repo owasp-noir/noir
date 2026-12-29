@@ -68,11 +68,11 @@ describe "Python items views" do
 end
 
 describe "Python handler event ranges" do
-  it "isolates handlers from decorators, neighbors and module reads" do
+  it "isolates handlers from signatures, decorators, neighbors and module reads" do
     index = Noir::PythonSourceIndex.parse(<<-PYTHON)
       request.args["module"]
       @app.get(request.args["decorator"])
-      def first():
+      def first(value: request.headers["annotation"] = request.args["default"]):
           data = request.args
           return data["first"]
       def second():
@@ -201,5 +201,25 @@ describe "Python source index storage" do
     index.reads.size.should eq(250)
     index.reads.all?(&.receiver.==("entrée")).should be_true
     index.calls.last.callee.should eq("entrée.get")
+  end
+end
+
+describe "Python path overrides in mapping copies" do
+  it "limits overwrites to the merged copy and the active request" do
+    source = Noir::PythonSourceIndex.parse(<<-PYTHON)
+      proxy = request
+      merged = {**proxy.query_params, **proxy.path_params}
+      merged["id"]
+      merged["other"]
+      request.headers.get("id")
+      PYTHON
+    attrs = {"query_params" => "query", "headers" => "header"}
+    Noir::PythonRequestFields.extract(source, "request", attrs, path_keys: ["id"]).should eq([{"other", "query"}, {"id", "header"}])
+  end
+
+  it "keeps a possible query value when a foreign mapping is expanded last" do
+    source = Noir::PythonSourceIndex.parse(%q({**request.query_params, **other.path_params}["id"]))
+    attrs = {"query_params" => "query"}
+    Noir::PythonRequestFields.extract(source, "request", attrs, path_keys: ["id"]).should eq([{"id", "query"}])
   end
 end

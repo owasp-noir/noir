@@ -23,3 +23,8 @@ class Helper:
 @other.http
 def unrelated(request):
     pass
+
+if False:
+    @ff.http
+    def disabled(request):
+        pass

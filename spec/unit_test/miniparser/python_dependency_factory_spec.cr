@@ -198,3 +198,26 @@ describe Noir::PythonDependencyFactory do
       PYTHON
   end
 end
+
+describe Noir::PythonDependencyFactory do
+  it "shares only marker syntax between invocations and bounds retained expressions" do
+    factory = Noir::PythonDependencyFactory
+    cache = Noir::PythonDependencyFactory::MarkerCache.new
+    make = ->(suffix : String, key : String) do
+      index = Noir::PythonSourceIndex.new(<<-PY)
+        def make(key):
+            def read(value: str = Query(alias=key, description="#{suffix}")): pass
+            return read
+        PY
+      invocation = factory.invocation("Depends(make('#{key}'))").not_nil!
+      factory.bind(index, index.functions.first, invocation, index, Int32::MAX, markers: cache).not_nil!.aliases["value"]
+    end
+    make.call("same", "first").should eq("first")
+    make.call("same", "second").should eq("second")
+    make.call("a" * 1024, "long").should eq("long")
+    cache.size.should eq(1)
+    128.times { |i| make.call(i.to_s, "next").should eq("next") }
+    cache.size.should eq(128)
+    make.call("same", "last").should eq("last")
+  end
+end

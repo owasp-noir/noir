@@ -1,0 +1,3 @@
+nested_yaml_route:
+    path: /yaml
+    methods: [GET]

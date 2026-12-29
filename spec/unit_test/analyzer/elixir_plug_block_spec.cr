@@ -92,3 +92,43 @@ describe Analyzer::Elixir::Plug do
     })
   end
 end
+
+describe "Plug indexed request reads" do
+  it "separates route options from nested body reads and specializes multi-verb matches" do
+    routes = plug_routes(<<-EX)
+      use Plug.Router
+      match "/a", via: [:get, # :delete
+        :post], private: %{a: conn.params["outside"]} do
+        if enabled?() do
+          conn.params |> Map.get("q", "")
+          conn |> get_req_header("accept")
+          Other.get_req_header(conn, "no")
+          Access.fetch!(conn.req_cookies, "theme")
+        end
+      end
+      get "/b", do: Map.fetch(conn.query_params, "page")
+      EX
+    routes.transform_values(&.sort).should eq({
+      "GET /a"  => ["accept:header", "q:query", "theme:cookie"],
+      "POST /a" => ["accept:header", "q:form", "theme:cookie"],
+      "GET /b"  => ["page:query"],
+    })
+  end
+
+  it "admits a router containing only string sigils or a comment before the path" do
+    plug_routes(%(get ~S|/hello|, do: :ok)).keys.should eq(["GET /hello"])
+    plug_routes("post(\n # path\n ~s(/create), do: :ok)").keys.should eq(["POST /create"])
+  end
+end
+
+describe "Plug route locations" do
+  it "records the registration line on every verb for forward resolution" do
+    analyzer = Analyzer::Elixir::Plug.new(create_test_options)
+    endpoints = analyzer.analyze_content(<<-EX, "lib/router.ex")
+      use Plug.Router
+      match "/items", via: [:get, :post], do: conn.params["key"]
+      forward "/admin", to: AdminRouter
+      EX
+    endpoints.map(&.details.code_paths.first.line).should eq([2, 2, 3])
+  end
+end

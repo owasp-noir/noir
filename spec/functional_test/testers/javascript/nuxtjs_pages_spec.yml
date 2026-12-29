@@ -1,0 +1,132 @@
+# Nuxt 4: the page table of `app/pages/`, layers and `extendPages()`.
+# Absent on purpose, each checked against a running Nuxt 4.7.1: `/legacy` (root
+# `pages/` beside `app/`), `/bare` (no nuxt.config), `/draft`, `/about.spec`,
+# `/helper` (no component), `/account` and `/hub` (moved by `definePageMeta`),
+# `/pushed`, `/pushed-short` and `/pushed-view` (moved by their component),
+# `/never` and `/dead` (`modules/idle.ts` never registers them), `/shadowed`
+# (the app's `about.vue` wins), `/not-a-page` and `/unlisted`. `/computed` and `/region/*` have no literal path.
+fixture: fixtures/javascript/nuxtjs_pages/
+counts: {techs: 1, endpoints: 46}
+endpoints:
+  - url: "/api/hello"
+    method: "GET"
+  - url: "/exports"
+    method: "GET"
+  - url: "/"
+    method: "GET"
+  - url: "/about"
+    method: "GET"
+  - url: "/posts/:id"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/blog"
+    method: "GET"
+  - url: "/users-:group/:id"
+    method: "GET"
+    params:
+      - {name: "group", type: "path"}
+      - {name: "id", type: "path"}
+  - url: "/parent"
+    method: "GET"
+  - url: "/parent/child"
+    method: "GET"
+  - url: "/docs/:slug"
+    method: "GET"
+    params:
+      - {name: "slug", type: "path"}
+  - url: "/wiki/:trail"
+    method: "GET"
+    params:
+      - {name: "trail", type: "path"}
+  - url: "/help"
+    method: "GET"
+  - url: "/help/:topic"
+    method: "GET"
+    params:
+      - {name: "topic", type: "path"}
+  - url: "/store/deals"
+    method: "GET"
+  - url: "/store/:lang/deals"
+    method: "GET"
+    params:
+      - {name: "lang", type: "path"}
+  - url: "/pricing"
+    method: "GET"
+  - url: "/clearance/:sku"
+    method: "GET"
+    params:
+      - {name: "sku", type: "path"}
+  - url: "/compare/{left}-vs-{right}"
+    method: "GET"
+    params:
+      - {name: "left", type: "path"}
+      - {name: "right", type: "path"}
+  - url: "/staff/:userid"
+    method: "GET"
+    params:
+      - {name: "userid", type: "path"}
+  - url: "/stats"
+    method: "GET"
+  - url: "/files/release.notes"
+    method: "GET"
+  - url: "/gallery/components/Card"
+    method: "GET"
+  - url: "/team/members"
+    method: "GET"
+  - url: "/plain"
+    method: "GET"
+  - url: "/my/:section"
+    method: "GET"
+    params:
+      - {name: "section", type: "path"}
+  - url: "/imprint"
+    method: "GET"
+  - url: "/legal"
+    method: "GET"
+  - url: "/terms"
+    method: "GET"
+  - url: "/old-home"
+    method: "GET"
+  - url: "/center"
+    method: "GET"
+  - url: "/center/desk"
+    method: "GET"
+  - url: "/admin"
+    method: "GET"
+  - url: "/reports/:year"
+    method: "GET"
+    params:
+      - {name: "year", type: "path"}
+  - url: "/promo/:slug"
+    method: "GET"
+    params:
+      - {name: "slug", type: "path"}
+  - url: "/preview"
+    method: "GET"
+  - url: "/campaign/:code"
+    method: "GET"
+    params:
+      - {name: "code", type: "path"}
+  - url: "/moved"
+    method: "GET"
+  - url: "/shown"
+    method: "GET"
+  - url: "/later"
+    method: "GET"
+  - url: "/shop"
+    method: "GET"
+  - url: "/shop/cart"
+    method: "GET"
+  - url: "/shop/item/:sku"
+    method: "GET"
+    params:
+      - {name: "sku", type: "path"}
+  - url: "/shop-help"
+    method: "GET"
+  - url: "/second-call"
+    method: "GET"
+  - url: "/hooked"
+    method: "GET"
+  - url: "/listed"
+    method: "GET"

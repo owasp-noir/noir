@@ -183,6 +183,26 @@ Javalin:
       - {path: pom.xml, content: "<groupId>io.javalin</groupId>"}
       - {path: App.java, content: "import java.util.List;"}
 
+Jsf:
+  key: java_jsf
+  gate: {extensions: [.xhtml], basenames: [web.xml]}
+  match:
+    any:
+      - all:
+          - files: {extensions: [.xhtml]}
+          - regex: 'xmlns(?::[\w.-]+)?\s*=\s*["''](?:jakarta\.faces\.(?:html|core|facelets)|https?://(?:xmlns\.jcp\.org|java\.sun\.com)/jsf/(?:html|core|facelets))["'']'
+      - all:
+          - files: {basenames: [web.xml]}
+          - regex: '\b(?:jakarta|javax)\.faces\.webapp\.FacesServlet\b'
+  examples:
+    match:
+      - {path: view.xhtml, content: '<html xmlns:h="jakarta.faces.html">'}
+      - {path: page.xhtml, content: '<body xmlns:f="http://java.sun.com/jsf/core">'}
+      - {path: WEB-INF/web.xml, content: '<servlet-class>javax.faces.webapp.FacesServlet</servlet-class>'}
+    no_match:
+      - {path: page.xhtml, content: '<html xmlns="http://www.w3.org/1999/xhtml">'}
+      - {path: notes.txt, content: 'jakarta.faces.webapp.FacesServlet'}
+
 Micronaut:
   key: java_micronaut
   files: {extensions: [.java, .kt]}

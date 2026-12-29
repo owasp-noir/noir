@@ -43,6 +43,26 @@ describe OutputBuilderOasCommon do
   helper = OasCommonTestHelper.new
 
   {% for builder_type in [OutputBuilderOas2, OutputBuilderOas3] %}
+    it "omits logging-only reads from {{ builder_type.id }} and keeps independently used inputs" do
+      observed = Param.new("trace", "", "query")
+      observed.add_tag(Tag.new("logging-only", "Read by a logging dependency", "python_fastapi"))
+      unrelated = Param.new("keep", "", "header")
+      unrelated.add_tag(Tag.new("logging-only", "Custom tag", "other"))
+      endpoint = Endpoint.new("/log", "GET", [observed, unrelated])
+      other = Endpoint.new("/both", "GET", [observed])
+      other.push_param(Param.new("trace", "", "query"))
+      other.params.first.logging_only?.should be_false
+      endpoint.params.first.logging_only?.should be_true
+
+      builder = {{ builder_type }}.new(create_test_options)
+      builder.io = IO::Memory.new
+      builder.print([endpoint, other])
+      paths = JSON.parse(builder.io.to_s)["paths"]
+      paths["/log"]["get"]["parameters"].as_a.map(&.["name"].as_s).should eq(["keep"])
+      paths["/both"]["get"]["parameters"].as_a.map(&.["name"].as_s).should eq(["trace"])
+      endpoint.params.size.should eq(2)
+    end
+
     it "preserves numeric and boolean parameter enums when {{ builder_type.id }} merges operations" do
       endpoints = [1_i64, 2_i64].map do |version|
         endpoint = Endpoint.new("/versions", "GET")

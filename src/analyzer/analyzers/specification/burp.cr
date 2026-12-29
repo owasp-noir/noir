@@ -22,12 +22,7 @@ module Analyzer::Specification
     end
 
     private def process_file(content : String, path : String)
-      # `NONET` blocks the parser from fetching external entities over the
-      # network. Crystal's default already skips external-entity *substitution*,
-      # but layering NONET on top keeps a malicious sitemap from turning the
-      # analyzer into an SSRF gadget even if a future option change enables
-      # NOENT.
-      doc = Noir::XmlComments.parse(content, XML::ParserOptions::NONET)
+      doc = Noir::XmlComments.parse(content)
       root = doc.root
       return unless root && root.name == "items"
 

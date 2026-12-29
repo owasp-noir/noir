@@ -42,15 +42,23 @@ describe Noir::XmlComments do
     Noir::XmlComments.strip(doctype + "<!-- gone --><r/>").should eq(doctype + "<r/>")
   end
 
+  it "rejects duplicate attributes instead of returning a recovered document" do
+    expect_raises(XML::Error) do
+      Noir::XmlComments.parse(%(<r id="1" id="2"/>))
+    end
+  end
+
   # libxml2 copies the comment text parsed so far into every error it raises
   # inside a comment, and each `--` is one: 400k of them took ~15s, 200k
   # unterminated `<!--` ~6s.
   it "parses comment-heavy documents in linear time" do
     hyphens = "<r><!-- " + "-- " * 400_000 + "--><s>x</s></r>"
     openers = "<r><!-- c --><s>x</s>" + "<!--" * 400_000 + "</r>"
+    # The unterminated comment consumes the closing tag.
+    Noir::XmlComments.strip(openers).should eq("<r><s>x</s>")
     elapsed = Time.measure do
       Noir::XmlComments.parse(hyphens).xpath_string("string(//s)").should eq("x")
-      Noir::XmlComments.parse(openers).xpath_string("string(//s)").should eq("x")
+      expect_raises(XML::Error) { Noir::XmlComments.parse(openers) }
     end
     elapsed.should be < 2.seconds
 

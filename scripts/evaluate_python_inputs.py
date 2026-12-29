@@ -8,7 +8,12 @@ import subprocess
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1] / "spec" / "functional_test"
-CHALLENGES = {"flask_computed_keys_spec.yml", "flask_key_updates_spec.yml", "flask_header_sources_spec.yml"}
+CHALLENGES = {
+    "fastapi_request_model_spec.yml",
+    "fastapi_request_flow_spec.yml", "starlette_request_keys_spec.yml",
+    "flask_computed_keys_spec.yml", "flask_key_updates_spec.yml",
+    "flask_header_sources_spec.yml", "flask_helper_chains_spec.yml",
+}
 
 
 def labels(spec):

@@ -141,6 +141,17 @@ java_jsp:
     websocket: false
   context: {guards: true}
 
+java_jsf:
+  framework: "Jakarta Faces (JSF)"
+  language: "Java"
+  similar: ["jsf", "java-jsf", "java_jsf", "jakarta-faces", "java-server-faces"]
+  supported:
+    endpoint: true
+    method: true
+    params: {query: true, path: false, body: true, header: false, cookie: false}
+    static_path: false
+    websocket: false
+
 java_micronaut:
   framework: "Micronaut"
   language: "Java"

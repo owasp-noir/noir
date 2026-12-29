@@ -108,6 +108,27 @@ noir scan /path/to/my/project -f json -T --include callee --ai-context
 | `exclude_techs` | CSV | `--exclude-techs` | Drop techs from the final set after detection |
 | `concurrency` | int | `--concurrency` / `NOIR_CONCURRENCY` | Worker count (default: CPU count clamped to 4-32). Precedence: flag > `NOIR_CONCURRENCY` > config > default |
 
+### Spring deployment settings
+
+Use `spring_config` in a scan's YAML file to reproduce a deployment offline. Run `noir scan . --config-file ./staging.yaml`. The settings apply to all Spring modules in that scan. Use separate scans for deployments with different values.
+
+```yaml
+spring_config:
+  environment:
+    SPRING_PROFILES_ACTIVE: staging
+    SERVER_SERVLET_CONTEXT_PATH: /store
+    CATALOG_VERSION: v2
+  imports:
+    "configserver:https://config.example":
+      catalog.path: books
+```
+
+If the application declares `spring.config.import=optional:configserver:https://config.example`, a controller mapped to `/${catalog.version:v1}/${catalog.path:items}` resolves to `/store/v2/books`.
+
+- `environment` supplies explicit variables for path placeholders, profiles and path prefixes. A variable can also hold configuration text for a Boot `env:NAME` or `env:NAME[.yaml]` import. The default format is properties.
+- `imports` maps an exact location, without the `optional:` prefix, to a flat map or a Config Server response with `propertySources[].source` maps. The first source wins. Only matching active imports apply. An absent snapshot contributes no values.
+- Noir reads these settings offline. It does not read the scanner's environment for Spring values, contact the server or open files named by imports. Supply only non-sensitive route settings. Resolved values can appear in endpoint output.
+
 ### Output
 
 | Key | Type | CLI equivalent | Notes |
