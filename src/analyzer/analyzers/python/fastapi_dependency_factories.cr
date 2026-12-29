@@ -17,7 +17,7 @@ module Analyzer::Python
 
     private def dependency_factory_params(expression, row, route_path, source, path, base_path, depth, *, side_effect : Bool = false, handler_name : ::String? = nil) : Array(Param)
       invocation = Noir::PythonDependencyFactory.invocation(expression) || return [] of Param
-      caller = FactoryIndex.parse(source)
+      caller = python_syntax(dependency_lines(path, source))
       return [] of Param unless caller.import_target(invocation.marker, nil, row).in?(
                                   "fastapi.Depends", "fastapi.Security", "fastapi.params.Depends", "fastapi.params.Security")
 
@@ -29,7 +29,7 @@ module Analyzer::Python
         file, kind = fastapi_import(head, path, source, base_path) || return [] of Param
         path = file
         source = read_file_content(file)
-        index = FactoryIndex.parse(source)
+        index = python_syntax(dependency_lines(path, source))
         # A module exposes top-level functions. An imported class exposes
         # its own methods, even if a same-named function exists in its file.
         if kind == Noir::ImportGraph::Python::PackageType::FILE
