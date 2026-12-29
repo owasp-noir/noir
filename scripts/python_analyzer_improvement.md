@@ -1903,3 +1903,245 @@ and 13,031 core examples (62,279 total). The separate Python functional
 filter passed 530 examples. All counts were free of failures, errors
 and pending examples. Local test counts and measurements precede the
 rebase onto the updated main branch.
+
+## Flask helper chains and resident memory (rounds 623–672)
+
+Start from `d9620e278`. Each round covers a distinct read, control or
+measurement. Related cases share builds and scans.
+
+### Source audit
+
+In the six Python files from httpbin 0.10.2, the GET handlers `cache`,
+`cache_control` and `etag` can all call `view_get`. That view calls
+`get_dict`, which constructs its dictionary before selecting keys.
+It calls `get_url(request)` and `get_headers()`. The former tests three
+forwarding headers, with short-circuit evaluation. The latter checks
+whether `show_env` is in the query when its default flag is true.
+These are possible reads on a path through each handler. They need
+not all execute on every request.
+
+Check the twelve tuples below against the baseline and branch using
+`bin/noir scan <source-directory> --strict --no-log -f json`.
+The table is a partial reference for httpbin.
+
+| Round | GET path | Source | Name |
+| ---: | --- | --- | --- |
+| 623 | `/cache` | header | `X-Forwarded-Proto` |
+| 624 | `/cache` | header | `X-Forwarded-Protocol` |
+| 625 | `/cache` | header | `X-Forwarded-Ssl` |
+| 626 | `/cache` | query | `show_env` |
+| 627 | `/cache/<int:value>` | header | `X-Forwarded-Proto` |
+| 628 | `/cache/<int:value>` | header | `X-Forwarded-Protocol` |
+| 629 | `/cache/<int:value>` | header | `X-Forwarded-Ssl` |
+| 630 | `/cache/<int:value>` | query | `show_env` |
+| 631 | `/etag/<etag>` | header | `X-Forwarded-Proto` |
+| 632 | `/etag/<etag>` | header | `X-Forwarded-Protocol` |
+| 633 | `/etag/<etag>` | header | `X-Forwarded-Ssl` |
+| 634 | `/etag/<etag>` | query | `show_env` |
+
+### Runtime check
+
+With Flask 2.2.5 and Werkzeug 2.3.8, run
+`python3 scripts/check_python_helper_chains.py bin/noir`. The checker
+generates a fixed Flask application and runs its handlers in local
+test contexts. Every input contains the same key, `Sample`, with a
+different value per location. The return value identifies the location
+that reached the lookup. The two outer helpers each call a relay which
+forwards the inputs as reordered keyword arguments. The test executes
+only its own templates.
+
+| Round | Entry call | Mapping | Argument style |
+| ---: | --- | --- | --- |
+| 635 | `readers.lookup` | `request.args` | positional |
+| 636 | `readers.lookup` | `request.args` | keyword |
+| 637 | `readers.lookup` | `request.form` | positional |
+| 638 | `readers.lookup` | `request.form` | keyword |
+| 639 | `readers.lookup` | `request.headers` | positional |
+| 640 | `readers.lookup` | `request.headers` | keyword |
+| 641 | `readers.lookup` | `request.cookies` | positional |
+| 642 | `readers.lookup` | `request.cookies` | keyword |
+| 643 | `outer` | `request.args` | positional |
+| 644 | `outer` | `request.args` | keyword |
+| 645 | `outer` | `request.form` | positional |
+| 646 | `outer` | `request.form` | keyword |
+| 647 | `outer` | `request.headers` | positional |
+| 648 | `outer` | `request.headers` | keyword |
+| 649 | `outer` | `request.cookies` | positional |
+| 650 | `outer` | `request.cookies` | keyword |
+| 651 | `qualified` | `request.args` | positional |
+| 652 | `qualified` | `request.args` | keyword |
+| 653 | `qualified` | `request.form` | positional |
+| 654 | `qualified` | `request.form` | keyword |
+| 655 | `qualified` | `request.headers` | positional |
+| 656 | `qualified` | `request.headers` | keyword |
+| 657 | `qualified` | `request.cookies` | positional |
+| 658 | `qualified` | `request.cookies` | keyword |
+
+| Round | Control | Expected behavior |
+| ---: | --- | --- |
+| 659 | Third helper reads `request.method` | Keep GET query and POST form fields separate |
+| 660 | Two calls to one function | Preserve both independent inputs and keys |
+| 661 | Qualified factory | Read headers through a returned dictionary |
+| 662 | Parameter or local hides the imported module | Ignore the original receiver |
+| 663 | Replacement of a module member | Preserve earlier calls only |
+| 664 | Unreachable assignment | Retain the active import and function |
+| 665 | Rebound import or local function | Drop the stale query and cookie |
+| 666 | Earlier class member with the same name | Use the module function |
+| 667 | Mapping updated before forwarding | Exclude the local key and keep the remote key |
+| 668 | Recursive and wide call graphs | Bound traversal and preserve shallow reads |
+| 669 | Existing examples and Airflow | Check earlier operation and field identities |
+| 670 | Fresh CLI processes | Compare time and peak RSS on five inputs |
+| 671 | Linux mapping samples | Separate executable pages from anonymous memory |
+| 672 | Review and validation | Run focused tests, the full suite and Python functional checks |
+
+### Accuracy and limits
+
+| Typed input set | Base TP / FP / FN | Branch TP / FP / FN |
+| --- | --- | --- |
+| 12 selected httpbin reads | 0 / — / 12 | 12 / — / 0 |
+| Generated chains | 0 / 0 / 24 | 24 / 0 / 0 |
+| New 14-operation fixture | 1 / 2 / 7 | 8 / 0 / 0 |
+| Three earlier challenge fixtures | 52 / 0 / 0 | 52 / 0 / 0 |
+| 50 other fully labeled fixtures | 420 / 0 / 0 | 420 / 0 / 0 |
+
+Both builds found all 81 httpbin operations and all 21 earlier selected
+query reads. The complete field delta was exactly the twelve audited
+additions, with no losses. The fixture false positives were reads inside
+a replaced import and a replaced local function. The 24 generated cases
+cover related code paths. These scores describe the selected inputs
+only. The other fixture sets retained their 332 and 55 operations.
+The earlier method, property and computed-key checks were unchanged.
+
+Both Airflow Core 3.0.6 comparisons were unchanged. With the API files
+alone, 99 public operations and 305 of 335 documented fields matched.
+Including the same eight model files brought the total to 335. All 73
+reads outside the contract still have source evidence.
+
+The helper walker uses the module event window for an unguarded helper
+and specializes the source by verb for a method guard. Cache entries
+include the function row so two functions in one index stay distinct.
+The resolver requires a unique module binding, including for an
+imported module accessed through a single receiver. Repeated imports,
+dynamic rebinding, arbitrary object methods and a fourth hop remain
+outside this model.
+
+The new third hop stops once the per-handler visit set reaches 1,024
+entries, including earlier levels. Direct and second-level reads can
+still follow. In a stress check, two helpers led to 160 calls to a
+third function with different literal keys. The scan found all 160,
+plus a later second-level header and a direct cookie. With 1,200 calls,
+the limit left 1,022 deep keys and both shallower fields. Very broad
+graphs can therefore still have missing inputs.
+
+### CLI measurements
+
+Use Crystal 1.22.0 debug builds from `just build` on Linux. Run fresh
+processes pinned to CPU 2 without compilation. Alternate the order in
+each pair and take medians. For the two 1,000-route projects, run
+`scripts/benchmark_python_cli.py BASE BRANCH --pairs 12` with Python
+and repeat with `--helpers` to put each pair of reads in its own
+function. The script checks every route and both typed fields.
+Use the earlier 96-key and 960-key projects and the six httpbin files.
+Validate every scan against its expected field set.
+
+The first run compared a saved copy of the baseline with the branch
+at its linker output path. To control for file placement, repeat
+using fresh `cp --reflink=never` copies of both binaries, verified by
+`cmp`. Keep the two series separate. Times are in ms and peak RSS
+from `wait4` is in KiB.
+
+| Series | Input | Pairs | Base wall | Branch wall | Base CPU | Branch CPU | Base peak | Branch peak |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | httpbin | 24 | 454.37 | 447.03 | 446.03 | 444.65 | 53516 | 55386 |
+| First | 96 keys | 24 | 372.17 | 376.04 | 369.75 | 373.67 | 48958 | 50484 |
+| First | 960 keys | 12 | 621.94 | 619.23 | 620.57 | 616.83 | 68612 | 70584 |
+| First | 1,000 decorators | 12 | 685.73 | 770.32 | 683.71 | 723.98 | 71066 | 74280 |
+| First | 1,000 helpers | 12 | 873.96 | 777.45 | 855.70 | 712.92 | 78608 | 78222 |
+| Copies | httpbin | 24 | 468.18 | 461.26 | 465.54 | 449.92 | 62322 | 62374 |
+| Copies | 96 keys | 24 | 392.93 | 407.85 | 371.95 | 381.90 | 57334 | 57404 |
+| Copies | 960 keys | 12 | 776.01 | 796.56 | 759.99 | 749.07 | 77180 | 77060 |
+| Copies | 1,000 decorators | 12 | 750.23 | 776.29 | 727.48 | 752.22 | 78904 | 80726 |
+| Copies | 1,000 helpers | 12 | 1069.52 | 835.86 | 1015.87 | 821.59 | 86700 | 84822 |
+
+The helper workload ran 11.0% faster in the first comparison and
+21.8% faster with matched copies. Its peak RSS fell by 386 and
+1,878 KiB respectively. Plain decorators regressed in both series,
+including a 3.5% slowdown and an increase of 1,822 KiB with matched
+copies. The 96-key input also slowed down. Neither a general speedup
+nor a general reduction in peak RSS follows from these experiments.
+
+### Separating RSS components
+
+Run `python3 scripts/profile_python_rss.py DIRECTORY BASE BRANCH --runs 12`
+on CPU 2 separately from the timing tests. The sampler reads Linux
+`/proc/PID/smaps`, sleeps 4 ms between samples and selects the highest
+observed total for each process. It assigns anonymous pages first,
+including those inside file mappings. Code and data below are the
+remaining executable and non-executable pages mapped from the CLI
+binary. Other mappings are omitted. The values are independent
+medians in KiB. Sampling can miss peaks and adds overhead.
+
+| Series | Input | Base anonymous | Branch anonymous | Base code | Branch code | Base data | Branch data |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | httpbin | 25876 | 25790 | 20572 | 22084 | 4468 | 4486 |
+| First | 96 keys | 22080 | 22090 | 19740 | 21278 | 4460 | 4372 |
+| First | 960 keys | 41972 | 41996 | 19912 | 21264 | 4500 | 4484 |
+| First | 1,000 decorators | 45534 | 45804 | 18564 | 20572 | 4476 | 4466 |
+| First | 1,000 helpers | 52580 | 50310 | 19010 | 21366 | 4500 | 4376 |
+| Copies | httpbin | 25896 | 25754 | 27876 | 27942 | 5940 | 5912 |
+| Copies | 96 keys | 22030 | 22102 | 26708 | 26738 | 5952 | 5854 |
+| Copies | 960 keys | 41964 | 41988 | 26484 | 26712 | 6008 | 5914 |
+| Copies | 1,000 decorators | 45522 | 45548 | 24310 | 25898 | 5864 | 5864 |
+| Copies | 1,000 helpers | 52586 | 50316 | 25572 | 26314 | 5902 | 5842 |
+
+Helper scans consistently used 2,270 KiB less anonymous memory.
+With matched copies on plain decorators, the anonymous difference was
+26 KiB and the executable code difference was 1,588 KiB. The code
+mapping accounts for most of that sampled increase.
+
+To investigate the previous round, repeat the same sampling on its
+saved baseline (`9c14ceb60`) and a fresh build of the changes before
+the rebase. To reconstruct that source, apply just the twelve files
+changed in PR #4833 to its original baseline. Also run a copy made
+with `strip --strip-debug` and compare the executable load segment
+byte for byte. Then repeat with verified byte-identical copies of both
+unstripped binaries, keeping the linker output as a third control.
+Each series used 12 processes per binary and input.
+
+| Previous comparison | Input | Total | Anonymous | Code | Data |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Saved base | httpbin | 52922 | 27604 | 18484 | 4152 |
+| Rebuilt branch | httpbin | 56722 | 27682 | 21988 | 4496 |
+| Debug sections removed | httpbin | 53500 | 27634 | 19006 | 4218 |
+| Base copy | httpbin | 63312 | 27596 | 27478 | 5780 |
+| Branch copy | httpbin | 63932 | 27876 | 27200 | 6168 |
+| Same branch, linker output | httpbin | 56310 | 27658 | 21678 | 4512 |
+| Saved base | 96 keys | 48194 | 24200 | 17346 | 4088 |
+| Rebuilt branch | 96 keys | 51804 | 24198 | 20596 | 4526 |
+| Debug sections removed | 96 keys | 48914 | 24198 | 17888 | 4224 |
+| Base copy | 96 keys | 58410 | 24224 | 26064 | 5698 |
+| Branch copy | 96 keys | 58886 | 24196 | 26250 | 6104 |
+| Same branch, linker output | 96 keys | 52296 | 24202 | 21002 | 4480 |
+
+On httpbin, 3,504 KiB of additional executable pages accompanied
+the initial 3,800 KiB increase. Even the byte-identical branch copy
+and linker output differed by 7,622 KiB in total. Removing debug
+sections changed the file and did not isolate the effect of debug
+information. In eight more pairs on the same branch copy, alternating
+a full sequential read with per-file `POSIX_FADV_DONTNEED` advice
+before each run gave sampled totals of 53,194 and 53,264 KiB.
+The advice is a hint and cannot guarantee a cold cache. These tests
+locate the largest variation in file-backed mappings. They leave
+the underlying OS behavior and the remaining RSS regression open.
+
+### Validation for rounds 623–672
+
+Review caught inactive writes blocking resolution and repeated checks
+of the same module's mapping constructors. The focused tests passed
+220 examples. The eight Python tests for scoring and memory accounting,
+`just check`, `just build` and the strict 136-endpoint Crystal smoke
+scan passed.
+The serial `just test-compact` run passed 47,298 runner, 2,270 component
+and 13,184 core examples (62,752 total). The Python functional filter
+passed 538 examples. Both runs had zero failures, errors or pending
+examples. Local results and benchmarks precede the rebase.
