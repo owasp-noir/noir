@@ -21,6 +21,51 @@ ensure
 end
 
 describe "Rust project route composition", tags: "functional" do
+  it "keeps local Axum mount constants scoped to their own use sites" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      const ROOT: &str = "/outer";
+      fn first() -> Router {
+          const ROOT: &str = "/one";
+          let r = Router::new().route("/a", get(show));
+          Router::new().nest(ROOT, r)
+      }
+      fn second() -> Router {
+          const ROOT: &str = "/two";
+          Router::new().nest(ROOT, Router::new().route("/b", post(save)))
+      }
+      fn third() -> Router {
+          Router::new().nest(ROOT, Router::new().route("/c", get(show)))
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/one/a", "/outer/c", "/two/b"])
+  end
+
+  it "shares the only routing file with the utoipa index and still resolves external handlers" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, %(pub async fn show() {}))
+      mod users;
+      #[utoipa::path(get, path = "/ping")] fn ping() {}
+      fn app() -> OpenApiRouter {
+          let api = OpenApiRouter::new().routes(routes!(ping));
+          OpenApiRouter::new().nest("/v1", api).route("/user", get(users::show))
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/user", "/v1/ping"])
+    routes.find! { |e| e.url == "/user" }.handler.try(&.name).should eq("show")
+  end
+
+  it "keeps mount-only files and skips token trees without losing adjacent Axum builders" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, <<-USERS)
+      mod users;
+      fn app() -> Router { Router::new().nest("/v1", users::routes()) }
+      RUST
+      pub fn routes() -> Router {
+          template! { nested! { Router::new().route("/example", get(example)) } }
+          Router::new().route("/show", get(show))
+      }
+      USERS
+    routes.map(&.url).should eq(["/v1/show"])
+  end
+
   it "follows re-exported modules through facades without mixing sibling routers" do
     modules = {
       "facade.rs"  => "pub use super::exports::*;",

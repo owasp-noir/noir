@@ -96,14 +96,42 @@ module Analyzer::Rust
       @large_sources_mutex.synchronize { @large_sources[file] ||= reduced }
     end
 
+    private alias PrefixInput = Tuple(String, Bool, Bool)
+    @registration_files : Array(String)?
+    @deferred_index : Array(PrefixInput)?
+
+    protected def indexed_scan_files : Array(String)?
+      @registration_files || super
+    end
+
     def analyze
-      @utoipa_prefix, @cross_nest_prefix = build_cross_file_prefix_indexes
+      # Classify each file once. A module can mount other routers without
+      # registering handlers itself, so the two candidate lists differ.
+      registrations = [] of String
+      indexes = [] of PrefixInput
+      accepted_rust_files.each do |path|
+        source = read_file_content(path)
+        registrations << path if source.matches?(ROUTE_EVIDENCE_RE)
+        cross_nest = source.matches?(CROSS_NEST_EVIDENCE_RE)
+        utoipa = source.matches?(UTOIPA_INDEX_EVIDENCE_RE)
+        indexes << {path, cross_nest, utoipa} if cross_nest || utoipa
+      end
+      @registration_files = registrations
+      # If only one file contributes to both passes, build the indexes
+      # inside its worker so parse_rust can borrow the same live tree.
+      if indexes.size == 1 && registrations.size == 1 && registrations.first == indexes.first[0]
+        @deferred_index = indexes
+      else
+        @utoipa_prefix, @cross_nest_prefix = build_cross_file_prefix_indexes(indexes)
+      end
       @external_handler_context_cache_mutex.synchronize do
         @external_handler_context_cache.clear
         @external_handler_miss_cache.clear
       end
       super
     ensure
+      @registration_files = nil
+      @deferred_index = nil
       @large_sources.clear
     end
 
@@ -128,9 +156,8 @@ module Analyzer::Rust
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
       source = read_file_content(path)
-      # Cross-file mounts have already been indexed. Only these registration
-      # forms can emit locally, regardless of trivia before their arguments.
-      return endpoints unless source.matches?(ROUTE_EVIDENCE_RE)
+      # Direct analyze_file calls have not passed through the project filter.
+      return endpoints unless @registration_files || source.matches?(ROUTE_EVIDENCE_RE)
       source = production_source(path, source)
       code = evidence_view(source)
       test_regions = Noir::RustCfg.test_regions(source, code)
@@ -138,15 +165,18 @@ module Analyzer::Rust
       include_callee = callees_needed?
 
       Noir::TreeSitter.parse_rust(source) do |root|
+        if deferred = @deferred_index
+          @utoipa_prefix, @cross_nest_prefix = build_cross_file_prefix_indexes(deferred, source)
+        end
         function_index = build_function_index(root, source, test_regions)
         handler_context_cache = {} of String => HandlerContext
         local_handlers = {} of Tuple(Int32, String) => LibTreeSitter::TSNode
         # Collect mount arguments during the function walk. Only resolve
         # them once we know which factory names are ambiguous.
         mounts = [] of MountTarget if active_evidence?(code || source, CROSS_NEST_EVIDENCE_RE, test_regions)
-        router_functions, ambiguous = build_router_function_index(root, source, path, test_regions, local_handlers, mounts)
-        mounts = nil if mounts.try(&.empty?)
         bindings = RouterBindings.new(source, test_regions, function_index)
+        router_functions, ambiguous = build_router_function_index(root, source, path, test_regions, local_handlers, mounts, bindings)
+        mounts = nil if mounts.try(&.empty?)
         forwarders = route_forwarders(function_index, source, ambiguous)
         merged_router_names = Set(String).new
         if mounts
@@ -172,7 +202,9 @@ module Analyzer::Rust
           mounted_router_names.add(fn_name)
           relocated[fn_name] = prefixes
         end
-        nested_router_prefixes = if mounts
+        # Inline values are expanded by the builder walk itself. Only
+        # named factories need a separate pass to seed the replay queue.
+        nested_router_prefixes = if mounts && !mounted_router_names.empty?
                                    collect_nested_router_prefixes(root, source, path, test_regions, "", mounted_router_names, bindings, mounted_router_ranges, merged_router_names)
                                  else
                                    {} of String => Array(String)
@@ -398,6 +430,7 @@ module Analyzer::Rust
         next if node_inside_byte_ranges?(node, skip_ranges) || RustEngine.inside_test_region?(node, test_regions)
 
         kind = Noir::TreeSitter.rust_node_type(node)
+        next if kind == "token_tree" && !Noir::TreeSitter.node_has_error?(node)
         if prefix.empty? && kind == "function_item"
           if name = router_function_name(node, source)
             next if mounted_router_names.includes?(name)
@@ -418,7 +451,7 @@ module Analyzer::Rust
             next
           end
 
-          if mount = extract_mount_call(node, source, path)
+          if mount = extract_mount_call(node, source, path, bindings)
             nest_prefix, nested_router = mount
             mount_targets(nested_router, nest_prefix, source, path, bindings).each do |relative, resolved_router|
               next if bindings.forwarded.includes?(node_byte_range(resolved_router))
@@ -464,7 +497,7 @@ module Analyzer::Rust
     NEST_NAMES = Set{"nest", "nest_api_service"}
 
     private def extract_mount_call(call : LibTreeSitter::TSNode,
-                                   source : String, path : String) : Tuple(String?, LibTreeSitter::TSNode)?
+                                   source : String, path : String, bindings : RouterBindings? = nil) : Tuple(String?, LibTreeSitter::TSNode)?
       name = field_call_name(call, source) || return
       if name == "merge"
         arg = named_arguments(call).first? || return
@@ -473,8 +506,15 @@ module Analyzer::Rust
       return unless NEST_NAMES.includes?(name)
       args = named_arguments(call)
       return unless args.size >= 2
-      prefix = resolve_rust_str(args[0], source, path) || local_mount_literal(args[0], source) || return
+      prefix = mount_path(args[0], source, path, bindings) || return
       {prefix, args[1]}
+    end
+
+    private def mount_path(node : RouterNode, source : String, path : String, bindings : RouterBindings?) : String?
+      if bindings && Noir::TreeSitter.rust_node_type(node) == "identifier"
+        return bindings.mount_prefix(node) { resolve_rust_str(node, source, path) || local_mount_literal(node, source) }
+      end
+      resolve_rust_str(node, source, path) || local_mount_literal(node, source)
     end
 
     # A function-local path constant is invisible to file-level lookup.
@@ -568,6 +608,7 @@ module Analyzer::Rust
         next if node_inside_byte_ranges?(node, skip_ranges) || RustEngine.inside_test_region?(node, test_regions)
 
         kind = Noir::TreeSitter.rust_node_type(node)
+        next if kind == "token_tree" && !Noir::TreeSitter.node_has_error?(node)
         if kind == "function_item"
           if name = router_function_name(node, source)
             next if skip_function_names.includes?(name)
@@ -577,7 +618,7 @@ module Analyzer::Rust
         if kind == "call_expression"
           receiver = chain_receiver(node)
 
-          if mount = extract_mount_call(node, source, path)
+          if mount = extract_mount_call(node, source, path, bindings)
             nest_prefix, nested_router = mount
             stack << {receiver, active_prefix, skip_ranges, nil, false} if receiver
             mount_targets(nested_router, nest_prefix, source, path, bindings).each do |relative, resolved_router|
@@ -1276,22 +1317,34 @@ module Analyzer::Rust
       function ? Noir::TreeSitter.node_text(function, source) : nil
     end
 
+    # Valid macro arguments are token trees, not Rust calls or function
+    # declarations. Keep error recovery and the dedicated macro walkers
+    # intact, but skip token-heavy templates during router indexing.
+    private def each_router_item(node : RouterNode, depth = 0, &block : RouterNode, String ->) : Nil
+      return if depth > Noir::TreeSitter::MAX_AST_DEPTH
+      kind = Noir::TreeSitter.rust_node_type(node)
+      return if kind == "token_tree" && !Noir::TreeSitter.node_has_error?(node)
+      block.call(node, kind) if kind.in?("function_item", "call_expression")
+      Noir::TreeSitter.each_named_child(node) do |child|
+        each_router_item(child, depth + 1, &block)
+      end
+    end
+
     private def build_router_function_index(root : LibTreeSitter::TSNode,
                                             source : String, path : String,
                                             test_regions : Array(Tuple(Int32, Int32)),
                                             local_handlers : Hash(Tuple(Int32, String), LibTreeSitter::TSNode),
-                                            mounts : Array(MountTarget)?) : Tuple(Hash(String, LibTreeSitter::TSNode), Set(String))
+                                            mounts : Array(MountTarget)?, bindings : RouterBindings) : Tuple(Hash(String, LibTreeSitter::TSNode), Set(String))
       index = {} of String => LibTreeSitter::TSNode
       # The same walk sees nested functions and duplicate leaf names.
       # Count names before checking the body so incomplete items still
       # prevent an ambiguous cross-file relocation.
       seen = Set(String).new
       ambiguous = Set(String).new
-      walk(root) do |node|
-        kind = Noir::TreeSitter.rust_node_type(node)
+      each_router_item(root) do |node, kind|
         if mounts && kind == "call_expression"
           next if RustEngine.inside_test_region?(node, test_regions)
-          if mount = extract_mount_call(node, source, path)
+          if mount = extract_mount_call(node, source, path, bindings)
             mounts << mount
           end
           next
@@ -1650,22 +1703,16 @@ module Analyzer::Rust
     # `v1::router().merge(endpoints::health::router())...`), so this builds a
     # small function graph and propagates prefixes through `.merge(child)` and
     # nested `.nest("/child", child)` edges.
-    # Utoipa and cross-router indexes need the same project-wide source pass.
-    # Looking up each accepted file once avoids a second project pass, and
-    # parsing files that contain evidence for both index types only once.
-    private def build_cross_file_prefix_indexes : Tuple(Hash(UtoipaScopedKey, Array(String)), Hash(NestScopedKey, Array(String)))
+    # Both indexes can share one parse of each candidate.
+    private def build_cross_file_prefix_indexes(files : Array(PrefixInput), single_source : String? = nil) : Tuple(Hash(UtoipaScopedKey, Array(String)), Hash(NestScopedKey, Array(String)))
       graph = NestGraph.new
       @indexing_graph = graph
       utoipa_nest_edges = Hash(UtoipaScopedKey, Array(UtoipaNestEdge)).new
       utoipa_nested_set = Set(UtoipaScopedKey).new
       utoipa_fn_routes = Hash(UtoipaScopedKey, Array(UtoipaRoute)).new
 
-      accepted_rust_files.each do |fpath|
-        src = read_file_content(fpath)
-        cross_nest_evidence = src.matches?(CROSS_NEST_EVIDENCE_RE)
-        utoipa_evidence = src.matches?(UTOIPA_INDEX_EVIDENCE_RE)
-        next unless cross_nest_evidence || utoipa_evidence
-        src = production_source(fpath, src)
+      files.each do |fpath, cross_nest_evidence, utoipa_evidence|
+        src = single_source || production_source(fpath, read_file_content(fpath))
 
         base = crate_scope_for(fpath)
         file_mod = primary_module(fpath)
@@ -1741,8 +1788,8 @@ module Analyzer::Rust
       owners = [] of Tuple(UInt32, NestScopedKey)
       pending = [] of Tuple(NestScopedKey, RouterNode, String?, RouterNode)
       ranges = {} of ByteRange => Array(Tuple(RouterNode, String))
-      walk(root) do |node|
-        case Noir::TreeSitter.rust_node_type(node)
+      each_router_item(root) do |node, kind|
+        case kind
         when "function_item"
           next if RustEngine.inside_test_region?(node, test_regions)
           name = router_function_name(node, source) || next
@@ -2102,6 +2149,16 @@ module Analyzer::Rust
         super(source, regions)
         @has_mut = source.includes?("mut")
         @inline_modules = !!@functions.try(&.each_key.any?(&.includes?("::")))
+      end
+
+      # Repeated walks of the same tree see the same lexical scope at
+      # this position. Cache misses too, without sharing across files.
+      @mount_prefixes : Hash(Int32, String?)?
+
+      def mount_prefix(node : RouterNode, &) : String?
+        memo = @mount_prefixes ||= {} of Int32 => String?
+        key = LibTreeSitter.ts_node_start_byte(node).to_i
+        memo.fetch(key) { memo[key] = yield }
       end
 
       @imports : Hash(ByteRange, Noir::RustUseImports::Imports)?

@@ -14,12 +14,12 @@ class Noir::RustBindings
   end
 
   def lookup(identifier : LibTreeSitter::TSNode) : Binding?
-    return unless TreeSitter.node_type(identifier) == "identifier"
+    return unless TreeSitter.rust_node_type(identifier) == "identifier"
     name = TreeSitter.node_text(identifier, @source)
     position = LibTreeSitter.ts_node_start_byte(identifier).to_i
     cursor = identifier
     while parent = TreeSitter.parent(cursor)
-      case TreeSitter.node_type(parent)
+      case TreeSitter.rust_node_type(parent)
       when "function_item"
         return
       when "block"
@@ -36,7 +36,7 @@ class Noir::RustBindings
       when "match_arm"
         return if shadows?(TreeSitter.field(parent, "pattern"), name)
       when "if_expression", "while_expression"
-        if TreeSitter.node_type(cursor) == "block" && (condition = TreeSitter.field(parent, "condition"))
+        if TreeSitter.rust_node_type(cursor) == "block" && (condition = TreeSitter.field(parent, "condition"))
           return if shadows?(TreeSitter.field(condition, "pattern"), name)
         end
       end
@@ -49,7 +49,7 @@ class Noir::RustBindings
   # chains and leave unsupported expressions to the framework decoder.
   def resolve(node : LibTreeSitter::TSNode) : LibTreeSitter::TSNode
     32.times do
-      case TreeSitter.node_type(node)
+      case TreeSitter.rust_node_type(node)
       when "identifier"
         node = lookup(node).try(&.value) || break
       when "parenthesized_expression"
@@ -64,16 +64,16 @@ class Noir::RustBindings
   private def index_block(block : LibTreeSitter::TSNode) : Scope
     scope = Scope.new
     TreeSitter.each_named_child(block) do |statement|
-      next unless TreeSitter.node_type(statement) == "let_declaration"
+      next unless TreeSitter.rust_node_type(statement) == "let_declaration"
       start = LibTreeSitter.ts_node_start_byte(statement).to_i
       next if RustCfg.region_contains_byte?(start, @test_regions)
       pattern = TreeSitter.field(statement, "pattern") || next
-      value = TreeSitter.field(statement, "value") if TreeSitter.node_type(pattern) == "identifier"
+      value = TreeSitter.field(statement, "value") if TreeSitter.rust_node_type(pattern) == "identifier"
       # A reassignment can replace the initializer. Keep the shadow even
       # when a consumer cannot safely use that initial value.
       if @immutable_only && value
         TreeSitter.each_named_child(statement) do |child|
-          value = nil if TreeSitter.node_type(child) == "mutable_specifier"
+          value = nil if TreeSitter.rust_node_type(child) == "mutable_specifier"
         end
       end
       entry = Binding.new(start, LibTreeSitter.ts_node_end_byte(statement).to_i, value)
@@ -91,7 +91,7 @@ class Noir::RustBindings
   end
 
   private def each_binding(pattern : LibTreeSitter::TSNode, &block : String ->)
-    case TreeSitter.node_type(pattern)
+    case TreeSitter.rust_node_type(pattern)
     when "identifier", "shorthand_field_identifier"
       yield TreeSitter.node_text(pattern, @source)
     when "parameter", "field_pattern"
