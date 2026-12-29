@@ -54,6 +54,10 @@ shards build      # without (on Linux add --link-flags=-Wl,--no-export-dynamic)
 # ./bin/noir
 ```
 
+Compiling recipes share a limit across worktrees that use the same temporary directory. The default is two concurrent compiles, or one on Linux if physical memory or the cgroup limit is below 30 GiB. Set `NOIR_COMPILE_SLOTS` to a positive integer to change the limit or to `0` to disable it. Negative or nonnumeric values stop the build with exit code 2.
+
+On Linux with `flock`, a single-slot build waits for the previous build to release its lock. The empty `slot*.lock` files under `$TMPDIR/noir-compile-gate` can remain between builds. They do not indicate an active compile. The directory-based limit also works without `flock`.
+
 ### Test
 
 The whole suite takes a couple of minutes once it is built, and the first build takes longer. While you work, run only the tests your change touches, then run the whole suite once before you open a pull request.
@@ -62,6 +66,7 @@ The whole suite takes a couple of minutes once it is built, and the first build 
 
 | You changed | With `just` | Without |
 |---|---|---|
+| The compile gate | `python3 -m unittest scripts.tests.test_compile_gate` | same |
 | A tag rule (`src/tagger/rules/*.yml`) | `crystal run scripts/check_tag_rules.cr` | same |
 | One framework's analyzer, fixture or tester | `just test-func-one javascript/hono` | `NOIR_SPEC_DATA_PATH=spec/functional_test/testers/javascript/hono_spec.yml crystal spec spec/functional_test/data_testers_spec.cr` (when the tester is a `.cr` file, `crystal spec` that file instead) |
 | Several frameworks of one language | `just test-func-lang python` | `NOIR_SPEC_DATA_PATH=spec/functional_test/testers/python crystal spec spec/functional_test/data_testers_spec.cr spec/functional_test/testers/python` |
