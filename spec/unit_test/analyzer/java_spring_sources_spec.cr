@@ -178,3 +178,119 @@ describe "Java Spring route source selection" do
     end
   end
 end
+
+describe "Java Spring functional predicates" do
+  it "intersects method sets and distributes over grouped paths without duplicating alternatives" do
+    spring_source_scan({
+      "Shop.java" => <<-JAVA,
+        import org.springframework.web.reactive.function.server.*;
+        class Shop {
+          static final String BASE = "/shop";
+          RouterFunction<ServerResponse> shop() {
+            return route(methods(HttpMethod.GET, HttpMethod.POST)
+                .and(methods(POST, DELETE))
+                .and(path(BASE + "/one").or(path("/two")).or(path("/two"))), this::save);
+          }
+          Object save(ServerRequest req) { return req.headers().firstHeader("X-Token"); }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url, e.params.map(&.name)} }.should eq([
+        {"POST", "/shop/one", ["X-Token"]},
+        {"POST", "/two", ["X-Token"]},
+      ])
+    end
+  end
+
+  it "keeps each alternative on its own source line with the correct local handler" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        import org.springframework.web.reactive.function.server.*;
+        class First {
+          RouterFunction<ServerResponse> first() {
+            String note = "검색";
+            return route(
+              RequestPredicates.GET("/items").or(
+              RequestPredicates.POST("/new")), this::read);
+          }
+          Object read(ServerRequest req) { return req.queryParam("page"); }
+        }
+        class Second {
+          RouterFunction<ServerResponse> second() {
+            return route(path("/other").and(method(DELETE)), this::read);
+          }
+          Object read(ServerRequest req) { return req.queryParam("other"); }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url, e.details.code_paths.first.line, e.handler.try(&.name), e.params.map(&.name)} }.should eq([
+        {"GET", "/items", 6, "First.read", ["page"]},
+        {"POST", "/new", 7, "First.read", ["page"]},
+        {"DELETE", "/other", 13, "Second.read", ["other"]},
+      ])
+    end
+  end
+
+  it "removes conflicting predicates without turning negated or unknown calls into positive routes" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        import org.springframework.web.reactive.function.server.*;
+        class Routes {
+          RouterFunction<ServerResponse> routes() {
+            return route(GET("/a").and(method(POST)), this::handle)
+              .andRoute(GET("/b").and(path("/c")), this::handle)
+              .andRoute(RequestPredicates.GET("/d").negate(), this::handle)
+              .andRoute(GET("/e").and(path("/e").negate()), this::handle)
+              .andRoute(path("/f").and(method(dynamic)), this::handle)
+              .andRoute(client.GET("/outbound"), this::handle)
+              .andRoute(methods(GET, POST, PUT).and(methods(GET, PUT).negate()).and(path("/ok")), this::handle);
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url} }.should eq([{"POST", "/ok"}])
+    end
+  end
+
+  it "constrains builder predicates to their verb and retains inline request inputs under a prefix" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        import org.springframework.web.reactive.function.server.*;
+        class Routes {
+          RouterFunction<ServerResponse> routes() {
+            return route().path("/api", b -> b
+              .GET("/bad", method(POST), this::ignored)
+              .GET(path("/bad2").and(method(POST)), this::ignored)
+              .POST(path("/x").or(path("/y")), req -> req.queryParam("name"))
+              .GET(method(GET), req -> req.queryParam("all"))).build();
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url, e.params.map(&.name)} }.should eq([
+        {"POST", "/api/x", ["name"]},
+        {"POST", "/api/y", ["name"]},
+        {"GET", "/api", ["all"]},
+      ])
+    end
+  end
+
+  it "handles functional and annotated registrations in the same file" do
+    spring_source_scan({
+      "Shop.java" => <<-JAVA,
+        import org.springframework.web.bind.annotation.*;
+        import org.springframework.web.reactive.function.server.*;
+        @RestController class Shop {
+          @GetMapping("/status") String status() { return "ok"; }
+          RouterFunction<ServerResponse> routes() {
+            return route(path("/public"), this::handle)
+              .andRoute(path("/shop/**").and(GET("/shop/items")), this::handle);
+          }
+        }
+        JAVA
+      "Unrelated.java" => %(class Other { Object other(){ return route(path("/ghost"), this::other); } }),
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url} }.should eq([{"GET", "/status"}, {"ANY", "/public"}, {"GET", "/shop/items"}])
+    end
+  end
+end

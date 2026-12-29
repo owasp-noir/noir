@@ -7,6 +7,7 @@ require "../../../miniparsers/spring_path_prefix_extractor_ts"
 require "../../../miniparsers/java_loop_binding_ts"
 require "../../../miniparsers/java_router_suppliers"
 require "../../../miniparsers/java_router_handlers"
+require "../../../miniparsers/java_router_predicates"
 require "../../../utils/js_literal_scanner"
 require "../../../utils/spring_property_path"
 require "../../engines/java_engine"
@@ -24,7 +25,7 @@ module Analyzer::Java
 
     # Comment removal preserves the keywords but can introduce whitespace
     # between them and the opening parenthesis. Check syntax only afterwards.
-    ROUTER_KEYWORDS = Regex.union("route", "nest")
+    ROUTER_KEYWORDS = Regex.union("route", "nest", "andRoute")
 
     private record RouteSource, path : String, project_root : String, annotated : Bool, security : Bool
 
@@ -32,8 +33,10 @@ module Analyzer::Java
     # Where a router statement starts: `route(` / `route()` and the
     # `RouterFunctions.nest(path(...), route()...)` form, whose prefix sits
     # before the `route(`.
-    ROUTER_BLOCK_START_RE = /(?<![\w$])(?:route|nest)\s*\(/
-    REGEX_ROUTE_CALL      = /((?:andRoute|route)\s*\(|\.)\s*(?:RequestPredicates\.)?(GET|POST|DELETE|PUT|PATCH|HEAD|OPTIONS)\s*\(/
+    ROUTER_BLOCK_START_RE = /(?<![\w$])(?:route|nest|andRoute)\s*\(/
+    # Do not consume route() itself: its builder can span several statements.
+    REGEX_ROUTE_CALL    = /(?<![\w$])(?:andRoute|route)\s*\((?=\s*(?:\(\s*)*(?:[\w$]+\s*\.\s*)*[\w$]+\s*\()|\.\s*(GET|POST|DELETE|PUT|PATCH|HEAD|OPTIONS)\s*\(/
+    ROUTER_PREDICATE_RE = /(?<![\w$])(?:methods?|path|GET|POST|DELETE|PUT|PATCH|HEAD|OPTIONS)\s*\(/
 
     SPRING_WEB_BIND_PACKAGE      = "org.springframework.web.bind.annotation."
     FEIGN_CLIENT_PACKAGE         = "org.springframework.cloud.openfeign.FeignClient"
@@ -526,11 +529,10 @@ module Analyzer::Java
               end
             end
           end
-        else
-          # Reactive routes declared via `router().route(...).andRoute(...)`
-          # — regex-scoped because the builder-pattern shape isn't
-          # worth a dedicated tree-sitter walk yet.
-          # Both patterns must match for each_router_block to emit a verb.
+        end
+
+        # A controller and a functional router may share a source file.
+        if !source.annotated || (content.includes?("RouterFunction") && content_matches?(content, ROUTER_KEYWORDS))
           # Keep offsets intact and reject comment-only matches before the
           # parser, constant extraction and per-handler tables.
           content = JavaEngine.strip_comments(content)
@@ -560,7 +562,8 @@ module Analyzer::Java
             project_constants = content_matches?(content, REGEX_ROUTER_CODE_BLOCK) ? java_project_constants(path) : nil
             constants = Noir::TreeSitterJavaRouteExtractor.extract_string_constants_from(root, content, project_constants)
             mount_constants = constants
-            each_router_block(content) do |method_code, block_offset|
+            predicates = Noir::JavaRouterPredicates.new(root, content, ->(arg : String) { resolve_router_path(arg, constants) })
+            each_router_block(content) do |method_code, block_offset, block_byte|
               # Pick up `nest(RequestPredicates.path("/prefix"), ...)`
               # / `nest(path("/prefix"), ...)` byte ranges so verb
               # calls inside the nested lambda get the prefix added.
@@ -569,7 +572,7 @@ module Analyzer::Java
               # `route().nest(path("/product"), builder ->
               # builder.GET("/name/{name}", ...))` surfaced as
               # `GET /name/{name}` instead of `GET /product/name/{name}`.
-              calls = collect_router_route_calls(method_code, constants)
+              calls = collect_router_route_calls(method_code, constants, predicates, block_byte)
               route_blocks << {calls, collect_nest_prefixes(method_code, constants, root, content, block_offset), block_offset}
               calls.each do |call|
                 next unless lambda = call[5]
@@ -619,7 +622,7 @@ module Analyzer::Java
 
                 # Once this::name is bound, only use that declaration's
                 # inputs and callees. Other routers can reuse the same name.
-                if (definition = handlers[block_offset + verb_pos]?) && definition.name == handler_ref
+                if (definition = handlers[block_offset + pos]?) && definition.name == handler_ref
                   reactive_endpoint.handler = Handler.new("#{definition.owner}.#{definition.name}", path, definition.line)
                   request_params = local_params[definition.offset]?
                   handler_callees = local_callees[definition.offset]?
@@ -1231,46 +1234,55 @@ module Analyzer::Java
       nil
     end
 
-    # Collect every `nest(<predicate-with-path>, ...)` block in the
-    # router code along with the path prefix it carries and the
-    # byte range of its parenthesised argument list. Returns
-    # `[{start_byte, end_byte, prefix}, ...]`. Inner verb calls
-    # whose match position falls inside `[start, end)` should have
-    # `prefix` prepended.
-    # {match position, verb, path, handler method name, verb position,
-    #  inline lambda handler text, pattern-less builder call}.
+    # The registration position binds its handler and enclosing prefixes.
+    # The predicate position attributes each alternative to its own line.
+    # {registration, verb, path, handler, predicate, inline lambda, inherits}.
     alias RouterCall = Tuple(Int32, String, String, String, Int32, String?, Bool)
 
     private def collect_router_route_calls(code : String,
-                                           constants : Hash(String, String)) : Array(RouterCall)
+                                           constants : Hash(String, String),
+                                           predicates : Noir::JavaRouterPredicates,
+                                           block_byte : Int32) : Array(RouterCall)
       calls = [] of RouterCall
-
+      consumed = 0
       code.scan(REGEX_ROUTE_CALL) do |match|
-        open_idx = (match.end || 0) - 1
-        next if open_idx < 0
-        close_idx = JavaEngine.find_matching_paren(code, open_idx)
-        next unless close_idx
-
+        next if match.begin < consumed
+        open_idx = match.end(0) - 1
+        close_idx = JavaEngine.find_matching_paren(code, open_idx) || next
         args = code[(open_idx + 1)...close_idx]
         arg_list = top_level_arguments(args)
         first_arg = arg_list.first? || ""
-        # The first argument is the pattern when it is a string, or a
-        # predicate holding `path(...)` (`.GET(path("/x").and(..), h)`).
-        path = resolve_router_path(first_arg, constants) || path_predicate_prefix(first_arg, constants)
-        # Builder `.GET(handler)` and `.GET(accept(JSON), handler)` name no
-        # pattern: they match the enclosing `path(...)` / `nest(...)` prefix,
-        # and the emitter keeps them only under a known one.
+        handler_arg = arg_list[1]?
+        verb = match[1]?
+        pos = verb ? match.begin(1) : match.begin
+        path = resolve_router_path(first_arg, constants) if verb
+        # GET("/x", predicate, handler) and GET(predicate, handler)
+        # both constrain the predicate to GET.
+        predicate = path ? handler_arg : first_arg
+        has_pattern = verb && arg_list.size >= (path ? 3 : 2) && predicate &&
+                      !predicate.includes?("->") && predicate.matches?(ROUTER_PREDICATE_RE)
+
+        # A route predicate may contain several verbs. Consume the whole
+        # expression once so a qualified .GET() inside an OR or a negation
+        # never leaks into the independent builder scan.
+        if !verb || has_pattern
+          handler_arg = arg_list[2]? if path
+          next unless handler_arg
+          targets = predicates.targets(block_byte + match.byte_end(0) - 1, verb, path)
+          consumed = close_idx + 1
+          handler_ref = handler_method_reference(handler_arg)
+          lambda = handler_arg if handler_ref.empty? && handler_arg.includes?("->")
+          targets.each do |target|
+            line_pos = verb ? pos : (code.byte_index_to_char_index(target.offset - block_byte) || pos)
+            calls << {pos, target.verb, target.path.try(&.gsub(/\n/, "")) || "", handler_ref, line_pos, lambda, target.path.nil?}
+          end
+          next
+        end
+
         inherits = path.nil? && pattern_less_verb_call?(code, match, arg_list)
         path = "" if inherits
         next unless path
 
-        # The handler is the second argument of `.GET("/x", this::handle)`
-        # / `route(RequestPredicates.GET("/x"), this::handle)`. Capture a
-        # same-file method-reference name so the reactive branch can pull
-        # 1-hop callees out of that handler body (WebFlux/servlet-fn
-        # RouterFunction handlers carry the real behaviour worth surfacing
-        # for ai-context).
-        handler_arg = arg_list[1]?
         if inherits
           # Springdoc can follow a pattern-less handler with an operation
           # customizer. A predicate followed by a handler also takes two args.
@@ -1278,24 +1290,12 @@ module Analyzer::Java
             handler_arg = first_arg
           end
         elsif arg_list.size >= 3 && handler_arg.try(&.matches?(PATTERN_LESS_PREDICATE_RE))
-          # A media-type predicate can follow even an explicit empty path.
           handler_arg = arg_list[2]
         end
-        if handler_arg.nil? && match[1] != "."
-          outer_open = (match.end(1) || 0) - 1
-          if outer_close = JavaEngine.find_matching_paren(code, outer_open)
-            handler_arg = top_level_arguments(code[(outer_open + 1)...outer_close])[1]?
-          end
-        end
         handler_ref = handler_arg ? handler_method_reference(handler_arg) : ""
-        # Two positions: the match start decides which `nest(...)` range the
-        # call sits in, while the verb is where the route itself is written —
-        # `.route(\n  GET("/hello")` declares the route on the `GET` line, not
-        # on the `route(` line that opens the statement.
         lambda = handler_arg if handler_arg && handler_ref.empty? && handler_arg.includes?("->")
-        calls << {match.begin || 0, match[2], path.gsub(/\n/, ""), handler_ref, match.begin(2) || match.begin || 0, lambda, inherits}
+        calls << {pos, verb, path.gsub(/\n/, ""), handler_ref, pos, lambda, inherits}
       end
-
       calls
     end
 
@@ -1307,7 +1307,6 @@ module Analyzer::Java
     # lambda parameter (`b -> b.GET(...)`), so `RequestPredicates.GET(X)` or
     # an HTTP client's `client.GET(uri)` is not one.
     private def pattern_less_verb_call?(code : String, match : Regex::MatchData, arg_list : Array(String)) : Bool
-      return false unless match[1] == "."
       start = match.begin
       receiver = code[Math.max(0, start - 64)...start].rstrip
       unless receiver.ends_with?(')')
@@ -1397,7 +1396,7 @@ module Analyzer::Java
     # reuses ASCII bytes); the char offset handed to the block is counted
     # incrementally, so a non-ASCII file is not re-indexed per block.
 
-    private def each_router_block(code : String, & : String, Int32 ->) : Nil
+    private def each_router_block(code : String, & : String, Int32, Int32 ->) : Nil
       bytes = code.to_slice
       offset = 0
       char_offset = 0
@@ -1411,7 +1410,7 @@ module Analyzer::Java
         end
         char_offset += utf8_char_count(bytes, counted_to, start)
         counted_to = start
-        yield code.byte_slice(start, stop - start), char_offset
+        yield code.byte_slice(start, stop - start), char_offset, start
         offset = stop
       end
     end
