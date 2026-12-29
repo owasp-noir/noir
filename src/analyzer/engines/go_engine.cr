@@ -124,21 +124,38 @@ module Analyzer::Go
 
     private def go_named_handler(content, path, routes, scope, handler_first = false)
       index = go_middleware(path, content) unless routes.empty? || tech == "go_http"
-      closures = Noir::GoHandlerClosures.new(content, routes).resolved if tech.in?("go_gin", "go_echo", "go_fiber")
+      closures = Noir::GoHandlerClosures.new(content, routes, index).resolved if tech.in?("go_gin", "go_echo", "go_fiber")
       Noir::GoNamedHandler.new(content, path, routes, scope, handler_first, index, closures)
     end
 
     # Named bodies still need their source lines. Inline reads belong only
     # to the registered arguments, never to the code between registrations.
-    private def each_context_registration(content, routes, named, suppress_ranges, &)
+    private def each_context_registration(content, routes, named, suppress_ranges, file, resolver, &)
       if named.local_reads?
         GoEngine.strip_comments(content).each_line.each_with_index { |line, row| named.claim?(row, line) }
       end
+      middleware = Hash(String, Array(Endpoint)).new
       routes.group_by { |route| {route.offset, route.handler_args} }.each_value do |group|
         first = group.first
         next if suppress_ranges.any?(&.includes?(first.line))
-        body = named.registration_args(first).flat_map { |arg| GoEngine.strip_comments(arg).lines }
-        yield group, body
+        endpoints = yield group
+        # Each argument has a separate scope. Joining a middleware name
+        # and a handler literal hides the entry point from the binding walk.
+        named.registration_args(first).each do |arg|
+          next unless arg.includes?("func")
+          lines = GoEngine.strip_comments(arg).lines
+          Noir::GoRequestParamExtractor.apply_context_reads(lines, endpoints, file, resolver)
+          add_binding_params(lines, file, endpoints, resolver)
+        end
+        named.inline_middleware(first).try &.each do |arg|
+          (middleware[arg] ||= [] of Endpoint).concat(endpoints)
+        end
+      end
+      # Parse a shared middleware literal once for all matching routes.
+      middleware.each do |arg, targets|
+        lines = GoEngine.strip_comments(arg).lines
+        Noir::GoRequestParamExtractor.apply_context_reads(lines, targets, file, resolver, middleware: true)
+        add_binding_params(lines, file, targets, resolver)
       end
     end
 

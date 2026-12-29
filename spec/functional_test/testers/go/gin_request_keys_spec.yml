@@ -1,0 +1,34 @@
+fixture: fixtures/go/gin_request_keys/
+counts: {techs: 1, endpoints: 8}
+endpoints:
+  - url: "/agent"
+    method: "GET"
+    params:
+      - {name: "User-Agent", type: "header"}
+  - url: "/referrer"
+    method: "GET"
+    params:
+      - {name: "Referer", type: "header"}
+  - url: "/cookies"
+    method: "GET"
+    params:
+      - {name: "theme", type: "cookie"}
+  - url: "/helper"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+  - url: "/forward"
+    method: "GET"
+    params:
+      - {name: "X-Trace", type: "header"}
+  - url: "/alias"
+    method: "GET"
+    params:
+      - {name: "sort", type: "query"}
+  - url: "/dynamic"
+    method: "GET"
+    params:
+      - {name: "name", type: "query"}
+  - url: "/ignored"
+    method: "GET"
+    params: []

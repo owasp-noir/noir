@@ -889,6 +889,14 @@ module Analyzer::Go
             endpoint.push_callee(Callee.new(name, path: file, line: line))
           end
           add_handler_body_params(named, route, endpoint, expanded, body_params)
+          # A shared handler or With middleware can try several path keys.
+          # An unresolved or mounted prefix may still supply a missing slot.
+          unless expanded || route.prefix_unresolved?
+            endpoint.params.reject! do |param|
+              param.param_type == "path" && !route.path.includes?("{#{param.name}}") &&
+                !route.path.includes?("{#{param.name}:") && !(param.name == "*" && route.path.ends_with?('*'))
+            end
+          end
           named.bind(route, endpoint)
           endpoints << endpoint
         end

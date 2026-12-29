@@ -5,7 +5,7 @@ require "../utils/go_string_literal"
 # The adapters hand us one comment-stripped handler at a time. Scan it once
 # even when several registrations or verbs share the same handler.
 module Noir::GoContextReads
-  GATE = /Query|Param|Form|Cookie|Header|PathValue/
+  GATE = /Query|Param|Form|Cookie|Header|PathValue|UserAgent|Referer|ContentType/
 
   # Consume unrelated Go literals before looking for a selector, including
   # raw strings that span lines. Only a whole literal key is evidence of a
@@ -43,9 +43,13 @@ module Noir::GoContextReads
     endpoints.each do |ep|
       next if ep.method.empty? || ep.url.empty?
       next if kind == "path" && (framework == :echo || middleware) && !path_slot?(ep.url, name, framework)
-      type = kind == "form_value" ? ({"POST", "PUT", "PATCH"}.includes?(ep.method) ? "form" : "query") : kind
-      ep.push_param(Param.new(name, "", type))
+      ep.push_param(Param.new(name, "", param_type(kind, ep.method)))
     end
+  end
+
+  def self.param_type(kind, method)
+    return kind unless kind == "form_value"
+    method.in?("POST", "PUT", "PATCH") ? "form" : "query"
   end
 
   # The line-oriented adapters share the same literal boundaries, decoding

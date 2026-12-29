@@ -1,0 +1,60 @@
+fixture: fixtures/go/chi_request_keys/
+counts: {techs: 1, endpoints: 14}
+endpoints:
+  - url: "/articles/{slug:[a-z-]+}"
+    method: "GET"
+    params:
+      - {name: "slug", type: "path"}
+      - {name: "Accept", type: "header"}
+  - url: "/posts/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+      - {name: "q", type: "query"}
+  - url: "/all"
+    method: "GET"
+    params: []
+  - url: "/prefix/{idLong}"
+    method: "GET"
+    params:
+      - {name: "idLong", type: "path"}
+  - url: "/both/{id}/{slug}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+      - {name: "slug", type: "path"}
+  - url: "/scoped/{id:[0-9]{2}}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/static"
+    method: "GET"
+    params:
+      - {name: "id", type: "header"}
+  - url: "/agent"
+    method: "GET"
+    params:
+      - {name: "User-Agent", type: "header"}
+  - url: "/referrer"
+    method: "GET"
+    params:
+      - {name: "Referer", type: "header"}
+  - url: "/cookie"
+    method: "GET"
+    params:
+      - {name: "theme", type: "cookie"}
+  - url: "/clone"
+    method: "GET"
+    params:
+      - {name: "User-Agent", type: "header"}
+  - url: "/other"
+    method: "GET"
+    params: []
+  - url: "/duplicate"
+    method: "GET"
+    params:
+      - {name: "Referer", type: "header"}
+  - url: "/helper"
+    method: "GET"
+    params:
+      - {name: "User-Agent", type: "header"}
