@@ -31,7 +31,7 @@ module Noir::TSContractExtractor
       when "import_statement"
         path = TreeSitter.field(stmt, "source") || return
         from = TreeSitter.decode_string_literal(path, @source)
-        type_only = type_keyword?(stmt)
+        type_only = EffectBindings.type_keyword?(stmt)
         TreeSitter.each_named_arg(stmt) do |clause|
           next unless TreeSitter.node_type(clause) == "import_clause"
           TreeSitter.each_named_arg(clause) { |part| read_import(part, from, type_only) }
@@ -88,7 +88,7 @@ module Noir::TSContractExtractor
           name = TreeSitter.field(spec, "name") || next
           local = TreeSitter.node_text(TreeSitter.field(spec, "alias") || name, @source)
           exported = TreeSitter.node_text(name, @source)
-          value = !type_only && !type_keyword?(spec)
+          value = !type_only && !EffectBindings.type_keyword?(spec)
           if value && (from.starts_with?("./") || from.starts_with?("../") || (from.starts_with?('@') && !from.starts_with?("@effect/")))
             @file.try { |file| file.imports[local] = {from, exported} }
           end
@@ -134,7 +134,7 @@ module Noir::TSContractExtractor
       end
     end
 
-    def type_keyword?(node)
+    def self.type_keyword?(node)
       LibTreeSitter.ts_node_child_count(node).times do |i|
         child = LibTreeSitter.ts_node_child(node, i)
         break if LibTreeSitter.ts_node_is_named(child) && TreeSitter.node_type(child) != "comment"

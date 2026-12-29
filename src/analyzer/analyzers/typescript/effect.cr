@@ -22,12 +22,14 @@ module Analyzer::Typescript
         next if Noir::JSRouteExtractor.test_stub_only?(path, content)
         {path, Noir::TSContractExtractor.effect_file(content, path)}
       end.to_h
-      if files.any? { |_, file| file.imports.any? { |local, (from, _)| from.starts_with?('@') && file.pending.has_key?(local) } }
-        paths.concat(get_files_by_basename("package.json"))
-        paths.concat(get_files_by_basename("tsconfig.build.json"))
-      end
-      project = Noir::TSContractExtractor::EffectProject.new(paths, files, ->effect_source(String),
-        ->(path : String, ex : Exception) { isolating_file_errors(path) { raise ex } })
+      manifests = if files.any? { |_, file| file.imports.any? { |local, (from, _)| from.starts_with?('@') && file.pending.has_key?(local) } }
+                    get_files_by_basename("package.json")
+                  else
+                    [] of String
+                  end
+      project = Noir::TSContractExtractor::EffectProject.new(manifests, files, ->effect_source(String),
+        ->(path : String, ex : Exception) { isolating_file_errors(path) { raise ex } },
+        registered: ->walked_path?(String))
       ordered_scan_files(project.requested.keys) do |path|
         content = read_file_content(path)
         next unless content.includes?("Schema")

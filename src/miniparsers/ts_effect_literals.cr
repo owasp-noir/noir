@@ -33,6 +33,7 @@ module Noir::TSContractExtractor
         return unless keyword == "const"
         key = name || return
         return if key.in?("HttpApiGroup", "HttpApiEndpoint", "Schema") || !@declared.add?(key)
+        @file.try { |file| file.direct << key } if exported
         return unless take("=")
         if value = quoted
           @constants[key] = value

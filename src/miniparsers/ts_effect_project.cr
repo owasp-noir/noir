@@ -3,6 +3,10 @@ module Noir::TSContractExtractor
   # that uses an imported schema holds its field list until the project
   # has filled it in, before any of the routes are finalized.
   class EffectFile
+    # Reuse the names collected during the endpoint walk. A module
+    # that forwards values still needs full export resolution on a miss.
+    getter direct = Set(String).new
+    property? forwards = false
     getter imports = {} of String => Tuple(String, String)
     getter namespaces = {} of String => String
     getter spreads = {} of String => Array(Array(String))
@@ -46,7 +50,9 @@ module Noir::TSContractExtractor
     if source.includes?("HttpApiGroup") && EffectLiterals.new(source, file).read
       return file
     end
-    file.roots.clear # A partial literal read is never authoritative.
+    # A partial literal read is never authoritative.
+    file.roots.clear
+    file.direct.clear
     extract(source, path, effect: true, file: file) { |node, ctx| effect_routes(node, ctx) }
     file
   end
