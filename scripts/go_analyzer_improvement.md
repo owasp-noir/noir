@@ -558,9 +558,9 @@ the `params` array on every endpoint. Older unversioned reports cannot
 be used for these comparisons.
 
 Run `python3 -m unittest scripts.tests.test_go_evaluation` on Linux for
-the [50 offline cases](tests/test_go_evaluation.py). They exercise the
-evaluation scripts with synthetic reports. They do not measure changes
-in analyzer accuracy, speed or memory use.
+the [offline checks](tests/test_go_evaluation.py), including the original
+50 cases below. These tests use synthetic reports. They do not measure
+changes in analyzer accuracy, speed or memory use.
 
 | Cases | Checks |
 |---|---|
@@ -569,3 +569,35 @@ in analyzer accuracy, speed or memory use.
 | 21–29 | Invalid labels and duplicate results |
 | 30–45 | Incomplete or malformed reports in both scripts |
 | 46–50 | Duplicate preservation, empty reference, warmup and measured mismatches, alternating pairs and medians |
+
+### Report integrity and sampling
+
+Both scripts reject repeated keys within one JSON object, including
+equivalent Unicode escapes. A second `errors` key could otherwise hide
+a partial result. They also reject `NaN` and infinities written as
+nonstandard JSON constants. Repetitions in arrays retain their previous
+scoring rules.
+
+The Linux benchmark uses `pidfd_open` when available to wake up when
+the child exits. It still samples `RssAnon` about every 10 ms and reads
+CPU usage and peak RSS from `wait4`. Systems without process descriptor
+support fall back to the previous 10 ms polling interval. Use the same
+script and environment for both builds to keep the timing comparable.
+
+If no anonymous RSS reading is available, the sample and its build's
+`sampled_anon_kib` median are both `null`. A measured zero remains zero.
+Other metrics retain their own medians. Short peaks between samples can
+still be missed.
+
+In a Linux timing check against `aabaa95f7`, a small C process slept
+for 0 through 49 ms, flushed a valid empty report, then recorded
+`CLOCK_MONOTONIC` to a separate file just before exit. We measured
+the interval from that timestamp to the parent's final monotonic clock
+read before rounding. This includes the child's last write, exit and
+scheduling delays. We shuffled five repetitions of each delay with
+Python 3.12 and seed 12, alternating the two scripts' order by pair.
+
+Across 250 pairs the median interval fell from 6.74 ms to 0.72 ms.
+The median paired change was −5.33 ms, with a shorter interval in 234
+pairs. These timings measure the benchmark's response to process exit.
+No analyzer ran in the timing check.

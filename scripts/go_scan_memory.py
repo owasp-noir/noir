@@ -9,20 +9,22 @@ in a file so the parent's output buffer does not block the scanner.
 """
 
 import argparse
+import errno
 import json
 import os
+import select
 from pathlib import Path
 from shutil import copy
 from statistics import median
 import subprocess
 import sys
 from tempfile import TemporaryDirectory, TemporaryFile
-from time import monotonic, sleep
+from time import monotonic
 
 if __package__:
-    from .go_report import report_rows
+    from .go_report import read_rows
 else:
-    from go_report import report_rows
+    from go_report import read_rows
 
 
 HEADER = 'package app\nimport "github.com/gin-gonic/gin"\n'
@@ -68,31 +70,53 @@ def fixtures(root):
         yield name, [base], expected
 
 
+def wait_with_rss(process):
+    """Wake on exit between RSS samples without reaping the child before wait4."""
+    poller = select.poll()
+    try:
+        pidfd = os.pidfd_open(process.pid) if hasattr(os, "pidfd_open") else None
+    except OSError as error:
+        if error.errno not in (errno.ENOSYS, errno.EPERM, errno.EACCES, errno.ENODEV, errno.ESRCH):
+            raise
+        # Older kernels and restricted containers can lack pidfd support.
+        # An empty poll set retains the original 10 ms timeout.
+        pidfd = None
+
+    try:
+        if pidfd is not None:
+            poller.register(pidfd, select.POLLIN)
+        status_file = Path(f"/proc/{process.pid}/status")
+        anon = None
+        while True:
+            pid, status, usage = os.wait4(process.pid, os.WNOHANG)
+            if pid:
+                process.returncode = os.waitstatus_to_exitcode(status)
+                return usage, anon
+            try:
+                for line in status_file.read_text().splitlines():
+                    if line.startswith("RssAnon:"):
+                        value = int(line.split()[1])
+                        anon = value if anon is None else max(anon, value)
+                        break
+            except (FileNotFoundError, ProcessLookupError, PermissionError):
+                pass  # The child may have exited or /proc may be restricted.
+            poller.poll(10)
+    finally:
+        if pidfd is not None:
+            os.close(pidfd)
+
+
 def scan(binary, roots):
     with TemporaryFile() as output:
-        anon = 0
-        start = monotonic()
         command = [binary, "scan", *roots, "-f", "json", "--no-log"]
+        start = monotonic()
         with subprocess.Popen(command, stdout=output) as process:
-            status_file = Path(f"/proc/{process.pid}/status")
-            while True:
-                pid, status, usage = os.wait4(process.pid, os.WNOHANG)
-                if pid:
-                    process.returncode = os.waitstatus_to_exitcode(status)
-                    break
-                try:
-                    for line in status_file.read_text().splitlines():
-                        if line.startswith("RssAnon:"):
-                            anon = max(anon, int(line.split()[1]))
-                            break
-                except (FileNotFoundError, ProcessLookupError):
-                    pass  # The child may exit between wait4 and the read.
-                sleep(0.01)
+            usage, anon = wait_with_rss(process)
         elapsed = round((monotonic() - start) * 1000)
         if process.returncode:
             raise subprocess.CalledProcessError(process.returncode, command)
         output.seek(0)
-        rows = report_rows(json.load(output), binary)
+        rows = read_rows(output.read(), binary)
         keys = sorted((method, url, sorted(params)) for method, url, params in rows)
     return keys, {
         "max_rss_kib": usage.ru_maxrss,
@@ -115,10 +139,12 @@ def compare(binaries, name, roots, expected, pairs):
                 raise ValueError(f"{name}, pair {i}, {label}: method, path or parameters changed")
             if i:
                 samples[label].append(stats)
-    medians = {
-        label: {key: median(row[key] for row in rows) for key in rows[0]}
-        for label, rows in samples.items()
-    }
+    medians = {}
+    for label, rows in samples.items():
+        medians[label] = {}
+        for key in rows[0]:
+            values = [row[key] for row in rows]
+            medians[label][key] = None if None in values else median(values)
     return {"workload": name, "endpoints": len(expected), "medians": medians, "samples": samples}
 
 
