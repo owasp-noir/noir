@@ -237,7 +237,16 @@ module Noir
           return
         end
       when "unary_operator"
-        nested = true if source.byte_at?(LibTreeSitter.ts_node_start_byte(node)) == '@'.ord
+        if source.byte_at?(LibTreeSitter.ts_node_start_byte(node)) == '@'.ord
+          # An attribute assignment wraps a call. An attribute read wraps
+          # an identifier and must not replace the previous declaration.
+          if !nested && owner && calls[owner].target == "defmodule" &&
+             (operand = TS.first_named_arg(node)) && TS.node_type?(operand, "call")
+            visit_call(operand, source, owner, true, attribute: true)
+            return
+          end
+          nested = true
+        end
       end
       TS.each_named_child(node) do |child|
         if kind.in?("source", "do_block") && TS.elixir_node_type(child) == "identifier"
@@ -251,8 +260,9 @@ module Noir
       end
     end
 
-    private def visit_call(node : Node, source : String, owner : Int32?, nested : Bool, pipe_input : String? = nil) : Nil
+    private def visit_call(node : Node, source : String, owner : Int32?, nested : Bool, pipe_input : String? = nil, attribute : Bool = false) : Nil
       target = TS.node_text(TS.field(node, FIELD_TARGET) || return, source)
+      target = "@#{target}" if attribute
       args = nil
       options = {} of String => Argument
       inner = nil
@@ -266,26 +276,29 @@ module Noir
           TS.each_named_child(child) do |arg|
             kind = TS.elixir_node_type(arg)
             next if kind == "comment"
-            # OptionParser accepts both parse(argv, strict: ...) and
-            # parse(argv, [strict: ...]). Only unwrap the options argument.
-            if kind == "list" && (args.try(&.size) || 0) + (pipe_input ? 1 : 0) == 1 &&
-               ElixirSourceIndex.option_parser?(target) && (group = TS.first_named_arg(arg)) && TS.node_type?(group, "keywords")
-              arg = group
-              kind = "keywords"
+            # An explicit options list is the second OptionParser input,
+            # or the sole value of a module attribute like @opts [strict: ...].
+            if kind == "list"
+              position = (args.try(&.size) || 0) + (pipe_input ? 1 : 0)
+              unwrap = (attribute && position == 0) || (position == 1 && ElixirSourceIndex.option_parser?(target))
+              if unwrap && (group = TS.first_named_arg(arg)) && TS.node_type?(group, "keywords")
+                arg = group
+                kind = "keywords"
+              end
             end
             if kind == "keywords"
-              # OptionParser only consumes the direct flag names, never
-              # the nested lists of type modifiers as DSL declarations.
-              list_items = !ElixirSourceIndex.option_parser?(target)
+              list_items = !attribute && !ElixirSourceIndex.option_parser?(target)
               TS.each_named_child(arg) do |pair|
                 key = keyword(pair, source) || next
                 value = TS.field(pair, FIELD_VALUE) || next
-                if key == "do"
+                if key == "do" && !attribute
                   block = value
                   inline = true
                 else
                   option = argument(value, source, list_option: list_items)
-                  options[key] = option
+                  # Keyword.get/3 reads the first occurrence. Still visit
+                  # expressions in later entries, which Elixir evaluates.
+                  options[key] = option if list_items || !options.has_key?(key)
                   (inner ||= [] of Node) << value if descend?(value, option)
                 end
               end
@@ -321,6 +334,15 @@ module Noir
 
     private def keyword(pair : Node, source : String) : String?
       key = TS.field(pair, FIELD_KEY) || return
+      # The grammar includes the colon and trailing whitespace. Slice
+      # unquoted names once instead of copying the whole token and trimming.
+      if TS.node_type?(key, "keyword")
+        start = LibTreeSitter.ts_node_start_byte(key).to_i
+        length = LibTreeSitter.ts_node_end_byte(key).to_i - start
+        if colon = source.to_slice[start, length].rindex(':'.ord.to_u8)
+          return source.byte_slice(start, colon)
+        end
+      end
       name = TS.node_text(key, source).strip.rchop(':')
       return name unless TS.node_type?(key, "quoted_keyword")
       return if name.bytesize < 2 || TS.node_has_error?(key)
@@ -333,11 +355,12 @@ module Noir
     private def argument(node : Node, source : String, list_option : Bool = false) : Argument
       kind = TS.elixir_node_type(node)
       if kind == "list"
-        keys = [] of String
+        keys = nil
         entries = [] of ListItem if list_option
         TS.each_named_arg(node) do |item|
           case TS.elixir_node_type(item)
           when "keywords"
+            keys ||= Array(String).new(LibTreeSitter.ts_node_named_child_count(item))
             TS.each_named_arg(item) do |pair|
               key = keyword(pair, source) || next
               keys << key
@@ -356,7 +379,7 @@ module Noir
           when "tuple"
             # A keyword list can also spell an entry as {:name, value}.
             next unless TS.named_arg_count(item) == 2 && (key = TS.first_named_arg(item)) && TS.node_type?(key, "atom")
-            keys << TS.node_text(key, source).lchop(':')
+            (keys ||= [] of String) << TS.node_text(key, source).lchop(':')
           when "atom"
             entries << ListItem.new(TS.node_text(item, source)) if entries
           when "call"
