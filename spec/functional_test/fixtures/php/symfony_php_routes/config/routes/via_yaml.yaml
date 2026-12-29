@@ -1,0 +1,3 @@
+via_yaml:
+    resource: ../nested/legacy.php
+    prefix: /viayaml

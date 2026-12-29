@@ -1,0 +1,2 @@
+faq: {path: {en: /faq, nl: /vragen}, methods: GET}
+privacy: {path: /privacy, locale: en, methods: GET}
