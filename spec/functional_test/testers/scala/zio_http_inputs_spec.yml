@@ -1,0 +1,27 @@
+fixture: fixtures/scala/zio_http_inputs/
+counts: {techs: 1, endpoints: 6}
+endpoints:
+  - url: "/items"
+    method: "GET"
+    params:
+      - {name: "filter", type: "query"}
+      - {name: "X-Client", type: "header"}
+  - url: "/items/{id}"
+    method: "POST"
+    params:
+      - {name: "id", type: "path"}
+      - {name: "order", type: "query"}
+      - {name: "X-Trace", type: "header"}
+  - {url: "/display", method: "GET"}
+  - url: "/pages/{n}"
+    method: "GET"
+    params:
+      - {name: "n", type: "path"}
+      - {name: "limit", type: "query"}
+      - {name: "keys", type: "query"}
+      - {name: "ETag", type: "header"}
+  - url: "/inspect"
+    method: "TRACE"
+    params:
+      - {name: "WWW-Authenticate", type: "header"}
+  - {url: "/status", method: "GET"}

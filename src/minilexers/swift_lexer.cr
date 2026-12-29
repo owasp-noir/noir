@@ -66,6 +66,7 @@ module Noir
     getter chars : Array(Char)
     getter source : String
     @code_chars : Array(Char)?
+    @has_comments = false
     @interp_depth : Int32
     @masked_lines : Array(String)?
     @masked_source : String?
@@ -73,7 +74,11 @@ module Noir
     @code_source : String?
 
     def initialize(@source : String)
-      @chars = source.chars
+      @chars = if source.bytesize == source.size
+                 Array(Char).new(source.bytesize) { |i| source.byte_at(i).chr }
+               else
+                 source.chars
+               end
       @size = @chars.size
       @masked = @chars.dup
       @spans = [] of Tuple(Symbol, Int32, Int32)
@@ -133,10 +138,11 @@ module Noir
       @masked[start] = '/'
       @masked[start + 1] = '/' if start + 1 < @size
       i = start + 2
-      while i < @size && @chars[i] != '\n'
+      while i < @size && !@chars[i].in?('\n', '\r')
         @masked[i] = ' '
         i += 1
       end
+      @has_comments = true
       @spans << {:comment, start, i}
       i
     end
@@ -169,10 +175,11 @@ module Noir
             i += 2
           end
         else
-          @masked[i] = c == '\n' ? '\n' : ' '
+          @masked[i] = c.in?('\n', '\r') ? c : ' '
           i += 1
         end
       end
+      @has_comments = true
       @spans << {:comment, start, i}
       i
     end
@@ -204,10 +211,25 @@ module Noir
       first = @chars[start + 1]? || return start + 1
       return start + 1 if first.whitespace?
       previous = start - 1
-      while previous >= 0 && @chars[previous].whitespace?
-        previous -= 1
+      span = @spans.size - 1
+      loop do
+        while previous >= 0 && @chars[previous].whitespace?
+          previous -= 1
+        end
+        break if span < 0
+        kind, from, finish = @spans[span]
+        break unless kind == :comment && finish == previous + 1
+        previous = from - 1
+        span -= 1
       end
-      return start + 1 if previous >= 0 && !@chars[previous].in?('=', '(', '[', ':', ',')
+      if previous >= 0 && !@chars[previous].in?('=', '(', '[', ':', ',', '{')
+        first_word = previous
+        while first_word >= 0 && (@chars[first_word].alphanumeric? || @chars[first_word].in?('_', '$'))
+          first_word -= 1
+        end
+        return start + 1 unless previous - first_word == 6 && char_slice(@chars, first_word + 1, previous + 1) == "return" &&
+                                (first_word < 0 || @chars[first_word] != '.')
+      end
       i = start + 1
       while i < @size && !@chars[i].in?('\n', '\r')
         if @chars[i] == '/'
@@ -271,7 +293,7 @@ module Noir
         c = @chars[i]
 
         # Single-line strings terminate at newline in Swift
-        if c == '\n'
+        if c.in?('\n', '\r')
           @spans << {:string, span_start, i}
           return i
         end
@@ -416,7 +438,7 @@ module Noir
           end
         end
 
-        @masked[i] = c == '\n' ? '\n' : ' '
+        @masked[i] = c.in?('\n', '\r') ? c : ' '
         i += 1
       end
 
@@ -466,11 +488,24 @@ module Noir
       i
     end
 
+    # Masking only substitutes ASCII for original characters. An ASCII
+    # source therefore has exactly one byte for every output character.
+    private def render(chars : Array(Char)) : String
+      if @source.bytesize == @size
+        String.new(@size) do |buffer|
+          @size.times { |i| buffer[i] = chars[i].ord.to_u8 }
+          {@size, @size}
+        end
+      else
+        String.build(@source.bytesize) { |io| chars.each { |char| io << char } }
+      end
+    end
+
     def masked_source : String
       @masked_source ||= if @spans.empty?
                            @source
                          else
-                           String.build(@source.bytesize) { |io| @masked.each { |char| io << char } }
+                           render(@masked)
                          end
     end
 
@@ -479,7 +514,7 @@ module Noir
     # Preserve the public mask's comment markers for lexer clients, but
     # present them as whitespace when matching Swift tokens.
     def syntax_source : String
-      @syntax_source ||= if @spans.any? { |(kind, _, _)| kind == :comment }
+      @syntax_source ||= if @has_comments
                            masked_source.gsub(/\/\/|\/\*|\*\//, "  ")
                          else
                            masked_source
@@ -513,13 +548,19 @@ module Noir
     # Code and mask can differ in byte length but share character offsets.
     def code_slice(start : Int32, finish : Int32) : String
       return code_source.byte_slice(start, finish - start) if code_source.bytesize == @size
-      code_chars[start...finish].join
+      char_slice(code_chars, start, finish)
     end
 
     def masked_slice(start : Int32, finish : Int32) : String
       mask = masked_source
       return mask.byte_slice(start, finish - start) if mask.bytesize == @masked.size
-      @masked[start...finish].join
+      char_slice(@masked, start, finish)
+    end
+
+    private def char_slice(chars : Array(Char), start : Int32, finish : Int32) : String
+      String.build(finish - start) do |io|
+        (start...finish).each { |i| io << chars[i] }
+      end
     end
 
     def masked_lines : Array(String)
@@ -530,7 +571,7 @@ module Noir
     # common comment-free case neither another array nor a string is needed.
     def code_chars : Array(Char)
       @code_chars ||= begin
-        if @spans.none? { |(kind, _, _)| kind == :comment }
+        if !@has_comments
           @chars
         else
           chars = @chars.dup
@@ -550,7 +591,7 @@ module Noir
       @code_source ||= if code_chars.same?(@chars)
                          @source
                        else
-                         String.build(@source.bytesize) { |io| code_chars.each { |char| io << char } }
+                         render(code_chars)
                        end
     end
 

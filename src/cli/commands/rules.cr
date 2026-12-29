@@ -67,8 +67,10 @@ module Noir::CLI::RulesCommand
   end
 
   def self.run(argv : Array(String))
-    parsed = parse_argv(argv)
+    run(parse_argv(argv))
+  end
 
+  def self.run(parsed : Parsed)
     if parsed.help
       print_help
       exit
@@ -156,9 +158,10 @@ module Noir::CLI::RulesCommand
 
     io.puts "Rules path: #{path}"
     io.puts "Rule files (#{rule_files.size}):"
-    rule_files.sort.each do |file|
-      rel = file.sub(path + "/", "")
-      io.puts "  #{rel}"
+    prefix = path + "/"
+    rule_files.sort!.each do |file|
+      io << "  "
+      io.puts file.sub(prefix, "")
     end
   end
 

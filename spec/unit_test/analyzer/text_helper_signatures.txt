@@ -581,12 +581,10 @@ src/analyzer/analyzers/vb/aspnet_mvc.cr: private def strip_comment(line : String
 # Mask
 src/utils/xml_comments.cr: def self.strip(content : String) : String
 
-# zig (4 / 1 / 0)
-# Separate callee passes preserve or mask double-quoted strings; // comments, chars and multiline string lines also affect the mask. The structural matcher can operate on prepared characters.
+# zig (2 / 1 / 0)
+# One pass produces views with and without double-quoted strings. Both mask comments, character literals and multiline string lines.
 # Mask
 src/miniparsers/zig_callee_extractor.cr: def strip_non_code(source : String) : String
 src/miniparsers/zig_callee_extractor.cr: def strip_comments(source : String) : String
-src/miniparsers/zig_callee_extractor.cr: def strip_non_code(chars : Array(Char)) : Array(Char)
-src/miniparsers/zig_callee_extractor.cr: def strip_comments(chars : Array(Char)) : Array(Char)
 # Match
 src/miniparsers/zig_callee_extractor.cr: def find_matching(chars : Array(Char), open_index : Int32, open : Char, close : Char) : Int32?

@@ -532,11 +532,30 @@ module Noir::TreeSitter
     end
   end
 
+  private ELIXIR_NODE_TYPES = node_types(LibTreeSitter.tree_sitter_elixir)
   private JAVA_NODE_TYPES   = node_types(LibTreeSitter.tree_sitter_java)
   private KOTLIN_NODE_TYPES = node_types(LibTreeSitter.tree_sitter_kotlin)
   private PYTHON_NODE_TYPES = node_types(LibTreeSitter.tree_sitter_python)
   private RUBY_NODE_TYPES   = node_types(LibTreeSitter.tree_sitter_ruby)
   private GO_NODE_TYPES     = node_types(LibTreeSitter.tree_sitter_go)
+  private RUST_NODE_TYPES   = node_types(LibTreeSitter.tree_sitter_rust)
+  private SCALA_NODE_TYPES  = node_types(LibTreeSitter.tree_sitter_scala)
+
+  @[AlwaysInline]
+  def self.scala_node_type(node : LibTreeSitter::TSNode) : String
+    SCALA_NODE_TYPES[LibTreeSitter.ts_node_symbol(node).to_i]? || node_type(node)
+  end
+
+  @[AlwaysInline]
+  def self.elixir_node_type(node : LibTreeSitter::TSNode) : String
+    ELIXIR_NODE_TYPES[LibTreeSitter.ts_node_symbol(node).to_i]? || node_type(node)
+  end
+
+  # Rust parse trees only. Fall back for recovery symbols outside the table.
+  @[AlwaysInline]
+  def self.rust_node_type(node : LibTreeSitter::TSNode) : String
+    RUST_NODE_TYPES[LibTreeSitter.ts_node_symbol(node).to_i]? || node_type(node)
+  end
 
   # Java parse trees only. Error symbols fall outside the grammar table.
   @[AlwaysInline]
@@ -705,6 +724,7 @@ module Noir::TreeSitter
     end
     return buf unless buf.empty?
     raw = node_text(node, source)
+    return "" if raw == "''"
     raw.size >= 2 && raw.starts_with?('"') && raw.ends_with?('"') ? raw[1..-2] : raw
   end
 

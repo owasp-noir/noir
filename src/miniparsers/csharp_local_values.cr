@@ -6,7 +6,7 @@ module Noir
   # `static readonly` collection field, a `MapGroup` declaration, and whether
   # any later text may have changed or aliased a collection.
   module CSharpLocalValues
-    COLLECTION_HEAD_RE = /\A(?:new\s*(?:[\w.]+\s*(?:<\s*string\s*>)?\s*)?(?:\[\s*\]\s*)?(?:\(\s*\)\s*)?)?(?=[\[{])/
+    COLLECTION_HEAD_RE = /\A(?:new\s*(?:[\w.]+\s*(?:<\s*string\s*>)?\s*)?(?:\[\s*(?:\d+\s*)?\]\s*)?(?:\(\s*\)\s*)?)?(?=[\[{])/
     COLLECTION_TYPE    = /(?:string\s*\[\s*\]|[\w.]+\s*<\s*string\s*>)/
     GROUP_PARENT_RE    = /\b([A-Za-z_]\w*)\s*\.\s*MapGroup\s*\(/
 

@@ -1,7 +1,6 @@
 require "../../../models/analyzer"
 require "../../../miniparsers/zig_source_index"
 require "../../../utils/url_path"
-require "../../../utils/char_offsets"
 
 module Analyzer::Zig
   # http.zig (httpz) registers routes on a router object:
@@ -101,37 +100,38 @@ module Analyzer::Zig
       end
     end
 
-    REQUEST_ARG  = /\b(\w+)\s*:\s*\*\s*(?:const\s+)?httpz\.Request\b/
-    COLLECTION   = /\b(?:const|var)\s+(\w+)\s*=\s*try\s+(\w+)\s*\.\s*(query|formData|multiFormData)\s*\(\s*\)/
+    REQUEST_ARG  = /\b(\w+)\s*:\s*\*\s*(?:const\s+)?httpz\s*\.\s*Request\b/
+    COLLECTION   = /\b(?:const|var)\s+(\w+)\s*(?::\s*[\w.]+\s*)?=\s*try\s+(\w+)\s*\.\s*(query|formData|multiFormData)\s*\(\s*\)/
     FIELD_LOOKUP = /(?<![.\w])(\w+)\s*\.\s*get(?:All)?\s*\(/
-    FIELD_NAME   = /\G\s*"([^"\\]+)"\s*\)/
+    FIELD_NAME   = /\G\s*"([^"\\\n]+)"\s*,?\s*\)/
 
     # Function bodies are masked by the Zig index. Resolve the collection
     # against the typed request, then read just the key from the literal view.
     private def request_fields(syntax, table)
       fields = {} of String => Array(Param)
       return fields if table.empty?
-      text = Noir::CharOffsets.new(syntax.text)
       table.group_by(&.[:name]).each do |name, functions|
         next unless functions.size == 1
         fn = functions.first
         next unless fn[:body].matches?(COLLECTION)
-        start = syntax.line_starts[fn[:declaration_line] - 1]
-        signature = syntax.chars[start...fn[:open]].join
+        signature = syntax.code[fn[:declaration]...fn[:open]]
         request = signature.match(REQUEST_ARG).try(&.[1]) || next
-        bindings = {} of String => Tuple(Int32, Int32, String)
+        bindings = {} of Tuple(Int32, String) => Tuple(Int32, String)
         fn[:body].scan(COLLECTION) do |binding|
           next unless binding[2] == request
           pos = fn[:open] + 1 + binding.begin(0)
           kind = binding[3] == "query" ? "query" : "form"
-          bindings[binding[1]] = {pos, syntax.scope_at(pos), kind}
+          bindings[{syntax.scope_at(pos), binding[1]}] = {pos, kind}
         end
         fn[:body].scan(FIELD_LOOKUP) do |lookup|
-          binding = bindings[lookup[1]]? || next
           pos = fn[:open] + 1 + lookup.begin(0)
-          next unless pos > binding[0] && pos < (syntax.pairs[binding[1]]? || 0)
-          key = text.match(FIELD_NAME, fn[:open] + 1 + lookup.end(0)) || next
-          (fields[name] ||= [] of Param) << Param.new(key[1], "", binding[2])
+          syntax.each_scope(pos) do |scope|
+            binding = bindings[{scope, lookup[1]}]? || next
+            break if pos <= binding[0]
+            key = syntax.text_offsets.match(FIELD_NAME, fn[:open] + 1 + lookup.end(0)) || break
+            (fields[name] ||= [] of Param) << Param.new(key[1], "", binding[1])
+            break
+          end
         end
       end
       fields

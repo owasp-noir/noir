@@ -44,6 +44,7 @@ class OutputBuilderOas3 < OutputBuilder
       end
 
       endpoint.params.each do |param|
+        next if param.logging_only?
         # Already emitted above, with the value the route spells out.
         next if param.request_type == "query" && route_query.has_key?(param.name)
 

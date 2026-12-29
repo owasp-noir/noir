@@ -1,7 +1,7 @@
 fixture: fixtures/php/joomla/
-counts: {techs: 1, endpoints: 7}
-options: {only_techs: "php_joomla"}
+counts: {techs: 2, endpoints: 8}
 endpoints:
+  - {url: /plugins/webservices/catalog/status.php, method: GET}
   - {url: /api/index.php/v1/catalog/books, method: GET}
   - {url: /api/index.php/v1/catalog/books, method: POST}
   - url: "/api/index.php/v1/catalog/books/{id}"

@@ -217,6 +217,10 @@ static bool scan_quoted_content(TSLexer *lexer, const QuotedContentInfo *info) {
         } else if (info->supports_interpol ||
                    lexer->lookahead == info->end_delimiter) {
           return has_content;
+        } else if (!is_heredoc && lexer->lookahead == '\\') {
+          // noir local patch: raw sigils keep both backslashes. Consume
+          // them together so the second cannot escape a closing delimiter.
+          advance(lexer);
         }
       } else if (lexer->lookahead == '\0') {
         // If we reached the end of the file, this means there is no

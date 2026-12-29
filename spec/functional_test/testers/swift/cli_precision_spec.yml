@@ -1,5 +1,5 @@
 fixture: fixtures/swift/cli_precision/
-counts: {techs: 1, endpoints: 3}
+counts: {techs: 1, endpoints: 4}
 endpoints:
   - url: "cli://ops"
     method: "CLI"
@@ -21,3 +21,10 @@ endpoints:
       - {name: "team-id", type: "argument"}
       - {name: "x", type: "flag"}
       - {name: "API_KEY", type: "env"}
+      - {name: "FORMAT", type: "env"}
+  - url: "cli://ops/save"
+    method: "CLI"
+    protocol: "cli"
+    params:
+      - {name: "dry-run", type: "flag"}
+      - {name: "destination", type: "flag"}

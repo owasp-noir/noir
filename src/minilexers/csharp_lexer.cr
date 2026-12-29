@@ -35,7 +35,9 @@ module Noir
     @code_source : String?
     @masked_source : String?
 
-    def initialize(source : String)
+    # Structural consumers mask the whole string. Expression readers can
+    # keep interpolation holes visible while nested strings stay masked.
+    def initialize(source : String, *, @expose_interpolations : Bool = false)
       @chars = source.chars
       @size = @chars.size
       @masked = @chars.dup
@@ -198,7 +200,7 @@ module Noir
           end
         end
 
-        @masked[i] = ' ' unless c == '\n'
+        @masked[i] = ' ' unless c == '\n' || (@expose_interpolations && interp_depth > 0 && c != '}')
         if escaped
           escaped = false
           i += 1

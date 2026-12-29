@@ -32,6 +32,8 @@ module Analyzer::Rust
       getter edges = Hash(NestScopedKey, Array(NestEdge)).new
       getter factories = [] of Tuple(String, String)
       getter seen = Set(Tuple(String, String)).new
+      getter returns = {} of Tuple(String, String) => String
+      getter indexed = Set(String).new
     end
 
     alias HandlerContext = NamedTuple(params: Array(Param), callees: Array(Noir::RustCalleeExtractor::Entry), handler: Handler?)
@@ -48,11 +50,12 @@ module Analyzer::Rust
     # commonly used for WebSocket upgrades and reverse-proxy fallbacks.
     HTTP_VERBS = Set{"get", "post", "put", "delete", "patch", "head", "options", "trace", "any", "query"}
 
-    # Method emitted for service-shaped registrations (`route_service`,
-    # `nest_service`, `fallback_service`). Services aren't bound to a
-    # specific HTTP method — `tower-http::services::ServeDir` accepts
-    # whatever the client sends — so we mirror axum's `any` verb.
+    # Generic services have no method filter. A tower-http filesystem
+    # fallback has its own method check before it serves a file.
     SERVICE_METHOD = "ANY"
+
+    # Only the single-threaded prefix pass writes factory summaries.
+    @indexing_graph : NestGraph?
 
     # utoipa-axum routes handlers by attribute, not by a `.route()` call:
     # `#[utoipa::path(get, path = "/x")]` on the handler fn, then
@@ -93,23 +96,50 @@ module Analyzer::Rust
       @large_sources_mutex.synchronize { @large_sources[file] ||= reduced }
     end
 
+    private alias PrefixInput = Tuple(String, Bool, Bool)
+    @registration_files : Array(String)?
+    @deferred_index : Array(PrefixInput)?
+
+    protected def indexed_scan_files : Array(String)?
+      @registration_files || super
+    end
+
     def analyze
-      @utoipa_prefix, @cross_nest_prefix = build_cross_file_prefix_indexes
+      # Classify each file once. A module can mount other routers without
+      # registering handlers itself, so the two candidate lists differ.
+      registrations = [] of String
+      indexes = [] of PrefixInput
+      accepted_rust_files.each do |path|
+        source = read_file_content(path)
+        registrations << path if source.matches?(ROUTE_EVIDENCE_RE)
+        cross_nest = source.matches?(CROSS_NEST_EVIDENCE_RE)
+        utoipa = source.matches?(UTOIPA_INDEX_EVIDENCE_RE)
+        indexes << {path, cross_nest, utoipa} if cross_nest || utoipa
+      end
+      @registration_files = registrations
+      # If only one file contributes to both passes, build the indexes
+      # inside its worker so parse_rust can borrow the same live tree.
+      if indexes.size == 1 && registrations.size == 1 && registrations.first == indexes.first[0]
+        @deferred_index = indexes
+      else
+        @utoipa_prefix, @cross_nest_prefix = build_cross_file_prefix_indexes(indexes)
+      end
       @external_handler_context_cache_mutex.synchronize do
         @external_handler_context_cache.clear
         @external_handler_miss_cache.clear
       end
       super
     ensure
+      @registration_files = nil
+      @deferred_index = nil
       @large_sources.clear
     end
 
     ROUTE_EVIDENCE_RE = /(?:\b(?:route|api_route(?:_with)?|route_service|nest_service|fallback(?:_service)?)\s*[(\/]|RouteBuilder|RouterBuilder|utoipa::path)/
 
-    # Rustdoc examples can be the only registrations in a library.
-    # Mask them before paying for an otherwise unnecessary parse.
+    # Skip parsing when only a Rustdoc example or a raw template mentions routes.
     private def evidence_view(source : String) : String?
-      return if source.bytesize < 32 * 1024 && !source.includes?("cfg") && !source.includes?("//!")
+      return if source.bytesize < 32 * 1024 && !source.includes?("cfg") && !source.includes?("//!") && !source.includes?("r#")
       Noir::RustCodeView.byte_view(source)
     end
 
@@ -126,9 +156,8 @@ module Analyzer::Rust
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
       source = read_file_content(path)
-      # Cross-file mounts have already been indexed. Only these registration
-      # forms can emit locally, regardless of trivia before their arguments.
-      return endpoints unless source.matches?(ROUTE_EVIDENCE_RE)
+      # Direct analyze_file calls have not passed through the project filter.
+      return endpoints unless @registration_files || source.matches?(ROUTE_EVIDENCE_RE)
       source = production_source(path, source)
       code = evidence_view(source)
       test_regions = Noir::RustCfg.test_regions(source, code)
@@ -136,20 +165,22 @@ module Analyzer::Rust
       include_callee = callees_needed?
 
       Noir::TreeSitter.parse_rust(source) do |root|
+        if deferred = @deferred_index
+          @utoipa_prefix, @cross_nest_prefix = build_cross_file_prefix_indexes(deferred, source)
+        end
         function_index = build_function_index(root, source, test_regions)
         handler_context_cache = {} of String => HandlerContext
         local_handlers = {} of Tuple(Int32, String) => LibTreeSitter::TSNode
-        router_functions, ambiguous = build_router_function_index(root, source, test_regions, local_handlers)
-        # Most files in an Axum crate are support code. Method-router aliases
-        # are only needed when a file mentions a route; skip that index for
-        # the rest without adding another AST pass.
+        # Collect mount arguments during the function walk. Only resolve
+        # them once we know which factory names are ambiguous.
+        mounts = [] of MountTarget if active_evidence?(code || source, CROSS_NEST_EVIDENCE_RE, test_regions)
         bindings = RouterBindings.new(source, test_regions, function_index)
+        router_functions, ambiguous = build_router_function_index(root, source, path, test_regions, local_handlers, mounts, bindings)
+        mounts = nil if mounts.try(&.empty?)
         forwarders = route_forwarders(function_index, source, ambiguous)
         merged_router_names = Set(String).new
-        # Ordinary flat routers do not need whole-tree mount walks.
-        has_mounts = active_evidence?(code || source, CROSS_NEST_EVIDENCE_RE, test_regions)
-        if has_mounts
-          mounted_router_names, mounted_router_ranges = collect_router_mounts(root, source, path, test_regions, bindings, ambiguous, merged_router_names)
+        if mounts
+          mounted_router_names, mounted_router_ranges = collect_router_mounts(mounts, source, path, bindings, ambiguous, merged_router_names)
         else
           mounted_router_names = Set(String).new
           mounted_router_ranges = [] of ByteRange
@@ -159,12 +190,8 @@ module Analyzer::Rust
         # under a path prefix by a `.nest("/p", var=mod::fn())` in another
         # file. Seed it into the same mount machinery (skip its root emission,
         # queue it with the external prefix) so its `.route()` calls compose
-        # the prefix exactly like a same-file nested router. Skip ambiguous
-        # names: `mounted_router_names` / `router_functions` are bare-name
-        # keyed, so a leaf shared by two fns in this file (e.g. svix's
-        # top-level `router` and its inner `mod development { fn router }`)
-        # would suppress BOTH at the root while the queue re-emits only one —
-        # a net loss. Only relocate a fn whose name is unique in the file.
+        # the prefix exactly like a same-file nested router. Skip duplicate
+        # declarations within a scope: the queue can only replay one body.
         # Marked mounted before the nested-prefix pass, so that pass does not
         # also read the fn's body at the root and record its sub-routers there.
         cross_nest = file_cross_nest_prefixes(path)
@@ -175,7 +202,9 @@ module Analyzer::Rust
           mounted_router_names.add(fn_name)
           relocated[fn_name] = prefixes
         end
-        nested_router_prefixes = if has_mounts
+        # Inline values are expanded by the builder walk itself. Only
+        # named factories need a separate pass to seed the replay queue.
+        nested_router_prefixes = if mounts && !mounted_router_names.empty?
                                    collect_nested_router_prefixes(root, source, path, test_regions, "", mounted_router_names, bindings, mounted_router_ranges, merged_router_names)
                                  else
                                    {} of String => Array(String)
@@ -204,7 +233,11 @@ module Analyzer::Rust
                     context = handler_context_for_function(local, source, path, include_callee)
                     endpoint.handler = attach_cached_handler_context(endpoint, context)
                   else
-                    endpoint.handler = attach_handler_context(endpoint, function_index, source, path, handler_name, include_callee, handler_context_cache)
+                    name = handler_name
+                    if bindings.inline_modules? && (qualified = inline_reference(node, name, source)) && function_index.has_key?(qualified)
+                      name = qualified
+                    end
+                    endpoint.handler = attach_handler_context(endpoint, function_index, source, path, name, include_callee, handler_context_cache)
                   end
                 end
 
@@ -242,7 +275,7 @@ module Analyzer::Rust
 
           walk_router_builders(router_function, source, path, prefix, test_regions, Set(String).new, bindings, mounted_router_ranges, forwarders, &emit)
 
-          next unless has_mounts
+          next unless mounts
           collect_nested_router_prefixes(router_function, source, path, test_regions, prefix, Set(String).new, bindings, mounted_router_ranges, merged_router_names).each do |nested_name, prefixes|
             # A router whose body nests another router resolved (by bare name)
             # back to itself — e.g. `user_routes::create_routes` nesting
@@ -323,7 +356,7 @@ module Analyzer::Rust
                                  names : Set(String), bindings : Noir::RustBindings) : Bool
       return false if names.empty?
       fn = Noir::TreeSitter.field(call, "function")
-      return false unless fn && Noir::TreeSitter.node_type(fn) == "identifier"
+      return false unless fn && Noir::TreeSitter.rust_node_type(fn) == "identifier"
       names.includes?(Noir::TreeSitter.node_text(fn, source)) && bindings.lookup(fn).nil?
     end
 
@@ -346,10 +379,10 @@ module Analyzer::Rust
     # router variable, so this keeps zero false negatives on those forms).
     private def router_chain_receiver?(call : LibTreeSitter::TSNode, source : String) : Bool
       fn = Noir::TreeSitter.field(call, "function")
-      return false unless fn && Noir::TreeSitter.node_type(fn) == "field_expression"
+      return false unless fn && Noir::TreeSitter.rust_node_type(fn) == "field_expression"
       recv = Noir::TreeSitter.field(fn, "value")
       return false unless recv
-      case Noir::TreeSitter.node_type(recv)
+      case Noir::TreeSitter.rust_node_type(recv)
       when "struct_expression", "array_expression",
            "integer_literal", "float_literal", "string_literal", "raw_string_literal",
            "boolean_literal", "char_literal", "unit_expression"
@@ -396,13 +429,15 @@ module Analyzer::Rust
 
         next if node_inside_byte_ranges?(node, skip_ranges) || RustEngine.inside_test_region?(node, test_regions)
 
-        if prefix.empty? && Noir::TreeSitter.node_type(node) == "function_item"
+        kind = Noir::TreeSitter.rust_node_type(node)
+        next if kind == "token_tree" && !Noir::TreeSitter.node_has_error?(node)
+        if prefix.empty? && kind == "function_item"
           if name = router_function_name(node, source)
             next if mounted_router_names.includes?(name)
           end
         end
 
-        if Noir::TreeSitter.node_type(node) == "call_expression"
+        if kind == "call_expression"
           receiver = chain_receiver(node)
 
           # `.route`, `.route_service`, `.nest_service`, and
@@ -416,7 +451,7 @@ module Analyzer::Rust
             next
           end
 
-          if mount = extract_mount_call(node, source, path)
+          if mount = extract_mount_call(node, source, path, bindings)
             nest_prefix, nested_router = mount
             mount_targets(nested_router, nest_prefix, source, path, bindings).each do |relative, resolved_router|
               next if bindings.forwarded.includes?(node_byte_range(resolved_router))
@@ -441,7 +476,7 @@ module Analyzer::Rust
     # `recv` of a method call `recv.name(..)`, or nil for any other node.
     private def chain_receiver(call : LibTreeSitter::TSNode) : LibTreeSitter::TSNode?
       function = Noir::TreeSitter.field(call, "function")
-      return unless function && Noir::TreeSitter.node_type(function) == "field_expression"
+      return unless function && Noir::TreeSitter.rust_node_type(function) == "field_expression"
       Noir::TreeSitter.field(function, "value")
     end
 
@@ -462,7 +497,7 @@ module Analyzer::Rust
     NEST_NAMES = Set{"nest", "nest_api_service"}
 
     private def extract_mount_call(call : LibTreeSitter::TSNode,
-                                   source : String, path : String) : Tuple(String?, LibTreeSitter::TSNode)?
+                                   source : String, path : String, bindings : RouterBindings? = nil) : Tuple(String?, LibTreeSitter::TSNode)?
       name = field_call_name(call, source) || return
       if name == "merge"
         arg = named_arguments(call).first? || return
@@ -471,27 +506,45 @@ module Analyzer::Rust
       return unless NEST_NAMES.includes?(name)
       args = named_arguments(call)
       return unless args.size >= 2
-      prefix = resolve_rust_str(args[0], source, path) || return
+      prefix = mount_path(args[0], source, path, bindings) || return
       {prefix, args[1]}
     end
 
-    private def collect_router_mounts(root : LibTreeSitter::TSNode,
+    private def mount_path(node : RouterNode, source : String, path : String, bindings : RouterBindings?) : String?
+      if bindings && Noir::TreeSitter.rust_node_type(node) == "identifier"
+        return bindings.mount_prefix(node) { resolve_rust_str(node, source, path) || local_mount_literal(node, source) }
+      end
+      resolve_rust_str(node, source, path) || local_mount_literal(node, source)
+    end
+
+    # A function-local path constant is invisible to file-level lookup.
+    # Only accept literals from the immediate block, never an outer alias.
+    private def local_mount_literal(node : RouterNode, source : String) : String?
+      return unless Noir::TreeSitter.rust_node_type(node) == "identifier"
+      name = Noir::TreeSitter.node_text(node, source)
+      while parent = Noir::TreeSitter.parent(node)
+        node = parent
+        next unless Noir::TreeSitter.rust_node_type(node) == "block"
+        imports = Noir::RustUseImports.parse(node, source)
+        return if imports.names.has_key?(name) || imports.ambiguous.includes?(name)
+        value = imports.consts[name]? || return
+        return value.text.presence unless value.alias
+        return
+      end
+    end
+
+    private def collect_router_mounts(mounts : Array(MountTarget),
                                       source : String, path : String,
-                                      test_regions : Array(Tuple(Int32, Int32)),
                                       bindings : RouterBindings,
                                       ambiguous : Set(String),
                                       merged : Set(String)) : Tuple(Set(String), Array(ByteRange))
       names = Set(String).new
       ranges = [] of ByteRange
 
-      walk(root) do |node|
-        next unless Noir::TreeSitter.node_type(node) == "call_expression"
-        next if RustEngine.inside_test_region?(node, test_regions)
-
-        mount = extract_mount_call(node, source, path) || next
-        mount_targets(mount[1], mount[0], source, path, bindings).each do |relative, router|
-          ranges << node_byte_range(router) unless router == mount[1]
-          name = local_router_function_call_name(router, source) || next
+      mounts.each do |prefix, arg|
+        mount_targets(arg, prefix, source, path, bindings).each do |relative, router|
+          ranges << node_byte_range(router) unless router == arg
+          name = local_router_function_call_name(router, source, bindings) || next
           unless relative
             # A merged function defined twice cannot be queued by bare name.
             next if ambiguous.includes?(name)
@@ -554,21 +607,23 @@ module Analyzer::Rust
         # again by plain descent at the enclosing prefix.
         next if node_inside_byte_ranges?(node, skip_ranges) || RustEngine.inside_test_region?(node, test_regions)
 
-        if Noir::TreeSitter.node_type(node) == "function_item"
+        kind = Noir::TreeSitter.rust_node_type(node)
+        next if kind == "token_tree" && !Noir::TreeSitter.node_has_error?(node)
+        if kind == "function_item"
           if name = router_function_name(node, source)
             next if skip_function_names.includes?(name)
           end
         end
 
-        if Noir::TreeSitter.node_type(node) == "call_expression"
+        if kind == "call_expression"
           receiver = chain_receiver(node)
 
-          if mount = extract_mount_call(node, source, path)
+          if mount = extract_mount_call(node, source, path, bindings)
             nest_prefix, nested_router = mount
             stack << {receiver, active_prefix, skip_ranges, nil, false} if receiver
             mount_targets(nested_router, nest_prefix, source, path, bindings).each do |relative, resolved_router|
               mounted_prefix = relative ? nest_join(active_prefix, relative) : active_prefix
-              router_name = local_router_function_call_name(resolved_router, source)
+              router_name = local_router_function_call_name(resolved_router, source, bindings)
               if router_name && (relative || merged_router_names.includes?(router_name))
                 entries = prefixes[router_name] ||= [] of String
                 entries << mounted_prefix unless entries.includes?(mounted_prefix)
@@ -588,27 +643,61 @@ module Analyzer::Rust
       end
     end
 
-    private def local_router_function_call_name(node : LibTreeSitter::TSNode, source : String) : String?
-      call = innermost_router_call(node, source)
-      return unless call && Noir::TreeSitter.node_type(call) == "call_expression"
-      function = Noir::TreeSitter.field(call, "function")
-      return unless function
-      function = unwrap_generic_function(function)
-      return unless Noir::TreeSitter.node_type(function) == "identifier"
+    private def local_router_function_call_name(node : RouterNode, source : String, bindings : RouterBindings) : String?
+      call = innermost_router_call(node, source) || return
+      fn = Noir::TreeSitter.field(call, "function") || return
+      fn = unwrap_generic_function(fn)
+      kind = Noir::TreeSitter.rust_node_type(fn)
+      return unless kind == "identifier" || (bindings.inline_modules? && kind == "scoped_identifier")
+      name = Noir::TreeSitter.node_text(fn, source)
+      return name unless bindings.inline_modules?
+      return if bindings.lookup(fn)
+      inline_factory(fn, name, source, bindings)
+    end
 
-      Noir::TreeSitter.node_text(function, source)
+    private def inline_factory(fn : RouterNode, ref : String, source : String, bindings : RouterBindings) : String?
+      functions = bindings.functions || return
+      local = inline_reference(fn, ref, source) || return
+      return local if functions.has_key?(local)
+      if (imported = bindings.resolve_import(fn, ref)) && imported != ref
+        qualified = inline_reference(fn, imported, source) || return
+        return qualified if functions.has_key?(qualified)
+      end
+      # Block-local functions are not in the top-level function index.
+      ref if local == ref && !ref.includes?("::")
+    end
+
+    # Rust paths are relative to the enclosing module. Keep the full path
+    # in the mount queue so sibling modules can both expose `router()`.
+    private def inline_reference(node : RouterNode, ref : String, source : String) : String?
+      return ref.lchop("crate::") if ref.starts_with?("crate::")
+      modules = [] of String
+      while parent = Noir::TreeSitter.parent(node)
+        node = parent
+        next unless Noir::TreeSitter.rust_node_type(node) == "mod_item"
+        ident = Noir::TreeSitter.field(node, "name") || return
+        modules << Noir::TreeSitter.node_text(ident, source)
+      end
+      modules.reverse!
+      ref = ref.lchop("self::")
+      while ref.starts_with?("super::")
+        return unless modules.pop?
+        ref = ref.lchop("super::")
+      end
+      return ref if modules.empty?
+      modules.push(ref).join("::")
     end
 
     private def field_call_name(call : LibTreeSitter::TSNode, source : String) : String?
       fn_node = Noir::TreeSitter.field(call, "function")
-      return unless fn_node && Noir::TreeSitter.node_type(fn_node) == "field_expression"
+      return unless fn_node && Noir::TreeSitter.rust_node_type(fn_node) == "field_expression"
       field = Noir::TreeSitter.field(fn_node, "field")
       field ? Noir::TreeSitter.node_text(field, source) : nil
     end
 
     private def route_builder_receiver?(call : LibTreeSitter::TSNode, source : String) : Bool
       fn_node = Noir::TreeSitter.field(call, "function")
-      return false unless fn_node && Noir::TreeSitter.node_type(fn_node) == "field_expression"
+      return false unless fn_node && Noir::TreeSitter.rust_node_type(fn_node) == "field_expression"
 
       receiver = Noir::TreeSitter.field(fn_node, "value")
       receiver ? route_builder_chain?(receiver, source) : false
@@ -617,11 +706,11 @@ module Analyzer::Rust
     private def route_builder_chain?(node : LibTreeSitter::TSNode, source : String) : Bool
       # Iterative: a long `.get(..).post(..)` chain would overflow a
       # recursive descent.
-      while Noir::TreeSitter.node_type(node) == "call_expression"
+      while Noir::TreeSitter.rust_node_type(node) == "call_expression"
         return true if route_builder_constructor_call?(node, source)
 
         fn_node = Noir::TreeSitter.field(node, "function")
-        return false unless fn_node && Noir::TreeSitter.node_type(fn_node) == "field_expression"
+        return false unless fn_node && Noir::TreeSitter.rust_node_type(fn_node) == "field_expression"
 
         field = Noir::TreeSitter.field(fn_node, "field")
         receiver = Noir::TreeSitter.field(fn_node, "value")
@@ -638,7 +727,7 @@ module Analyzer::Rust
       # A method call's function spans its whole receiver chain; reading
       # that text at every link of a long chain is quadratic, and it can't
       # end in `RouteBuilder::new` anyway.
-      return false unless fn_node && Noir::TreeSitter.node_type(fn_node) != "field_expression"
+      return false unless fn_node && Noir::TreeSitter.rust_node_type(fn_node) != "field_expression"
 
       text = Noir::TreeSitter.node_text(fn_node, source)
       !!text.match(/(?:^|::)(?:[A-Za-z_]\w*)?(?:RouteBuilder|RouterBuilder)::new$/)
@@ -650,13 +739,13 @@ module Analyzer::Rust
     # * `route(path, verb(handler))` — usual case; returns one or
     #   more verbs from the `get(...)`/`post(...)` chain.
     # * `route_service(path, svc)` / `nest_service(prefix, svc)` —
-    #   service-shaped mounts; verb is `ANY` because tower services
-    #   don't restrict methods.
+    #   service-shaped mounts default to `ANY`. Known file services
+    #   and `get_service` restrict the methods to GET and HEAD.
     # * `fallback(handler)` / `fallback_service(svc)` — catch-all
     #   registration; we emit at `/*` so the endpoint surfaces in
     #   downstream tooling without colliding with a real path.
     private def extract_route(call : LibTreeSitter::TSNode, source : String, file_path : String,
-                              bindings : Noir::RustBindings,
+                              bindings : RouterBindings,
                               router_functions : Hash(String, LibTreeSitter::TSNode)) : Tuple(String, Array(Tuple(String, String?)))?
       # The walker only yields free calls to verified forwarding functions.
       kind = field_call_name(call, source) || "route"
@@ -674,26 +763,30 @@ module Analyzer::Rust
         path = resolve_rust_str(named[0], source, file_path)
         return unless path
         {path, decode_handler(resolve_method_router(named[1], source, bindings, router_functions), source)}
-      when "route_service"
-        args = Noir::TreeSitter.field(call, "arguments")
-        return unless args
-        named = named_children(args)
-        return if named.size < 1
-        path = resolve_rust_str(named[0], source, file_path)
-        return unless path
+      when "route_service", "nest_service"
+        named = named_arguments(call)
+        return if named.empty?
+        path = resolve_rust_str(named[0], source, file_path) || return
+        path = nest_join(path, "/*") if kind == "nest_service"
+        if named.size == 2 && file_or_get_service?(named[1], source, bindings, file_path)
+          return {path, [{"GET", nil.as(String?)}, {"HEAD", nil.as(String?)}]}
+        end
         {path, [{SERVICE_METHOD, nil.as(String?)}]}
-      when "nest_service"
-        args = Noir::TreeSitter.field(call, "arguments")
-        return unless args
-        named = named_children(args)
-        return if named.size < 1
-        prefix = resolve_rust_str(named[0], source, file_path)
-        return unless prefix
-        {nest_join(prefix, "/*"), [{SERVICE_METHOD, nil.as(String?)}]}
       when "fallback", "fallback_service"
-        args = Noir::TreeSitter.field(call, "arguments")
-        return unless args
-        named = named_children(args)
+        named = named_arguments(call)
+        # A standalone `let files = ServeDir::new(...).fallback(...)`
+        # configures a service. Its mount, if any, supplies the path.
+        if kind == "fallback" && (receiver = chain_receiver(call)) && file_or_get_service?(receiver, source, bindings, file_path, receiver_only: true)
+          return
+        end
+        if named.size == 1
+          limited = if kind == "fallback_service"
+                      file_or_get_service?(named[0], source, bindings, file_path)
+                    else
+                      get_dispatch?(named[0], source, bindings, allow_handler: true)
+                    end
+          return {"/*", [{"GET", nil.as(String?)}, {"HEAD", nil.as(String?)}]} if limited
+        end
         # Router-level `.fallback(handler)` (one arg) and the rare
         # path-scoped `.fallback("/api/*", handler)` (two args, only
         # available on `MethodRouter`) — bail on anything else.
@@ -702,6 +795,133 @@ module Analyzer::Rust
       else
         extract_builder_route(kind, call, source, file_path)
       end
+    end
+
+    # A response-header layer leaves the request method alone. Do not
+    # look through arbitrary middleware: it could dispatch other methods.
+    private def header_only_builder?(builder : RouterNode, source : String, bindings : RouterBindings) : Bool
+      16.times do
+        case field_call_name(builder, source)
+        when "layer"
+          layer = named_arguments(builder).first? || return false
+          return false unless response_header_layer?(layer, source, bindings)
+          builder = chain_receiver(builder) || return false
+        when nil
+          ref = factory_reference(builder, source) || return false
+          return bindings.resolve_import(builder, ref).try(&.lchop("::")) == "tower::ServiceBuilder::new"
+        else
+          return false
+        end
+      end
+      false
+    end
+
+    private def response_header_layer?(layer : RouterNode, source : String, bindings : RouterBindings) : Bool
+      ref = factory_reference(layer, source) || return false
+      full = bindings.resolve_import(layer, ref) || return false
+      full.matches?(/^(?:::)?tower_http::set_header::SetResponseHeaderLayer::(?:overriding|if_not_present|appending)$/)
+    end
+
+    private def get_dispatch?(node : RouterNode, source : String, bindings : RouterBindings, *, allow_handler = false) : Bool
+      service = bindings.immutable.resolve(node)
+      if field_call_name(service, source) == "handle_error"
+        service = chain_receiver(service) || return false
+      end
+      ref = factory_reference(service, source) || return false
+      target = bindings.resolve_import(service, ref).try(&.lchop("::"))
+      return false unless target == "axum::routing::get_service" || (allow_handler && target == "axum::routing::get")
+      fn = Noir::TreeSitter.field(service, "function") || return false
+      !bindings.lookup(unwrap_generic_function(fn)) && named_arguments(service).size == 1
+    end
+
+    # Follow only straight-line service factories. Even a single early
+    # return can bypass the method check in the final expression.
+    private def service_factory?(call : RouterNode, ref : String, source : String, bindings : RouterBindings,
+                                 path : String, depth : Int32) : Bool
+      fn = Noir::TreeSitter.field(call, "function") || return false
+      return false if bindings.lookup(unwrap_generic_function(fn))
+      return false if !ref.includes?("::") && !bindings.resolve_import(call, ref)
+      return false if rust_block_scoped?(call, ref.partition("::")[0], source)
+      file, name, line = resolve_rust_fn(ref, path) || return false
+      with_rust_function(file, name, line) do |function, code, _|
+        body = Noir::TreeSitter.field(function, "body") || next
+        tail = block_tail_expression(body) || next
+        Noir::TreeSitter.each_named_child(body) do |stmt|
+          break if LibTreeSitter.ts_node_end_byte(stmt) > LibTreeSitter.ts_node_start_byte(tail)
+          kind = Noir::TreeSitter.rust_node_type(stmt)
+          next if kind.ends_with?("comment") || kind == "use_declaration"
+          return false unless kind == "let_declaration"
+          return false if Noir::TreeSitter.node_text(stmt, code).includes?("return")
+        end
+        scoped = RouterBindings.new(code, Noir::RustCfg.test_regions(code), nil, rust_imports(file))
+        return file_or_get_service?(tail, code, scoped, file, depth + 1)
+      end
+      false
+    end
+
+    # ServeDir and ServeFile reject non-GET/HEAD by default. A custom
+    # service can handle those requests if explicitly enabled. Unknown
+    # transforms or dynamic settings retain the general service behavior.
+    private def file_or_get_service?(node : RouterNode, source : String, bindings : RouterBindings,
+                                     path : String, depth = 0, *, receiver_only = false) : Bool
+      return false if depth >= 8
+      unless receiver_only
+        node = bindings.immutable.resolve(node)
+        case field_call_name(node, source)
+        when "service", "layer"
+          builder = chain_receiver(node) || return false
+          if field_call_name(node, source) == "service"
+            return false unless header_only_builder?(builder, source, bindings)
+          else
+            return false unless response_header_layer?(builder, source, bindings)
+          end
+          nested = named_arguments(node).first? || return false
+          return file_or_get_service?(nested, source, bindings, path, depth + 1)
+        when "nest_service"
+          # A router consisting solely of a root get_service mount.
+          builder = chain_receiver(node) || return false
+          ref = factory_reference(builder, source) || return false
+          return false unless bindings.resolve_import(builder, ref).try(&.lchop("::")) == "axum::Router::new"
+          args = named_arguments(node)
+          return args.size == 2 && string_content(args[0], source) == "/" && get_dispatch?(args[1], source, bindings)
+        end
+        return true if get_dispatch?(node, source, bindings)
+      end
+      checked_override = false
+      direct_factory = !receiver_only
+      32.times do
+        node = bindings.immutable.resolve(node)
+        return false unless Noir::TreeSitter.rust_node_type(node) == "call_expression"
+        if method = field_call_name(node, source)
+          # A factory may return a MethodRouter, where .fallback can
+          # dispatch additional methods. Only clone is safe for both.
+          direct_factory = false unless method == "clone"
+          case method
+          when "call_fallback_on_method_not_allowed"
+            unless receiver_only || checked_override
+              arg = named_arguments(node).first? || return false
+              return false unless Noir::TreeSitter.node_text(arg, source) == "false"
+              checked_override = true
+            end
+          when "clone", "fallback", "not_found_service", "append_index_html_on_directories",
+               "with_buf_chunk_size", "precompressed_gzip", "precompressed_br",
+               "precompressed_deflate", "precompressed_zstd"
+            # These preserve the method filter.
+          else
+            return false
+          end
+          node = chain_receiver(node) || return false
+          next
+        end
+        ref = factory_reference(node, source) || return false
+        owner, _, constructor = ref.rpartition("::")
+        unless constructor.in?("new", "new_with_mime")
+          return direct_factory && service_factory?(node, ref, source, bindings, path, depth)
+        end
+        owner = bindings.resolve_import(node, owner) || return false
+        return owner.matches?(/^(?:::)?tower_http::services::(?:fs::)?Serve(?:Dir|File)$/)
+      end
+      false
     end
 
     private def extract_builder_route(kind : String,
@@ -738,10 +958,10 @@ module Analyzer::Rust
       handlers = [] of Tuple(String, String?)
 
       cursor = node
-      while Noir::TreeSitter.node_type(cursor) == "call_expression"
+      while Noir::TreeSitter.rust_node_type(cursor) == "call_expression"
         fn_node = Noir::TreeSitter.field(cursor, "function")
         break unless fn_node
-        case Noir::TreeSitter.node_type(fn_node)
+        case Noir::TreeSitter.rust_node_type(fn_node)
         when "identifier", "scoped_identifier"
           # Innermost: `get(handler)`, `query(handler)`, `on(MethodFilter::QUERY, handler)`, or aide's `get_with(handler, op)`.
           call_name = Noir::TreeSitter.node_text(fn_node, source).split("::").last
@@ -795,24 +1015,27 @@ module Analyzer::Rust
     # nearest preceding declaration winning. The visited-node set also makes
     # recursive helper functions and self-referential aliases terminate.
     private def resolve_method_router(node : LibTreeSitter::TSNode, source : String,
-                                      bindings : Noir::RustBindings,
+                                      bindings : RouterBindings,
                                       router_functions : Hash(String, LibTreeSitter::TSNode)) : LibTreeSitter::TSNode
       visited = Set(ByteRange).new
       loop do
         break unless visited.add?(node_byte_range(node))
-        case Noir::TreeSitter.node_type(node)
+        case Noir::TreeSitter.rust_node_type(node)
         when "parenthesized_expression"
           node = Noir::TreeSitter.first_named_arg(node) || break
         when "identifier"
           node = bindings.lookup(node).try(&.value) || break
         when "call_expression"
           fn_node = Noir::TreeSitter.field(node, "function") || break
-          unless Noir::TreeSitter.node_type(fn_node) == "identifier"
+          unless Noir::TreeSitter.rust_node_type(fn_node) == "identifier"
             node = wrapped_router(node, source) || break
             next
           end
           name = Noir::TreeSitter.node_text(fn_node, source)
           break if normalize_method_verb(name) || on_method_filter_call?(name)
+          if bindings.inline_modules?
+            name = inline_reference(fn_node, name, source) || break
+          end
           body = router_functions[name]? || break
           node = block_tail_expression(body) || break
         else
@@ -827,11 +1050,11 @@ module Analyzer::Rust
     private def block_tail_expression(body : LibTreeSitter::TSNode) : LibTreeSitter::TSNode?
       last = nil.as(LibTreeSitter::TSNode?)
       Noir::TreeSitter.each_named_child(body) do |child|
-        last = child unless Noir::TreeSitter.node_type(child).ends_with?("comment")
+        last = child unless Noir::TreeSitter.rust_node_type(child).ends_with?("comment")
       end
       {"expression_statement", "return_expression"}.each do |wrapper|
         return unless last
-        last = first_named_child(last) if Noir::TreeSitter.node_type(last) == wrapper
+        last = first_named_child(last) if Noir::TreeSitter.rust_node_type(last) == wrapper
       end
       last
     end
@@ -870,7 +1093,7 @@ module Analyzer::Rust
       # recursive descent.
       stack = [node]
       while node = stack.pop?
-        case Noir::TreeSitter.node_type(node)
+        case Noir::TreeSitter.rust_node_type(node)
         when "parenthesized_expression"
           push_named_children_reversed(stack, node) { |child| child }
         when "binary_expression"
@@ -881,7 +1104,7 @@ module Analyzer::Rust
         when "call_expression"
           fn_node = Noir::TreeSitter.field(node, "function")
           if fn_node
-            case Noir::TreeSitter.node_type(fn_node)
+            case Noir::TreeSitter.rust_node_type(fn_node)
             when "field_expression"
               field = Noir::TreeSitter.field(fn_node, "field")
               value = Noir::TreeSitter.field(fn_node, "value")
@@ -935,11 +1158,11 @@ module Analyzer::Rust
 
     private def callable_text(node : LibTreeSitter::TSNode, source : String) : String?
       # Handler::layer and Handler::with_state wrap the same callable.
-      while Noir::TreeSitter.node_type(node) == "call_expression"
+      while Noir::TreeSitter.rust_node_type(node) == "call_expression"
         return unless field_call_name(node, source).in?("layer", "with_state")
         node = chain_receiver(node) || return
       end
-      case Noir::TreeSitter.node_type(node)
+      case Noir::TreeSitter.rust_node_type(node)
       when "identifier", "scoped_identifier"
         Noir::TreeSitter.node_text(node, source)
       when "generic_function"
@@ -1039,7 +1262,7 @@ module Analyzer::Rust
                                                  cookie_vars : Set(String),
                                                  path : String)
       walk(body) do |call|
-        next unless Noir::TreeSitter.node_type(call) == "call_expression"
+        next unless Noir::TreeSitter.rust_node_type(call) == "call_expression"
 
         fn_text = call_function_text(call, source)
         next unless fn_text
@@ -1062,7 +1285,7 @@ module Analyzer::Rust
     # `AUTHORIZATION` / `header::USER_AGENT` / `http::header::IF_NONE_MATCH`:
     # an `http::header` constant, whose value is its lowercased, dashed name.
     private def header_constant_name(arg : LibTreeSitter::TSNode, source : String, path : String) : String?
-      return unless Noir::TreeSitter.node_type(arg).in?("identifier", "scoped_identifier")
+      return unless Noir::TreeSitter.rust_node_type(arg).in?("identifier", "scoped_identifier")
       parts = Noir::TreeSitter.node_text(arg, source).gsub(/\s+/, "").split("::")
       leaf = parts.last
       return unless leaf.matches?(/\A[A-Z][A-Z0-9_]*\z/)
@@ -1094,18 +1317,39 @@ module Analyzer::Rust
       function ? Noir::TreeSitter.node_text(function, source) : nil
     end
 
+    # Valid macro arguments are token trees, not Rust calls or function
+    # declarations. Keep error recovery and the dedicated macro walkers
+    # intact, but skip token-heavy templates during router indexing.
+    private def each_router_item(node : RouterNode, depth = 0, &block : RouterNode, String ->) : Nil
+      return if depth > Noir::TreeSitter::MAX_AST_DEPTH
+      kind = Noir::TreeSitter.rust_node_type(node)
+      return if kind == "token_tree" && !Noir::TreeSitter.node_has_error?(node)
+      block.call(node, kind) if kind.in?("function_item", "call_expression")
+      Noir::TreeSitter.each_named_child(node) do |child|
+        each_router_item(child, depth + 1, &block)
+      end
+    end
+
     private def build_router_function_index(root : LibTreeSitter::TSNode,
-                                            source : String,
+                                            source : String, path : String,
                                             test_regions : Array(Tuple(Int32, Int32)),
-                                            local_handlers : Hash(Tuple(Int32, String), LibTreeSitter::TSNode)) : Tuple(Hash(String, LibTreeSitter::TSNode), Set(String))
+                                            local_handlers : Hash(Tuple(Int32, String), LibTreeSitter::TSNode),
+                                            mounts : Array(MountTarget)?, bindings : RouterBindings) : Tuple(Hash(String, LibTreeSitter::TSNode), Set(String))
       index = {} of String => LibTreeSitter::TSNode
       # The same walk sees nested functions and duplicate leaf names.
       # Count names before checking the body so incomplete items still
       # prevent an ambiguous cross-file relocation.
       seen = Set(String).new
       ambiguous = Set(String).new
-      walk(root) do |node|
-        next unless Noir::TreeSitter.node_type(node) == "function_item"
+      each_router_item(root) do |node, kind|
+        if mounts && kind == "call_expression"
+          next if RustEngine.inside_test_region?(node, test_regions)
+          if mount = extract_mount_call(node, source, path, bindings)
+            mounts << mount
+          end
+          next
+        end
+        next unless kind == "function_item"
         next if RustEngine.inside_test_region?(node, test_regions)
         name = router_function_name(node, source) || next
         ambiguous.add(name) unless seen.add?(name)
@@ -1113,7 +1357,7 @@ module Analyzer::Rust
         next unless body_node
         index[name] = body_node unless index.has_key?(name)
         parent = Noir::TreeSitter.parent(node)
-        if parent && Noir::TreeSitter.node_type(parent) == "block"
+        if parent && Noir::TreeSitter.rust_node_type(parent) == "block"
           local_handlers[{LibTreeSitter.ts_node_start_byte(parent).to_i, name}] = node
         end
       end
@@ -1125,12 +1369,15 @@ module Analyzer::Rust
     private def router_function_name(function : LibTreeSitter::TSNode, source : String) : String?
       name = function_name(function, source) || return
       parent = Noir::TreeSitter.parent(function) || return name
-      return name unless Noir::TreeSitter.node_type(parent) == "declaration_list"
+      return name unless Noir::TreeSitter.rust_node_type(parent) == "declaration_list"
       owner = Noir::TreeSitter.parent(parent) || return name
-      return name unless Noir::TreeSitter.node_type(owner) == "impl_item"
+      if Noir::TreeSitter.rust_node_type(owner) == "mod_item"
+        return inline_reference(function, name, source)
+      end
+      return name unless Noir::TreeSitter.rust_node_type(owner) == "impl_item"
       return name if Noir::TreeSitter.field(owner, "trait")
       type = Noir::TreeSitter.field(owner, "type") || return name
-      return name unless Noir::TreeSitter.node_type(type) == "type_identifier"
+      return name unless Noir::TreeSitter.rust_node_type(type) == "type_identifier"
       "#{Noir::TreeSitter.node_text(type, source).lchop("r#")}::#{name}"
     end
 
@@ -1154,7 +1401,7 @@ module Analyzer::Rust
                                      index : Hash(String, LibTreeSitter::TSNode))
       return if RustEngine.inside_test_region?(node, test_regions)
 
-      case Noir::TreeSitter.node_type(node)
+      case Noir::TreeSitter.rust_node_type(node)
       when "function_item"
         name_node = Noir::TreeSitter.field(node, "name")
         body_node = Noir::TreeSitter.field(node, "body")
@@ -1193,7 +1440,7 @@ module Analyzer::Rust
                                  handlers : Hash(Tuple(Int32, String), LibTreeSitter::TSNode)) : LibTreeSitter::TSNode?
       return if handlers.empty? || name.includes?("::")
       while parent = Noir::TreeSitter.parent(node)
-        case Noir::TreeSitter.node_type(parent)
+        case Noir::TreeSitter.rust_node_type(parent)
         when "function_item"
           break
         when "block"
@@ -1440,7 +1687,7 @@ module Analyzer::Rust
     private def attr_path_name(attr : LibTreeSitter::TSNode, source : String) : String?
       result = nil.as(String?)
       Noir::TreeSitter.each_named_child(attr) do |child|
-        case Noir::TreeSitter.node_type(child)
+        case Noir::TreeSitter.rust_node_type(child)
         when "identifier", "scoped_identifier"
           result = Noir::TreeSitter.node_text(child, source)
           break
@@ -1456,21 +1703,16 @@ module Analyzer::Rust
     # `v1::router().merge(endpoints::health::router())...`), so this builds a
     # small function graph and propagates prefixes through `.merge(child)` and
     # nested `.nest("/child", child)` edges.
-    # Utoipa and cross-router indexes need the same project-wide source pass.
-    # Looking up each accepted file once avoids a second project pass, and
-    # parsing files that contain evidence for both index types only once.
-    private def build_cross_file_prefix_indexes : Tuple(Hash(UtoipaScopedKey, Array(String)), Hash(NestScopedKey, Array(String)))
+    # Both indexes can share one parse of each candidate.
+    private def build_cross_file_prefix_indexes(files : Array(PrefixInput), single_source : String? = nil) : Tuple(Hash(UtoipaScopedKey, Array(String)), Hash(NestScopedKey, Array(String)))
       graph = NestGraph.new
+      @indexing_graph = graph
       utoipa_nest_edges = Hash(UtoipaScopedKey, Array(UtoipaNestEdge)).new
       utoipa_nested_set = Set(UtoipaScopedKey).new
       utoipa_fn_routes = Hash(UtoipaScopedKey, Array(UtoipaRoute)).new
 
-      accepted_rust_files.each do |fpath|
-        src = read_file_content(fpath)
-        cross_nest_evidence = src.matches?(CROSS_NEST_EVIDENCE_RE)
-        utoipa_evidence = src.matches?(UTOIPA_INDEX_EVIDENCE_RE)
-        next unless cross_nest_evidence || utoipa_evidence
-        src = production_source(fpath, src)
+      files.each do |fpath, cross_nest_evidence, utoipa_evidence|
+        src = single_source || production_source(fpath, read_file_content(fpath))
 
         base = crate_scope_for(fpath)
         file_mod = primary_module(fpath)
@@ -1487,7 +1729,7 @@ module Analyzer::Rust
             ranges = NestRanges.new
             if cross_nest_evidence
               begin
-                functions = build_function_index(root, src, test_regions) if src.matches?(/:\s*(?:\w+::)*Router\b/)
+                functions = build_function_index(root, src, test_regions) if src.matches?(/:\s*(?:\w+::)*Router\b|\bmod\s+(?:r#)?\w+\s*\{/)
                 bindings = RouterBindings.new(src, test_regions, functions)
                 ranges = collect_cross_router_edges(root, src, base, fpath, test_regions, bindings, graph)
               rescue e
@@ -1515,6 +1757,8 @@ module Analyzer::Rust
 
       follow_returned_routers(graph)
       {finalize_utoipa_prefix_index(utoipa_nest_edges, utoipa_nested_set, utoipa_fn_routes), finalize_cross_nest_index(graph.edges)}
+    ensure
+      @indexing_graph = nil
     end
 
     private def finalize_cross_nest_index(edges : Hash(NestScopedKey, Array(NestEdge))) : Hash(NestScopedKey, Array(String))
@@ -1543,9 +1787,9 @@ module Analyzer::Rust
       # after collecting all of the inline spans.
       owners = [] of Tuple(UInt32, NestScopedKey)
       pending = [] of Tuple(NestScopedKey, RouterNode, String?, RouterNode)
-      ranges = {} of ByteRange => Array(String)
-      walk(root) do |node|
-        case Noir::TreeSitter.node_type(node)
+      ranges = {} of ByteRange => Array(Tuple(RouterNode, String))
+      each_router_item(root) do |node, kind|
+        case kind
         when "function_item"
           next if RustEngine.inside_test_region?(node, test_regions)
           name = router_function_name(node, source) || next
@@ -1561,39 +1805,59 @@ module Analyzer::Rust
             owners.pop
           end
           mount_targets(arg, prefix, source, fpath, bindings).each do |relative, target|
-            next unless Noir::TreeSitter.node_type(target) == "call_expression"
+            next unless Noir::TreeSitter.rust_node_type(target) == "call_expression"
             pending << {owners.last[1], node, relative, target} unless owners.empty?
             # A factory or a block can also be the receiver of a nested
             # mount. Its child routers share the enclosing argument's prefix.
             method = field_call_name(target, source)
             if method == "merge" || (method && NEST_NAMES.includes?(method)) || bindings.updates.includes?(node_byte_range(target)) || inline_router_chain?(target, source)
-              add_inline_range(ranges, target, relative || "")
+              (ranges[node_byte_range(target)] ||= [] of Tuple(RouterNode, String)) << {node, relative || ""}
             elsif relative && !bindings.forwarded.includes?(node_byte_range(target))
               # A router factory can receive a composed sub-router, e.g.
               # nest("/api", app(state, core().merge(extra::routes()))).
               # Limit the prefix to that argument, excluding other factory inputs.
               named_arguments(target).each do |input|
                 next unless field_call_name(input, source) == "merge"
-                add_inline_range(ranges, input, relative)
+                (ranges[node_byte_range(input)] ||= [] of Tuple(RouterNode, String)) << {node, relative}
               end
             end
           end
         end
       end
-      inline_ranges = ranges.to_a.sort_by!(&.[0])
+      inline_ranges = compose_inline_ranges(ranges)
       pending.each do |parent, call, relative, child|
         enclosing_nest_prefixes(call, inline_ranges).each do |outer|
           mounted = relative ? Noir::URLPath.join(outer, relative, :trim_seam) : outer
           receiver = router_factory(child, source, bindings) || next
-          add_cross_edge(graph, parent, receiver, mounted, source, base, fpath)
+          ref = factory_reference(receiver, source) || next
+          # Keep an inline bridge in the graph for its cross-file descendants.
+          # Its own endpoints are emitted by the local mount queue.
+          local = inline_factory(receiver, ref, source, bindings) if bindings.inline_modules?
+          if local && (local.includes?("::") || local != ref)
+            record_cross_edge(graph, parent, {base, fpath, local}, mounted, true)
+          else
+            add_cross_edge(graph, parent, ref, mounted, base, fpath)
+          end
         end
       end
       inline_ranges
     end
 
-    private def add_inline_range(ranges : Hash(ByteRange, Array(String)), router : LibTreeSitter::TSNode, prefix : String)
-      bucket = (ranges[node_byte_range(router)] ||= [] of String)
-      bucket << prefix unless bucket.includes?(prefix)
+    # A let initializer can be merged into a later initializer which
+    # is itself mounted. Visit later ranges first, so their prefixes are
+    # available at the use site. Lexically enclosing ranges are already
+    # applied at emission and must not be counted twice.
+    private def compose_inline_ranges(ranges : Hash(ByteRange, Array(Tuple(RouterNode, String)))) : NestRanges
+      result = ranges.keys.sort!.map { |range| {range, [] of String} }
+      result.reverse_each do |range, prefixes|
+        ranges[range].each do |call, relative|
+          enclosing_nest_prefixes(call, result, range[1]).each do |outer|
+            prefixes << Noir::URLPath.join(outer, relative, :trim_seam)
+          end
+        end
+        prefixes.uniq!
+      end
+      result
     end
 
     # A chain that starts from a constructor (`Router::new()`,
@@ -1604,18 +1868,21 @@ module Analyzer::Rust
       fn = Noir::TreeSitter.field(base_call, "function")
       return false unless fn
       fn = unwrap_generic_function(fn)
-      Noir::TreeSitter.node_type(fn) == "scoped_identifier" && Noir::TreeSitter.node_text(fn, source).ends_with?("::new")
+      Noir::TreeSitter.rust_node_type(fn) == "scoped_identifier" && Noir::TreeSitter.node_text(fn, source).ends_with?("::new")
     end
 
     # Every prefix the inline nests enclosing `call` compose to, outermost
     # first; `[""]` outside any. A chain nested under two prefixes yields two.
-    private def enclosing_nest_prefixes(call : LibTreeSitter::TSNode, ranges : NestRanges) : Array(String)
+    private def enclosing_nest_prefixes(call : LibTreeSitter::TSNode, ranges : NestRanges, from_byte = 0) : Array(String)
       result = [""]
       return result if ranges.empty?
       start_byte = LibTreeSitter.ts_node_start_byte(call).to_i
+      return result if start_byte < from_byte
       ranges.each do |(s, e), prefixes|
         break if s > start_byte
-        next if start_byte >= e
+        next if s < from_byte || start_byte >= e
+        # Bound the product on repeated mounts of a shared initializer.
+        return result if result.size * prefixes.size.to_i64 > 5000
         result = result.flat_map { |outer| prefixes.map { |p| Noir::URLPath.join(outer, p, :trim_seam) } }.uniq!
       end
       result
@@ -1626,7 +1893,7 @@ module Analyzer::Rust
     private def router_factory(node : RouterNode, source : String, bindings : Noir::RustBindings) : RouterNode?
       256.times do
         node = bindings.resolve(node)
-        case Noir::TreeSitter.node_type(node)
+        case Noir::TreeSitter.rust_node_type(node)
         when "block"
           node = block_tail_expression(node) || return
         when "call_expression"
@@ -1647,23 +1914,65 @@ module Analyzer::Rust
       nil
     end
 
-    # A forwarding module need not contain a nest or merge of its own.
-    # Visit only functions reached from a mount. Keep file/name pairs in
-    # the work list so borrowed nodes never outlive their syntax tree.
+    private def factory_reference(receiver : RouterNode, source : String) : String?
+      fn = Noir::TreeSitter.field(receiver, "function") || return
+      fn = unwrap_generic_function(fn)
+      return unless Noir::TreeSitter.rust_node_type(fn).in?("identifier", "scoped_identifier")
+      Noir::TreeSitter.node_text(fn, source)
+    end
+
+    private def returned_factory(function : RouterNode, source : String, bindings : Noir::RustBindings) : String?
+      body = Noir::TreeSitter.field(function, "body") || return
+      tail = block_tail_expression(body) || return
+      receiver = router_factory(tail, source, bindings) || return
+      factory_reference(receiver, source)
+    end
+
+    # Record only the callee spelling. Resolving it here could recursively
+    # request this same import index before the engine has cached it.
+    protected def parse_rust_imports(file : String, source : String) : Noir::RustUseImports::Imports
+      graph = @indexing_graph
+      return super unless graph
+      graph.indexed.add(file)
+      return super unless source.includes?("Router")
+
+      Noir::TreeSitter.parse_rust(source) do |root|
+        imports = Noir::RustUseImports.parse(root, source)
+        bindings = nil.as(Noir::RustBindings?)
+        Noir::TreeSitter.each_named_child(root) do |function|
+          next unless Noir::TreeSitter.rust_node_type(function) == "function_item"
+          next unless router_type?(Noir::TreeSitter.field(function, "return_type"), source)
+          name = function_name(function, source).try(&.lchop("r#")) || next
+          span = imports.fns[name]? || next
+          next unless span.start == LibTreeSitter.ts_node_start_byte(function)
+          bindings ||= Noir::RustBindings.new(source, Noir::RustCfg.test_regions(source), immutable_only: true)
+          if ref = returned_factory(function, source, bindings)
+            graph.returns[{file, name}] = ref
+          end
+        end
+        return imports
+      end
+      Noir::RustUseImports::Imports.new
+    end
+
+    # Only expand factories reached by a mount. An analyzer reused with
+    # warm imports may have no live tree for this scan's prefix index.
     private def follow_returned_routers(graph : NestGraph)
       while entry = graph.factories.pop?
         file, name = entry
         begin
-          span = rust_imports(file).fns[name]? || next
-          with_rust_function(file, name, span.line) do |function, source, _|
-            next unless router_type?(Noir::TreeSitter.field(function, "return_type"), source)
-            body = Noir::TreeSitter.field(function, "body") || next
-            tail = block_tail_expression(body) || next
-            bindings = Noir::RustBindings.new(source, Noir::RustCfg.test_regions(source), immutable_only: true)
-            receiver = router_factory(tail, source, bindings) || next
-            base = crate_scope_for(file)
-            add_cross_edge(graph, {base, file, name}, receiver, "", source, base, file, returned: true)
+          ref = graph.returns[entry]?
+          unless graph.indexed.includes?(file)
+            span = rust_imports(file).fns[name]? || next
+            with_rust_function(file, name, span.line) do |function, source, _|
+              next unless router_type?(Noir::TreeSitter.field(function, "return_type"), source)
+              bindings = Noir::RustBindings.new(source, Noir::RustCfg.test_regions(source), immutable_only: true)
+              ref = returned_factory(function, source, bindings)
+            end
           end
+          next unless ref
+          base = crate_scope_for(file)
+          add_cross_edge(graph, {base, file, name}, ref, "", base, file, returned: true)
         rescue e
           logger.debug "axum returned router error #{file}::#{name}: #{e}"
         end
@@ -1672,29 +1981,34 @@ module Analyzer::Rust
 
     private def add_cross_edge(graph : NestGraph,
                                parent : NestScopedKey,
-                               child_call : LibTreeSitter::TSNode,
+                               ref : String,
                                prefix : String,
-                               source : String,
                                base : String,
                                fpath : String, *, returned = false)
       local = false
-      if target = resolve_router_fn(child_call, source, fpath)
-        file, leaf = target
+      if target = resolve_rust_fn(ref, fpath)
+        file, leaf, _ = target
         # Keep a local factory as a bridge to its cross-file descendants.
         # Its own registrations are still handled by the per-file walk.
         local = !returned && Noir::PathScope.expand(file) == Noir::PathScope.expand(fpath)
         child = {crate_scope_for(file), file, leaf}
-        graph.factories << target if graph.seen.add?(target)
-      elsif target = associated_router_fn(child_call, source, fpath)
+        key = {file, leaf}
+        graph.factories << key if graph.seen.add?(key)
+      elsif target = associated_router_fn(ref, fpath)
         file, name = target
         child = {crate_scope_for(file), file, name}
       else
         return if returned
-        mod, leaf = scoped_module_leaf(child_call, source)
-        return unless mod && leaf
+        parts = ref.split("::")
+        return if parts.size < 2 || parts.last == "new"
+        mod, leaf = parts[-2], parts.last
         child = {base, mod, leaf}
       end
 
+      record_cross_edge(graph, parent, child, prefix, local)
+    end
+
+    private def record_cross_edge(graph : NestGraph, parent : NestScopedKey, child : NestScopedKey, prefix : String, local : Bool)
       return if parent == child
       edge = NestEdge.new(child, prefix, local)
       bucket = (graph.edges[parent] ||= [] of NestEdge)
@@ -1703,12 +2017,9 @@ module Analyzer::Rust
 
     # Resolve the owner through imports and re-exports. The receiving
     # file's function index still has to contain this exact inherent method.
-    private def associated_router_fn(call : LibTreeSitter::TSNode, source : String, fpath : String) : Tuple(String, String)?
-      base = innermost_router_call(call, source) || return
-      fn = Noir::TreeSitter.field(base, "function") || return
-      fn = unwrap_generic_function(fn)
-      return unless Noir::TreeSitter.node_type(fn) == "scoped_identifier"
-      owner, _, method = Noir::TreeSitter.node_text(fn, source).rpartition("::")
+    private def associated_router_fn(ref : String, fpath : String) : Tuple(String, String)?
+      owner, _, method = ref.rpartition("::")
+      return if owner.empty?
       file, type = resolve_rust_type(owner, fpath) || return
       {file, "#{type}::#{method}"}
     end
@@ -1719,7 +2030,7 @@ module Analyzer::Rust
       base_call = innermost_router_call(call, source) || return
       fn = Noir::TreeSitter.field(base_call, "function") || return
       fn = unwrap_generic_function(fn)
-      return unless Noir::TreeSitter.node_type(fn).in?("identifier", "scoped_identifier")
+      return unless Noir::TreeSitter.rust_node_type(fn).in?("identifier", "scoped_identifier")
       file, leaf, _ = resolve_rust_fn(Noir::TreeSitter.node_text(fn, source), fpath) || return
       {file, leaf}
     end
@@ -1796,7 +2107,7 @@ module Analyzer::Rust
     end
 
     private def innermost_router_call(call : LibTreeSitter::TSNode, source : String) : LibTreeSitter::TSNode?
-      return unless Noir::TreeSitter.node_type(call) == "call_expression"
+      return unless Noir::TreeSitter.rust_node_type(call) == "call_expression"
 
       # Iterative: a long receiver chain would overflow a recursive descent.
       loop do
@@ -1804,17 +2115,17 @@ module Analyzer::Rust
         return call unless fn
 
         fn = unwrap_generic_function(fn)
-        return call unless Noir::TreeSitter.node_type(fn) == "field_expression"
+        return call unless Noir::TreeSitter.rust_node_type(fn) == "field_expression"
 
         receiver = Noir::TreeSitter.field(fn, "value")
-        return call unless receiver && Noir::TreeSitter.node_type(receiver) == "call_expression"
+        return call unless receiver && Noir::TreeSitter.rust_node_type(receiver) == "call_expression"
 
         call = receiver
       end
     end
 
     private def unwrap_generic_function(node : LibTreeSitter::TSNode) : LibTreeSitter::TSNode
-      return node unless Noir::TreeSitter.node_type(node) == "generic_function"
+      return node unless Noir::TreeSitter.rust_node_type(node) == "generic_function"
 
       Noir::TreeSitter.field(node, "function") || node
     end
@@ -1831,10 +2142,67 @@ module Analyzer::Rust
       getter updates = Set(ByteRange).new
       getter discarded = [] of ByteRange
       getter functions : Hash(String, RouterNode)?
+      getter? inline_modules : Bool
 
-      def initialize(source : String, regions : Array(ByteRange), @functions : Hash(String, RouterNode)?)
+      def initialize(source : String, regions : Array(ByteRange), @functions : Hash(String, RouterNode)?,
+                     @file_imports : Noir::RustUseImports::Imports? = nil)
         super(source, regions)
         @has_mut = source.includes?("mut")
+        @inline_modules = !!@functions.try(&.each_key.any?(&.includes?("::")))
+      end
+
+      # Repeated walks of the same tree see the same lexical scope at
+      # this position. Cache misses too, without sharing across files.
+      @mount_prefixes : Hash(Int32, String?)?
+
+      def mount_prefix(node : RouterNode, &) : String?
+        memo = @mount_prefixes ||= {} of Int32 => String?
+        key = LibTreeSitter.ts_node_start_byte(node).to_i
+        memo.fetch(key) { memo[key] = yield }
+      end
+
+      @imports : Hash(ByteRange, Noir::RustUseImports::Imports)?
+
+      # `use` declarations in a block take precedence over the module's,
+      # and imports in the parent module are not inherited.
+      def resolve_import(node : RouterNode, ref : String) : String?
+        return ref if ref.starts_with?("::")
+        head, _, tail = ref.partition("::")
+        scopes = @imports ||= {} of ByteRange => Noir::RustUseImports::Imports
+        while parent = Noir::TreeSitter.parent(node)
+          node = parent
+          kind = Noir::TreeSitter.rust_node_type(node)
+          if tail.empty? && kind.in?("function_item", "closure_expression")
+            if params = Noir::TreeSitter.field(node, "parameters")
+              Noir::TreeSitter.each_named_child(params) do |param|
+                pattern = Noir::TreeSitter.field(param, "pattern") || param
+                return if Noir::TreeSitter.node_text(pattern, @source) == head
+              end
+            end
+          end
+          if kind == "declaration_list"
+            owner = Noir::TreeSitter.parent(node) || return
+            next unless Noir::TreeSitter.rust_node_type(owner) == "mod_item"
+          elsif kind != "block" && kind != "source_file"
+            next
+          end
+          key = {LibTreeSitter.ts_node_start_byte(node).to_i, LibTreeSitter.ts_node_end_byte(node).to_i}
+          # A re-parsed function slice lacks the module's use declarations.
+          imports = scopes[key] ||= (kind == "source_file" ? @file_imports : nil) || Noir::RustUseImports.parse(node, @source)
+          return if tail.empty? && kind == "block" && (imports.fns.has_key?(head) || imports.ambiguous_fns.includes?(head))
+          return if imports.ambiguous.includes?(head) || imports.declared_types.includes?(head) || imports.mods.includes?(head)
+          if imported = imports.names[head]?
+            return tail.empty? ? imported : "#{imported}::#{tail}"
+          end
+          break if kind == "declaration_list"
+        end
+        ref
+      end
+
+      @immutable : Noir::RustBindings?
+
+      def immutable : Noir::RustBindings
+        @immutable ||= Noir::RustBindings.new(@source, @test_regions, immutable_only: true)
       end
 
       # Only direct sibling assignments are unconditional. A clone used
@@ -1851,7 +2219,7 @@ module Analyzer::Rust
         declaration = Noir::TreeSitter.parent(value) || return
         mutable = false
         Noir::TreeSitter.each_named_child(declaration) do |child|
-          mutable = true if Noir::TreeSitter.node_type(child) == "mutable_specifier"
+          mutable = true if Noir::TreeSitter.rust_node_type(child) == "mutable_specifier"
         end
         return unless mutable
         owner = Noir::TreeSitter.parent(declaration) || return
@@ -1861,10 +2229,10 @@ module Analyzer::Rust
 
       private def index_writes(owner : RouterNode)
         Noir::TreeSitter.each_named_child(owner) do |statement|
-          next unless Noir::TreeSitter.node_type(statement) == "expression_statement"
+          next unless Noir::TreeSitter.rust_node_type(statement) == "expression_statement"
           next if RustEngine.inside_test_region?(statement, @test_regions)
           assignment = Noir::TreeSitter.first_named_arg(statement) || next
-          next unless Noir::TreeSitter.node_type(assignment) == "assignment_expression"
+          next unless Noir::TreeSitter.rust_node_type(assignment) == "assignment_expression"
           left = Noir::TreeSitter.field(assignment, "left") || next
           binding = lookup(left) || next
           next if binding.id < LibTreeSitter.ts_node_start_byte(owner).to_i
@@ -1890,8 +2258,12 @@ module Analyzer::Rust
       functions = bindings.functions || return
       fn = Noir::TreeSitter.field(call, "function") || return
       fn = unwrap_generic_function(fn)
-      return unless Noir::TreeSitter.node_type(fn) == "identifier"
+      kind = Noir::TreeSitter.rust_node_type(fn)
+      return unless kind == "identifier" || (bindings.inline_modules? && kind == "scoped_identifier")
       name = Noir::TreeSitter.node_text(fn, source)
+      if bindings.inline_modules?
+        name = inline_factory(fn, name, source, bindings) || return
+      end
       function = functions[name]? || return
       return if bindings.lookup(fn)
       router_parameters(function, args: named_arguments(call), source: source, name: name, caller: caller)
@@ -1917,7 +2289,7 @@ module Analyzer::Rust
       params.each_with_index do |param, i|
         next unless router_type?(Noir::TreeSitter.field(param, "type"), source)
         pattern = Noir::TreeSitter.field(param, "pattern") || next
-        next unless Noir::TreeSitter.node_type(pattern) == "identifier"
+        next unless Noir::TreeSitter.rust_node_type(pattern) == "identifier"
         inputs[Noir::TreeSitter.node_text(pattern, source)] = args[i]
       end
       return if inputs.empty?
@@ -1932,7 +2304,7 @@ module Analyzer::Rust
       tail = block_tail_expression(block) || return
       conditional = false
       Noir::TreeSitter.each_named_child(block) do |statement|
-        case Noir::TreeSitter.node_type(statement)
+        case Noir::TreeSitter.rust_node_type(statement)
         when "attribute_item"
           conditional ||= Noir::TreeSitter.node_text(statement, source).matches?(/\bcfg\s*[(\/]/)
           next
@@ -1940,8 +2312,8 @@ module Analyzer::Rust
           next
         end
         if conditional
-          candidate = Noir::TreeSitter.node_type(statement) == "expression_statement" ? first_named_child(statement) : statement
-          if candidate && candidate != tail && Noir::TreeSitter.node_type(candidate) == "block" && !bindings.test_only?(candidate)
+          candidate = Noir::TreeSitter.rust_node_type(statement) == "expression_statement" ? first_named_child(statement) : statement
+          if candidate && candidate != tail && Noir::TreeSitter.rust_node_type(candidate) == "block" && !bindings.test_only?(candidate)
             yield candidate
           end
         end
@@ -1962,7 +2334,7 @@ module Analyzer::Rust
       # file-wide work queue. A frame always resolves its own formal names.
       256.times do
         node, current, frame = stack.pop? || break
-        case Noir::TreeSitter.node_type(node)
+        case Noir::TreeSitter.rust_node_type(node)
         when "block"
           each_block_result(node, source, bindings) { |value| stack << {value, current, frame} }
         when "parenthesized_expression"
@@ -2038,7 +2410,7 @@ module Analyzer::Rust
     # Return caller arguments and owned prefixes, not nodes from the callee.
     private def external_router_inputs(call : RouterNode, prefix : String?, source : String, path : String, caller : RouterBindings) : Array(MountTarget)?
       fn = Noir::TreeSitter.field(call, "function") || return
-      return unless Noir::TreeSitter.node_type(fn).in?("identifier", "scoped_identifier")
+      return unless Noir::TreeSitter.rust_node_type(fn).in?("identifier", "scoped_identifier")
       args = named_arguments(call)
       return if args.empty? || caller.lookup(fn)
       name = Noir::TreeSitter.node_text(fn, source)
@@ -2052,7 +2424,7 @@ module Analyzer::Rust
         256.times do
           node, current = stack.pop? || break
           node = bindings.resolve(node)
-          case Noir::TreeSitter.node_type(node)
+          case Noir::TreeSitter.rust_node_type(node)
           when "identifier"
             if input = inputs.arguments[Noir::TreeSitter.node_text(node, text)]?
               result << {current, input}
@@ -2070,16 +2442,16 @@ module Analyzer::Rust
     # factory takes the previous router, the input walk reaches it again
     # at the earlier use site. A state or layer change alone keeps it.
     private def replaces_router?(node : RouterNode, binding : Noir::RustBindings::Binding, bindings : RouterBindings) : Bool
-      while Noir::TreeSitter.node_type(node) == "call_expression"
+      while Noir::TreeSitter.rust_node_type(node) == "call_expression"
         receiver = chain_receiver(node) || return true
         node = receiver
       end
-      Noir::TreeSitter.node_type(node) == "identifier" && bindings.lookup(node).try(&.id) != binding.id
+      Noir::TreeSitter.rust_node_type(node) == "identifier" && bindings.lookup(node).try(&.id) != binding.id
     end
 
     private def extends_router?(node : RouterNode, binding : Noir::RustBindings::Binding, source : String, bindings : RouterBindings) : Bool
       adds_routes = false
-      while Noir::TreeSitter.node_type(node) == "call_expression"
+      while Noir::TreeSitter.rust_node_type(node) == "call_expression"
         name = field_call_name(node, source) || return false
         if ROUTER_EMIT_NAMES.includes?(name) || NEST_NAMES.includes?(name) || name == "merge"
           adds_routes = true
@@ -2097,29 +2469,6 @@ module Analyzer::Rust
       case field_call_name(call, source)
       when "clone"                              then chain_receiver(call) if named_arguments(call).empty?
       when "with_state", "layer", "route_layer" then chain_receiver(call) if named_arguments(call).size == 1
-      end
-    end
-
-    # `{module, leaf}` of a call's function path. `webui::make_webui_router` ->
-    # `{"webui", "make_webui_router"}`; a bare `make_router()` -> `{nil, "make_router"}`
-    # (no module to disambiguate the defining file, so the caller skips it).
-    private def scoped_module_leaf(call : LibTreeSitter::TSNode, source : String) : Tuple(String?, String?)
-      base_call = innermost_router_call(call, source)
-      return {nil, nil} unless base_call
-
-      fn = Noir::TreeSitter.field(base_call, "function")
-      return {nil, nil} unless fn
-      fn = unwrap_generic_function(fn)
-      case Noir::TreeSitter.node_type(fn)
-      when "scoped_identifier"
-        segs = Noir::TreeSitter.node_text(fn, source).split("::")
-        leaf = segs[-1]?
-        return {nil, nil} if leaf.nil? || leaf == "new"
-        {segs.size >= 2 ? segs[-2] : nil, leaf}
-      when "identifier"
-        {nil, Noir::TreeSitter.node_text(fn, source)}
-      else
-        {nil, nil}
       end
     end
 
@@ -2156,14 +2505,14 @@ module Analyzer::Rust
                                    nested_set : Set(UtoipaScopedKey),
                                    fn_routes : Hash(UtoipaScopedKey, Array(UtoipaRoute)))
       walk(root) do |n|
-        next unless Noir::TreeSitter.node_type(n) == "function_item"
+        next unless Noir::TreeSitter.rust_node_type(n) == "function_item"
         next if RustEngine.inside_test_region?(n, test_regions)
         name_node = Noir::TreeSitter.field(n, "name")
         body = Noir::TreeSitter.field(n, "body")
         next unless name_node && body
         fn_key = {base, file_mod, Noir::TreeSitter.node_text(name_node, source)}
         walk(body) do |c|
-          case Noir::TreeSitter.node_type(c)
+          case Noir::TreeSitter.rust_node_type(c)
           when "macro_invocation"
             next if RustEngine.inside_test_region?(c, test_regions)
             # Each routes! collector can belong to a different local router.
@@ -2172,7 +2521,7 @@ module Analyzer::Rust
             end
           when "call_expression"
             fnf = Noir::TreeSitter.field(c, "function")
-            next unless fnf && Noir::TreeSitter.node_type(fnf) == "field_expression"
+            next unless fnf && Noir::TreeSitter.rust_node_type(fnf) == "field_expression"
             fld = Noir::TreeSitter.field(fnf, "field")
             next unless fld && Noir::TreeSitter.node_text(fld, source) == "nest"
             args = Noir::TreeSitter.field(c, "arguments")
@@ -2192,14 +2541,14 @@ module Analyzer::Rust
     end
 
     private def nest_child_key(node : LibTreeSitter::TSNode, source : String, base : String, file_mod : String, fpath : String) : UtoipaScopedKey?
-      return unless Noir::TreeSitter.node_type(node) == "call_expression"
+      return unless Noir::TreeSitter.rust_node_type(node) == "call_expression"
       if target = resolve_router_fn(node, source, fpath)
         file, leaf = target
         return {crate_scope_for(file), primary_module(file), leaf}
       end
       fn = Noir::TreeSitter.field(node, "function")
       return unless fn
-      case Noir::TreeSitter.node_type(fn)
+      case Noir::TreeSitter.rust_node_type(fn)
       when "scoped_identifier"
         segs = Noir::TreeSitter.node_text(fn, source).split("::")
         segs.size >= 2 ? {base, segs[-2], segs[-1]} : {base, file_mod, segs[-1]}
@@ -2213,7 +2562,7 @@ module Analyzer::Rust
       mname = Noir::TreeSitter.field(macro_node, "macro")
       return unless mname && Noir::TreeSitter.node_text(mname, source).split("::").last == "routes"
       tt = nil.as(LibTreeSitter::TSNode?)
-      Noir::TreeSitter.each_named_child(macro_node) { |c| tt = c if Noir::TreeSitter.node_type(c) == "token_tree" }
+      Noir::TreeSitter.each_named_child(macro_node) { |c| tt = c if Noir::TreeSitter.rust_node_type(c) == "token_tree" }
       return unless token_tree = tt
       text = Noir::TreeSitter.node_text(token_tree, source)
       inner = text.strip
@@ -2262,10 +2611,10 @@ module Analyzer::Rust
       named = [] of LibTreeSitter::TSNode
       Noir::TreeSitter.each_named_child(node) { |c| named << c }
       named.each_with_index do |child, idx|
-        if Noir::TreeSitter.node_type(child) == "attribute_item"
+        if Noir::TreeSitter.rust_node_type(child) == "attribute_item"
           (idx + 1...named.size).each do |i|
             nxt = named[i]
-            case Noir::TreeSitter.node_type(nxt)
+            case Noir::TreeSitter.rust_node_type(nxt)
             when "function_item"
               block.call(child, nxt)
               break

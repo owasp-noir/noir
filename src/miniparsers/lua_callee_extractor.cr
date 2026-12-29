@@ -1,3 +1,4 @@
+require "../utils/char_offsets"
 require "../models/endpoint"
 require "./callee_extractor_base"
 
@@ -33,16 +34,21 @@ module Noir::LuaCalleeExtractor
     "table", "utf8",
   }
 
-  # A receiver chain is `a.b`, `a:b` (Lua method call), or `a\b`
-  # (MoonScript method call). The `:` separator is kept space-free so a
-  # MoonScript table entry (`success: Flow(...)`, where `:` is a hash
-  # separator, not method access) is not glued onto the following call —
-  # Lua's `obj:method` never carries surrounding whitespace, whereas a
-  # MoonScript key always does. `.` and `\` keep optional whitespace.
+  # Lua permits whitespace on both sides of a method separator. Match the
+  # whole chain once, including calls with a single string or table argument.
+  # Two dots start a new expression after the concatenation operator.
+  # Consume non-call chains too. Otherwise each spaced suffix in a long
+  # field read is tried again as a potential call, taking quadratic time.
+  LUA_REFERENCE = /(?:(?<![A-Za-z0-9_.:])|(?<=\.\.))([A-Za-z_]\w*(?:\s*[.:]\s*[A-Za-z_]\w*)*)\s*([("'{]|\[\[)?/
+
+  # MoonScript also has command calls, @self, and backslash receivers.
+  # Its spaced colon separates a table key from the value expression.
   RECEIVER_CALL_REGEX = /(?<![A-Za-z0-9_@])(@?[A-Za-z_][A-Za-z0-9_]*(?:(?:\s*[.\\]\s*|:)[A-Za-z_][A-Za-z0-9_]*)+)\s*(?:\(|(?=\s+(?:["'{]|\[\[|@)))/
   SELF_CALL_REGEX     = /(?<![A-Za-z0-9_])(@[A-Za-z_][A-Za-z0-9_]*)\s*(?:\(|(?=\s+(?:["'{]|\[\[|[A-Za-z_@])))/
   BARE_CALL_REGEX     = /(?<![A-Za-z0-9_.:\\@])([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(|(?=\s*(?:["'{]|\[\[)))/
-  COMMAND_CALL_REGEX  = /(?:^\s*|[=,;]\s*|\breturn\s+)([A-Za-z_][A-Za-z0-9_]*)\s+(?=["'{A-Za-z_@\[])/
+  # At line start, let the return alternative consume the keyword so the
+  # following command is captured. A boolean operator starts no argument.
+  COMMAND_CALL_REGEX = /(?:^\s*|[=,;]\s*|\breturn\s+)(?!return\b)([A-Za-z_][A-Za-z0-9_]*)\s+(?!(?:and|or|if|unless)\b)(?=["'{A-Za-z_@\[])/
 
   # The structural scanners below address characters by integer index. On a
   # String that is not single-byte-optimizable (any non-ASCII character —
@@ -53,25 +59,30 @@ module Noir::LuaCalleeExtractor
   # the real characters. Public String entry points are kept as thin overloads.
 
   def function_bodies(source : String, file_path : String) : Hash(String, FunctionBody)
+    offsets = Noir::CharOffsets.new(source)
+    function_bodies(offsets, Noir::CharOffsets.new(strip_non_code(offsets.chars)), file_path)
+  end
+
+  def function_bodies(offsets : Noir::CharOffsets, mask : Noir::CharOffsets, file_path : String) : Hash(String, FunctionBody)
     bodies = {} of String => FunctionBody
-    chars = source.chars
-    stripped = strip_non_code(chars)
+    chars = offsets.chars
+    stripped = mask.content
 
     stripped.scan(/\bfunction\s+([A-Za-z_][A-Za-z0-9_]*(?:(?:[:.])[A-Za-z_][A-Za-z0-9_]*)*)\s*\(/) do |match|
-      function_index = match.begin(0) || 0
+      function_index = mask.begin(match)
       next unless function_keyword_at?(chars, function_index)
 
-      if body = extract_function_at(chars, function_index)
+      if body = extract_function_at(chars, function_index, offsets: offsets)
         name = match[1]
         add_function_body(bodies, name, body, file_path)
       end
     end
 
     stripped.scan(/(?:^|[\n,{])\s*(?:local\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*function\b/) do |match|
-      function_index = (match.begin(0) || 0) + match[0].rindex!("function")
+      function_index = mask.end(match) - "function".size
       next unless function_keyword_at?(chars, function_index)
 
-      if body = extract_function_at(chars, function_index)
+      if body = extract_function_at(chars, function_index, offsets: offsets)
         add_function_body(bodies, match[1], body, file_path)
       end
     end
@@ -81,10 +92,22 @@ module Noir::LuaCalleeExtractor
 
   def callees_for_body(body : String, file_path : String, start_line : Int32) : Array(Entry)
     entries = [] of Entry
-    stripped = strip_nested_function_bodies(strip_non_code(body).chars)
+    stripped = strip_non_code(body)
+    stripped = strip_nested_function_bodies(stripped.chars) if stripped.includes?("function")
 
-    stripped.each_line.with_index do |line, offset|
-      scan_line(line, file_path, start_line + offset, entries)
+    if file_path.ends_with?(".moon")
+      stripped.each_line.with_index do |line, offset|
+        scan_moonscript_line(line, file_path, start_line + offset, entries) unless line.blank?
+      end
+    else
+      offsets = Noir::CharOffsets.new(stripped)
+      stripped.scan(LUA_REFERENCE) do |call|
+        next unless call[2]?
+        name = normalize_name(call[1])
+        next if skip_callee?(name, false)
+        line = start_line + offsets.line(offsets.begin(call)) - 1
+        entries << {name, file_path, line}
+      end
     end
 
     entries.uniq
@@ -94,11 +117,15 @@ module Noir::LuaCalleeExtractor
                              start_index : Int32,
                              search_limit : Int32 = source.size,
                              body_limit : Int32 = source.size) : Tuple(String, Int32)?
-    chars = source.chars
+    extract_function_after(source.chars, start_index, search_limit, body_limit)
+  end
+
+  def extract_function_after(chars : Array(Char), start_index : Int32, search_limit : Int32,
+                             body_limit : Int32, offsets : Noir::CharOffsets? = nil) : Tuple(String, Int32)?
     function_index = find_keyword(chars, "function", start_index, search_limit)
     return unless function_index
 
-    extract_function_at(chars, function_index, body_limit)
+    extract_function_at(chars, function_index, body_limit, offsets)
   end
 
   # `{search_limit, body_limit}` for the handler of a route call whose URL
@@ -135,7 +162,7 @@ module Noir::LuaCalleeExtractor
 
   def extract_function_at(chars : Array(Char),
                           function_index : Int32,
-                          limit : Int32 = chars.size) : Tuple(String, Int32)?
+                          limit : Int32 = chars.size, offsets : Noir::CharOffsets? = nil) : Tuple(String, Int32)?
     return unless function_keyword_at?(chars, function_index)
 
     body_start = function_body_start(chars, function_index, limit)
@@ -143,6 +170,7 @@ module Noir::LuaCalleeExtractor
     return unless body_end
     return if body_end < body_start
 
+    return {offsets.slice(body_start, body_end), offsets.line(body_start)} if offsets
     {chars[body_start...body_end].join, line_number_for(chars, body_start)}
   end
 
@@ -160,7 +188,7 @@ module Noir::LuaCalleeExtractor
     moonscript_value_region(source.chars, value_start)
   end
 
-  def moonscript_value_region(chars : Array(Char), value_start : Int32) : Tuple(String, Int32)?
+  def moonscript_value_region(chars : Array(Char), value_start : Int32, offsets : Noir::CharOffsets? = nil) : Tuple(String, Int32)?
     return if value_start >= chars.size
 
     header_line_start = line_start_for(chars, value_start)
@@ -185,6 +213,7 @@ module Noir::LuaCalleeExtractor
     end
 
     return if region_end <= value_start
+    return {offsets.slice(value_start, region_end), offsets.line(value_start)} if offsets
     {chars[value_start...region_end].join, line_number_for(chars, value_start)}
   end
 
@@ -229,24 +258,24 @@ module Noir::LuaCalleeExtractor
   end
 
   def strip_non_code(chars : Array(Char)) : String
-    stripped = String::Builder.new
+    stripped = String::Builder.new(chars.size)
     index = 0
 
     while index < chars.size
       char = chars[index]
-      if comment_start?(chars, index)
+      if char == '-' && comment_start?(chars, index)
         finish = skip_comment(chars, index, chars.size)
         append_blanks(stripped, chars, index, finish)
         index = finish
         next
-      elsif long_bracket_start?(chars, index)
+      elsif char == '[' && long_bracket_start?(chars, index)
         finish = skip_long_bracket(chars, index, chars.size)
         append_string_placeholder(stripped, chars, index, finish, "[[]]")
         index = finish
         next
       elsif char == '"' || char == '\''
         finish = skip_short_string(chars, index, chars.size)
-        append_string_placeholder(stripped, chars, index, finish, "#{char}#{char}")
+        append_string_placeholder(stripped, chars, index, finish, char == '"' ? %("") : "''")
         index = finish
         next
       end
@@ -268,17 +297,17 @@ module Noir::LuaCalleeExtractor
   end
 
   def strip_comments(chars : Array(Char)) : String
-    stripped = String::Builder.new
+    stripped = String::Builder.new(chars.size)
     index = 0
 
     while index < chars.size
       char = chars[index]
-      if comment_start?(chars, index)
+      if char == '-' && comment_start?(chars, index)
         finish = skip_comment(chars, index, chars.size)
         append_blanks(stripped, chars, index, finish)
         index = finish
         next
-      elsif long_bracket_start?(chars, index)
+      elsif char == '[' && long_bracket_start?(chars, index)
         finish = skip_long_bracket(chars, index, chars.size)
         append_blanks(stripped, chars, index, finish)
         index = finish
@@ -312,8 +341,7 @@ module Noir::LuaCalleeExtractor
     bodies[short_name] ||= body_info
   end
 
-  private def scan_line(line : String, file_path : String, line_number : Int32, entries : Array(Entry))
-    return if line.blank?
+  private def scan_moonscript_line(line : String, file_path : String, line_number : Int32, entries : Array(Entry))
     candidates = [] of Tuple(Int32, String)
 
     scan_candidates(line, RECEIVER_CALL_REGEX, candidates)
@@ -321,35 +349,24 @@ module Noir::LuaCalleeExtractor
     scan_candidates(line, BARE_CALL_REGEX, candidates)
     scan_candidates(line, COMMAND_CALL_REGEX, candidates)
 
-    moonscript = file_path.ends_with?(".moon")
     candidates.sort_by! { |position, _| position }
-    candidates.each do |position, name|
-      next if skip_callee?(name, moonscript)
-      next if declaration_name?(line, position)
-
-      entries << {normalize_name(name), file_path, line_number}
+    candidates.each do |_, raw|
+      name = normalize_name(raw)
+      entries << {name, file_path, line_number} unless skip_callee?(name, true)
     end
   end
 
   private def normalize_name(name : String) : String
-    normalized = name.gsub(/\s+/, "").gsub('\\', '.').gsub(':', '.')
-    normalized = "self.#{normalized[1..]}" if normalized.starts_with?("@")
-    normalized
+    return name unless name.matches?(/[\s\\:@]/)
+    normalized = name.gsub(/\s+/, "").tr("\\:", "..")
+    normalized.starts_with?("@") ? "self.#{normalized[1..]}" : normalized
   end
 
-  private def skip_callee?(name : String, moonscript : Bool = false) : Bool
-    return true if name.empty?
-
-    normalized = normalize_name(name)
-    parts = normalized.split('.')
-    return STANDARD_LIB_ROOTS.includes?(parts.first) if parts.size > 1
-
-    RESERVED.includes?(normalized) || (moonscript && MOONSCRIPT_RESERVED.includes?(normalized))
-  end
-
-  private def declaration_name?(line : String, position : Int32) : Bool
-    prefix = line[0...position]
-    !!prefix.match(/\bfunction\s+$/)
+  private def skip_callee?(name : String, moonscript : Bool) : Bool
+    if dot = name.byte_index('.')
+      return STANDARD_LIB_ROOTS.includes?(name.byte_slice(0, dot))
+    end
+    RESERVED.includes?(name) || (moonscript && MOONSCRIPT_RESERVED.includes?(name))
   end
 
   # The index already masks comments and strings. Return only code in the
@@ -357,19 +374,18 @@ module Noir::LuaCalleeExtractor
   def callback_code(mask : Array(Char), function_index : Int32, body_start : Int32, limit : Int32) : String?
     finish = matching_function_end(mask, function_index, limit)
     return unless finish && finish >= body_start
-    strip_nested_function_bodies(mask[body_start...finish])
+    strip_nested_function_bodies(mask, body_start, finish)
   end
 
-  private def strip_nested_function_bodies(chars : Array(Char)) : String
-    stripped = String::Builder.new
-    index = 0
+  private def strip_nested_function_bodies(chars : Array(Char), index = 0, limit = chars.size) : String
+    stripped = String::Builder.new(limit - index)
 
-    while index < chars.size
+    while index < limit
       if function_keyword_at?(chars, index)
-        finish = if function_end = matching_function_end(chars, index, chars.size)
+        finish = if function_end = matching_function_end(chars, index, limit)
                    function_end + "end".size
                  else
-                   index + "function".size
+                   Math.min(index + "function".size, limit)
                  end
         append_blanks(stripped, chars, index, finish)
         index = finish
@@ -393,9 +409,12 @@ module Noir::LuaCalleeExtractor
     function_index + "function".size
   end
 
+  def function_end_at(chars : Array(Char), index : Int32, limit : Int32) : Int32?
+    matching_function_end(chars, index, limit) if function_keyword_at?(chars, index)
+  end
+
   private def matching_function_end(chars : Array(Char), function_index : Int32, limit : Int32) : Int32?
     depth = 0
-    pending_do = 0
     index = function_index
 
     while index < limit && index < chars.size
@@ -409,25 +428,26 @@ module Noir::LuaCalleeExtractor
         index = skip_short_string(chars, index, limit)
         next
       elsif identifier_start?(chars[index])
-        token_start = index
-        token, index = read_identifier(chars, index, limit)
-        case token
-        when "function", "if", "repeat"
-          depth += 1
-        when "for", "while"
-          depth += 1
-          pending_do += 1
-        when "do"
-          if pending_do > 0
-            pending_do -= 1
-          else
-            depth += 1
+        start = index
+        index = identifier_end(chars, start, limit)
+        # Every for/while loop has a do, so count only the do. This also
+        # handles standalone do blocks inside the loop's iterator expression.
+        case chars[start]
+        when 'f'
+          depth += 1 if token_is?(chars, start, index, "function")
+        when 'i'
+          depth += 1 if token_is?(chars, start, index, "if")
+        when 'd'
+          depth += 1 if token_is?(chars, start, index, "do")
+        when 'r'
+          depth += 1 if token_is?(chars, start, index, "repeat")
+        when 'e'
+          if token_is?(chars, start, index, "end")
+            depth -= 1
+            return start if depth == 0
           end
-        when "end"
-          depth -= 1
-          return token_start if depth == 0
-        when "until"
-          depth -= 1 if depth > 1
+        when 'u'
+          depth -= 1 if depth > 1 && token_is?(chars, start, index, "until")
         end
         next
       end
@@ -453,8 +473,8 @@ module Noir::LuaCalleeExtractor
         next
       elsif identifier_start?(chars[index])
         token_start = index
-        token, index = read_identifier(chars, index, limit)
-        return token_start if token == keyword
+        index = identifier_end(chars, index, limit)
+        return token_start if token_is?(chars, token_start, index, keyword)
         next
       end
 
@@ -487,12 +507,29 @@ module Noir::LuaCalleeExtractor
     nil
   end
 
+  # The block walkers only need keyword comparisons. Avoid allocating an
+  # array slice and a string for every identifier in a function body.
+  private def identifier_end(chars : Array(Char), start : Int32, limit : Int32) : Int32
+    cursor = start + 1
+    while cursor < limit && cursor < chars.size && identifier_part?(chars[cursor])
+      cursor += 1
+    end
+    cursor
+  end
+
+  private def token_is?(chars : Array(Char), start : Int32, finish : Int32, token : String) : Bool
+    return false unless finish - start == token.size
+    token.each_char_with_index do |char, offset|
+      return false unless chars[start + offset] == char
+    end
+    true
+  end
+
   private def function_keyword_at?(chars : Array(Char), index : Int32) : Bool
-    return false unless chars[index, "function".size]?.try(&.join) == "function"
-    before = index > 0 ? chars[index - 1] : '\0'
-    after_index = index + "function".size
-    after = after_index < chars.size ? chars[after_index] : '\0'
-    !identifier_part?(before) && !identifier_part?(after)
+    finish = index + "function".size
+    return false unless chars[index]? == 'f' && finish <= chars.size
+    return false if index > 0 && identifier_part?(chars[index - 1])
+    token_is?(chars, index, finish, "function") && !identifier_part?(chars[finish]? || '\0')
   end
 
   private def comment_start?(chars : Array(Char), index : Int32) : Bool
@@ -557,17 +594,16 @@ module Noir::LuaCalleeExtractor
                                         start_index : Int32, finish_index : Int32, placeholder : String)
     placeholder_index = 0
     index = start_index
-    while index < finish_index && index < chars.size
+    while index < finish_index && placeholder_index < placeholder.size
       if chars[index] == '\n'
         builder << '\n'
-      elsif placeholder_index < placeholder.size
+      else
         builder << placeholder[placeholder_index]
         placeholder_index += 1
-      else
-        builder << ' '
       end
       index += 1
     end
+    append_blanks(builder, chars, index, finish_index)
   end
 
   private def line_start_for(chars : Array(Char), index : Int32) : Int32

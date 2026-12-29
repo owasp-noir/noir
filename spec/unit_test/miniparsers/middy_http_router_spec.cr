@@ -47,4 +47,17 @@ describe Noir::MiddyHttpRouter do
       JS
     Noir::MiddyHttpRouter.extract(source, "router.js").map(&.method).should eq(["OPTIONS"])
   end
+
+  it "applies computed keys in order without trusting fields overwritten by unknown keys" do
+    source = <<-JS
+      import router from '@middy/http-router'
+      const key = 'path'
+      router([
+        {method: 'GET', path: '/old', handler: fn, [key]: '/new'},
+        {method: 'GET', path: '/unknown', handler: fn, [other]: value},
+        {[other]: value, method: 'POST', path: '/safe', handler: fn}
+      ])
+      JS
+    Noir::MiddyHttpRouter.extract(source, "index.js").map(&.path).should eq ["/new", "/safe"]
+  end
 end

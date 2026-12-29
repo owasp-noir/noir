@@ -74,10 +74,12 @@ module Noir
       getter name : String, row : Int32, end_row : Int32, scope : Int32?
       getter bases : Array(String), params : Array(Parameter), body : String, body_row : Int32, return_type : String
 
-      def initialize(@name, @row, @end_row, @scope, @bases, @params, @body, @body_row, @return_type)
+      getter? positional_only : Bool
+
+      def initialize(@name, @row, @end_row, @scope, @bases, @params, @body, @body_row, @return_type, @positional_only = false)
       end
 
-      def_equals_and_hash @name, @row, @end_row, @scope, @bases, @params, @body, @body_row, @return_type
+      def_equals_and_hash @name, @row, @end_row, @scope, @bases, @params, @body, @body_row, @return_type, @positional_only
     end
 
     # A write can be definite within its selected arm but conditional for
@@ -189,6 +191,9 @@ module Noir
     getter key_writes : Hash(Int32, KeyWrite)?
     record Mutation, owner : String, scope : Int32?, operation : String, keys : Array(String), source : String?
     getter mutations : Array(Mutation)?
+    # A deletion can invalidate a sequence even when the index is dynamic
+    # or numeric and the string-key mutation tracker has no key to record.
+    getter subscript_deletions : Array(Tuple(String, Int32?, Int32))?
     record Construction, constructor : String?, positional : Bool, overrides : Array(String)
     getter constructions : Hash(Int32, Construction)?
 
@@ -411,6 +416,27 @@ module Noir
         remaining -= 1
       end
       result
+    end
+
+    # Resolve only a direct literal or a definite assignment at this call.
+    # A call expression can have a reference too, but its result is unknown.
+    def string_argument(arg : Argument, call : Call) : String?
+      return arg.literal if arg.literal
+      return unless arg.kind == "identifier"
+      value = visible_binding(arg.value, call.scope, call.row)
+      value.literal if value.is_a?(Assignment) && !value.conditional
+    end
+
+    # Calls are visited outside-in, but comprehensions need not be in source
+    # order. Keep the outermost call at each offset and avoid copying Call records.
+    private getter call_positions : Hash(Int32, Int32) do
+      positions = Hash(Int32, Int32).new(initial_capacity: @calls.size)
+      @calls.each_with_index { |call, i| positions[call.start_byte] ||= i }
+      positions
+    end
+
+    def call_at_byte(offset : Int32) : Call?
+      call_positions[offset]?.try { |i| @calls[i] }
     end
 
     # Resolve a read at its evaluation site. A later local write makes
@@ -648,6 +674,9 @@ module Noir
         invalidated_names = TS.field(node, FIELD_LEFT).try { |left| binding_names(left, source) }
       when "delete_statement"
         invalidated_names = binding_names(node, source)
+        unless branch.inactive?
+          TS.each_named_arg(node) { |target| record_subscript_deletion(target, source, scope) }
+        end
         if !conditional && !branch.inactive? && TS.named_arg_count(node) == 1 && (deleted = TS.first_named_arg(node)) &&
            TS.python_node_type(deleted) == "subscript" && (write = key_write(deleted, source))
           mutation = Mutation.new(write.owner, scope, "delete", [write.key], nil)
@@ -1259,6 +1288,18 @@ module Noir
       Mutation.new(call.receiver, call.scope, call.name, keys, mapping)
     end
 
+    private def record_subscript_deletion(node, source, scope) : Nil
+      case TS.python_node_type(node)
+      when "expression_list", "tuple", "list"
+        TS.each_named_arg(node) { |child| record_subscript_deletion(child, source, scope) }
+      when "subscript"
+        owner = TS.field(node, FIELD_VALUE) || return
+        return unless TS.python_node_type(owner) == "identifier"
+        deletions = @subscript_deletions ||= [] of Tuple(String, Int32?, Int32)
+        deletions << {name_text(owner, source), scope, TS.node_start_row(node)}
+      end
+    end
+
     private def key_write(left : Node, source : String) : KeyWrite?
       owner = TS.field(left, FIELD_VALUE) || return
       return unless TS.python_node_type(owner) == "identifier" && single_subscript?(left)
@@ -1528,25 +1569,31 @@ module Noir
 
     private def declaration(node : Node, source : String, scope : Int32?, lambda_id : Int32? = nil) : Declaration
       bases = [] of String
-      parameters = [] of Parameter
+      params = TS.field(node, FIELD_PARAMETERS)
+      parameters = Array(Parameter).new(params ? LibTreeSitter.ts_node_named_child_count(params).to_i : 0)
       if supers = TS.field(node, "superclasses")
         TS.each_named_arg(supers) { |base| bases << TS.node_text(base, source) }
       end
-      if params = TS.field(node, FIELD_PARAMETERS)
+      positional_only = false
+      if params
         TS.each_named_arg(params) do |param|
           name = case TS.python_node_type(param)
+                 when "positional_separator"
+                   positional_only = true
+                   next
                  when "identifier", "list_splat_pattern", "dictionary_splat_pattern" then param
                  when "typed_parameter"                                              then TS.first_named_arg(param)
                  else                                                                     TS.field(param, "name")
                  end
           next unless name
-          parameters << Parameter.new(TS.node_text(name, source), AST.field_text(param, "type", source), AST.field_text(param, "value", source))
+          param_type = TS.field(param, "type").try { |part| name_text(part, source) }.to_s
+          parameters << Parameter.new(name_text(name, source), param_type, AST.field_text(param, "value", source))
         end
       end
       body = TS.field(node, FIELD_BODY) || node
       name = lambda_id ? "<lambda>" : AST.field_text(node, "name", source)
       Declaration.new(name, lambda_id || TS.node_start_row(node), TS.node_end_row(node),
-        scope, bases, parameters, TS.node_text(body, source), TS.node_start_row(body), AST.field_text(node, "return_type", source))
+        scope, bases, parameters, TS.node_text(body, source), TS.node_start_row(body), AST.field_text(node, "return_type", source), positional_only)
     end
 
     private def collect_imports(node : Node, source : String, scope : Int32?, branch : Branch)

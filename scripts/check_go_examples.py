@@ -10,6 +10,11 @@ import json
 from pathlib import Path
 import subprocess
 
+if __package__:
+    from .go_report import report_rows
+else:
+    from go_report import report_rows
+
 # Each entry is a method and path followed by zero or more source:name
 # pairs. Labels come from the handlers, including explicit middleware reads.
 EXAMPLES = {
@@ -44,6 +49,24 @@ EXAMPLES = {
         "cookbook/csrf": ["GET /form", "POST /submit form:name form:csrf"],
     },
     "fiber": {
+        # Count explicit reads. Session store extractors and cache
+        # configuration inside external libraries are outside this sample.
+        "sentry": [
+            "GET / header:X-User-ID", "GET /users/:id path:id header:X-User-ID",
+            "GET /error header:X-User-ID", "GET /panic header:X-User-ID",
+            "GET /health header:X-User-ID",
+        ],
+        "websocket": ["GET /ws header:host"],
+        "sessions-sqlite3": [
+            "GET /", "POST /api/login json:uid header:User-Agent",
+            "POST /api/logout json:sid", "GET /api/account",
+        ],
+        "advanced-caching": [
+            "GET /api/items query:category",
+            "GET /api/items/:id path:id query:category",
+            "POST /api/items/invalidate json:tag",
+            "GET /health",
+        ],
         "upload-file/single": ["POST / form:document"],
         "upload-file/single_relative_path": ["POST / form:document", "POST /temp form:document"],
         "upload-file/multiple": ["POST / form:documents"],
@@ -53,6 +76,16 @@ EXAMPLES = {
         "i18n": ["GET / query:lang header:Accept-Language query:name query:unread"],
     },
     "chi": {
+        "_examples/rest": [
+            "GET /", "GET /ping", "GET /panic", "GET /articles/",
+            "POST /articles/ json:user_id json:title json:slug json:user json:id",
+            "GET /articles/search",
+            "GET /articles/{articleID}/ path:articleID",
+            "PUT /articles/{articleID}/ path:articleID json:user_id json:title json:slug json:user json:id",
+            "DELETE /articles/{articleID}/ path:articleID",
+            "GET /articles/{articleSlug:[a-z-]+} path:articleSlug",
+            "GET /admin/", "GET /admin/accounts", "GET /admin/users/{userId} path:userId",
+        ],
         "_examples/router-walk": ["GET /", "GET /road/left", "POST /road/right", "PUT /ping"],
         "_examples/versions": [
             route
@@ -67,33 +100,56 @@ EXAMPLES = {
 }
 
 
-def compare(binary, directory, labels):
+def read_labels(directory, labels):
     expected = {}
     for label in labels:
-        method, url, *params = label.split()
-        expected[method, url] = set(params)
+        parts = label.split()
+        if len(parts) < 2:
+            raise ValueError(f"{directory}: invalid route label {label!r}")
+        method, url, *params = parts
+        if (method, url) in expected:
+            raise ValueError(f"{directory}: duplicate route label {method} {url}")
+        fields = set()
+        for param in params:
+            source, _, name = param.partition(":")
+            if not source or not name or (name, source) in fields:
+                raise ValueError(f"{directory}: invalid or duplicate input in {label!r}")
+            fields.add((name, source))
+        expected[method, url] = fields
+    if not expected:
+        raise ValueError(f"{directory}: no route labels")
+    return expected
+
+
+def compare(binary, directory, labels):
+    expected = read_labels(directory, labels)
     raw = subprocess.check_output([binary, "scan", directory, "-f", "json", "--no-log"])
-    report = json.loads(raw)
-    if report.get("errors"):
-        raise RuntimeError(f"{directory}: {report['errors']}")
     actual = {}
-    for endpoint in report["endpoints"]:
-        key = endpoint["method"], endpoint["url"]
+    for method, url, params in report_rows(json.loads(raw), directory):
+        key = method, url
         if key in actual:
             raise ValueError(f"Duplicate route in {directory}: {key}")
-        actual[key] = {f"{p['param_type']}:{p['name']}" for p in endpoint.get("params", [])}
-    counts = [len(expected), sum(map(len, expected.values())), 0, 0, 0, 0]
-    for key in sorted(expected.keys() | actual.keys()):
-        if key not in expected or key not in actual:
-            extra = key in actual
-            counts[2 if extra else 3] += 1
-            print(directory, *key, "extra route" if extra else "missing route")
-            continue
-        for i, pairs in enumerate((actual[key] - expected[key], expected[key] - actual[key])):
+        actual[key] = set(params)
+
+    # Keep the original matched-route counters for historical comparisons.
+    extra_routes = actual.keys() - expected.keys()
+    missing_routes = expected.keys() - actual.keys()
+    for key in sorted(extra_routes | missing_routes):
+        print(directory, *key, "extra route" if key in extra_routes else "missing route")
+    extra = missing = 0
+    for key in sorted(expected.keys() & actual.keys()):
+        added = actual[key] - expected[key]
+        absent = expected[key] - actual[key]
+        extra += len(added)
+        missing += len(absent)
+        for kind, pairs in (("extra", added), ("missing", absent)):
             if pairs:
-                counts[4 + i] += len(pairs)
-                print(directory, *key, "extra" if i == 0 else "missing", *sorted(pairs))
-    return counts
+                print(directory, *key, kind, *sorted(f"{source}:{name}" for name, source in pairs))
+    return [
+        len(expected), sum(map(len, expected.values())), len(extra_routes), len(missing_routes),
+        extra, missing, extra + sum(len(actual[key]) for key in extra_routes),
+        missing + sum(len(expected[key]) for key in missing_routes),
+    ]
 
 
 def main():
@@ -102,7 +158,8 @@ def main():
     for name in EXAMPLES:
         parser.add_argument("--" + name, required=True, type=Path)
     args = parser.parse_args()
-    print("framework routes inputs extra_routes missing_routes extra_inputs missing_inputs")
+    print("framework routes inputs extra_routes missing_routes extra_inputs missing_inputs"
+          " extra_inputs_all_routes missing_inputs_all_routes")
     failed = False
     for name, cases in EXAMPLES.items():
         rows = []

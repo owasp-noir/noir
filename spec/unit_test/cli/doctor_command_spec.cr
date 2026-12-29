@@ -17,6 +17,21 @@ describe Noir::CLI::DoctorCommand do
   end
 
   {% unless flag?(:windows) %}
+    it "follows valid links and distinguishes dangling links from missing paths" do
+      link = File.tempname("noir-doctor-link")
+      begin
+        with_doctor_file do |path|
+          File.symlink(path, link)
+          Noir::CLI::DoctorCommand.config_problem(link).should be_nil
+          Noir::CLI::DoctorCommand.directory_problem(link).should_not be_nil
+        end
+        Noir::CLI::DoctorCommand.config_problem(link).to_s.should contain("regular file")
+        Noir::CLI::DoctorCommand.directory_problem(link).should_not be_nil
+      ensure
+        File.delete?(link)
+      end
+    end
+
     it "requires read access only for an existing target, not its parent" do
       parent = File.tempname("noir-doctor")
       Dir.mkdir(parent, 0o700)

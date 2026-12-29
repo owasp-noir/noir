@@ -1,0 +1,14 @@
+fixture: fixtures/lua/lapis_dispatch/
+counts: {techs: 1, endpoints: 11}
+endpoints:
+  - {url: "/catalog/changes", method: PATCH}
+  - {url: "/today's", method: GET}
+  - {url: "/catalog", method: GET}
+  - {url: "/catalog/books/new", method: HEAD}
+  - {url: "/catalog/books/new", method: GET}
+  - {url: "/catalog/archive", method: OPTIONS}
+  - {url: "/preview", method: GET}
+  - {url: "/preview", method: POST}
+  - {url: "/preview", method: PUT}
+  - {url: "/preview", method: DELETE}
+  - {url: "/preview", method: PATCH}

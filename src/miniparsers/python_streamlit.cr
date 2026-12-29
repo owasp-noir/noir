@@ -48,7 +48,10 @@ module Noir
     end
 
     def page_scripts
-      @page_calls.values.compact_map { |call| call.argument(0, "page").try(&.literal) }
+      @page_calls.each_value.compact_map do |call|
+        arg = call.argument(0, "page") || next
+        @index.string_argument(arg, call)
+      end.to_a
     end
 
     def pages : Array(Page)
@@ -70,6 +73,12 @@ module Noir
     # sections. Byte offsets join inline Page calls back to the source index.
     private def collect(result, text, offset, scope, row, depth) : Nil
       return if depth > 12 || !@visited.add?(offset)
+      # An assigned Page already has its arguments indexed. Only an exact
+      # span can bypass parsing, since chained calls share the start byte.
+      if (call = @page_calls[offset]?) && call.end_byte == offset + text.bytesize
+        registered_page(call).try { |page| result << page }
+        return
+      end
       TS.parse_python(text) do |root|
         statement = TS.first_named_arg(root) || next
         node = TS.first_named_arg(statement) || next
@@ -87,6 +96,7 @@ module Noir
         visit(result, value, text, offset, scope, row, depth + 1)
       when "call"
         call = @page_calls[offset + LibTreeSitter.ts_node_start_byte(node).to_i]? || return
+        return unless call.end_byte == offset + LibTreeSitter.ts_node_end_byte(node).to_i
         page = registered_page(call) || return
         result << page
       when "identifier"
@@ -107,7 +117,7 @@ module Noir
 
     private def registered_page(call)
       arg = call.argument(0, "page") || return
-      if script = arg.literal
+      if script = @index.string_argument(arg, call)
         return if script.includes?("://")
         name = PythonStreamlit.script_name(script) || return
       elsif arg.kind.in?("identifier", "attribute")
@@ -117,30 +127,38 @@ module Noir
         return
       end
       if option = call.args.find(&.keyword.==("url_path"))
-        name = option.literal.try(&.strip.strip('/')) unless option.value == "None"
+        name = @index.string_argument(option, call).try(&.strip.strip('/')) unless option.value == "None"
       end
       return if name.try(&.includes?('/'))
       Page.new(name, script, call.row, fn.try(&.row), call.keyword("default") == "True")
     end
 
     def query_keys(scope : Int32? = nil) : Array(String)
-      keys = Set(String).new
+      query_keys_by_scope[scope]?.try(&.dup) || [] of String
+    end
+
+    # Collect shared and per-page reads in one traversal, even for apps
+    # that register hundreds of function pages in a single module.
+    private getter query_keys_by_scope : Hash(Int32?, Array(String)) do
+      keys = Hash(Int32?, Array(String)).new { |h, k| h[k] = [] of String }
       @index.events.each do |event|
         case event.kind
         when .read?
           read = @index.reads[event.index]
-          keys << read.key if read.scope == scope && query_params?(read)
+          keys[read.scope] << read.key if query_params?(read)
         when .attribute?
           attr = @index.attributes[event.index]
-          keys << attr.name if attr.scope == scope && !attr.invoked && query_params?(attr)
+          keys[attr.scope] << attr.name if !attr.invoked && query_params?(attr)
         when .call?
           call = @index.calls[event.index]
-          next unless call.scope == scope && call.name == "get_all" && query_params?(call)
-          key = call.argument(0, "key").try(&.literal) || next
-          keys << key
+          next unless call.name == "get_all" && query_params?(call)
+          arg = call.argument(0, "key") || next
+          key = @index.string_argument(arg, call) || next
+          keys[call.scope] << key
         end
       end
-      keys.to_a
+      keys.each_value(&.uniq!)
+      keys
     end
 
     private def query_params?(access)

@@ -1,0 +1,22 @@
+# `srcDir`, `dir.pages` and `app.baseURL`, with a `pages:extend` hook in the config.
+# `src/pages/` is not the pages directory here. A proxy rule answers with and
+# without the base on a running Nuxt 4.7.1.
+fixture: fixtures/javascript/nuxtjs_pages_config/
+counts: {techs: 1, endpoints: 6}
+endpoints:
+  - url: "/proxy/**"
+    method: "ANY"
+  - url: "/store/proxy/**"
+    method: "ANY"
+  - url: "/store/api/ping"
+    method: "GET"
+  - url: "/store"
+    method: "GET"
+  - url: "/store/team/:member"
+    method: "GET"
+    params:
+      - {name: "member", type: "path"}
+  - url: "/store/config-hook/:ref"
+    method: "GET"
+    params:
+      - {name: "ref", type: "path"}

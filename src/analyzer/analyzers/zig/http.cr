@@ -64,14 +64,13 @@ module Analyzer::Zig
     private def process_file(path : String, content : String, include_callee : Bool)
       syntax = Noir::ZigSourceIndex.new(content)
       text = syntax.text
-      stripped = syntax.code
       chars = syntax.chars
       line_starts = syntax.line_starts
       text_chars = text.chars
       test_blocks = syntax.tests
       functions = syntax.functions(path)
       function_alias_scopes = functions.map do |fn|
-        body = stripped[(fn[:open] + 1)...fn[:close]]? || ""
+        body = fn[:body]
         {
           body_open:      fn[:open],
           body_close:     fn[:close],
@@ -179,11 +178,10 @@ module Analyzer::Zig
     end
 
     private def collect_target_switch_routes(text : String, text_chars : Array(Char), syntax : Noir::ZigSourceIndex, function_alias_scopes : Array(FunctionAliasScope)) : Array(RouteBlock)
-      stripped = syntax.code
       chars = syntax.chars
       routes = [] of RouteBlock
 
-      stripped.scan(SWITCH_RE) do |m|
+      syntax.code.scan(SWITCH_RE) do |m|
         expr = m[1]
         next unless target_expr?(expr, function_alias_scopes, m.begin(0) || 0)
         switch_open = (m.end(0) || 0) - 1
@@ -222,11 +220,10 @@ module Analyzer::Zig
     end
 
     private def collect_if_blocks(syntax : Noir::ZigSourceIndex) : Array(IfBlock)
-      stripped = syntax.code
       chars = syntax.chars
       blocks = [] of IfBlock
 
-      stripped.scan(IF_RE) do |m|
+      syntax.code.scan(IF_RE) do |m|
         open_paren = (m.end(0) || 0) - 1
         close_paren = syntax.pairs[open_paren]?
         next if close_paren.nil?
@@ -247,7 +244,6 @@ module Analyzer::Zig
     end
 
     private def collect_method_contexts(syntax : Noir::ZigSourceIndex, if_blocks : Array(IfBlock), function_alias_scopes : Array(FunctionAliasScope)) : Array(MethodContext)
-      stripped = syntax.code
       chars = syntax.chars
       contexts = [] of MethodContext
 
@@ -258,7 +254,7 @@ module Analyzer::Zig
         end
       end
 
-      stripped.scan(SWITCH_RE) do |m|
+      syntax.code.scan(SWITCH_RE) do |m|
         expr = m[1]
         next unless method_expr?(expr, method_aliases_at(m.begin(0) || 0, function_alias_scopes))
         switch_open = (m.end(0) || 0) - 1

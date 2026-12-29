@@ -273,7 +273,7 @@ module Noir
     private def walk_dto_types(node : LibTreeSitter::TSNode, &block : LibTreeSitter::TSNode ->)
       Noir::TreeSitter.each_named_child(node) do |child|
         case kind = Noir::TreeSitter.node_type(child)
-        when .in?(TYPE_DECLARATIONS)
+        when .in?(JvmTsHelpers::JAVA_TYPE_DECLARATIONS)
           block.call(child) if kind == "class_declaration" || kind == "record_declaration"
           if body = Noir::TreeSitter.field(child, "body")
             walk_dto_types(body, &block)
@@ -473,18 +473,10 @@ module Noir
       results
     end
 
-    TYPE_DECLARATIONS = Set{"class_declaration", "interface_declaration", "enum_declaration", "record_declaration", "annotation_type_declaration"}
-
     # Index keys for a type: its simple name, plus `Outer.Inner` when it is
     # nested, the name a parameter written `Outer.Inner` resolves to.
     private def type_keys(decl : LibTreeSitter::TSNode, name : String, source : String) : Array(String)
-      qualified = name
-      node = decl
-      while node = Noir::TreeSitter.parent(node)
-        next unless TYPE_DECLARATIONS.includes?(Noir::TreeSitter.node_type(node))
-        next unless outer = Noir::TreeSitter.field(node, "name")
-        qualified = "#{Noir::TreeSitter.node_text(outer, source)}.#{qualified}"
-      end
+      qualified = JvmTsHelpers.java_type_name(decl, name, source)
       qualified == name ? [name] : [name, qualified]
     end
 

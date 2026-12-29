@@ -15,8 +15,8 @@ module Analyzer::C
   class Mongoose < CEngine
     analyzer_for "c_mongoose"
 
-    MG_ROUTE_CALL_RE = /\bmg_(http_match_uri|register_http_endpoint|match|strn?cmp|strcasecmp|vcmp|vcasecmp|globmatch)\s*\(/
-    ALL_ROUTE_RE     = /\b(?:mg_(http_match_uri|register_http_endpoint|match|strn?cmp|strcasecmp|vcmp|vcasecmp|globmatch)|(strn?(?:case)?cmp|memcmp))\s*\(/
+    MG_ROUTE_CALL_RE = /\bmg_(http_match_uri|register_http_endpoint|match|strn?(?:case)?cmp|vcmp|vcasecmp|globmatch)\s*\(/
+    ALL_ROUTE_RE     = /\b(?:mg_(http_match_uri|register_http_endpoint|match|strn?(?:case)?cmp|vcmp|vcasecmp|globmatch)|(strn?(?:case)?cmp|memcmp))\s*\(/
     URI_MEMBER_RE    = /(?:\.|->)\s*uri\b/
     PREFIX_KINDS     = Set{"strncmp", "strncasecmp", "memcmp"}
 
@@ -49,27 +49,21 @@ module Analyzer::C
           next
         end
 
-        if c_kind
-          # Standard C `strncmp(hm->uri.buf, "/api/", 5)` / `memcmp(hm->uri.ptr, ...)`:
-          # require a member access (`->uri` / `.uri`) so unrelated `strcmp` calls are skipped.
-          next unless raw_args.includes?("uri") && raw_args.matches?(URI_MEMBER_RE)
-          args = Noir::TopLevelSplit.split(raw_args, ',', Noir::TopLevelSplit::Rules::CPP)
-          next unless args.size >= 2 && args.first(2).any? { |arg| !arg.includes?('"') && arg.matches?(URI_MEMBER_RE) }
-          literal = args.first(2).compact_map { |arg| Noir::CHttpSupport.string_value(arg, unit) }.first?
-          url = Noir::CHttpSupport.route_path(literal) || next
-          url += "*" if PREFIX_KINDS.includes?(c_kind) && !url.ends_with?('*')
-          endpoints.concat Noir::CHttpSupport.compared_route(unit, path, url, call_start, close, include_callee)
-          next
-        end
-
-        # Only comparisons against the request URI (`hm->uri`) are routes;
-        # `mg_match` also matches MQTT topics and URLs.
         next unless mg_kind == "http_match_uri" || raw_args.includes?("uri")
         args = Noir::TopLevelSplit.split(raw_args, ',', Noir::TopLevelSplit::Rules::CPP)
-        next unless mg_kind == "http_match_uri" || args.any? { |arg| !arg.includes?('"') && arg.matches?(/\buri\b/) }
-        literal = args.compact_map { |arg| Noir::CHttpSupport.string_value(arg, unit) }.first?
-        url = Noir::CHttpSupport.route_path(literal) || next
-        url += "*" if mg_kind == "strncmp" && !url.ends_with?('*')
+        url = case mg_kind
+              when "http_match_uri"
+                Noir::CHttpSupport.route_path(Noir::CHttpSupport.string_value(args[1]?, unit))
+              when "globmatch"
+                # The four-argument form interleaves strings and lengths.
+                operands = args.size == 4 ? [args[0], args[2]] : args
+                Noir::CHttpSupport.comparison_path(operands, unit, /\buri\b/, false)
+              else
+                # Standard C comparisons need a member access, e.g. hm->uri.buf.
+                uri = c_kind ? URI_MEMBER_RE : /\buri\b/
+                Noir::CHttpSupport.comparison_path(args, unit, uri, PREFIX_KINDS.includes?(c_kind || mg_kind))
+              end
+        next unless url
         endpoints.concat Noir::CHttpSupport.compared_route(unit, path, url, call_start, close, include_callee)
       end
 

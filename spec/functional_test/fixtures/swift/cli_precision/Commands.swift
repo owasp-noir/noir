@@ -3,7 +3,7 @@ import Foundation
 
 struct SwiftTool: ParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "ops", subcommands: [Manage.self])
+        commandName: "ops", subcommands: [Manage.self, Tools.Export.self])
     @Flag var dryRun = false
     func run() {
         let env = ProcessInfo.processInfo.environment["ROOT"]
@@ -41,4 +41,24 @@ struct Unregistered: ParsableCommand {
 }
 struct Document {
     @Option var unrelated: String
+}
+
+extension ListUsers {
+    func output() {
+        print(ProcessInfo.processInfo.environment["FORMAT"])
+    }
+}
+
+enum Tools {
+    struct Export: ParsableCommand {
+        static let configuration: CommandConfiguration = .init(commandName: "save")
+        @Flag public private(set) var dryRun = false
+        @OptionGroup var options: Options
+    }
+    struct Options: ParsableArguments {
+        @Option var destination: String
+    }
+}
+struct Options: ParsableArguments {
+    @Flag var unrelated = false
 }

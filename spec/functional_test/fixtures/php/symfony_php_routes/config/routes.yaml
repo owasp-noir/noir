@@ -1,0 +1,13 @@
+site:
+    resource: ../src/Site/
+    type: attribute
+
+yaml_local:
+    path: {en: /yaml/about, nl: /yaml/over}
+    methods: GET
+
+when@prod:
+    yaml_when: {path: /yaml/when-prod, methods: GET}
+
+when@dev:
+    yaml_dev: {path: /yaml/when-dev, methods: GET}

@@ -2501,6 +2501,21 @@ describe "EndpointOptimizer" do
   end
 
   describe "add_path_parameters" do
+    it "keeps literal Elixir interpolation markers alongside real placeholders" do
+      optimizer = EndpointOptimizer.new(logger, options)
+      path = %q(/한글/#{literal}/{version}/:id)
+      endpoints = %w[elixir_phoenix elixir_plug elixir_bandit js_express].map do |tech|
+        tech_endpoint(path, "GET", tech, "router.ex")
+      end
+
+      result = optimizer.add_path_parameters(endpoints)
+      result.first(3).each do |endpoint|
+        endpoint.url.should eq(path)
+        endpoint.params.map(&.name).should eq(["version", "id"])
+      end
+      result.last.params.map(&.name).should eq(["literal", "version", "id"])
+    end
+
     it "extracts parameters from curly brace patterns" do
       optimizer = EndpointOptimizer.new(logger, options)
       endpoints = [

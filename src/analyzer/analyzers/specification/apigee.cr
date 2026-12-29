@@ -23,7 +23,7 @@ module Analyzer::Specification
     def analyze
       each_spec_file_with_details(Noir::LocatorKeys::APIGEE_PROXY) do |path, details|
         content = read_file_content(path)
-        root = Noir::XmlComments.parse(content, XML::ParserOptions::NONET).first_element_child
+        root = Noir::XmlComments.parse(content).first_element_child
         next unless root && root.name == "ProxyEndpoint"
         base = find_child(root, "HTTPProxyConnection").try { |c| find_child(c, "BasePath") }.try(&.content.strip).presence || "/"
 

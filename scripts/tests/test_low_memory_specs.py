@@ -57,6 +57,8 @@ import sys
 
 args = sys.argv[1:]
 if args == ["--version"]:
+    with open("versions", "a") as log:
+        print("version", file=log)
     print("1.22")
 elif args[0] == "env":
     print("1.22.0" if args[1] == "CRYSTAL_VERSION" else "lib:stdlib")
@@ -140,6 +142,10 @@ if [ "$CHECK_OVERLAP" = "{group}" ]; then
 fi
 echo "$GC_FREE_SPACE_DIVISOR" > {group}.gc
 echo {group} >> runs
+if [ "$REPLACE_DURING_RUN" = "{group}" ]; then
+    cp "$0" "$0.new"
+    mv "$0.new" "$0"
+fi
 [ "$FAIL_RUN" != "{group}" ]
 """)
     output.chmod(0o755)
@@ -276,6 +282,16 @@ echo {group} >> runs
         self.assertEqual(self.lines("compilers"), ["compiled"])
         self.assertEqual(self.lines("builds"), ["app"])
 
+    @unittest.skipUnless(sys.platform == "linux" and os.uname().machine == "x86_64", "staged builds need x86-64")
+    def test_damaged_compact_stamps_do_not_block_rebuilding(self):
+        self.execute(app=True)
+        for name in ("noir_staged_app", "noir_spec_compiler"):
+            (self.root / f"bin/{name}.stamp").write_bytes(b"\xff")
+        self.execute(app=True)
+        self.execute(app=True)
+        self.assertEqual(self.lines("compilers"), ["compiled"] * 2)
+        self.assertEqual(self.lines("builds"), ["app"] * 2)
+
     def test_reuse_and_failure_propagation(self):
         self.execute()
         self.execute(False, FAIL_RUN="runner", NOIR_SPEC_JOBS="1")
@@ -312,6 +328,45 @@ echo {group} >> runs
         self.execute()
         self.assertEqual(self.lines("builds")[6:], self.lines("builds")[:3])
         self.assertCountEqual(self.lines("runs"), ["cli", "runner", "core"] * 5)
+
+    def test_one_input_pass_plus_one_validation_per_compile(self):
+        self.execute()
+        self.assertEqual(len(self.lines("versions")), 4)
+        self.execute()
+        self.assertEqual(len(self.lines("versions")), 5)
+        (self.root / "spec/unit_test/plain_spec.cr").write_text("# change")
+        self.execute()
+        self.assertEqual(len(self.lines("versions")), 7)
+        self.assertEqual(self.lines("builds")[3:], ["core 1 4"])
+
+    def test_completed_groups_survive_a_later_compiler_failure(self):
+        self.execute(False, FAIL_BUILD="core")
+        self.execute()
+        self.assertEqual(self.lines("builds"), ["cli 1 4", "runner 1 32", "core 1 4", "core 1 4"])
+        self.assertCountEqual(self.lines("runs"), ["cli", "runner"] * 2 + ["core"])
+        self.execute(BAD_GRAPH="1")
+
+    def test_retry_revalidates_completed_groups_and_same_size_edits(self):
+        unit = self.root / "spec/unit_test/cli/binary_surface_spec.cr"
+        unit.write_text("# before")
+        modified = unit.stat().st_mtime_ns
+        self.execute(False, FAIL_BUILD="core")
+        unit.write_text("# edited")
+        os.utime(unit, ns=(modified, modified))
+        self.execute()
+        self.assertEqual(self.lines("builds")[3:], ["cli 1 4", "core 1 4"])
+
+    def test_binary_replaced_while_running_does_not_get_a_clean_stamp(self):
+        self.execute(NOIR_SPEC_JOBS="1", REPLACE_DURING_RUN="cli")
+        self.execute()
+        self.assertEqual(self.lines("builds")[3:], ["cli 1 4"])
+
+    def test_disabled_cache_still_partitions_all_units(self):
+        (self.root / "spec/unit_test/alias.cr").symlink_to("plain_spec.cr")
+        for _ in range(2):
+            self.execute()
+            self.assertIn('require "./unit_test/alias.cr"', self.lines("core.cr"))
+        self.assertEqual(len(self.lines("builds")), 6)
 
     def test_mid_build_edit_never_publishes_stale_output(self):
         self.execute(False, EDIT_DURING_BUILD="cli")

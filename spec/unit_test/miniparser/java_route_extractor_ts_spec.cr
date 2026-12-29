@@ -2,6 +2,111 @@ require "spec"
 require "../../../src/miniparsers/java_route_extractor_ts"
 
 describe Noir::TreeSitterJavaRouteExtractor do
+  it "combines Spring wildcard type mappings with relative and rooted method paths" do
+    source = <<-JAVA
+      @RequestMapping({"/hotels/*", "/archive/**"})
+      class Hotels {
+          @RequestMapping("{hotel}") void show() {}
+          @GetMapping("/open") void open() {}
+          @GetMapping void all() {}
+      }
+      JAVA
+
+    Noir::TreeSitterJavaRouteExtractor.extract_routes(source).map(&.path).should eq([
+      "/hotels/{hotel}", "/archive/{hotel}", "/hotels/open", "/archive/open", "/hotels/*", "/archive/**",
+    ])
+  end
+
+  it "keeps a method path already matched by a trailing wildcard only within its segment scope" do
+    source = <<-JAVA
+      @RequestMapping("shop/*")
+      class Shop {
+          @GetMapping("/shop/items") void list() {}
+          @GetMapping("/shop/items/{id}") void detail() {}
+          @GetMapping("/shopping") void other() {}
+      }
+
+      @RequestMapping("/archive/**")
+      class Archive {
+          @GetMapping("/archive") void home() {}
+          @GetMapping("archive/items/old") void old() {}
+      }
+      JAVA
+
+    Noir::TreeSitterJavaRouteExtractor.extract_routes(source).map(&.path).should eq([
+      "/shop/items", "shop/shop/items/{id}", "shop/shopping", "/archive", "archive/items/old",
+    ])
+  end
+
+  it "checks path segments before replacing an already matched wildcard mapping" do
+    source = <<-JAVA
+      @RequestMapping("/v*/docs/*")
+      class Versions {
+          @GetMapping("/v2/docs/guide") void current() {}
+          @GetMapping("/v2/docs/") void index() {}
+          @GetMapping("/v2/docs/guide/") void trailing() {}
+      }
+
+      @RequestMapping("/docs/{id}/*")
+      class PathVariable {
+          @GetMapping("/docs/123/guide") void show() {}
+      }
+      JAVA
+
+    Noir::TreeSitterJavaRouteExtractor.extract_routes(source).map(&.path).should eq([
+      "/v2/docs/guide", "/v2/docs/", "/v*/docs/v2/docs/guide/", "/docs/{id}/docs/123/guide",
+    ])
+  end
+
+  it "preserves an explicit type-level trailing slash and non-terminal wildcards" do
+    source = <<-JAVA
+      @RequestMapping({"/a/", "/b/*/items", "/c/file*"})
+      class Paths {
+          @GetMapping void index() {}
+          @GetMapping("/info") void info() {}
+      }
+      JAVA
+
+    Noir::TreeSitterJavaRouteExtractor.extract_routes(source).map(&.path).should eq([
+      "/a/", "/b/*/items", "/c/file*", "/a/info", "/b/*/items/info", "/c/file*/info",
+    ])
+  end
+
+  it "keeps nested controller paths, verbs and request conditions local to their type" do
+    source = <<-JAVA
+      @RestController
+      @RequestMapping(path = "/admin", method = RequestMethod.POST, params = "draft", headers = "X-Admin")
+      class Admin {
+          @RequestMapping("/edit") void edit() {}
+
+          @RestController @RequestMapping("/public")
+          static class Pages {
+              @GetMapping("/read") void read() {}
+          }
+      }
+      JAVA
+
+    routes = Noir::TreeSitterJavaRouteExtractor.extract_routes(source)
+    routes.map { |r| {r.verb, r.path, r.params.map(&.name).sort!} }.should eq([
+      {"POST", "/admin/edit", ["X-Admin", "draft"]},
+      {"GET", "/public/read", [] of String},
+    ])
+  end
+
+  it "finds a controller declared inside a non-handler interface without publishing its contract" do
+    source = <<-JAVA
+      @RequestMapping("/contract")
+      interface Module {
+          @GetMapping("/template") void template();
+          @RestController class Public {
+              @GetMapping("/live") void live() {}
+          }
+      }
+      JAVA
+
+    Noir::TreeSitterJavaRouteExtractor.extract_routes(source).map(&.path).should eq(["/live"])
+  end
+
   it "composes class-level and method-level @RequestMapping prefixes" do
     source = <<-JAVA
       package com.example;

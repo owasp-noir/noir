@@ -27,6 +27,56 @@ describe Noir::ScalaSyntax do
     calls.should eq(["path", "get", "parameter"])
   end
 
+  it "keeps captures but skips nested lambdas that rebind a request" do
+    source = <<-SCALA
+      val reads = values.map { item =>
+        val keep = request.queryParam("first")
+        xs.map { (request: Other) => request.queryParam("wrong") }
+        xs.map { x => request.queryParam("second") }
+        xs.map: request =>
+          request.queryParam("hidden")
+      }
+      SCALA
+    keys = [] of String
+    Noir::ScalaSyntax.parse(source) do |root|
+      root.each_in_scope("request", "call_expression") do |call|
+        next unless call.name == "queryParam"
+        call.args.first.literal_key.try { |key| keys << key }
+      end
+    end
+    keys.should eq(["first", "second"])
+  end
+
+  it "walks calls on a parenthesized receiver without entering arguments" do
+    source = <<-SCALA
+      use((Endpoint("x").query[String](/* key */ "q"))
+        .header("H").out(example.header("skip"))).map(f)
+      SCALA
+    calls = [] of String
+    keys = [] of String
+    Noir::ScalaSyntax.parse(source) do |root|
+      root.each("call_expression") do |node|
+        next unless node.function.text?("Endpoint")
+        node.each_chained_call do |call|
+          calls << call.name
+          call.first_arg.try(&.literal_key).try { |key| keys << key }
+        end
+      end
+    end
+    calls.should eq(["query", "header", "out"])
+    keys.should eq(["q", "H"])
+  end
+
+  it "keeps static strings and skips unresolved interpolation keys" do
+    keys = [] of String
+    Noir::ScalaSyntax.parse(%q(read((s"city")); read(s"city-$id"); read("cost-$"))) do |root|
+      root.each_call do |call|
+        call.first_arg.try(&.unwrapped.literal_key).try { |key| keys << key }
+      end
+    end
+    keys.should eq(["city", "cost-$"])
+  end
+
   it "reads Scala 3 colon blocks and wrapped case patterns" do
     cases = [] of String
     Noir::ScalaSyntax.parse("object R:\n  val routes = serve:\n    case GET -> Root /\n      \"ok\" => success\n") do |root|

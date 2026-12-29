@@ -20,13 +20,13 @@ class Noir::PythonNiceGUI
       target = @index.import_target(call.callee, call.scope, call.row)
       if target == "nicegui.ui.run"
         run = call
-      elsif !call.scope && target.try(&.starts_with?("nicegui.ui.")) && ELEMENTS.includes?(call.name)
+      elsif !call.scope && (widget = target.try(&.lchop?("nicegui.ui."))) && ELEMENTS.includes?(widget)
         element = true
       end
       row = call.definition_row || next
       fn = @index.function_rows[row]? || next
-      route = call.argument(0, "path").try(&.literal) || next
-      page = call.name == "page"
+      arg = call.argument(0, "path") || next
+      page = target == "nicegui.ui.page" || call.name == "page"
       next unless page || METHODS.includes?(call.name)
       prefixes = if page ? target == "nicegui.ui.page" : target == "nicegui.app.#{call.name}"
                    [""]
@@ -34,6 +34,7 @@ class Noir::PythonNiceGUI
                    router = binding(call.receiver, call) || next
                    mounts[router]? || next
                  end
+      route = @index.string_argument(arg, call) || next
       prefixes.each do |prefix|
         path = URLPath.absolute_join(prefix, route).gsub(URLPath::BRACE_WORD_CONSTRAINT, "{\\1}")
         result << Route.new(path, page ? "GET" : call.name.upcase, call.row, query_keys(fn, path), fn)
@@ -71,7 +72,7 @@ class Noir::PythonNiceGUI
     @index.calls.each do |call|
       next if call.branch.inactive?
       prefix = call.args.find(&.keyword.==("prefix"))
-      base = prefix ? (prefix.literal || next) : ""
+      base = prefix ? (@index.string_argument(prefix, call) || next) : ""
       case @index.import_target(call.callee, call.scope, call.row)
       when "nicegui.APIRouter", "nicegui.api_router.APIRouter"
         routers[call.start_byte] = base

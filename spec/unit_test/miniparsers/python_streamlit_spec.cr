@@ -53,4 +53,45 @@ describe Noir::PythonStreamlit do
     Noir::PythonStreamlit.script_name("42.py").should eq "42"
     Noir::PythonStreamlit.script_name(".hidden.py").should be_nil
   end
+
+  it "keeps query keys local to the selected page when reusing the index" do
+    app = streamlit_app(<<-PY)
+      import streamlit as st
+      URL = "stats"
+      st.write(st.query_params.lang)
+      def home(): st.write(st.query_params["id"])
+      def report(): st.write(st.query_params.get_all("tag"))
+      st.navigation([home, st.Page(report, url_path=URL)])
+      PY
+    home, report = app.pages
+    report.path.should eq "stats"
+    app.query_keys(report.scope).should eq ["tag"]
+    app.query_keys(home.scope).should eq ["id"]
+    app.query_keys.should eq ["lang"]
+  end
+
+  it "resolves script constants at Page construction and ignores later assignments" do
+    app = streamlit_app(<<-PY)
+      import streamlit as st
+      FILE = "sections/2_Sales.py"
+      sales = st.Page(FILE)
+      FILE = "other.py"
+      st.navigation(["home.py", sales])
+      PY
+    app.page_scripts.should eq ["sections/2_Sales.py"]
+    app.pages.map(&.path).should eq ["", "Sales"]
+  end
+
+  it "matches the full Page expression and resolves constant query keys" do
+    app = streamlit_app(<<-PY)
+      import streamlit as st
+      KEY = 'tags'
+      st.query_params.get_all(KEY)
+      saved = st.Page('목록.py')
+      other = st.Page('discard.py').other()
+      st.navigation(['home.py', saved, other, st.Page('skip.py').other()])
+      PY
+    app.pages.map(&.path).should eq ["", "목록"]
+    app.query_keys.should eq ["tags"]
+  end
 end

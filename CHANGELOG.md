@@ -2,6 +2,12 @@
 
 All notable changes to [Noir](https://github.com/owasp-noir/noir) will be documented in this file.
 
+## Unreleased
+
+### Security Hardening
+
+- Noir now skips malformed XML files, lists them in `errors`, and continues scanning with XML recovery disabled. With `--strict`, these skips trigger exit code 2. Thanks to Prem Thangaraj ([@mrpremt](https://github.com/mrpremt)) for reporting the slowdown and testing multiple libxml2 versions.
+
 ## v1.6.0
 
 Noir v1.6.0 adds endpoint access requirements, typed requests, and discovery of MCP capabilities and message consumers.

@@ -40,6 +40,7 @@ module Noir::CLI::HelpText
   end
 
   private def visible(text : String) : Int32
+    return text.size unless text.includes?('\e')
     text.gsub(/\e\[[\d;]*m/, "").size
   end
 
@@ -49,10 +50,11 @@ module Noir::CLI::HelpText
     # OptionParser indents continuation rows (including format tables)
     # by 37 spaces. Reclaim that space when a column gets too narrow.
     indent = Math.min(4, columns // 4) if indent > columns // 2
-    label, gap, description = body.partition(/ {2,}/)
+    label, gap, description = body.includes?("  ") ? body.partition(/ {2,}/) : {body, "", ""}
     column = indent + visible(label) + gap.size
     if column + visible(description) <= columns && (gap.empty? || column <= columns // 2)
-      io.puts " " * indent + body
+      io << " " * indent
+      io.puts body
       return
     end
 
@@ -72,7 +74,7 @@ module Noir::CLI::HelpText
 
   private def wrap(io : IO, text : String, columns : Int32, indent : Int32) : Nil
     used = indent
-    text.split.each do |word|
+    text.split do |word|
       length = visible(word)
       if used > indent
         if used + 1 + length > columns
@@ -86,6 +88,17 @@ module Noir::CLI::HelpText
       if length <= columns - indent
         io << word
         used += length
+      elsif !word.includes?('\e')
+        # Plain paths need no match object per character. Keep UTF-8
+        # characters whole even when the terminal is one column wide.
+        word.each_char do |char|
+          if used == columns
+            io << '\n' << " " * indent
+            used = indent
+          end
+          io << char
+          used += 1
+        end
       else
         # A single long flag or path. Never split a color escape.
         word.scan(/\e\[[\d;]*m|./) do |match|

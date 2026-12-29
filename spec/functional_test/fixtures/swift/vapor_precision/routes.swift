@@ -90,3 +90,16 @@ func registerAliases(_ app: Application) {
         app.get("outbound")
     }
 }
+
+func signatures(_ app: Application) {
+    let pattern = /* example */ /app.get("sample")/
+    app.get("status", use: status(_:))
+    app.get("report") { (incoming: Request) async throws(ReportError) -> String in
+        let lang = incoming.headers.first(name: HTTPHeaders /* qualifier */ .Name.contentLanguage)
+        return incoming.query["report"] ?? ""
+    }
+}
+
+func status(_ request: Request) -> String {
+    return request.query["view"] ?? ""
+}

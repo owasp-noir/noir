@@ -151,7 +151,7 @@ module Analyzer::Elixir
         next unless root || object.try(&.starts_with?(':'))
         block = Block.new(root || object.to_s.lchop(':'), !!root, call.options["name"]?.try(&.literal), [] of Field, [] of String)
         blocks << block
-        syntax.children[call.id]?.try &.each do |child|
+        syntax.each_child(call) do |child|
           if child.target == "import_fields"
             child.value(0).try { |value| block.imports << value.lchop(':') }
             next
@@ -165,7 +165,7 @@ module Analyzer::Elixir
                   else
                     Field.new(field_name, graphql_type(match[3]), [] of NamedTuple(name: String, type: String), path, child.row + 1)
                   end
-          syntax.children[child.id]?.try &.each do |arg|
+          syntax.each_child(child) do |arg|
             next unless arg.target == "arg" && (param = arg.header.match(ARG))
             field.args << {name: param[1], type: graphql_type(param[2])}
           end

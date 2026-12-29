@@ -24,4 +24,32 @@ describe Noir::PythonNiceGUI do
       PY
     Noir::PythonNiceGUI.new(Noir::PythonSourceIndex.parse(source)).routes.should be_empty
   end
+
+  it "resolves page aliases and definite strings at each registration" do
+    source = <<-PY
+      from nicegui import APIRouter, app
+      from nicegui.ui import page as route
+      path = "/start"
+      @route(path)
+      def start(): pass
+      prefix = "/admin"
+      router = APIRouter(prefix=prefix)
+      @router.page(path)
+      def admin(): pass
+      app.include_router(router)
+      path = choose()
+      @route(path)
+      def dynamic(): pass
+      PY
+    Noir::PythonNiceGUI.new(Noir::PythonSourceIndex.parse(source)).routes.map(&.path).should eq ["/start", "/admin/start"]
+  end
+
+  it "uses the imported widget name in script mode" do
+    source = <<-PY
+      from nicegui.ui import label as text, run
+      text('Hello')
+      run()
+      PY
+    Noir::PythonNiceGUI.new(Noir::PythonSourceIndex.parse(source)).routes.map(&.path).should eq ["/"]
+  end
 end

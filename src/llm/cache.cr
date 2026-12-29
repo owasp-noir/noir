@@ -47,6 +47,7 @@ module LLM
     # apart: a stranded temp file whose name the sweepers don't recognize
     # is a file nothing can ever delete.
     CACHE_TMP_MARKER = ".tmp-"
+    CACHE_TMP_INFIX  = "#{CACHE_FILE_SUFFIX}#{CACHE_TMP_MARKER}"
 
     # True for a temp file stranded by a crash between `File.write` and
     # `File.rename`. These do *not* end in `.json`, so the bulk operations
@@ -54,7 +55,7 @@ module LLM
     # `stats` did not count their bytes, leaving files that grew the cache
     # directory with no way to reclaim them from the CLI.
     def self.tmp_entry?(name : String) : Bool
-      name.includes?("#{CACHE_FILE_SUFFIX}#{CACHE_TMP_MARKER}")
+      name.includes?(CACHE_TMP_INFIX)
     end
 
     @@enabled = true
@@ -178,10 +179,7 @@ module LLM
 
     def self.purge_older_than(days : Int32) : DeleteOutcome
       threshold = Time.utc - days.days
-      delete_matching do |path|
-        info = File.info(path)
-        info.modification_time < threshold
-      end
+      delete_matching { |info| info.modification_time < threshold }
     end
 
     # Sweeps completed entries and stranded temp writes alike. A temp file
@@ -190,12 +188,12 @@ module LLM
     # explicitly destructive and may take one, which the writer already
     # handles (its rename fails, `store` returns false, the next scan
     # re-requests).
-    private def self.delete_matching(& : String -> Bool) : DeleteOutcome
+    private def self.delete_matching(& : File::Info -> Bool) : DeleteOutcome
       deleted = 0
       failed = 0
       orphans = 0
-      each_entry do |fp, tmp|
-        next unless yield(fp)
+      each_entry do |fp, tmp, info|
+        next unless yield(info)
         File.delete(fp)
         tmp ? (orphans += 1) : (deleted += 1)
       rescue e
@@ -207,13 +205,17 @@ module LLM
 
     # Every cache file — completed entries and stranded temp writes (`tmp`)
     # — skipping anything else a user dropped into the directory.
-    private def self.each_entry(& : String, Bool ->) : Nil
-      return unless File.directory?(cache_dir)
-      Dir.children(cache_dir).each do |entry|
+    # Stream names so doctor can stop early. Reuse the regular-file check
+    # for sizes and timestamps, even if another process removes the file.
+    private def self.each_entry(& : String, Bool, File::Info ->) : Nil
+      dir = cache_dir
+      return unless File.directory?(dir)
+      Dir.each_child(dir) do |entry|
         tmp = tmp_entry?(entry)
         next unless tmp || entry.ends_with?(CACHE_FILE_SUFFIX)
-        fp = File.join(cache_dir, entry)
-        yield fp, tmp if File.file?(fp)
+        fp = File.join(dir, entry)
+        next unless info = File.info?(fp)
+        yield fp, tmp, info if info.file?
       end
     end
 
@@ -252,8 +254,7 @@ module LLM
       orphan_bytes = 0_i64
       oldest : Time? = nil
       newest : Time? = nil
-      each_entry do |fp, tmp|
-        info = File.info(fp)
+      each_entry do |fp, tmp, info|
         if tmp
           orphans += 1
           orphan_bytes += info.size.to_i64

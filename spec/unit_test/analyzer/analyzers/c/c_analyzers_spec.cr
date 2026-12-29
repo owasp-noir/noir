@@ -128,3 +128,65 @@ describe "C analyzers FP/FN accuracy" do
     end
   end
 end
+
+describe "C embedded HTTP route extraction" do
+  it "ignores removals and resolves C++ handlers outside string literals" do
+    source = <<-CPP
+      auto doc = R"(class Save { bool handleDelete(); }; Save item;)";
+      class Save { bool handlePost() { log("handlePut()"); return true; } };
+      class Load { bool handleGet(); };
+      void mount() {
+        auto item = std::make_unique<Save>();
+        server.addHandler("/save", item.get());
+        server.addHandler("/new", Save{});
+        auto *ptr = new Save();
+        server.addHandler("/ptr", ptr);
+        mg_set_request_handler(ctx, "/gone", NULL, 0);
+        mg_set_websocket_handler(ctx, "/gone-ws", NULL, NULL, NULL, NULL, NULL);
+        mg_set_websocket_handler(ctx, "/live", NULL, NULL, data, NULL, NULL);
+      }
+      void other() {
+        Load item;
+        server.addHandler("/load", item);
+      }
+      CPP
+
+    routes = run_c_analyzer(Analyzer::C::Civetweb, {"app.cpp" => source})
+    routes.map { |e| {e.method, e.url} }.should eq([
+      {"POST", "/save"}, {"POST", "/new"}, {"POST", "/ptr"}, {"GET", "/live"}, {"GET", "/load"},
+    ])
+    routes[3].protocol.should eq("ws")
+  end
+
+  it "uses compared bytes and ignores capture slots, zero lengths and partial UTF-8" do
+    source = <<-C
+      void dispatch(struct mg_http_message *hm) {
+        if (!strncmp(hm->uri.buf, "/api/item", 5U)) {}
+        if (!memcmp("/exact", hm->uri.ptr, 7)) {}
+        if (!memcmp(hm->uri.ptr, "/empty", 0)) {}
+        if (!strncmp(hm->uri.buf, "/한", 2)) {}
+        if (mg_match(topic, mg_str("/fake"), uri)) {}
+        if (!mg_strncasecmp(hm->uri, mg_str("/docs"), 5)) {}
+        if (mg_http_match_uri(hm, "/submit") && !strcmp(hm->method.buf, "POST")) {}
+        if (mg_http_match_uri(hm, "/status") && !strcmp(paymentmethod, "POST")) {}
+      }
+      C
+
+    routes = run_c_analyzer(Analyzer::C::Mongoose, {"main.c" => source})
+    routes.map { |e| {e.method, e.url} }.should eq([
+      {"GET", "/api/*"}, {"GET", "/exact"}, {"GET", "/docs*"}, {"POST", "/submit"}, {"GET", "/status"},
+    ])
+  end
+
+  it "supports reversed libmicrohttpd comparisons and retains unknown prefix lengths" do
+    source = <<-C
+      int serve(struct MHD_Connection *conn, char *url) {
+        if (!strncasecmp("/docs/ref", url, 6)) {}
+        if (!strncmp(url, "/exact", 7)) {}
+        if (!memcmp(url, "/assets/", n)) {}
+      }
+      C
+    routes = run_c_analyzer(Analyzer::C::Libmicrohttpd, {"app.c" => source})
+    routes.map(&.url).should eq(["/docs/*", "/exact", "/assets/*"])
+  end
+end

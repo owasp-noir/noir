@@ -37,7 +37,12 @@ expected_endpoints << jetzig_endpoint("/posts/:id", "DELETE", id_param, [
 ])
 
 # admin/users.zig -> nested view mounted at `/admin/users`.
-expected_endpoints << jetzig_endpoint("/admin/users", "GET")
+expected_endpoints << jetzig_endpoint("/admin/users", "GET", [Param.new("sort", "", "query")], [
+  Callee.new("request.params"),
+  Callee.new("params.get"),
+  Callee.new("cache.params.get"),
+  Callee.new("request.render"),
+])
 expected_endpoints << jetzig_endpoint("/admin/users/:id", "GET", id_param)
 
 # Explicit `app.route(...)` custom routes in main.zig. The view module under

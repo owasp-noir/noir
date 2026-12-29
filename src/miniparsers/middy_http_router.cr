@@ -28,7 +28,7 @@ module Noir::MiddyHttpRouter
       arg = TreeSitter.first_named_arg(args) || next
       table = bindings.resolve_value(arg)
       if TreeSitter.node_type(table) == "object"
-        entries = properties(table, source)["routes"]? || next
+        entries = properties(table, source, bindings)["routes"]? || next
         table = bindings.resolve_value(entries)
       end
       read_table(table, bindings, source, visited, routes)
@@ -47,7 +47,7 @@ module Noir::MiddyHttpRouter
         next
       end
       next unless TreeSitter.node_type(node) == "object"
-      fields = properties(node, source)
+      fields = properties(node, source, bindings)
       method = fields["method"]?.try { |value| bindings.literal(value) } || next
       next unless method == "ANY" || JSHandlerTable::KNOWN_METHODS.includes?(method)
       path = fields["path"]?.try { |value| bindings.literal(value) } || next
@@ -60,7 +60,7 @@ module Noir::MiddyHttpRouter
     end
   end
 
-  private def properties(object : Node, source : String) : Hash(String, Node)
+  private def properties(object : Node, source : String, bindings) : Hash(String, Node)
     fields = {} of String => Node
     TreeSitter.each_named_arg(object) do |member|
       case TreeSitter.node_type(member)
@@ -68,7 +68,15 @@ module Noir::MiddyHttpRouter
         fields[TreeSitter.node_text(member, source)] = member
       when "pair", "method_definition"
         key = TreeSitter.field(member, "key") || TreeSitter.field(member, "name") || next
-        name = TreeSitter.node_text(key, source).strip('"').strip('\'')
+        if TreeSitter.node_type(key) == "computed_property_name"
+          name = TreeSitter.first_named_arg(key).try { |expr| bindings.literal(expr) }
+          unless name
+            fields.clear
+            next
+          end
+        else
+          name = TreeSitter.node_text(key, source).strip('"').strip('\'')
+        end
         fields[name] = TreeSitter.field(member, "value") || member
       when "spread_element"
         # Unknown properties can override anything written before them.

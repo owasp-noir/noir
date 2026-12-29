@@ -51,4 +51,42 @@ describe Noir::FastStream do
     subscriptions.map(&.destination).should eq ["jobs"]
     subscriptions.first.fields.should eq ["sku", "quantity"]
   end
+
+  it "resolves a queue name when constructed and ignores a wrapped broker" do
+    source = <<-PY
+      from faststream.rabbit import RabbitBroker, RabbitQueue
+      queue_name = "original"
+      queue = RabbitQueue(queue_name)
+      queue_name = "later"
+      broker = RabbitBroker()
+      @broker.subscriber(queue)
+      def handle(): pass
+      other = RabbitBroker().other()
+      @other.subscriber("unrelated")
+      def ignore(): pass
+      PY
+    Noir::FastStream.new(Noir::PythonSourceIndex.parse(source)).subscriptions.map(&.destination).should eq ["original"]
+  end
+
+  it "keeps fields per model and skips imported ClassVar aliases" do
+    source = <<-PY
+      from faststream.kafka import KafkaBroker
+      from pydantic import BaseModel
+      from typing import ClassVar as Shared
+      class A(BaseModel):
+          kind: Shared[str] = "event"
+          name: str
+      class B(BaseModel):
+          count: int
+      broker = KafkaBroker()
+      @broker.subscriber("a")
+      def first(a: A): pass
+      @broker.subscriber("b")
+      def second(b: B): pass
+      @broker.subscriber("again")
+      def third(a: A): pass
+      PY
+    subs = Noir::FastStream.new(Noir::PythonSourceIndex.parse(source)).subscriptions
+    subs.map(&.fields).should eq [["name"], ["count"], ["name"]]
+  end
 end

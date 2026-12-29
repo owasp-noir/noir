@@ -7,8 +7,8 @@ module Analyzer::Perl
     analyzer_for "perl_mojolicious"
 
     HTTP_VERBS   = %w[get post put delete patch options head]
-    LITE_VERB_RE = /^\s*(get|post|put|patch|delete|del|options|head|websocket)\s+['"]([^'"]+)['"]/
-    LITE_ANY_RE  = /^\s*any\s+(?:\[([^\]]+)\]\s*=>\s*)?['"]([^'"]+)['"]/
+    LITE_VERB_RE = /^\s*(get|post|put|patch|delete|del|options|head|websocket)(?:\s*\(\s*|\s+)['"]([^'"]+)['"]/
+    LITE_ANY_RE  = /^\s*any(?:\s*\(\s*|\s+)(?:\[([^\]]+)\]\s*=>\s*)?['"]([^'"]+)['"]/
     # Leaf path may be empty (`$r->get('')`) — a Mojolicious idiom for a
     # route that *is* its receiver's prefix (e.g. `$auth->get('')`), so the
     # capture is `[^'"]*` rather than `+`.
@@ -17,17 +17,18 @@ module Analyzer::Perl
     # and `$self->stash->get("current_user")` are ordinary data accessors and
     # are the *common* shape, not an exotic one. Every `->verb(...)` match is
     # therefore additionally gated on `route_receiver?`.
-    FULL_VERB_RE  = /->\s*(get|post|put|patch|delete|del|options|head|websocket)\s*\(\s*['"]([^'"]*)['"]/
-    FULL_ANY_RE   = /->\s*any\s*\(\s*(?:\[([^\]]+)\]\s*,?\s*=?>?\s*)?['"]([^'"]*)['"]/
-    FULL_ROUTE_RE = /->\s*route\s*\(\s*['"]([^'"]*)['"]\s*\)(?:\s*->\s*via\s*\(\s*([^)]+)\))?/
+    FULL_ROUTE_RE = /->\s*(get|post|put|patch|delete|del|options|head|websocket|any|route)\s*\(\s*
+                     (?:\[([^\]]+)\]\s*(?:=>|,)\s*)?
+                     (?:['"]([^'"]*)['"]|\$([A-Za-z_]\w*))
+                     (?=\s*(?:\)|,|=>))
+                     (?:\s*\)\s*->\s*via\s*\(\s*([^)]+)\))?/x
     # A prefix-building segment (`->under`/`->any`/`->route`) whose argument
     # is either a quoted literal or a `$var` resolved against `path_vars`
     # (a scalar holding a path string, e.g. `my $p = '/tests/<id:num>'`).
     PREFIX_SEGMENT_RE  = /->\s*(?:under|any|route)\s*\(\s*(?:\[[^\]]+\]\s*,?\s*=?>?\s*)?(?:(['"])([^'"]*)\1|\$([A-Za-z_]\w*))/
     PATH_VAR_RE        = /^\s*(?:my|our|local)?\s*\$([A-Za-z_]\w*)\s*=\s*(['"])(\/[^'"]*)\2\s*;?\s*$/
-    ASSIGNMENT_HEAD_RE = /^\s*(?:my|our|local)?\s*\$([A-Za-z_]\w*)\s*=\s*(.+)$/
+    ASSIGNMENT_HEAD_RE = /^\s*(?:my|our|local)?\s*\$([A-Za-z_]\w*)\s*=(?![=~>])\s*(.+)$/
     CHAIN_RECEIVER_RE  = /\$([A-Za-z_]\w*)\s*->/
-    PRELUDE_VAR_RE     = /\$([A-Za-z_]\w*)/
     # Mojolicious angle-bracket placeholders: `<id>`, `<:id>`, `<#id>`,
     # `<*id>`, and the type-constrained `<id:num>` / `<id:[^/]+>`. Normalize
     # them to the sigil form (`:id`, `#id`, `*id`) so URLs read consistently
@@ -46,8 +47,7 @@ module Analyzer::Perl
     # Mojolicious names its route object `$r` (or `$routes`/`$route`/`$router`)
     # by universal convention, including in helper subs that receive it as an
     # argument (`sub _api ($r) { $r->get('/x') }`) where no assignment exists
-    # for `build_prefix_maps` to record. Accepted on top of the assignments it
-    # does see.
+    # to record.
     CONVENTIONAL_ROUTE_VARS = Set{"r", "route", "routes", "router"}
     # The file has to be Mojolicious before any of its `->get(…)` calls can be
     # a Mojolicious route. `Mojolicious` covers `use Mojolicious`,
@@ -110,26 +110,25 @@ module Analyzer::Perl
       # had 14 of its lines reported as `perl_mojolicious` endpoints.
       return endpoints unless mojolicious_file?(content)
 
-      syntax = PerlEngine.source_index(content)
+      syntax = PerlEngine.source_index(content, nested_callbacks: true)
       statements = syntax.statements
-      sanitized_lines = statements.map(&.text)
-      return endpoints unless sanitized_lines.any? { |line| mojolicious_code_line?(line) }
+      return endpoints unless statements.any? { |statement| mojolicious_code_line?(statement.text) }
       handlers = [] of Tuple(Int32, Array(Endpoint))
-      # Resolve route-prefix variables (`my $api = $r->any('/api')`) up front,
-      # joining multi-line `my $x\n  = ...;` assignments so the prefix is known
-      # before the route lines that consume it are visited. The same pass
-      # records which variables hold a route object at all, so `$cache->get(…)`
-      # can be told apart from `$admin->get(…)`.
-      var_prefix, path_vars, route_vars = build_prefix_maps(sanitized_lines)
-      parent_vars = nesting_route_vars(sanitized_lines, route_vars)
+      # Index child receivers up front, but resolve assignments in source
+      # order. A scalar declared later cannot supply an earlier route path.
+      parent_vars = nesting_route_vars(statements)
+      var_prefix = {} of String => String
+      path_vars = {} of String => String
+      route_vars = Set(String).new
 
       statements.each_with_index do |statement, i|
         while !handlers.empty? && handlers.last[0] <= i
           handlers.pop
         end
         line = statement.text
-        stripped = line.strip
-        next if stripped.empty? || stripped.starts_with?('#')
+        if line.starts_with?('$') || line.matches?(/\A(?:my|our|local)\s+\$/)
+          update_var_prefix(line, var_prefix, path_vars, route_vars)
+        end
 
         line_endpoints = line_to_endpoints(line, var_prefix, path_vars, route_vars)
         # `my $foo = $r->any('/foo')` that later gets `$foo->get('/bar')`:
@@ -137,10 +136,13 @@ module Analyzer::Perl
         if !line_endpoints.empty? && (assigned = line.match(ASSIGNMENT_HEAD_RE)) && parent_vars.includes?(assigned[1])
           line_endpoints.clear
         end
+        if include_callee && !line_endpoints.empty?
+          callees = route_callees(syntax, i, file_path, controller_callees)
+        end
         line_endpoints.each do |endpoint|
           endpoint.details = Details.new(PathInfo.new(file_path, statement.row))
           Noir::URLPath.add_params(endpoint, endpoint.url, Noir::URLPath::COLON_STAR_HASH)
-          attach_route_callees(endpoint, content, line, statement.start, controller_callees, configured_base_for(file_path)) if include_callee
+          Noir::PerlCalleeExtractor.attach_to(endpoint, callees) if callees
           endpoints << endpoint
         end
 
@@ -154,9 +156,12 @@ module Analyzer::Perl
           handlers << {finish, targets}
         end
 
-        targets.each do |target|
-          extract_params_from_line(line, target).each do |param|
-            target.push_param(param) unless param.name.empty?
+        next unless line.includes?("->")
+        extract_inputs(line).each do |input|
+          targets.each do |target|
+            # Generic param also resolves route placeholders.
+            next if !input.source && target.params.any? { |p| p.param_type == "path" && p.name == input.name }
+            target.push_param(input.param(target.method))
           end
         end
       end
@@ -175,7 +180,7 @@ module Analyzer::Perl
         # Controllers always declare `package …::Controller::…`; skip the
         # full strip/scan on files that can't contribute action callees.
         content = read_file_content(path)
-        next unless content.includes?("::Controller::") || content.includes?("package")
+        next unless content.includes?("::Controller::") && content.includes?("package")
 
         base_path = configured_base_for(path)
         Noir::PerlCalleeExtractor.controller_action_callees(content, path).each do |key, entries|
@@ -193,7 +198,8 @@ module Analyzer::Perl
     end
 
     private def mojolicious_code_line?(line : String) : Bool
-      MOJO_MARKERS.any? { |marker| line.includes?(marker) }
+      return false unless mojolicious_file?(line)
+      mojolicious_file?(Expression.new(line).code)
     end
 
     def line_to_endpoints(line : String) : Array(Endpoint)
@@ -216,9 +222,8 @@ module Analyzer::Perl
                           route_vars : Set(String)) : Array(Endpoint)
       result = [] of Endpoint
 
-      # Routes always carry a quoted path (including empty `''`). Most
-      # source lines don't — skip all five PCRE2 scans for them.
-      return result unless line.includes?("'") || line.includes?("\"")
+      # A route path is a literal or a previously resolved scalar.
+      return result unless line.includes?("'") || line.includes?("\"") || (path_vars.size > 0 && line.includes?("->"))
 
       leading = line.lstrip
       # Mojolicious::Lite keywords sit at statement start.
@@ -246,52 +251,25 @@ module Analyzer::Perl
       return result unless line.includes?("->")
 
       expression = Expression.new(line)
-      # Full app: `$r->get('/path')` etc.
-      if (m = expression.match(FULL_VERB_RE)) && route_receiver?(expression.code, m.begin(0) || 0, route_vars)
-        leaf = m[2]
-        unless disallowed_route_url?(leaf)
-          prefix = compute_chain_prefix(line, m.begin(0) || 0, var_prefix, path_vars)
-          full = join_url(prefix, leaf)
-          # An empty leaf with no resolved prefix (`$self->route->get('')`,
-          # where `$self->route` is a bare method chain) carries no path —
-          # skip it rather than emit a phantom `/`.
-          result << build_endpoint(full, m[1]) unless full.empty?
-        end
-      end
+      # In a chain, only the final route matches. Earlier any/route
+      # calls contribute to its prefix, not additional endpoints.
+      last = nil.as(Regex::MatchData?)
+      expression.each_match(FULL_ROUTE_RE) { |call| last = call }
+      return result unless match = last
+      return result unless route_receiver?(expression.code, match.begin(0), route_vars)
+      leaf = match[3]? || path_vars[match[4]]?
+      return result unless leaf
+      return result if disallowed_route_url?(leaf)
+      prefix = compute_chain_prefix(line, match.begin(0), var_prefix, path_vars)
+      full = join_url(prefix, leaf)
+      return result if full.empty?
 
-      # Full app: `$r->any(['GET','POST'] => '/path')` or `$r->any('/path')`
-      if (m = expression.match(FULL_ANY_RE)) && route_receiver?(expression.code, m.begin(0) || 0, route_vars)
-        leaf = m[2]
-        unless disallowed_route_url?(leaf)
-          methods_str = m[1]?
-          prefix = compute_chain_prefix(line, m.begin(0) || 0, var_prefix, path_vars)
-          full = normalize_placeholders(join_url(prefix, leaf))
-          methods_for_any(methods_str).each do |verb|
-            result << Endpoint.new(full, verb)
-          end unless full.empty?
-        end
-      end
-
-      # Full app: `$r->route('/path')->via('GET')` or `via(qw(GET POST))`
-      if (m = expression.match(FULL_ROUTE_RE)) && route_receiver?(expression.code, m.begin(0) || 0, route_vars)
-        leaf = m[1]
-        unless disallowed_route_url?(leaf)
-          via_str = m[2]?
-          prefix = compute_chain_prefix(line, m.begin(0) || 0, var_prefix, path_vars)
-          full = normalize_placeholders(join_url(prefix, leaf))
-          unless full.empty?
-            if via_str
-              methods_from_via(via_str).each do |verb|
-                result << Endpoint.new(full, verb)
-              end
-            else
-              # `route` without `via` has no method constraint, like `any`.
-              methods_for_any(nil).each do |verb|
-                result << Endpoint.new(full, verb)
-              end
-            end
-          end
-        end
+      verb = match[1]
+      if verb == "any" || verb == "route"
+        full = normalize_placeholders(full)
+        methods_for_any(match[2]? || match[5]?).each { |method| result << Endpoint.new(full, method) }
+      else
+        result << build_endpoint(full, verb)
       end
 
       result
@@ -310,7 +288,7 @@ module Analyzer::Perl
     # True when the receiver of the `->verb(…)` call starting at `call_start`
     # is a Mojolicious route object rather than an arbitrary expression.
     #
-    # `FULL_VERB_RE` on its own reads `$cache->get("session_timeout")` and
+    # `FULL_ROUTE_RE` on its own reads `$cache->get("session_timeout")` and
     # `$self->stash->get("current_user")` — a `Mojo::Cache` lookup and a stash
     # accessor — as routes, and a data accessor with a *string* key is the
     # common shape in a real app, not a corner case.
@@ -320,7 +298,9 @@ module Analyzer::Perl
       # `$self->routes->get(…)` / `$app->routes->any(…)`.
       return true if prelude.matches?(ROUTES_ACCESSOR_RE)
       # `$r->under('/v2')->get(…)` — the chain is already building a route.
-      return true if prelude.matches?(CHAIN_ROUTE_CALL_RE)
+      if chain = prelude.match(CHAIN_ROUTE_CALL_RE)
+        prelude = prelude[0, chain.begin(0)]
+      end
       # A continuation line (`$r->under('/api')\n  ->get('/x')`) carries no
       # receiver at all. Accepting it keeps a real route rather than dropping
       # it; the false-positive shapes all name their receiver inline.
@@ -362,45 +342,14 @@ module Analyzer::Perl
       !!first_segment.matches?(/:\d/)
     end
 
-    # Record `my $V = ANYTHING->{under,any,route}('/PREFIX' ...)` so
-    # subsequent calls like `$V->get('/leaf')` resolve to
-    # `/PREFIX/leaf`. Real-world Mojolicious plugins (e.g.
-    # `Mojolicious::Plugin::Minion::Admin`) lean heavily on this
-    # pattern — without it the admin endpoints all look like
-    # top-level `/stats`, `/jobs`, etc. instead of `/minion/stats`.
-    # Single forward pass that records every route-prefix variable and path
-    # string scalar. `my $var` assignments split across lines are stitched
-    # back together (up to a small line cap) so chains like
-    # `my $api_auth_admin\n  = $api_public->under('/')->...` resolve.
-    #
-    # The third map is the set of variables that hold a route object at all —
-    # `my $r = $self->routes`, `my $admin = $r->any('/admin')` — which is what
-    # tells `$admin->get('/users')` (a route) apart from `$cache->get('ttl')`
-    # (a cache lookup). It is tracked separately from `var_prefix` because a
-    # route object can carry an *empty* prefix (`my $auth = $r->under('')`)
-    # and still be a router.
-    # Route variables that receive child routes (`$foo->get(...)`).
-    private def nesting_route_vars(lines : Array(String), route_vars : Set(String)) : Set(String)
+    private def nesting_route_vars(statements : Array(Noir::PerlSourceIndex::Statement)) : Set(String)
       parents = Set(String).new
-      return parents if route_vars.empty?
-      lines.each do |line|
-        next unless line.includes?("->")
-        Expression.new(line).code.scan(NESTED_RECEIVER_RE) { |m| parents << m[1] if route_vars.includes?(m[1]) }
+      statements.each do |statement|
+        line = statement.text
+        next unless line.includes?("->") && line.matches?(NESTED_RECEIVER_RE)
+        Expression.new(line).code.scan(NESTED_RECEIVER_RE) { |m| parents << m[1] }
       end
       parents
-    end
-
-    private def build_prefix_maps(lines : Array(String)) : Tuple(Hash(String, String), Hash(String, String), Set(String))
-      var_prefix = {} of String => String
-      path_vars = {} of String => String
-      route_vars = Set(String).new
-
-      lines.each do |statement|
-        next unless statement.matches?(/^(?:my|our|local)\s+\$[A-Za-z_]\w*/)
-        update_var_prefix(statement, var_prefix, path_vars, route_vars)
-      end
-
-      {var_prefix, path_vars, route_vars}
     end
 
     private def update_var_prefix(line : String,
@@ -410,25 +359,30 @@ module Analyzer::Perl
       # `my $p = '/tests/<id:num>';` — a scalar holding a path string that a
       # later `$r->any($p)` uses as a route prefix. Record it so the prefix
       # resolves instead of collapsing to the top level.
-      if pm = line.match(PATH_VAR_RE)
-        path_vars[pm[1]] = pm[3]
-      end
-
       return unless m = line.match(ASSIGNMENT_HEAD_RE)
       var = m[1]
       rhs = m[2]
+      path_vars.delete(var)
+      route_vars.delete(var)
+      var_prefix.delete(var)
+      if pm = line.match(PATH_VAR_RE)
+        path_vars[var] = pm[3]
+        return
+      end
+      return unless rhs.includes?("->")
 
       # `my $r = $self->routes;`, `my $admin = $r->any('/admin');`,
       # `my $sub = $admin->under('/x')->to(...)` — anything whose right-hand
       # side names the router or continues a route chain hands back a route
       # object. Recorded even when the resulting prefix is empty.
       code = Expression.new(rhs).code
-      if code.matches?(ROUTES_ACCESSOR_RE) || code.matches?(CHAIN_ROUTE_CALL_RE)
+      if code.matches?(ROUTES_ACCESSOR_RE) || ((chain = code.match(CHAIN_ROUTE_CALL_RE)) && route_receiver?(code, chain.begin(0), route_vars))
         route_vars << var
       elsif (rm = code.match(CHAIN_RECEIVER_RE)) && route_vars.includes?(rm[1])
         route_vars << var
       end
 
+      return unless route_vars.includes?(var)
       segments = [] of String
       each_prefix_segment(rhs, path_vars) { |seg| segments << seg }
       return if segments.empty?
@@ -471,17 +425,11 @@ module Analyzer::Perl
       prelude = leaf_start > 0 ? line[0, leaf_start] : ""
       prefix = ""
 
-      # Find the chain receiver: the `$var` token directly to the left of
-      # the leaf call. In `$prefix->get('/x')` the prelude is `$prefix`;
-      # in `$r->under('/a')->get('/x')` the prelude is `$r->under('/a')`.
-      # The variable immediately preceding the leaf `->` is the last
-      # `$var` token in the prelude — `$prefix` and `$r` respectively.
-      last_var : String? = nil
-      Expression.new(prelude).code.scan(PRELUDE_VAR_RE) { |m| last_var = m[1] }
-      if name = last_var
-        if vp = var_prefix[name]?
-          prefix = vp
-        end
+      # The last scalar might be a path argument in ->under($path).
+      # Only a receiver can contribute an assigned prefix.
+      code = Expression.new(prelude).code
+      if receiver = code.match(CHAIN_RECEIVER_RE) || code.match(TRAILING_VAR_RE)
+        prefix = var_prefix[receiver[1]]? || ""
       end
 
       each_prefix_segment(prelude, path_vars) { |seg| prefix = join_url(prefix, seg) }
@@ -521,12 +469,6 @@ module Analyzer::Perl
       end
     end
 
-    private def normalize_method(verb : String) : String
-      v = verb.downcase
-      v = "delete" if v == "del"
-      v.upcase
-    end
-
     private def methods_for_any(methods_str : String?) : Array(String)
       return HTTP_VERBS.map(&.upcase) if methods_str.nil?
       methods_from_via(methods_str)
@@ -539,64 +481,41 @@ module Analyzer::Perl
         next if verb == "QW"
         verbs << verb if HTTP_VERBS.includes?(verb.downcase)
       end
-      verbs
+      verbs.uniq!
     end
 
-    private def extract_params_from_line(line : String, target : Endpoint) : Array(Param)
-      params = [] of Param
-      # Param accessors all go through `->…param` / header / cookie.
-      return params unless line.includes?("->")
-
+    private def extract_inputs(line : String) : Array(Helper::Input)
+      inputs = [] of Helper::Input
       expression = Expression.new(line)
       if line.includes?("header")
-        expression.each_match(/->\s*req\s*->\s*headers\s*->\s*header\s*\(\s*['"]([^'"]+)['"]/) do |m|
-          params << Param.new(m[1], "", "header")
+        expression.each_match(/->\s*req\s*->\s*headers\s*->\s*(?:every_)?header\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |m|
+          inputs << Helper::Input.new(m[1], "header")
         end
       end
-
-      if line.includes?("cookie")
-        expression.each_match(/->\s*(?:req\s*->\s*)?cookie\s*\(\s*['"]([^'"]+)['"]/) do |m|
-          params << Param.new(m[1], "", "cookie")
+      if line.includes?("cookie") || line.includes?("upload")
+        expression.each_match(/->\s*(?:req\s*->\s*)?(?:every_)?(cookie|upload)\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |m|
+          inputs << Helper::Input.new(m[2], m[1] == "cookie" ? "cookie" : "form")
         end
       end
-
       if line.includes?("param")
-        # Consume an explicit collection together with its accessor so it
-        # cannot also match as a generic controller param on another verb.
-        expression.each_match(/(?:->\s*(query_params|body_params)\s*)?->\s*param\s*\(\s*['"]([^'"]+)['"]/) do |m|
-          name = m[2]
-          param_type = case m[1]?
-                       when "query_params" then "query"
-                       when "body_params"  then "form"
-                       else
-                         # Generic param also resolves route placeholders.
-                         next if target.params.any? { |p| p.param_type == "path" && p.name == name }
-                         target.method.in?("GET", "HEAD", "OPTIONS") ? "query" : "form"
-                       end
-          params << Param.new(name, "", param_type)
+        expression.each_match(/(?:->\s*(query_params|body_params)\s*)?->\s*(?:every_)?param\s*\(\s*['"]([^'"]+)['"]\s*\)/) do |m|
+          source = case m[1]?
+                   when "query_params" then "query"
+                   when "body_params"  then "form"
+                   end
+          inputs << Helper::Input.new(m[2], source)
         end
       end
-
-      params
+      inputs
     end
 
-    private def attach_route_callees(endpoint : Endpoint,
-                                     content : String,
-                                     line : String,
-                                     line_offset : Int32,
-                                     controller_callees : ControllerCalleeIndex,
-                                     base_path : String)
-      line_end = line_offset + line.size
-      if body = Noir::PerlCalleeExtractor.extract_sub_after(content, line_offset, line_end)
-        body_text, start_line = body
-        Noir::PerlCalleeExtractor.attach_to(endpoint, Noir::PerlCalleeExtractor.callees_for_body(body_text, endpoint.details.code_paths.first.path, start_line))
-        return
+    private def route_callees(syntax : Noir::PerlSourceIndex, index : Int32, path : String,
+                              controller_callees : ControllerCalleeIndex)
+      if body = syntax.body(index)
+        return Noir::PerlCalleeExtractor.callees_for_body(body[0], path, body[1])
       end
-
-      if target = controller_action_target(line)
-        if callees = controller_callees[{base_path, target}]?
-          Noir::PerlCalleeExtractor.attach_to(endpoint, callees)
-        end
+      if target = controller_action_target(syntax.statements[index].text)
+        controller_callees[{configured_base_for(path), target}]?
       end
     end
 

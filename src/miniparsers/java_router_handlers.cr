@@ -10,7 +10,7 @@ module Noir::JavaRouterHandlers
   private alias Key = Tuple(UInt32, String)
   record Definition, owner : String, name : String, line : Int32, offset : UInt32
 
-  # Index by the verb's character offset, as used by the router scanner.
+  # Index by the registration call's character offset, as used by the router scanner.
   def bindings(root : Node, source : String) : Hash(Int32, Definition)
     definitions = Hash(Key, Definition?).new
     references = Hash(Int32, Key).new
@@ -29,20 +29,19 @@ module Noir::JavaRouterHandlers
         key = {LibTreeSitter.ts_node_start_byte(body), method}
         definitions[key] = definitions.has_key?(key) ? nil : Definition.new(TS.node_text(owner, source), method, TS.node_start_row(name) + 1, LibTreeSitter.ts_node_start_byte(name))
       when "method_reference"
-        ref = TS.node_text(node, source).match(/\Athis\s*::\s*([\w$]+)\z/) || next
+        ref = TS.node_text(node, source).match(/\A(?:this|new\s+([\w$]+)\s*\(\s*\))\s*::\s*([\w$]+)\z/) || next
         args = TS.parent(node) || next
         next unless TS.node_type(args) == "argument_list"
         call = TS.parent(args) || next
         name = TS.field(call, "name") || next
-        # route(GET("/items"), this::list) puts the verb in the predicate.
-        if TS.node_text(name, source).in?("route", "andRoute")
-          predicate = TS.first_named_arg(args) || next
-          name = TS.field(predicate, "name") || next
-        end
         offset = source.byte_index_to_char_index(LibTreeSitter.ts_node_start_byte(name).to_i) || next
         while parent = TS.parent(call)
           if TS.node_type(parent).in?("class_body", "interface_body", "enum_body")
-            references[offset] = {LibTreeSitter.ts_node_start_byte(parent), ref[1]}
+            if constructed = ref[1]?
+              owner = TS.parent(parent).try { |decl| TS.field(decl, "name") }
+              break unless owner && TS.node_text(owner, source) == constructed
+            end
+            references[offset] = {LibTreeSitter.ts_node_start_byte(parent), ref[2]}
             break
           end
           call = parent

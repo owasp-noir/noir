@@ -64,4 +64,37 @@ describe Noir::PythonGradio do
       gr.Interface(greet)
       PY
   end
+
+  it "reserves explicit suffixes and separates duplicate counters by app" do
+    paths = gradio_paths(<<-PY)
+      import gradio as gr
+      def run(): pass
+      with gr.Blocks() as first:
+          gr.Button().click(run)
+          gr.Button().click(run, api_name="run_1")
+          gr.Button().click(run)
+          gr.Button().click(run)
+      with gr.Blocks() as second:
+          gr.Button().click(run)
+      gr.mount_gradio_app(app, second, "/other")
+      PY
+    paths.should eq %w[/gradio_api/call/run /gradio_api/call/run_1 /gradio_api/call/run_2 /gradio_api/call/run_3 /other/gradio_api/call/run]
+  end
+
+  it "restores the enclosing block after a nested app and resolves later mounts" do
+    gradio_paths(<<-PY).should eq %w[/a/gradio_api/call/run /a/gradio_api/call/run_1 /b/gradio_api/call/run /c/gradio_api/call/run]
+      import gradio as gr
+      def run(): pass
+      with gr.Blocks() as outer:
+          gr.Button().click(run)
+          with gr.Blocks() as inner:
+              gr.Button().click(run)
+          gr.Button().click(run)
+      with gr.Blocks() as sibling:
+          gr.Button().click(run)
+      gr.mount_gradio_app(app, sibling, path='/c')
+      gr.mount_gradio_app(app, inner, path='/b')
+      gr.mount_gradio_app(app, outer, path='/a')
+      PY
+  end
 end

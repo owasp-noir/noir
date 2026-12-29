@@ -112,7 +112,7 @@ private def factory_column_input(invocation, assignment = "key = key or col.name
         return read
     PYTHON
   call = factory.invocation("Depends(#{invocation})").not_nil!
-  lookup = ->(name : String) { name == "Model.attr" ? "external" : nil }
+  lookup = ->(name : String, _formal : String?) { name == "Model.attr" ? "external" : nil }
   factory.bind(syntax, syntax.functions.first, call, syntax, Int32::MAX, lookup).not_nil!.aliases["value"]?
 end
 
@@ -140,5 +140,48 @@ describe Noir::PythonDependencyFactory do
 
   it "does not reuse a stale alias after a reassignment" do
     factory_column_input("make(Model.attr, 'old')", "key = runtime()\n    key = key or col.name").should be_nil
+  end
+end
+
+private def typed_filter?(imports, hint = "Field")
+  source = "#{imports}\ndef select(col: #{hint}): pass"
+  index = Noir::PythonSourceIndex.new(source)
+  Noir::PythonSQLAlchemyColumn.typed_column?(index, index.functions.last, "col", source.lines)
+end
+
+describe Noir::PythonSQLAlchemyColumn do
+  it "recognizes an imported or qualified column type" do
+    typed_filter?("from sqlalchemy import Column as Field").should be_true
+    typed_filter?("import sqlalchemy as sa", "sa.Column").should be_true
+    typed_filter?("from other import Column as Field").should be_false
+  end
+
+  it "requires a verified positive TYPE_CHECKING guard for conditional imports" do
+    source = <<-PY
+      from typing import TYPE_CHECKING as checking
+      if checking:
+          from sqlalchemy.sql import ColumnElement as Field
+      PY
+    typed_filter?(source).should be_true
+    typed_filter?(source.sub("if checking", "if enabled")).should be_false
+    typed_filter?(source.sub("from typing", "from other")).should be_false
+    typed_filter?(source.sub("if checking:", "if checking:\n    pass\nelse:")).should be_false
+    typed_filter?("Field = replacement\n#{source}").should be_false
+    typed_filter?("#{source}\nfrom other import Field").should be_false
+  end
+
+  it "distinguishes an unavailable class from a present but ambiguous model" do
+    source = "from models import Record as R"
+    caller = Noir::PythonSourceIndex.new(source)
+    missing = ->(name : String) { name.presence }
+    absent = Noir::PythonSQLAlchemyColumn::Resolver.new { |_, _, _| nil }
+    present = Noir::PythonSQLAlchemyColumn::Resolver.new { |_, _, _| {"models.py", "class Record(Base): pass", "Record"} }
+    Noir::PythonSQLAlchemyColumn.resolve("R.field", caller, 2, "", source, absent, missing).should eq("field")
+    Noir::PythonSQLAlchemyColumn.resolve("R.field", caller, 2, "", source, present, missing).should be_nil
+    ["R = other", "R.field = other", "from other import R"].each do |write|
+      code = "#{source}\n\n#{write}"
+      index = Noir::PythonSourceIndex.new(code)
+      Noir::PythonSQLAlchemyColumn.resolve("R.field", index, 1, "", code, absent, missing).should be_nil
+    end
   end
 end

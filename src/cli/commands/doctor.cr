@@ -63,13 +63,15 @@ module Noir::CLI::DoctorCommand
   def self.directory_problem(path : String) : String?
     target = File.expand_path(path)
     dir = target
-    until File.info?(dir, follow_symlinks: false)
+    until info = File.info?(dir, follow_symlinks: false)
       parent = File.dirname(dir)
       return "Set NOIR_HOME to an accessible directory." if parent == dir
       dir = parent
     end
 
-    return "Expected a directory at #{dir}. Check NOIR_HOME." unless File.directory?(dir)
+    unless info.directory? || (info.symlink? && File.directory?(dir))
+      return "Expected a directory at #{dir}. Check NOIR_HOME."
+    end
     {% unless flag?(:windows) %}
       return "Check directory traversal permissions on #{dir}." unless File::Info.executable?(dir)
     {% end %}
@@ -84,12 +86,14 @@ module Noir::CLI::DoctorCommand
   end
 
   def self.config_problem(path : String) : String?
-    return unless File.info?(path, follow_symlinks: false)
-    return "Point config.yaml at a regular file." unless File.file?(path)
+    return unless info = File.info?(path, follow_symlinks: false)
+    unless info.file? || (info.symlink? && File.file?(path))
+      return "Point config.yaml at a regular file."
+    end
 
     raw = ConfigCommand.read_config_file(path)
     return "Save config.yaml as UTF-8." unless raw.valid_encoding?
-    return if raw.strip.empty? || YAML.parse(raw).as_h?
+    return if raw.blank? || YAML.parse(raw).as_h?
     "Use a YAML mapping of settings in config.yaml."
   rescue IO::Error
     "Check read permissions on config.yaml."

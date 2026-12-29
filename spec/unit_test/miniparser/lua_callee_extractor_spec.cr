@@ -164,4 +164,63 @@ describe Noir::LuaCalleeExtractor do
       text.should_not contain("other_call")
     end
   end
+
+  it "distinguishes Lua variable reads from MoonScript commands" do
+    body = <<-LUA
+      local value = cached or fallback()
+      local item = items [key]
+      return list(a and b, record [index])
+      LUA
+    Noir::LuaCalleeExtractor.callees_for_body(body, "data.lua", 1).map(&.[0]).should eq %w[fallback list]
+    moon = "  return render value\nreturn cached or compute()\nreturn result if ready"
+    Noir::LuaCalleeExtractor.callees_for_body(moon, "data.moon", 1).map(&.[0]).should eq %w[render compute]
+  end
+
+  it "reports a spaced or multiline receiver once, on its first line" do
+    body = <<-LUA
+      store --[[ 메모 ]] . items : save { value = transform(x) }
+      store
+        . items
+        : load ("key")
+      string . format ("%s", x)
+      return prefix..suffix(x)
+      LUA
+    calls = Noir::LuaCalleeExtractor.callees_for_body(body, "book.lua", 7)
+    calls.map { |name, _, line| {name, line} }.should eq [
+      {"store.items.save", 7}, {"transform", 7}, {"store.items.load", 8}, {"suffix", 12},
+    ]
+  end
+
+  it "recognizes receivers with adjacent table, short and long string arguments" do
+    body = %q(store:save{}; view.label"ok"; view.detail[=[ready]=])
+    Noir::LuaCalleeExtractor.callees_for_body(body, "book.lua", 1).map(&.[0]).should eq %w[store.save view.label view.detail]
+  end
+
+  it "bounds nested do blocks in a loop iterator and skips nested functions" do
+    source = <<-LUA
+      function list()
+        for x in factory(function()
+          do hidden() end
+        end) do
+          while ready(x) do
+            repeat step(x) until done(x)
+          end
+        end
+        return result()
+      end
+      outside()
+      LUA
+    body, row = Noir::LuaCalleeExtractor.extract_function_at(source, 0).not_nil!
+    Noir::LuaCalleeExtractor.callees_for_body(body, "list.lua", row).map(&.[0]).should eq %w[factory ready step done result]
+  end
+
+  it "keeps allocation bounded on one long line of calls" do
+    body = (0...1200).join("; ") { |i| "items.save#{i}(value)" }
+    before = GC.stats.total_bytes
+    calls = Noir::LuaCalleeExtractor.callees_for_body(body, "data.lua", 1)
+    allocated = GC.stats.total_bytes - before
+    calls.size.should eq 1200
+    calls.last[0].should eq "items.save1199"
+    allocated.should be < 4 * 1024 * 1024
+  end
 end

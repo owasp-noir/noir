@@ -481,3 +481,56 @@ describe "Phoenix channel topic resolution" do
     endpoints.should eq(["ws://lobby:*/ping", "ws://room:*/ping"])
   end
 end
+
+describe "Phoenix route literals" do
+  it "recognizes sigil-only routes, scopes and resources" do
+    routes = scan_phoenix_routes({
+      "router.ex" => <<-EX,
+        scope path: ~s(/api) do
+          get ~S|/status|, StatusController, :show
+          resources ~s(/items), ItemController, only: [:index, # :delete
+            :create]
+        end
+        EX
+    })
+    routes.should eq(["GET /api/items", "GET /api/status", "POST /api/items"])
+  end
+
+  it "does not promote children of unresolved scopes or resources to the root" do
+    routes = scan_phoenix_routes({
+      "router.ex" => <<-EX,
+        scope @missing do
+          get "/wrong", PageController, :index
+        end
+        resources dynamic_path(), ItemController do
+          get "/wrong", ItemController, :show
+        end
+        get "/ok", PageController, :show
+        EX
+    })
+    routes.should eq(["GET /ok"])
+  end
+end
+
+describe "Phoenix path literals" do
+  it "decodes static paths and normalizes only active interpolation sites" do
+    routes = scan_phoenix_routes({
+      "router.ex" => <<-'EX',
+        scope "/\x61pi" do
+          get "/\u{D55C}글", PageController, :show
+          get "/raw/\#{name}", PageController, :show
+          get "/template/#{name}", PageController, :show
+          get "/mixed/한\#{raw}/\x61/#{@version}", PageController, :show
+          get ~S|/plain/#{name}|, PageController, :show
+        end
+        EX
+    })
+    routes.should eq([
+      %q(GET /api/mixed/한#{raw}/a/{version}),
+      %q(GET /api/plain/#{name}),
+      %q(GET /api/raw/#{name}),
+      "GET /api/template/{name}",
+      "GET /api/한글",
+    ])
+  end
+end

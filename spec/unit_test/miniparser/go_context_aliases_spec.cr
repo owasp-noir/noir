@@ -310,3 +310,41 @@ describe "Simple Go handler calls" do
     handler_inputs(%(db.Query("q")\ndb.Query("q")), params: "db *gin.Context").should eq([{"q", "query"}])
   end
 end
+
+describe "Request keys supplied by framework callers" do
+  it "resolves package constants and keeps repeated calls independent" do
+    extra = <<-GO
+      const prefix = "client-"
+      func read(c *gin.Context, key string) { c.GetHeader(key) }
+      GO
+    bound_inputs(%(read(c, prefix + "id"); read(c, "other")), extra: extra).should eq([{"client-id", "header"}, {"other", "header"}])
+  end
+
+  it "does not attribute a key from a synthetic context to the handler" do
+    extra = %(func read(c *gin.Context, key string) { c.Query(key) })
+    bound_inputs(%(other := &gin.Context{}; read(other, "ignored")), extra: extra).should be_empty
+  end
+
+  it "ignores a call to a local function shadowing a request helper" do
+    extra = %(func read(c *gin.Context, key string) { c.Query(key) })
+    bound_inputs(%(read := noop; read(c, "ignored")), extra: extra).should be_empty
+  end
+
+  it "uses only the reachable method branch in a helper" do
+    extra = <<-GO
+      func read(c *gin.Context, key string) {
+        if c.Request.Method == "GET" { c.Query(key) } else { c.PostForm(key) }
+      }
+      GO
+    bound_inputs(%(read(c, "title")), extra: extra).should eq([{"title", "form"}])
+  end
+
+  it "retains bindings and request reads in the same helper" do
+    extra = %(func read(c *gin.Context, dst any, key string) { c.ShouldBindJSON(dst); c.GetHeader(key) })
+    bound_inputs(%(read(c, &data, "trace")), extra: extra).should eq([{"name", "json"}, {"trace", "header"}])
+  end
+
+  it "keeps request header shortcuts separate from response methods" do
+    handler_inputs(%(c.ContentType(); c.Writer.Header().Get("unused"))).should eq([{"Content-Type", "header"}])
+  end
+end

@@ -279,3 +279,52 @@ describe Noir::CHttpSupport do
     end
   end
 end
+
+describe "C HTTP constant resolution" do
+  it "masks only impossible branches even without an #if 0 trigger" do
+    source = <<-C
+      #if ((1U))
+      live
+      #elif FEATURE
+      dead
+      #else
+      dead
+      #endif
+      #if FEATURE
+      possible
+      #elif !0x1
+      dead
+      #elif 0b10
+      fallback
+      #else
+      dead
+      #endif
+      #if 1 && FEATURE
+      maybe
+      #else
+      alternate
+      #endif
+      C
+    source = source.gsub("\n", "\r\n")
+    stripped = Noir::CHttpSupport.unit(source).source
+    stripped.bytesize.should eq(source.bytesize)
+    stripped.should_not contain("dead")
+    %w[live possible fallback maybe alternate].each do |word|
+      stripped.byte_index(word).should eq(source.byte_index(word))
+    end
+  end
+
+  it "reads wrapped macros, casts and prefixed literals without accepting raw string definitions" do
+    unit = Noir::CHttpSupport.unit(<<-CPP)
+      #define ROOT (u8"/api")
+      #define PATH (ROOT)
+      auto docs = R"doc(
+      #define ROOT "/fake"
+      )doc";
+      CPP
+    Noir::CHttpSupport.string_value("PATH", unit).should eq("/api")
+    Noir::CHttpSupport.string_value(%((char const *) "/cast"), unit).should eq("/cast")
+    Noir::CHttpSupport.string_value(%(R"tag(/raw)tag"), unit).should eq("/raw")
+    Noir::CHttpSupport.string_value(%(("/computed") + suffix), unit).should be_nil
+  end
+end

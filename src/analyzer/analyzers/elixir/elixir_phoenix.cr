@@ -2,7 +2,7 @@ require "../../../miniparsers/elixir_source_index"
 require "../../engines/elixir_engine"
 require "../../../utils/url_path"
 require "../../../utils/top_level_split"
-require "../../../utils/call_fold"
+require "../../../miniparsers/elixir_request_reads"
 require "../../../utils/http_symbols"
 require "../../../miniparsers/elixir_comprehension_unroller"
 
@@ -53,7 +53,7 @@ module Analyzer::Elixir
     # separately in `may_contain_phoenix_routes?`.
     PHOENIX_ROUTE_EVIDENCE_RE = /
       \b(?:get|post|put|patch|delete|options|head|match|resources?|scope|socket|live|live_dashboard|forward)
-      \s*(?:\(\s*)?(?:["']|unquote\b|:)
+      \s*(?:\(\s*(?:\#[^\n]*\n\s*)*)?(?:["']|~[sS]|unquote\b|:)
       |\bdefmacro\s+
     /x
     ROUTE_MACRO_NAME_RE = /[A-Za-z_]\w*[!?]?/
@@ -136,7 +136,7 @@ module Analyzer::Elixir
       lines = content.lines
       expanded = loops ? Noir::ElixirComprehensionUnroller.unroll(lines) : nil
       endpoints = router_endpoints(expanded ? expanded.map(&.[0]) : lines, path, Scope.new("", ""), {} of String => String,
-        {} of String => String, expanded, nil)
+        {} of String => String, expanded, nil, loops ? nil : content)
       endpoints.each { |endpoint| add_plug_path_params(endpoint) }
       endpoints
     end
@@ -145,12 +145,12 @@ module Analyzer::Elixir
     # from its syntactic parent, even on the same line as another scope.
     private def router_endpoints(lines : Array(String), path : String, outer : Scope,
                                  bindings : Hash(String, String), keywords : Hash(String, String),
-                                 expanded : Array(Tuple(String, Int32))?, call_line : Int32?) : Array(Endpoint)
-      source = lines.join('\n')
+                                 expanded : Array(Tuple(String, Int32))?, call_line : Int32?, source : String? = nil) : Array(Endpoint)
+      source ||= lines.join('\n')
       syntax = Noir::ElixirSourceIndex.parse(source)
       endpoints = [] of Endpoint
       base = configured_base_for(path)
-      current_module = extract_module_name(source)
+      current_module = syntax.calls.find { |call| call.target == "defmodule" }.try(&.value(0)) unless @route_macros.empty?
       scopes = {} of Int32 => Scope
       binding_row = 0
       syntax.calls.each do |call|
@@ -173,7 +173,9 @@ module Analyzer::Elixir
         end
         if call.target.in?("resource", "resources")
           found, nested = resource_routes(call, scope.prefix, scope.namespace, base, bindings)
-          scopes[call.id] = Scope.new(Noir::URLPath.join(scope.prefix, nested), scope.namespace) if nested
+          if call.block
+            scopes[call.id] = nested ? Scope.new(Noir::URLPath.join(scope.prefix, nested), scope.namespace) : Scope.new(UNKNOWN_SCOPE, "")
+          end
         else
           found = routes_for_call(call, scope.prefix, scope.namespace, base, bindings)
         end
@@ -192,16 +194,17 @@ module Analyzer::Elixir
       path = call.args.first? || call.options["path"]?
       prefix = ""
       if path
-        prefix = if path.kind.in?("string", "charlist")
-                   path.text[1...-1]
+        prefix = if literal = route_literal(path)
+                   literal
                  elsif path.text.starts_with?('@')
-                   bindings[path.text]? || ""
+                   bindings[path.text]?.try { |value| normalize_elixir_interpolation(value) }
                  elsif path.text.starts_with?("unquote(")
-                   resolve_unquoted_ref(path.text, bindings) || ""
+                   resolve_unquoted_ref(path.text, bindings).try { |value| normalize_elixir_interpolation(value) }
                  else
                    return Scope.new(UNKNOWN_SCOPE, "")
                  end
       end
+      return Scope.new(UNKNOWN_SCOPE, "") unless prefix
       mod = call.value(1) || call.options["alias"]?.try(&.text) || ""
       Scope.new(Noir::URLPath.join(parent.prefix, prefix), combine_scope_modules(parent.namespace, mod))
     end
@@ -266,18 +269,17 @@ module Analyzer::Elixir
       # detector-built file_map so subtree pruning and --exclude-path
       # apply to this pass too. Files are already registered in
       # CodeLocator; skip the redundant `File.exists?` syscall.
-      controller_files = get_files_by_extension(".ex").select do |path|
-        next false if elixir_test_path?(path)
-        base_paths.any? { |base| path_under_root?(path, base) }
-      end
+      return if @controller_endpoint_index.empty?
+      get_files_by_extension(".ex").each do |controller_path|
+        next if elixir_test_path?(controller_path)
+        next unless base_paths.any? { |base| path_under_root?(controller_path, base) }
 
-      controller_files.each do |controller_path|
         # A route names its plug by module, not by file: a controller need
         # not live in a `*_controller.ex` file (`Controllers.Goals` in
         # `controllers/goals.ex`). Any other file is read as a controller
         # only when its module is the fully-qualified one a route names.
         conventional = controller_path.ends_with?("_controller.ex")
-        next unless conventional || fq_controller_file?(controller_path)
+        next unless conventional || @bases_with_fq_controller_keys.includes?(configured_base_for(controller_path))
 
         content = read_file_content(controller_path)
         # Action heads always bind `conn` (see the signature matcher
@@ -285,11 +287,27 @@ module Analyzer::Elixir
         # params, callees, or code-path attachments — skip them.
         next unless content.includes?("conn")
 
-        controller_name = File.basename(controller_path, ".ex")
-        controller_module = extract_controller_module(content) || controller_name
-
-        # Extract parameters from each action in the controller
-        extract_params_from_controller(content, controller_module, controller_path, fq_only: !conventional)
+        syntax = Noir::ElixirSourceIndex.parse(content)
+        # Multiple modules can define the same action or private helper
+        # in one source. Keep declarations with their lexical module.
+        declarations = {} of Int32? => Array(Call)
+        owners = ["defmodule"]
+        syntax.calls.each do |call|
+          next if call.nested || !call.target.in?("def", "defp", "operation")
+          owner = syntax.owner(call, owners)
+          next if call.target == "operation" && call.owner != owner.try(&.id)
+          (declarations[owner.try(&.id)] ||= [] of Call) << call
+        end
+        lines = nil
+        declarations.each do |id, calls|
+          next unless conventional || id
+          name = id ? syntax.calls[id].value(0) : File.basename(controller_path, ".ex")
+          next unless name
+          actions = endpoints_for_controller(name, controller_path, fq_only: !conventional)
+          next if actions.empty?
+          lines ||= content.lines if callees_needed?
+          extract_params_from_controller(syntax, calls, name, controller_path, actions, lines)
+        end
       rescue e
         logger.debug "Error reading controller file #{controller_path}: #{e}"
       end
@@ -335,6 +353,7 @@ module Analyzer::Elixir
     private def may_contain_phoenix_routes?(content : String) : Bool
       return true if content.matches?(PHOENIX_ROUTE_EVIDENCE_RE)
 
+      return false if @route_macros.empty?
       content.scan(ROUTE_MACRO_NAME_RE) do |match|
         return true if @route_macro_names.includes?(match[0])
       end
@@ -345,27 +364,12 @@ module Analyzer::Elixir
       false
     end
 
-    # True when a non-`*_controller.ex` file's module is a controller some
-    # route names by its full module path. The module test runs on the
-    # cached content only after the cheap index lookup says the base has
-    # fully-qualified controller keys at all.
-    private def fq_controller_file?(path : String) : Bool
-      base = configured_base_for(path)
-      return false unless @bases_with_fq_controller_keys.includes?(base)
-      return false unless by_base = @controller_endpoint_index[base]?
-      return false unless mod = extract_module_name(read_file_content(path))
-      by_base.has_key?(normalize_controller_ref(mod))
-    end
-
-    def extract_params_from_controller(content : String, controller_name : String, controller_path : String, fq_only : Bool = false)
-      lines = content.lines
-      include_callee = callees_needed?
-      endpoints_by_action = endpoints_for_controller(controller_name, controller_path, fq_only)
-      return if endpoints_by_action.empty?
-      syntax = Noir::ElixirSourceIndex.parse(content)
-      spec_params = open_api_spex_params(syntax, controller_name)
-      defp_blocks = private_function_blocks(syntax)
-      syntax.calls.each do |call|
+    private def extract_params_from_controller(syntax : Noir::ElixirSourceIndex, calls : Array(Call),
+                                               controller_name : String, controller_path : String,
+                                               endpoints_by_action : Hash(String, Array(Int32)), lines : Array(String)?)
+      spec_params = open_api_spex_params(calls)
+      defp_blocks = private_function_blocks(syntax, calls)
+      calls.each do |call|
         next unless call.target == "def" && call.block
         action_name = call.definition_name || next
         matching_endpoints = endpoints_by_action[action_name]? || next
@@ -374,14 +378,21 @@ module Analyzer::Elixir
         index = call.row
         body_start = call.body_row
         block_end = call.end_row
-        callees = include_callee ? callees_from_function_block(lines, body_start, block_end, controller_path) : nil
+        callees = lines ? callees_from_function_block(lines, body_start, block_end, controller_path) : nil
 
-        # `conn.params` type depends on the HTTP method (query vs form).
-        # Cache the extraction per distinct method so a multi-verb action
-        # (resources `update` → PUT+PATCH) only walks the body once per
-        # type, not once per endpoint.
-        params_by_method = {} of String => Array(Param)
-        param_keys = action_param_keys(head, call)
+        param_keys, params_var = action_param_keys(head)
+        params = [] of Param
+        collect_request_params(syntax, call, params_var, params, param_keys)
+        unless defp_blocks.empty?
+          visited = Set(Int32).new
+          syntax.each_body_call(call) do |invocation|
+            next unless invocation.first_input == "conn"
+            helpers = defp_blocks[{invocation.target, invocation.arity}]? || next
+            helpers.each do |helper|
+              collect_request_params(syntax, helper, nil, params, param_keys) if visited.add?(helper.id)
+            end
+          end
+        end
 
         matching_endpoints.each do |result_index|
           endpoint = @result[result_index]
@@ -389,22 +400,15 @@ module Analyzer::Elixir
           # The first clause of a multi-clause action is its definition site.
           endpoint.handler ||= Handler.new("#{controller_name}.#{action_name}", controller_path, index + 1)
 
-          params = params_by_method[endpoint.method] ||= begin
-            found = extract_params_from_function_block(lines, body_start, block_end, endpoint.method)
-            # A private helper the action hands `conn` to reads the same
-            # request (`star_path = parse_star_path(conn)`). One level deep.
-            local_helpers_called(lines, body_start, block_end, defp_blocks).each do |(h_start, h_end)|
-              found.concat(extract_params_from_function_block(lines, h_start, h_end, endpoint.method))
-            end
-            found
-          end
           params.each { |param| endpoint.push_param(param) }
           spec_params[action_name]?.try &.each { |param| endpoint.push_param(param) }
           unless param_keys.empty?
-            path_names = endpoint.url.scan(/[:*](\w+)/).map(&.[1]).to_set
+            path_names = if endpoint.url.includes?(':') || endpoint.url.includes?('*')
+                           endpoint.url.scan(/[:*](\w+)/).map(&.[1])
+                         end
             param_type = endpoint.method == "GET" ? "query" : "form"
             param_keys.each do |key|
-              endpoint.push_param(Param.new(key, "", param_type)) unless path_names.includes?(key)
+              endpoint.push_param(Param.new(key, "", param_type)) unless path_names.try(&.includes?(key))
             end
           end
 
@@ -414,38 +418,39 @@ module Analyzer::Elixir
       end
     end
 
-    private def private_function_blocks(syntax : Noir::ElixirSourceIndex) : Hash(String, Array(Tuple(Int32, Int32)))
-      blocks = Hash(String, Array(Tuple(Int32, Int32))).new
-      syntax.calls.each do |call|
-        next unless call.target == "defp" && call.block
-        name = call.definition_name || next
-        (blocks[name] ||= [] of Tuple(Int32, Int32)) << {call.body_row, call.end_row}
-      end
-      blocks
-    end
-
-    private def local_helpers_called(lines : Array(String), body_start : Int32, block_end : Int32,
-                                     blocks : Hash(String, Array(Tuple(Int32, Int32)))) : Array(Tuple(Int32, Int32))
-      return [] of Tuple(Int32, Int32) if blocks.empty?
-      names = Set(String).new
-      lines[(body_start + 1)...block_end].each do |line|
-        next unless line.includes?("conn")
-        line.scan(/(?<![\w.:])(\w+[!?]?)\(\s*conn\b|\bconn\s*\|>\s*(\w+[!?]?)\(/) do |m|
-          name = m[1]? || m[2]
-          names << name if blocks.has_key?(name)
+    private def collect_request_params(syntax : Noir::ElixirSourceIndex, call : Call, params_var : String?,
+                                       params : Array(Param), param_keys : Array(String)) : Nil
+      Noir::ElixirRequestReads.each(syntax, call, params_var) do |key, kind|
+        if kind == "params"
+          param_keys << key
+        else
+          params << Param.new(key, "", kind)
         end
       end
-      names.flat_map { |name| blocks[name] }
+    end
+
+    # An action can pass conn to a private helper. Index the callable
+    # arities (including defaults) and only follow direct local calls.
+    private def private_function_blocks(syntax : Noir::ElixirSourceIndex, calls : Array(Call))
+      blocks = {} of Tuple(String, Int32) => Array(Call)
+      calls.each do |call|
+        next unless call.target == "defp" && call.block
+        head = syntax.head(call) || next
+        next unless conn_first_arg?(head)
+        defaults = head.args.count(&.text.includes?("\\\\"))
+        (head.arity - defaults).upto(head.arity) do |arity|
+          (blocks[{head.target, arity}] ||= [] of Call) << call
+        end
+      end
+      blocks
     end
 
     # OpenApiSpex declares an action's inputs next to it:
     # `operation(:index, parameters: [limit: [in: :query, ...]])` or
     # `parameters: [Operation.parameter(:id, :path, :integer, "…")]`.
     # Returns action name -> declared query/path/header/cookie params.
-    private def open_api_spex_params(syntax : Noir::ElixirSourceIndex, controller : String) : Hash(String, Array(Param))
+    private def open_api_spex_params(calls : Array(Call)) : Hash(String, Array(Param))
       found = Hash(String, Array(Param)).new
-      mod = syntax.calls.find { |call| call.target == "defmodule" && call.value(0) == controller } || return found
-      calls = syntax.children[mod.id]? || return found
       calls.each do |call|
         next unless call.target == "operation"
         action = call.value(0).try(&.match(/\A:([a-z_]\w*[!?]?)\z/)).try(&.[1]) || next
@@ -475,12 +480,11 @@ module Analyzer::Elixir
       first.matches?(/\A\s*_?conn\b|\A\s*%[^{]*\{.*\bconn\s*\z/m)
     end
 
-    # String keys an action reads from its params map: the top-level keys of
-    # a `%{"user" => user_params}` head pattern, and `params["q"]` /
-    # `Map.get(params, "page")` reads of the variable bound to the map.
-    private def action_param_keys(head : Call, action : Call) : Array(String)
+    # Return the top-level keys from the head pattern and the variable
+    # bound to the whole params map for subsequent body reads.
+    private def action_param_keys(head : Call) : Tuple(Array(String), String?)
       keys = [] of String
-      pattern = head.value(1) || return keys
+      pattern = head.value(1) || return {keys, nil}
 
       if (map_open = pattern.index("%{")) && (inner = enclosed_span(pattern[(map_open + 1)..], '{', '}'))
         split_top_level_commas(inner).each do |entry|
@@ -491,17 +495,8 @@ module Analyzer::Elixir
       end
 
       # `params`, `%{...} = params` or `params = %{...}` binds the whole map.
-      if bound = pattern.match(/(?:\A|[^=]=)\s*([a-z]\w*)\s*\z/) || pattern.match(/\A([a-z]\w*)\s*=[^>]/)
-        var = bound[1]
-        body = Noir::ElixirSourceIndex.parse(action.inline ? action.body : action.body.lchop("do").rchop("end"))
-        body.reads.each { |read| keys << read.key if read.target == var }
-        body.calls.each do |call|
-          next unless call.target.in?("Map.get", "Map.fetch", "Map.fetch!") && call.value(0) == var
-          call.literal(1).try { |key| keys << key }
-        end
-      end
-
-      keys.uniq
+      bound = pattern.match(/(?:\A|[^=]=)\s*([a-z]\w*)\s*\z/) || pattern.match(/\A([a-z]\w*)\s*=[^>]/)
+      {keys, bound.try(&.[1])}
     end
 
     # The text inside the first `open`...`close` pair of `text`, nesting
@@ -694,87 +689,6 @@ module Analyzer::Elixir
       {base, "#{endpoint.method}::#{endpoint.url}"}
     end
 
-    def extract_params_from_function_block(lines : Array(String), start_index : Int32, end_index : Int32, method : String) : Array(Param)
-      params = Array(Param).new
-      seen_params = Set(String).new # Track seen params for O(1) lookup
-
-      # Extract parameters from the function block content, with a wrapped
-      # read (`get_req_header(` / `conn,` / `"x-key"` / `)`) folded.
-      Noir::CallFold.fold(lines[start_index..end_index]) { |l| strip_trailing_comment(l) }.each do |line|
-        # Most action lines are business logic with no param accessors.
-        # Five PCRE scans only run when a conn accessor or header helper
-        # is present.
-        has_conn = line.includes?("conn.")
-        has_header = line.includes?("get_req_header")
-        next unless has_conn || has_header
-
-        if has_conn
-          # Extract query parameters (conn.query_params["param"])
-          if line.includes?("query_params")
-            line.scan(/conn\.query_params\[["']([^"']+)["']\]/) do |match|
-              param_name = match[1]
-              param_key = "query:#{param_name}"
-              unless seen_params.includes?(param_key)
-                params << Param.new(param_name, "", "query")
-                seen_params << param_key
-              end
-            end
-          end
-
-          # Extract params (could be query for GET or form for POST/PUT/PATCH)
-          if line.includes?("params[")
-            line.scan(/conn\.params\[["']([^"']+)["']\]/) do |match|
-              param_name = match[1]
-              param_type = (method == "GET") ? "query" : "form"
-              param_key = "#{param_type}:#{param_name}"
-              unless seen_params.includes?(param_key)
-                params << Param.new(param_name, "", param_type)
-                seen_params << param_key
-              end
-            end
-          end
-
-          # Extract body parameters (conn.body_params["param"])
-          if line.includes?("body_params")
-            line.scan(/conn\.body_params\[["']([^"']+)["']\]/) do |match|
-              param_name = match[1]
-              param_key = "form:#{param_name}"
-              unless seen_params.includes?(param_key)
-                params << Param.new(param_name, "", "form")
-                seen_params << param_key
-              end
-            end
-          end
-
-          # Extract cookie parameters (conn.cookies["cookie_name"])
-          if line.includes?("cookies")
-            line.scan(/conn\.cookies\[["']([^"']+)["']\]/) do |match|
-              param_name = match[1]
-              param_key = "cookie:#{param_name}"
-              unless seen_params.includes?(param_key)
-                params << Param.new(param_name, "", "cookie")
-                seen_params << param_key
-              end
-            end
-          end
-        end
-
-        # Extract header parameters (get_req_header(conn, "header-name"))
-        if has_header
-          line.scan(/get_req_header\(conn,\s*["']([^"']+)["']\)/) do |match|
-            param_name = match[1]
-            param_key = "header:#{param_name}"
-            unless seen_params.includes?(param_key)
-              params << Param.new(param_name, "", "header")
-              seen_params << param_key
-            end
-          end
-        end
-      end
-
-      params
-    end
-
     private def append_code_path(details : Details, path_info : PathInfo)
       return if details.code_paths.any? { |existing| existing == path_info }
       details.add_path(path_info)
@@ -790,14 +704,6 @@ module Analyzer::Elixir
       return [] of Noir::ElixirCalleeExtractor::Entry if body_lines.empty?
 
       Noir::ElixirCalleeExtractor.callees_for_lines(body_lines, controller_path, start_index + 2)
-    end
-
-    private def extract_controller_module(content : String) : String?
-      extract_module_name(content)
-    end
-
-    private def extract_module_name(content : String) : String?
-      Noir::ElixirSourceIndex.parse(content).calls.find { |call| call.target == "defmodule" }.try(&.value(0))
     end
 
     private def normalize_controller_ref(controller : String) : String
@@ -817,9 +723,13 @@ module Analyzer::Elixir
       "#{left}.#{right}"
     end
 
-    private def scoped_route_path(scope_prefix : String, route_path : String) : String
-      scope = normalize_elixir_interpolation(scope_prefix)
-      route = normalize_elixir_interpolation(route_path)
+    # Only actual interpolation nodes become placeholders. A raw sigil or
+    # escaped marker can contain exactly the same text as an expression.
+    private def route_literal(arg : Noir::ElixirSourceIndex::Argument) : String?
+      arg.interpolate { |expression| "{#{expression.strip.lstrip('@')}}" }
+    end
+
+    private def scoped_route_path(scope : String, route : String) : String
       # `URLPath.join` keeps a child `/`, so `scope "/api"` + `get "/"` became
       # `/api/`. Phoenix serves that route at the scope itself. Root stays `/`.
       if route == "/" && !scope.empty?
@@ -883,8 +793,7 @@ module Analyzer::Elixir
       verb = call.target
       offset = verb == "match" && call.value(0).to_s.starts_with?(':') ? 1 : 0
       arg = call.args[offset]? || return endpoints
-      return endpoints unless arg.kind.in?("string", "charlist")
-      route = arg.text[1...-1]
+      route = route_literal(arg) || return endpoints
       return endpoints unless absolute_route_path?(route)
       path = scoped_route_path(prefix, route)
       target = call.value(offset + 1)
@@ -899,7 +808,7 @@ module Analyzer::Elixir
         endpoints << Endpoint.new(forward_mount_url(path), "ANY")
       else
         if verb == "match"
-          methods = offset == 1 ? match_route_methods(call.value(0).to_s.lchop(':')) : call.options["via"]?.try(&.text.scan(/:(\w+)/).map(&.[1].upcase))
+          methods = offset == 1 ? match_route_methods(call.value(0).to_s.lchop(':')) : call.options["via"]?.try(&.atoms.map(&.upcase))
           return endpoints unless methods
         else
           method = STANDARD_ROUTE_METHODS[verb]? || return endpoints
@@ -934,21 +843,21 @@ module Analyzer::Elixir
       target = call.value(1) || return {endpoints, nil}
       base_path = scoped_route_path(scope_prefix, resource_path)
       controller = resolve_unquoted_ref(target, string_bindings)
-      only_actions = call.options["only"]?.try(&.text)
-      except_actions = call.options["except"]?.try(&.text)
+      only_actions = call.options["only"]?
+      except_actions = call.options["except"]?
       singleton = call.target == "resource" || call.options["singleton"]?.try(&.text) == "true"
       param_name = call.options["param"]?.try { |arg| arg.literal || arg.text.lchop(':') } || "id"
       member = singleton ? base_path : "#{base_path}/:#{param_name}"
 
       if only_actions
-        actions = only_actions.scan(/:(\w+)/).map { |m| m[1] }
+        actions = only_actions.atoms
       elsif singleton
         actions = ["show", "create", "update", "delete", "new", "edit"]
       else
         actions = ["index", "show", "create", "update", "delete", "new", "edit"]
       end
       if except_actions
-        excluded = except_actions.scan(/:(\w+)/).map { |m| m[1] }
+        excluded = except_actions.atoms
         actions = actions.reject { |action| excluded.includes?(action) }
       end
 

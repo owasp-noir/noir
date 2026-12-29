@@ -34,4 +34,49 @@ describe Noir::PythonBentoML do
     apis.map(&.path).should eq ["/read"]
     apis.first.keys.should be_empty
   end
+
+  it "uses the prefix and method route visible at declaration time" do
+    source = <<-PY
+      import bentoml
+      PREFIX = "/api"
+      @bentoml.service(path_prefix=PREFIX)
+      class Service:
+          NAME = "/query"
+          @bentoml.api(route=NAME)
+          def run(self): pass
+          @bentoml.api(route=NAME())
+          def unknown(self): pass
+      PY
+    Noir::PythonBentoML.new(source).apis.map(&.path).should eq ["/api/query"]
+  end
+
+  it "uses Python positional separators, ignoring lookalikes in strings and comments" do
+    source = <<-PY
+      import bentoml as b
+      @b.service
+      class Model:
+          @b.api
+          def run(self, x=", /)"): return x
+          @b.api
+          def data(self, y): return ", /)"
+          @b.api
+          def root(self, payload, # root input
+                   /): pass
+      PY
+    apis = Noir::PythonBentoML.new(source).apis
+    apis.map(&.keys).should eq [["x"], ["y"], [] of String]
+  end
+
+  it "reads signature keys when the input spec is explicitly None" do
+    source = <<-PY
+      import bentoml as b
+      @b.service
+      class Model:
+          @b.api(input_spec=None)
+          def sort(self, values): pass
+          @b.api(input_spec=Custom)
+          def predict(self, data): pass
+      PY
+    Noir::PythonBentoML.new(source).apis.map(&.keys).should eq [["values"], [] of String]
+  end
 end

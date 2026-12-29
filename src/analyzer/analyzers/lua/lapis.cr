@@ -34,13 +34,9 @@ module Analyzer::Lua
     HTTP_METHODS     = %w[GET POST PUT DELETE PATCH HEAD OPTIONS]
     FALLBACK_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH"]
     APP_VAR_RE       = /(?:^|[^A-Za-z0-9_])(?:local\s+)?([A-Za-z_]\w*)\s*=\s*lapis\.Application(?:\b|:extend|\s*\()/
-    APP_PATH_RE      = /(?:^|[^A-Za-z0-9_.])([A-Za-z_]\w*)\.path\s*=\s*(['"])([^'"]*)\2/
-    MOON_PATH_RE     = /@path\s*:\s*(['"])([^'"]*)\1/
-    # `moonscript_action?`'s two OR-ed String#includes? scans, folded into
-    # one precompiled union so the boolean gate costs a single PCRE2 match
-    # instead of up to two naive substring scans.
-    MOON_ACTION_MARKER_RE = Regex.union("=>", "respond_to")
-    RESPOND_TO            = "respond_to"
+    APP_PATH_RE      = /(?<![.\w:])([A-Za-z_]\w*)\s*\.\s*path\s*=(?!=)/
+    MOON_PATH_RE     = /@path\s*:/
+    MOON_ACTION      = /(?:^|\n)[ \t]*(\[\s*[A-Za-z_]\w*\s*:\s*)?(?=["'])/
     # Literal values a Lapis route entry can never hold.
     NON_HANDLER_KEYWORDS = %w[true false nil]
 
@@ -55,8 +51,9 @@ module Analyzer::Lua
         # or the `spec*/` directory layout.
         next if lapis_test_path?(path)
 
-        content = read_file_content(path)
-        process_file(path, content, include_callee)
+        isolating_file_errors(path) do
+          process_file(path, read_file_content(path), include_callee)
+        end
       end
 
       @result
@@ -89,19 +86,17 @@ module Analyzer::Lua
 
     private def process_file(path : String, content : String, include_callee : Bool)
       index = Noir::LuaSourceIndex.new(content)
-      cleaned = index.source
       handler_bodies = if include_callee
-                         Noir::LuaCalleeExtractor.function_bodies(content, path)
+                         Noir::LuaCalleeExtractor.function_bodies(index.offsets, index.mask, path)
                        else
                          {} of String => Noir::LuaCalleeExtractor::FunctionBody
                        end
       app_vars = detect_app_vars(index.code)
-      app_paths = detect_app_paths(cleaned, app_vars)
-      moon_prefix = detect_moonscript_prefix(cleaned)
+      app_paths = detect_app_paths(index, app_vars)
 
-      emit_calls(path, content, index, include_callee, handler_bodies, app_vars, app_paths)
-      emit_table_routes(path, content, index, include_callee, handler_bodies)
-      emit_moonscript_routes(path, content, cleaned, include_callee, moon_prefix)
+      emit_calls(path, index, include_callee, handler_bodies, app_vars, app_paths)
+      emit_table_routes(path, index, include_callee, handler_bodies)
+      emit_moonscript_routes(path, index, include_callee) if path.ends_with?(".moon")
     end
 
     # Lapis projects typically bind their application to a `local app`,
@@ -132,14 +127,13 @@ module Analyzer::Lua
     # and only keep the binding when the variable is a known app var,
     # so unrelated `*.path` assignments (`parsed_url.path = ...`,
     # `manifest.path = ...`) never pollute the lookup.
-    private def detect_app_paths(cleaned : String, app_vars : Array(String)) : Hash(String, String)
-      known = app_vars.to_set
+    private def detect_app_paths(index : Noir::LuaSourceIndex, app_vars : Array(String)) : Hash(String, String)
       paths = {} of String => String
-      if cleaned.includes?(".path")
-        cleaned.scan(APP_PATH_RE) do |match|
-          var = match[1]
-          next unless known.includes?(var)
-          paths[var] = match[3]
+      index.code.scan(APP_PATH_RE) do |match|
+        next unless app_vars.includes?(match[1])
+        next if index.member_at?(index.mask.begin(match))
+        if literal = index.literal_at(index.mask.end(match))
+          paths[match[1]] = literal.text
         end
       end
       paths
@@ -153,12 +147,13 @@ module Analyzer::Lua
     # first `@path` literal in the file (one Application class per file
     # is the universal convention) and prefix the file's MoonScript
     # class actions with it.
-    private def detect_moonscript_prefix(cleaned : String) : String
-      if cleaned.includes?("@path") && (match = cleaned.match(MOON_PATH_RE))
-        match[2]
-      else
-        ""
+    private def detect_moonscript_prefix(index : Noir::LuaSourceIndex) : String
+      index.code.scan(MOON_PATH_RE) do |match|
+        if prefix = index.literal_at(index.mask.end(match))
+          return prefix.text
+        end
       end
+      ""
     end
 
     # `app:get "/path"`, `app:post("/path", handler)`, etc.
@@ -166,7 +161,6 @@ module Analyzer::Lua
     # documented in Lapis's README — when the first string isn't a
     # path, look for the second.
     private def emit_calls(path : String,
-                           content : String,
                            index : Noir::LuaSourceIndex,
                            include_callee : Bool,
                            handler_bodies : Hash(String, Noir::LuaCalleeExtractor::FunctionBody),
@@ -178,30 +172,28 @@ module Analyzer::Lua
         verb = call.name.upcase
         next unless HTTP_METHODS.includes?(verb) || call.name == "match"
         first = call.first || next
-        literal = first.text.starts_with?("/") ? first : call.second
+        literal = first.text.starts_with?("/") || first.text.empty? ? first : call.second
         next unless literal
         url = resolve_url(app_paths[var]?, literal.text)
-        limits = call.limits(content, literal.finish)
-        methods = call.name == "match" ? match_methods(index.code, call.start, limits[0]) : [verb]
-        callees = include_callee ? route_call_callees(path, content, call.start, literal.finish, handler_bodies, limits) : [] of Noir::LuaCalleeExtractor::Entry
-        emit_endpoint(path, content, call.start, url, methods, callees)
+        methods = call.name == "match" ? match_methods(index, literal.finish) : [verb]
+        callees = include_callee ? route_call_callees(path, index, call, literal.finish, handler_bodies) : [] of Noir::LuaCalleeExtractor::Entry
+        emit_endpoint(path, call.row, url, methods, callees)
       end
     end
 
-    private def match_methods(cleaned : String, route_offset : Int32, search_limit : Int32) : Array(String)
-      region = cleaned[route_offset...search_limit]? || ""
-      if region.includes?("respond_to")
-        verbs = scan_respond_to_verbs(region)
-        return verbs unless verbs.empty?
+    # Dispatch comes from the handler argument, never from tables or
+    # respond_to calls inside the handler body.
+    private def match_methods(index : Noir::LuaSourceIndex, after_url : Int32) : Array(String)
+      comma = index.skip_space(after_url)
+      return FALLBACK_METHODS unless index.mask.chars[comma]? == ','
+      handler = index.skip_space(comma + 1)
+      if wrapper = index.mask.match(/\Gcapture_errors(?:_json)?\s*\(/, handler)
+        handler = index.mask.end(wrapper)
       end
-      FALLBACK_METHODS
+      table_route_methods(index, handler) || FALLBACK_METHODS
     end
 
-    # Pull the HTTP verbs a `respond_to` table names. The verb must sit in
-    # a table-key position — directly after the opening `(`/`{`, a `,`
-    # separator, or a newline — so a verb-shaped token buried inside a
-    # handler body (`local POST = …`, a `"POST: "` string, a nested
-    # `{ DELETE = true }`) is not miscounted as a dispatched method.
+    # MoonScript uses colon-separated keys and indentation.
     private def scan_respond_to_verbs(region : String) : Array(String)
       verbs = [] of String
       region.scan(/[\n{,(]\s*(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\b\s*[=:]/) do |match|
@@ -216,23 +208,20 @@ module Analyzer::Lua
     # The method set comes from the value when the value declares one
     # (see `table_route_methods`), and falls back to all verbs otherwise.
     private def emit_table_routes(path : String,
-                                  content : String,
                                   index : Noir::LuaSourceIndex,
                                   include_callee : Bool,
                                   handler_bodies : Hash(String, Noir::LuaCalleeExtractor::FunctionBody))
-      chars = index.offsets.chars
-      content_chars : Array(Char)? = nil
+      chars = index.mask.chars
       index.each_string_key do |url, route_offset, after_assignment|
         next unless url.starts_with?("/")
         next if non_handler_literal?(chars, index.skip_space(after_assignment))
         methods = table_route_methods(index, after_assignment) || FALLBACK_METHODS
         callees = if include_callee
-                    source_chars = content_chars ||= content.chars
-                    table_route_callees(path, source_chars, after_assignment, handler_bodies)
+                    table_route_callees(path, index, after_assignment, handler_bodies)
                   else
                     [] of Noir::LuaCalleeExtractor::Entry
                   end
-        emit_endpoint(path, content, route_offset, url, methods, callees)
+        emit_endpoint(path, index.offsets.line(route_offset), url, methods, callees)
       end
     end
 
@@ -264,30 +253,22 @@ module Analyzer::Lua
     # participate in dispatch. Ignore keys in nested tables and strings.
     private def table_route_methods(index : Noir::LuaSourceIndex, after_assignment : Int32) : Array(String)?
       start = index.skip_space(after_assignment)
-      if index.mask.match(/\Grespond_to\b/, start)
-        start = index.skip_space(start + RESPOND_TO.size)
+      if wrapper = index.mask.match(/\G(?:[A-Za-z_]\w*\s*\.\s*)?respond_to\b/, start)
+        start = index.skip_space(index.mask.end(wrapper))
         start = index.skip_space(start + 1) if index.mask.chars[start]? == '('
       end
       return unless index.mask.chars[start]? == '{'
       keys = index.fields(start)
       verbs = keys.map(&.[0]).select { |name| HTTP_METHODS.includes?(name) }
-      return verbs unless verbs.empty?
+      return verbs.uniq unless verbs.empty?
       if nested = keys.find { |name, _| name == "methods" }
         open = index.skip_space(nested[1])
         if index.mask.chars[open]? == '{'
           verbs = index.fields(open).map(&.[0]).select { |name| HTTP_METHODS.includes?(name) }
-          return verbs unless verbs.empty?
+          return verbs.uniq unless verbs.empty?
         end
       end
       nil
-    end
-
-    private def skip_ws_chars(chars : Array(Char), index : Int32) : Int32
-      cursor = index
-      while cursor < chars.size && chars[cursor].whitespace?
-        cursor += 1
-      end
-      cursor
     end
 
     # MoonScript class actions come in several shapes, all keyed by the
@@ -304,39 +285,30 @@ module Analyzer::Lua
     # in real MoonScript Lapis apps. We now match the route header
     # regardless of what follows the `:` and inspect the action region to
     # recover the HTTP verbs (from a `respond_to` block) and callees.
-    private def emit_moonscript_routes(path : String, content : String, cleaned : String, include_callee : Bool, moon_prefix : String)
-      return unless path.ends_with?(".moon")
-      # Bracketed named routes `[name: "/path"]:` are unambiguous Lapis
-      # syntax, so we accept any action body. Bare `"/path":` keys are
-      # only treated as routes when the path is rooted and the body
-      # carries an action marker (`=>` / `respond_to`), so string→string
-      # config tables in non-route files are not mistaken for endpoints.
-      named = /(?:^|\n)[ \t]*\[\s*[A-Za-z_]\w*\s*:\s*(['"])([^'"]+)\1\s*\]\s*:/
-      cleaned.scan(named) do |match|
-        url = match[2]
-        next unless url.starts_with?("/")
-        emit_moonscript_route(path, content, cleaned, include_callee, moon_prefix, url,
-          match.begin(2) || match.begin(0) || 0, match.end(0) || 0, require_action: false)
-      end
-
-      simple = /(?:^|\n)[ \t]*(['"])(\/[^'"]*)\1\s*:/
-      cleaned.scan(simple) do |match|
-        url = match[2]
-        emit_moonscript_route(path, content, cleaned, include_callee, moon_prefix, url,
-          match.begin(2) || match.begin(0) || 0, match.end(0) || 0, require_action: true)
+    private def emit_moonscript_routes(path : String, index : Noir::LuaSourceIndex, include_callee : Bool)
+      moon_prefix = detect_moonscript_prefix(index)
+      index.code.scan(MOON_ACTION) do |match|
+        pos = index.mask.end(match)
+        literal = index.literal_at(pos) || next
+        next unless literal.text.starts_with?("/")
+        named = match[1]?
+        suffix = named ? /\G\s*\]\s*:/ : /\G\s*:/
+        header = index.mask.match(suffix, literal.finish) || next
+        emit_moonscript_route(path, index, include_callee, moon_prefix, literal.text,
+          pos, index.mask.end(header), require_action: !named)
       end
     end
 
-    private def emit_moonscript_route(path : String, content : String, cleaned : String,
+    private def emit_moonscript_route(path : String, index : Noir::LuaSourceIndex,
                                       include_callee : Bool, moon_prefix : String, url : String,
                                       route_offset : Int32, value_start : Int32, require_action : Bool)
-      region = Noir::LuaCalleeExtractor.moonscript_value_region(cleaned, value_start)
+      region = Noir::LuaCalleeExtractor.moonscript_value_region(index.mask.chars, value_start, index.mask)
       region_text = region ? region[0] : ""
       return if require_action && !moonscript_action?(region_text)
 
       methods = moonscript_methods(region_text)
-      callees = include_callee ? moonscript_route_callees(path, content, value_start) : [] of Noir::LuaCalleeExtractor::Entry
-      emit_endpoint(path, content, route_offset, resolve_url(moon_prefix, url), methods, callees)
+      callees = include_callee ? moonscript_route_callees(path, index, value_start) : [] of Noir::LuaCalleeExtractor::Entry
+      emit_endpoint(path, index.offsets.line(route_offset), resolve_url(moon_prefix, url), methods, callees)
     end
 
     # Decide whether a bare `"/path":` key is a route. Its value is an
@@ -348,9 +320,10 @@ module Analyzer::Lua
     # entry, not a route, so it is rejected — guarding the broadened
     # bare-key match against string→string maps in non-route files.
     private def moonscript_action?(region_text : String) : Bool
-      return true if region_text.matches?(MOON_ACTION_MARKER_RE)
       stripped = region_text.lstrip
       return false if stripped.empty?
+      return false if stripped.matches?(/\A(?:true|false|nil)\b/)
+      return true if stripped.includes?("=>")
       first = stripped[0]
       first.ascii_letter? || first == '_' || first == '@'
     end
@@ -367,12 +340,11 @@ module Analyzer::Lua
       FALLBACK_METHODS
     end
 
-    private def emit_endpoint(path : String, content : String, offset : Int32,
+    private def emit_endpoint(path : String, line : Int32,
                               url : String, methods : Array(String),
                               callees : Array(Noir::LuaCalleeExtractor::Entry) = [] of Noir::LuaCalleeExtractor::Entry)
       url = normalize_lapis_url(url)
       params = Noir::URLPath.params(url, Noir::URLPath::COLON_OR_STAR)
-      line = line_number_for_index(content, offset)
       details = Details.new(PathInfo.new(path, line))
       methods.each do |verb|
         endpoint_params = params.map { |p| Param.new(p.name, p.value, p.param_type) }
@@ -382,48 +354,45 @@ module Analyzer::Lua
       end
     end
 
-    private def route_call_callees(path : String,
-                                   content : String,
-                                   route_offset : Int32,
-                                   after_url : Int32,
-                                   handler_bodies : Hash(String, Noir::LuaCalleeExtractor::FunctionBody),
-                                   limits : Tuple(Int32, Int32)? = nil) : Array(Noir::LuaCalleeExtractor::Entry)
-      search_limit, body_limit = limits || Noir::LuaCalleeExtractor.route_call_limits(content, route_offset, after_url)
-      if body = Noir::LuaCalleeExtractor.extract_function_after(content, after_url, search_limit, body_limit)
-        body_text, start_line = body
-        return Noir::LuaCalleeExtractor.callees_for_body(body_text, path, start_line)
+    private def route_call_callees(path : String, index : Noir::LuaSourceIndex,
+                                   call : Noir::LuaSourceIndex::Call, after_url : Int32,
+                                   handler_bodies : Hash(String, Noir::LuaCalleeExtractor::FunctionBody)) : Array(Noir::LuaCalleeExtractor::Entry)
+      search_limit, body_limit = call.limits(index.offsets.content, after_url)
+      if body = Noir::LuaCalleeExtractor.extract_function_after(index.raw, after_url, search_limit, body_limit, index.offsets)
+        return Noir::LuaCalleeExtractor.callees_for_body(body[0], path, body[1])
       end
 
-      if handler_name = string_handler_after(content, after_url, search_limit)
-        return callees_for_named_handler(handler_name, handler_bodies)
+      comma = index.skip_space(after_url)
+      if comma < search_limit && index.mask.chars[comma]? == ','
+        return named_handler_at(index, comma + 1, handler_bodies)
       end
-
-      if handler_name = identifier_handler_after(content, after_url, search_limit)
-        return callees_for_named_handler(handler_name, handler_bodies)
-      end
-
       [] of Noir::LuaCalleeExtractor::Entry
     end
 
-    private def table_route_callees(path : String,
-                                    chars : Array(Char),
+    private def table_route_callees(path : String, index : Noir::LuaSourceIndex,
                                     after_assignment : Int32,
                                     handler_bodies : Hash(String, Noir::LuaCalleeExtractor::FunctionBody)) : Array(Noir::LuaCalleeExtractor::Entry)
-      value_start = skip_ws_chars(chars, after_assignment)
-      if starts_with_keyword?(chars, value_start, "function")
-        if body = Noir::LuaCalleeExtractor.extract_function_at(chars, value_start)
-          body_text, start_line = body
-          return Noir::LuaCalleeExtractor.callees_for_body(body_text, path, start_line)
-        end
-      elsif handler_name = string_literal_at(chars, value_start)
-        return callees_for_named_handler(handler_name, handler_bodies)
+      start = index.skip_space(after_assignment)
+      if body = Noir::LuaCalleeExtractor.extract_function_at(index.raw, start, offsets: index.offsets)
+        return Noir::LuaCalleeExtractor.callees_for_body(body[0], path, body[1])
       end
+      named_handler_at(index, start, handler_bodies)
+    end
 
+    private def named_handler_at(index : Noir::LuaSourceIndex, pos : Int32,
+                                 handler_bodies : Hash(String, Noir::LuaCalleeExtractor::FunctionBody)) : Array(Noir::LuaCalleeExtractor::Entry)
+      start = index.skip_space(pos)
+      if literal = index.literal_at(start)
+        return callees_for_named_handler(literal.text, handler_bodies)
+      end
+      if name = index.mask.match(/\G([A-Za-z_]\w*)\s*(?=[,;)}]|\z)/, start)
+        return callees_for_named_handler(name[1], handler_bodies)
+      end
       [] of Noir::LuaCalleeExtractor::Entry
     end
 
-    private def moonscript_route_callees(path : String, content : String, value_start : Int32) : Array(Noir::LuaCalleeExtractor::Entry)
-      if region = Noir::LuaCalleeExtractor.moonscript_value_region(content, value_start)
+    private def moonscript_route_callees(path : String, index : Noir::LuaSourceIndex, value_start : Int32) : Array(Noir::LuaCalleeExtractor::Entry)
+      if region = Noir::LuaCalleeExtractor.moonscript_value_region(index.raw, value_start, index.offsets)
         body_text, start_line = region
         return Noir::LuaCalleeExtractor.callees_for_body(body_text, path, start_line)
       end
@@ -438,81 +407,6 @@ module Analyzer::Lua
       end
 
       [] of Noir::LuaCalleeExtractor::Entry
-    end
-
-    private def string_handler_after(content : String, start_index : Int32, limit : Int32) : String?
-      chars = content.chars
-      cursor = skip_ws_and_commas(chars, start_index)
-      return if cursor >= limit
-
-      string_literal_at(chars, cursor)
-    end
-
-    private def identifier_handler_after(content : String, start_index : Int32, limit : Int32) : String?
-      chars = content.chars
-      cursor = skip_ws_and_commas(chars, start_index)
-      return if cursor >= limit
-      return unless identifier_start?(chars[cursor])
-
-      ident_start = cursor
-      cursor += 1
-      while cursor < limit && cursor < chars.size && identifier_part?(chars[cursor])
-        cursor += 1
-      end
-
-      trailing = skip_ws_chars(chars, cursor)
-      return if trailing < limit && chars[trailing] == '('
-
-      chars[ident_start...cursor].join
-    end
-
-    private def string_literal_at(chars : Array(Char), index : Int32) : String?
-      return if index >= chars.size
-      quote = chars[index]
-      return unless quote == '"' || quote == '\''
-
-      cursor = index + 1
-      escaped = false
-      value = String::Builder.new
-      while cursor < chars.size
-        char = chars[cursor]
-        if escaped
-          value << char
-          escaped = false
-        elsif char == '\\'
-          escaped = true
-        elsif char == quote
-          return value.to_s
-        else
-          value << char
-        end
-        cursor += 1
-      end
-
-      nil
-    end
-
-    private def skip_ws_and_commas(chars : Array(Char), index : Int32) : Int32
-      cursor = index
-      while cursor < chars.size && (chars[cursor].whitespace? || chars[cursor] == ',')
-        cursor += 1
-      end
-      cursor
-    end
-
-    private def starts_with_keyword?(chars : Array(Char), index : Int32, keyword : String) : Bool
-      return false unless index + keyword.size <= chars.size
-      keyword.each_char_with_index do |char, offset|
-        return false unless chars[index + offset] == char
-      end
-      before = index > 0 ? chars[index - 1] : '\0'
-      after_index = index + keyword.size
-      after = after_index < chars.size ? chars[after_index] : '\0'
-      !identifier_part?(before) && !identifier_part?(after)
-    end
-
-    private def identifier_start?(char : Char) : Bool
-      char.ascii_letter? || char == '_'
     end
 
     private def identifier_part?(char : Char) : Bool

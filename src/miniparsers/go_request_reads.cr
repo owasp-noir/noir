@@ -15,9 +15,13 @@ module Noir::GoRequestParamExtractor
       function = Noir::TreeSitter.field(node, "function") || return
       return unless Noir::TreeSitter.node_type(function) == "selector_expression"
       name = GoBinding.node_field(function, "field", source)
-      return unless {"Get", "Has", "Values", "Cookie", "FormValue", "PostFormValue", "FormFile", "PathValue"}.includes?(name)
+      return unless name.in?("Get", "Has", "Values", "Cookie", "CookiesNamed", "FormValue", "PostFormValue", "FormFile", "PathValue", "UserAgent", "Referer")
       operand = Noir::TreeSitter.field(function, "operand") || return
       args = Noir::TreeSitter.field(node, "arguments") || return
+      if name.in?("UserAgent", "Referer")
+        return unless TS.named_arg_count(args) == 0 && request_receiver?(operand, source, ctx)
+        return Param.new(name == "UserAgent" ? "User-Agent" : "Referer", "", "header")
+      end
       return unless Noir::TreeSitter.named_arg_count(args) == 1
       key = Noir::TreeSitter.first_named_arg(args)
       if {"Get", "Has", "Values"}.includes?(name)
@@ -25,7 +29,7 @@ module Noir::GoRequestParamExtractor
         return if (name == "Values" && kind != "header") || (name == "Has" && kind == "header")
       elsif request_receiver?(operand, source, ctx)
         kind = case name
-               when "Cookie"                    then "cookie"
+               when "Cookie", "CookiesNamed"    then "cookie"
                when "PathValue"                 then "path"
                when "FormValue"                 then "form_value"
                when "PostFormValue", "FormFile" then "form"

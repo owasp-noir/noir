@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:h="jakarta.faces.html" xmlns:f="jakarta.faces.core">
+  <f:metadata>
+    <f:viewParam name="tab" value="#{profile.tab}"/>
+  </f:metadata>
+  <h:body>
+    <h:form id="profile">
+      <h:inputText id="name" value="#{profile.name}"/>
+      <h:inputTextarea id="bio" value="#{profile.bio}"/>
+      <h:commandButton value="Save" action="#{profile.save}"/>
+    </h:form>
+  </h:body>
+</html>

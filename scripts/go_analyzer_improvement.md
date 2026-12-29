@@ -479,3 +479,93 @@ ran concurrently. The table shows medians.
 
 Median paired wall-time changes were −55 ms and +11.5 ms respectively.
 The smaller scan improved. The four-root run showed no consistent speedup.
+
+## Request keys across handlers and middleware
+
+Baseline `d9620e278`. Run the [pinned example check](#multipart-inputs-in-framework-examples)
+with the same sources. The check now includes Fiber's `sessions-sqlite3`,
+`advanced-caching`, `sentry` and `websocket` examples and Chi's
+`_examples/rest`. Across the 30 applications both binaries matched 82
+routes. In the 89 labeled inputs, missing keys fell from nine to zero and extra keys from one to
+zero. Only explicit application reads and path slots are labeled.
+Configuration passed to external session stores and caching libraries is
+outside the sample.
+
+| Example | Route | Change |
+|---|---|---|
+| Fiber Sentry | Five GET routes | Keep X-User-ID from inline middleware |
+| Fiber WebSocket | GET /ws | Read host under the /ws prefix |
+| Fiber sessions | POST /api/login | Read the User-Agent header from the underlying request |
+| Fiber caching | GET /api/items/:id | Keep the category query key from the group middleware |
+| Fiber caching | POST /api/items/invalidate | Bind the JSON tag field after a middleware argument |
+| Chi REST | GET /articles/{articleSlug:[a-z-]+} | Exclude the articleID key from a different path |
+
+### 50 regression rounds
+
+Each row in the linked YAML files defines a separate method and URL with
+an exact set of input names and types. Rounds follow file order within
+each group. The baseline matched all 50 routes and 10 complete input
+sets. The updated CLI matched all 50 input sets, covering 47 inputs.
+
+| Rounds | Focus | Extra before | Missing before | Extra after | Missing after |
+|---|---|---:|---:|---:|---:|
+| 1–14 [Chi](../spec/functional_test/testers/go/chi_request_keys_spec.yml) | Shared middleware, exact slot names, regex constraints, HTTP request methods | 9 | 5 | 0 | 0 |
+| 15–22 [Echo](../spec/functional_test/testers/go/echo_request_keys_spec.yml) | Request aliases, cookies, keys forwarded across helpers | 0 | 6 | 0 | 0 |
+| 23–42 [Fiber](../spec/functional_test/testers/go/fiber_request_keys_spec.yml) | Request headers, query and post arguments, method values, writes, response fields | 0 | 17 | 0 | 0 |
+| 43–50 [Gin](../spec/functional_test/testers/go/gin_request_keys_spec.yml) | Underlying requests, repeated calls, concatenation, unknown keys | 0 | 6 | 0 | 0 |
+
+The four full source roots produced 424 endpoints per scan. Comparing
+method, URL and sorted parameter lists with multiplicity preserved
+showed changes on exactly the ten routes reviewed above.
+
+### CLI cost of request-key tracking
+
+Linux, Crystal 1.22, `just build-compact` for both revisions. Use the
+200-route Gin switch workload and the four example roots described
+above. Discard one warmup per executable and alternate execution order
+for each pair. No builds ran during these measurements.
+
+| Workload | Pairs | Median wall ms before / after | Median CPU ms before / after | Median peak RSS KiB before / after | Faster pairs |
+|---|---:|---:|---:|---:|---:|
+| Gin switch | 32 | 424 / 402.5 | 427 / 410 | 66182 / 66830 | 19 |
+| Four roots | 16 | 2096.5 / 2018.5 | 2543.5 / 2470 | 109028 / 109620 | 8 |
+
+Median paired wall-time changes were −17 ms and −19.5 ms respectively.
+The four-root workload was faster in half the pairs, so the lower
+median alone does not establish a consistent speedup. Median peak RSS
+rose by 648 KiB and 592 KiB respectively.
+
+## Checking the Go measurements
+
+The [example comparison](check_go_examples.py) keeps its original columns.
+`extra_inputs` and `missing_inputs` count differences only where the
+method and URL match. The two columns appended to each row,
+`extra_inputs_all_routes` and `missing_inputs_all_routes`, also count
+inputs on unmatched routes. For example, if an expected route with two
+inputs is absent, it contributes one missing route, zero missing inputs
+on matched routes and two missing inputs across all routes. The two
+input counts overlap, so use one pair of columns at a time.
+
+A route is unique within an example by method and URL. Each distinct
+input name and source counts once on that route. Duplicate labels
+invalidate the comparison. The [memory comparison](go_scan_memory.py)
+preserves duplicate entries when checking output stability and rejects
+an empty reference from the optional example roots.
+
+Both scripts require a version 1 JSON report with an explicit empty
+`errors` array. They check the fields used in the comparison, including
+the `params` array on every endpoint. Older unversioned reports cannot
+be used for these comparisons.
+
+Run `python3 -m unittest scripts.tests.test_go_evaluation` on Linux for
+the [50 offline cases](tests/test_go_evaluation.py). They exercise the
+evaluation scripts with synthetic reports. They do not measure changes
+in analyzer accuracy, speed or memory use.
+
+| Cases | Checks |
+|---|---|
+| 1–12 | Matched routes, parameter identity and ownership |
+| 13–20 | Unmatched routes and both ways of counting inputs |
+| 21–29 | Invalid labels and duplicate results |
+| 30–45 | Incomplete or malformed reports in both scripts |
+| 46–50 | Duplicate preservation, empty reference, warmup and measured mismatches, alternating pairs and medians |

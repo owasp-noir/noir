@@ -95,6 +95,18 @@ describe "noir CLI surface (built binary)" do
   end
 
   describe "noir tui" do
+    it "validates the saved report before checking for an interactive terminal" do
+      report = File.tempfile("noir-tui", ".json") { |file| file << %({"endpoints":false}) }
+      begin
+        result = run_noir(["--no-spinner", "tui", "--from", report.path, "--no-color"])
+        result.exit_code.should eq(2)
+        result.stdout.should be_empty
+        result.stderr.should contain("expected `endpoints` to be an array")
+      ensure
+        report.delete
+      end
+    end
+
     it "rejects a missing, unreadable or malformed report" do
       broken = File.tempfile("noir-tui", ".json") { |file| file << "{not json" }
       begin
@@ -303,6 +315,20 @@ describe "noir CLI surface (built binary)" do
       run_noir(%w[--generate-completion bash --no-color]).should eq(canonical)
     end
 
+    it "loads each built-in catalog on demand with leading global flags" do
+      %w[formats techs taggers].each do |subject|
+        result = run_noir(["--no-color", "list", "-f", "json", subject, "--no-spinner"])
+        result.exit_code.should eq(0)
+        result.stderr.should be_empty
+        doc = JSON.parse(result.stdout)
+        if subject == "techs"
+          doc.as_h.should_not be_empty
+        else
+          doc[subject].as_a.should_not be_empty
+        end
+      end
+    end
+
     it "forwards command help after stripping global flags" do
       result = run_noir(%w[--no-color help --no-spinner scan])
       result.exit_code.should eq(0)
@@ -330,6 +356,13 @@ describe "noir CLI surface (built binary)" do
         result.stderr.should be_empty
         result.exit_code.should eq(0)
       end
+    end
+
+    it "preserves the version option between repeated global flags" do
+      result = run_noir(%w[--no-color --no-spinner version --no-spinner --verbose --no-color])
+      result.exit_code.should eq(0)
+      result.stdout.should contain("Crystal:")
+      result.stderr.should be_empty
     end
 
     it "keeps `noir version -v` working" do
@@ -530,6 +563,26 @@ describe "noir CLI surface (built binary)" do
   end
 
   describe "global flags before the verb" do
+    it "lists only installed YAML files in order through the local rules command" do
+      home = File.tempname("noir-local-rules")
+      path = File.join(home, "passive_rules")
+      Dir.mkdir_p(path)
+      begin
+        %w[z.yml a.yaml notes.txt].each { |name| File.write(File.join(path, name), "") }
+        env = {"NOIR_HOME" => home}
+        result = run_noir(%w[--no-spinner rules -v list --no-color], env: env)
+        result.exit_code.should eq(0)
+        result.stderr.should be_empty
+        result.stdout.lines.last(2).should eq(["  a.yaml", "  z.yml"])
+
+        invalid = run_noir(%w[rules list extra], env: env)
+        invalid.exit_code.should eq(1)
+        invalid.stderr.should contain("Unexpected argument")
+      ensure
+        FileUtils.rm_rf(home)
+      end
+    end
+
     # `noir help` documents `--no-color` / `--no-spinner` as working on
     # "every command's output", but the router only ever tested `argv[0]`
     # for a verb — so a global flag typed first pushed the whole invocation
@@ -794,6 +847,24 @@ describe "noir CLI surface (built binary)" do
   end
 
   describe "scan" do
+    it "reports an XML skip in both modes and exits 2 only with --strict" do
+      dir = File.tempname("noir-xml-skip")
+      Dir.mkdir(dir)
+      begin
+        File.write(File.join(dir, "AndroidManifest.xml"), %(<manifest package="a" package="b"/>))
+        args = ["scan", dir, "-f", "json", "--no-log"]
+        [{args, 0}, {args + ["--strict"], 2}].each do |command, expected|
+          result = run_noir(command)
+          result.exit_code.should eq(expected)
+          errors = JSON.parse(result.stdout)["errors"].as_a
+          errors.map(&.["tech"].as_s).should eq(["android"])
+          errors.first["message"].as_s.should contain("AndroidManifest.xml")
+        end
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
     # Windows hands argv over as UTF-16, so invalid bytes arrive as U+FFFD
     # and a non-UTF-8 argument can't reach noir there.
     {% unless flag?(:win32) %}

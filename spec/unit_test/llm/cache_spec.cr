@@ -86,6 +86,26 @@ describe LLM::Cache do
   end
 
   describe ".store / .clear / .stats" do
+    it "skips directories with entry names and keeps unrelated files" do
+      with_isolated_cache_dir do |_|
+        dir = LLM::Cache.cache_dir
+        nested = File.join(dir, "nested.json")
+        temp = File.join(dir, "nested.json.tmp-write")
+        FileUtils.mkdir_p(nested)
+        Dir.mkdir(temp)
+        File.write(File.join(nested, "inner.json"), "ignored")
+        File.write(File.join(dir, "keep.txt"), "ignored")
+        File.write(File.join(dir, "live.json"), "data")
+
+        LLM::Cache.entry_health.should eq({unreadable: false, incomplete: false})
+        stats = LLM::Cache.stats
+        {stats.entries, stats.bytes, stats.orphans}.should eq({1, 4_i64, 0})
+        LLM::Cache.clear.should eq(LLM::Cache::DeleteOutcome.new(1, 0))
+        File.read(File.join(nested, "inner.json")).should eq("ignored")
+        Dir.children(dir).sort!.should eq(%w[keep.txt nested.json nested.json.tmp-write])
+      end
+    end
+
     it "writes only .json files and bulk ops only touch them" do
       with_isolated_cache_dir do |home|
         cache_dir = File.join(home, "cache", "ai")

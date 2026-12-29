@@ -11,9 +11,8 @@ require "./commands/doctor"
 require "../options"
 
 module Noir::CLI::Router
-  # Resolve legacy aliases and global flags once. Local settings and help
-  # need neither the tagger registry nor the scan engine. The help pages
-  # use the commands' own printers, including the real scan option parser.
+  # Resolve legacy aliases and global flags once. Help and catalog pages
+  # can read their own constants on demand before the registry loads.
   def self.prepare(argv : Array(String)) : Tuple(String, Array(String))?
     # First, before any code can log: stdout belongs to the report.
     Noir::CLI.route_library_logs_to_stderr!
@@ -32,24 +31,18 @@ module Noir::CLI::Router
 
     # Global flags may lead the command line — `noir help` documents them
     # that way — so the verb is the first token past them, not `argv[0]`.
-    # Everything before it is carried along and re-attached below rather
-    # than dropped: `scan` re-reads both flags through its own parser.
+    # Leave leading flags in place. Commands with their own option parser
+    # need the original argument order.
     lead = Noir::CLI.verb_index(argv)
-    globals = argv[0...lead]
-    rest = argv[lead..]
 
     # argv was nothing but global flags. Keep the v0 shape (bare flags mean
     # a scan) so the error names the real problem — the missing path.
-    if rest.empty?
-      return {"scan", argv}
-    end
-
-    head = rest.first
+    return {"scan", argv} unless head = argv[lead]?
 
     # `noir -h` / `noir --help` with no other args show the top-level
     # subcommand overview, not scan's full flag dump. (Per-command help
     # is reachable via `noir scan -h`, `noir list -h`, etc.)
-    if rest.size == 1 && (head == "-h" || head == "--help")
+    if lead + 1 == argv.size && (head == "-h" || head == "--help")
       HelpCommand.print_top_level
       return
     end
@@ -57,13 +50,23 @@ module Noir::CLI::Router
     if !head.starts_with?("-") && Catalog::NAMES.includes?(head)
       # Only a lone help flag is unambiguous. Leave mixed arguments to
       # their parser: --help can be a value or follow a positional --.
-      if rest.size == 2 && (rest.last == "-h" || rest.last == "--help")
+      if lead + 2 == argv.size && (argv.last == "-h" || argv.last == "--help")
         HelpCommand.run([head])
         return
       end
 
-      args = globals + rest[1..]
+      # Drop only the verb without building separate prefix and tail arrays.
+      args = argv.dup
+      args.delete_at(lead)
       case head
+      when "rules"
+        # Only local directory queries can finish before network setup.
+        # Leave updates to the regular router after the CA store is ready.
+        parsed = RulesCommand.parse_argv(strip_global_flags(args))
+        return {head, args} unless parsed.action.in?("path", "list")
+        RulesCommand.run(parsed)
+      when "tui"        then TuiCommand.run(strip_global_flags(args))
+      when "list"       then ListCommand.run(strip_global_flags(args))
       when "version"    then VersionCommand.run(strip_global_flags(args))
       when "completion" then CompletionCommand.run(strip_global_flags(args))
       when "explain"    then ExplainCommand.run(strip_global_flags(args))

@@ -153,6 +153,47 @@ module Noir
         string_value(resolve_value(node))
       end
 
+      # Preserve property boundaries, including across comments. A key like
+      # ["handlers.get"] is one property, never two registration members.
+      def static_callee(node : Node, depth = 0) : String?
+        node = TreeSitter.unwrap_expression(node)
+        kind = type(node)
+        return text(node) if kind == "identifier"
+        return if depth >= 2 || !kind.in?("member_expression", "subscript_expression")
+        object = TreeSitter.field(node, "object") || return
+        receiver = static_callee(object, depth + 1) || return
+        if kind == "member_expression"
+          property = TreeSitter.field(node, "property") || return
+          return unless type(property) == "property_identifier"
+          member = text(property)
+        else
+          index = TreeSitter.field(node, "index") || return
+          member = static_key(index) || return
+          return if member.includes?('.')
+        end
+        "#{receiver}.#{member}"
+      end
+
+      private def static_key(index : Node) : String?
+        key = TreeSitter.unwrap_expression(index)
+        return string_value(key) unless type(key) == "identifier"
+        value = @decl_values[text(key)]?.try(&.[0]) || return
+        return if LibTreeSitter.ts_node_end_byte(value) > LibTreeSitter.ts_node_start_byte(key)
+        # Module constants may be shadowed inside a startup callback or block.
+        parent = key
+        while ancestor = TreeSitter.parent(parent)
+          return if type(ancestor) == "statement_block" || FUNCTION_TYPES.includes?(type(ancestor))
+          parent = ancestor
+        end
+        declarator = TreeSitter.parent(value) || return
+        until type(declarator) == "variable_declarator"
+          declarator = TreeSitter.parent(declarator) || return
+        end
+        declaration = TreeSitter.parent(declarator) || return
+        kind = TreeSitter.field(declaration, "kind") || return
+        string_value(value) if type(kind) == "const"
+      end
+
       def handler(node : Node, line : Int32) : Fn?
         node = resolve_value(node)
         if type(node) == "identifier" || type(node) == "shorthand_property_identifier"

@@ -21,8 +21,6 @@ module Noir
       prelude : String,
       line : Int32
 
-    ARG_RE = /\$([A-Za-z_]\w*)/
-
     # The members of the class whose body opens at the `{` at `open`.
     def self.each(parser : PhpBlockParser, open : Int32, & : Member ->) : Nil
       klass = parser.path(open).reverse_each.find { |node| node.kind.class? && node.body.begin == open + 1 }
@@ -30,58 +28,29 @@ module Noir
     end
 
     def self.each(parser : PhpBlockParser, klass : PhpBlockParser::Node, & : Member ->) : Nil
-      chars = parser.lexer.masked
-      code = parser.lexer.without_comments.chars
-      line = 1
-      counted = 0
+      lexer = parser.lexer
       klass.children.each do |node|
-        next unless node.modifiers.includes?("public")
+        # Methods and properties (including legacy var declarations)
+        # default to public. A restricted setter still allows public reads.
+        next unless node.kind.method? || node.kind.property?
+        next if node.modifiers.any?(&.in?("private", "protected"))
         start = node.start
-        prelude = code[prelude_start(chars, start, klass.body.begin - 1)...start].join
-        (counted...start).each { |i| line += 1 if chars[i] == '\n' }
-        counted = start
+        prelude = lexer.prelude(prelude_start(lexer.masked, start, klass.body.begin - 1), start)
+        line = lexer.line_at(start)
         static = node.modifiers.includes?("static")
         if node.kind.method?
-          args = node.head.try { |head| chars[head].join.scan(ARG_RE).map(&.[1]) } || [] of String
+          args = [] of String
+          if head = node.head
+            parser.each_declared_variable(head) { |name| args << name }
+          end
           yield Member.new(node.name || "", true, static, false, args, prelude, line)
         elsif node.kind.property?
-          readonly = node.modifiers.includes?("readonly")
-          property_names(chars, node.body).each do |name|
+          readonly = klass.modifiers.includes?("readonly") || node.modifiers.includes?("readonly")
+          parser.each_declared_variable(node.body) do |name|
             yield Member.new(name, false, static, readonly, [] of String, prelude, line)
           end
         end
       end
-    end
-
-    # `public $a, $b = [1, 2];` declares every name in the list; a property
-    # hook body (PHP 8.4 `{ get => ... }`) declares none.
-    private def self.property_names(chars : Array(Char), range : Range(Int32, Int32)) : Array(String)
-      names = [] of String
-      depth = 0
-      expect = true
-      pos = range.begin
-      while pos < range.end
-        c = chars[pos]
-        break if c == '{' && depth == 0
-        if c == '(' || c == '['
-          depth += 1
-        elsif c == ')' || c == ']'
-          depth -= 1
-        elsif c == ',' && depth == 0
-          expect = true
-        elsif c == '$' && depth == 0 && expect
-          stop = pos + 1
-          while stop < range.end && (chars[stop] == '_' || chars[stop].ascii_alphanumeric?)
-            stop += 1
-          end
-          names << chars[(pos + 1)...stop].join if stop > pos + 1
-          expect = false
-          pos = stop
-          next
-        end
-        pos += 1
-      end
-      names
     end
 
     # Back to the end of the previous member (`;` / `}`) or the class's `{`.

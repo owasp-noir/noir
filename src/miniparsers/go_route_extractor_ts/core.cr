@@ -1665,25 +1665,29 @@ module Noir
           type = Noir::TreeSitter.field(receiver_params.first, "type").try { |n| Noir::TreeSitter.node_text(n, source) } || next
           type = type.strip.lchop("*").strip.split('.').last
           next unless type == receiver_type.split('.').last
-          next unless Noir::TreeSitter.field(method, "result").try { |n| Noir::TreeSitter.node_text(n, source).strip } == "string"
-          params = Noir::TreeSitter.field(method, "parameters") || next
-          has_params = false
-          Noir::TreeSitter.each_named_child(params) { |_| has_params = true }
-          next if has_params
-          body = Noir::TreeSitter.field(method, "body") || next
-          statements = [] of LibTreeSitter::TSNode
-          Noir::TreeSitter.each_named_child(body) do |statement|
-            statements << statement unless Noir::TreeSitter.node_type(statement) == "comment"
-          end
-          next unless statements.size == 1 && Noir::TreeSitter.node_type(statements.first) == "return_statement"
-          expression = Noir::TreeSitter.first_named_arg(statements.first) || next
-          expression = Noir::TreeSitter.first_named_arg(expression) || next if Noir::TreeSitter.node_type(expression) == "expression_list"
-          if value = string_expr_text(expression, source, values)
+          if value = constant_string_return(method, source, values)
             candidates << value
           end
         end
       end
       candidates.first? if candidates.size == 1
+    end
+
+    private def constant_string_return(method, source, values) : String?
+      return unless Noir::TreeSitter.field(method, "result").try { |n| Noir::TreeSitter.node_text(n, source).strip } == "string"
+      params = Noir::TreeSitter.field(method, "parameters") || return
+      has_params = false
+      Noir::TreeSitter.each_named_child(params) { |_| has_params = true }
+      return if has_params
+      body = Noir::TreeSitter.field(method, "body") || return
+      statements = [] of LibTreeSitter::TSNode
+      Noir::TreeSitter.each_named_child(body) do |statement|
+        statements << statement unless Noir::TreeSitter.node_type(statement) == "comment"
+      end
+      return unless statements.size == 1 && Noir::TreeSitter.node_type(statements.first) == "return_statement"
+      expression = Noir::TreeSitter.first_named_arg(statements.first) || return
+      expression = Noir::TreeSitter.first_named_arg(expression) || return if Noir::TreeSitter.node_type(expression) == "expression_list"
+      string_expr_text(expression, source, values)
     end
 
     # For `ms.Name()` in a router builder, identify the local factory field

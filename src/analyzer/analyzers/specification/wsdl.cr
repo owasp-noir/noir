@@ -17,17 +17,34 @@ module Analyzer::Specification
     # becomes the parameter for RPC parts whose type is a built-in scalar.
     alias PartRef = NamedTuple(name: String, ref: String, is_element: Bool)
 
+    # An import can also be a top-level document or be shared by several services.
+    @invalid_documents = Set(String).new
+
     def analyze
+      @invalid_documents.clear
       each_spec_file(Noir::LocatorKeys::WSDL_SPEC) do |path|
-        content = read_file_content(path)
-        parse_wsdl(content, path)
+        parse_wsdl(path)
       end
 
       @result
     end
 
-    private def parse_wsdl(content : String, source : String)
-      doc = Noir::XmlComments.parse(content)
+    private def read_document(path : String) : XML::Node?
+      expanded = Noir::PathScope.expand(path)
+      return if @invalid_documents.includes?(expanded)
+      begin
+        Noir::XmlComments.parse(read_file_content(path))
+      rescue e : XML::Error
+        @invalid_documents << expanded
+        # Imports resolve to absolute paths. Report the same spelling as
+        # top-level detection, regardless of which reaches this file first.
+        Noir::SkippedFiles.record(tech, walked_path(expanded), e.message.presence || e.class.name)
+        nil
+      end
+    end
+
+    private def parse_wsdl(source : String)
+      doc = read_document(source) || return
       definitions = find_child(doc, "definitions")
       return unless definitions
 
@@ -72,10 +89,10 @@ module Analyzer::Specification
         path = File.expand_path(loc, base_dir)
         next if visited.includes?(path)
         visited << path
-        next unless File.exists?(path)
+        next unless CodeLocator.instance.source_file?(path)
 
         begin
-          sub_doc = Noir::XmlComments.parse(read_file_content(path))
+          sub_doc = read_document(path) || next
           sub_def = find_child(sub_doc, "definitions")
           next unless sub_def
           docs << sub_doc

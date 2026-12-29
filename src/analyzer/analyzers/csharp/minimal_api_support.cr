@@ -1,4 +1,5 @@
 require "../../../miniparsers/csharp_calls"
+require "../../../miniparsers/csharp_request_reads"
 require "../../../miniparsers/csharp_handler_declarations"
 require "../../../miniparsers/csharp_minimal_api_config"
 require "../../../miniparsers/csharp_iteration_scopes"
@@ -10,7 +11,7 @@ module Analyzer::CSharp::MinimalApiSupport
   SIMPLE_BINDING_TYPES = Set{
     "bool", "byte", "sbyte", "short", "ushort", "int", "uint", "long", "ulong",
     "float", "double", "decimal", "char", "string", "Guid", "DateTime",
-    "DateTimeOffset", "TimeSpan",
+    "DateTimeOffset", "TimeSpan", "DateOnly", "TimeOnly",
   }
 
   SERVICE_BINDING_TYPES = Set{
@@ -244,7 +245,7 @@ module Analyzer::CSharp::MinimalApiSupport
       next if masked.blank?
       continuation = masked.lstrip.starts_with?('.')
       chain_prefix = RoutePart.new unless continuation
-      if route_builder_line?(line)
+      if route_builder_line?(masked)
         starts = map_statement_starts(masked)
         start_chars = {line.chars, masked.chars} if starts.size > 1
         starts.each do |column|
@@ -262,7 +263,8 @@ module Analyzer::CSharp::MinimalApiSupport
   end
 
   # Start column of each statement on `masked` that holds a `Map*` call. A
-  # statement ends at a `;` outside the line's parens and braces.
+  # statement ends at a `;` outside the call's parens. Enclosing class and method braces
+  # can share the line with several independent registrations.
   private def map_statement_starts(masked : String) : Array(Int32)
     starts = [] of Int32
     start = 0
@@ -271,8 +273,8 @@ module Analyzer::CSharp::MinimalApiSupport
     masked.each_char_with_index do |char, column|
       segment << char
       case char
-      when '(', '{' then depth += 1
-      when ')', '}' then depth -= 1
+      when '(' then depth += 1
+      when ')' then depth -= 1
       when ';'
         next if depth > 0
         starts << start if route_builder_line?(segment.to_s)
@@ -286,9 +288,7 @@ module Analyzer::CSharp::MinimalApiSupport
   end
 
   private def route_builder_line?(line : String) : Bool
-    MAP_METHODS.any? { |verb| line.includes?("Map#{verb}") } ||
-      line.includes?("MapMethods") ||
-      line.matches?(MAP_ANY_METHOD_RE)
+    line.includes?("Map") && (REGISTRATIONS.any? { |name| name != "Map" && line.includes?(name) } || line.matches?(MAP_ANY_METHOD_RE))
   end
 
   private def extract_endpoints_from_map_block(block : String,
@@ -300,23 +300,23 @@ module Analyzer::CSharp::MinimalApiSupport
                                                include_callee : Bool,
                                                route_prefix : RoutePart = RoutePart.new,
                                                chain_prefix : RoutePart = RoutePart.new, column : Int32 = 0) : Array(Endpoint)
-    call = Noir::CSharpDeclParser.calls(block, REGISTRATIONS).find(&.member_access) || return [] of Endpoint
+    lexer = Noir::CSharpLexer.new(block)
+    call = Noir::CSharpDeclParser.new(lexer).calls(REGISTRATIONS).find(&.member_access) || return [] of Endpoint
     routes, methods = extract_route_and_methods(call, block, group_prefixes, chain_prefix, file, line - 1, column)
     return [] of Endpoint if methods.empty?
     routes.flat_map do |route|
-      endpoints_for_route(call, route, methods, block, file, line, file_lines, masked_lines, include_callee, route_prefix)
+      endpoints_for_route(call, route, methods, block, file, line, file_lines, masked_lines, include_callee, route_prefix, lexer)
     end
   end
 
   private def endpoints_for_route(call : Noir::CSharpDecl::Call, route : RoutePart, methods : Array(String), block : String, file : String, line : Int32,
                                   file_lines : Array(String), masked_lines : Array(String), include_callee : Bool,
-                                  route_prefix : RoutePart) : Array(Endpoint)
+                                  route_prefix : RoutePart, lexer : Noir::CSharpLexer) : Array(Endpoint)
     part = prepend_route_part(route_prefix, route)
     route = part.text
 
-    consts = string_consts(file_lines) if block.matches?(CONST_REFERENCE_RE)
-    extra_params = extract_params_from_block(block, consts)
-    extra_params.concat(extract_bind_params_from_file(block, file_lines, masked_lines))
+    extra_params = extract_params_from_block(block, file, lexer)
+    extra_params.concat(extract_bind_params_from_file(block, file, file_lines, masked_lines))
     binding = HandlerInputs.new(extra_params)
     handler_argument = (call.args.find(&.name.in?("handler", "requestDelegate")) || call.args.last?).try(&.text) || ""
     lambda_params = extract_lambda_param_list(handler_argument)
@@ -329,12 +329,11 @@ module Analyzer::CSharp::MinimalApiSupport
     handlers = name ? resolve_handler_methods(name, file, line - 1) : [] of BoundMethod
     handlers.each do |handler_file, decl|
       bind_handler_params(binding, decl.parameters, route, methods.first, handler_file)
-      handler_consts = string_consts(csharp_code(handler_file).code_lines) if decl.body.matches?(CONST_REFERENCE_RE)
-      extra_params.concat(extract_params_from_block(decl.body, handler_consts))
+      extra_params.concat(extract_params_from_block(decl.body, handler_file))
       extra_params.concat(extract_json_body_reads(decl.body, decl.parameters, handler_file))
     end
 
-    if versioned_route?(part, block, call.close)
+    if versioned_route?(part, block, call.close, lexer)
       @binding_config.readers.each { |location, key| extra_params << Param.new(key, "", location) } if @binding_config.versioning?
       binding.unresolved = true if !@binding_config.versioning? || @binding_config.unknown_reader?
     end
@@ -364,10 +363,9 @@ module Analyzer::CSharp::MinimalApiSupport
     endpoints
   end
 
-  private def versioned_route?(part : RoutePart, block : String, close : Int32) : Bool
+  private def versioned_route?(part : RoutePart, block : String, close : Int32, lexer : Noir::CSharpLexer) : Bool
     inherited = part.versioned == true
     return inherited unless block.includes?("ApiVersion")
-    lexer = Noir::CSharpLexer.new(block)
     metadata = version_metadata(lexer.masked_source[close + 1..])
     metadata.nil? ? inherited : metadata
   end
@@ -387,9 +385,9 @@ module Analyzer::CSharp::MinimalApiSupport
               else
                 [call.name.lchop("Map").upcase]
               end
-    routes = loop_combinations(block, file, line_index, column).compact_map do |loop|
-      template = if bound = loop.try(&.bound)
-                   bound_template_value(arg.text, file, line_index, bound)
+    routes = loop_combinations(call.start, file, line_index, column).compact_map do |loop|
+      template = if @loop_aware
+                   bound_template_value(arg.text, file, line_index, loop.try(&.bound) || "")
                  else
                    route_template_value(arg.text, file, line_index)
                  end
@@ -402,14 +400,11 @@ module Analyzer::CSharp::MinimalApiSupport
   end
 
   private def extract_http_methods(section : String) : Array(String)
-    methods = section.scan(/"([A-Za-z]+)"/).map(&.[1]?.to_s.upcase).reject(&.empty?)
-
-    section.scan(/HttpMethods\.([A-Za-z]+)/) do |match|
-      method = match[1]?.to_s.upcase
-      methods << method unless method.empty?
-    end
-
-    methods.uniq
+    body = Noir::CSharpLocalValues.collection_body(section) || return [] of String
+    split_csharp_parameters(body).compact_map do |item|
+      value = Noir::CSharpDecl.literal(item) || item.match(/\A(?:global::)?(?:\w+\s*\.\s*)*HttpMethods\s*\.\s*([A-Za-z]+)\z/).try(&.[1])
+      value.upcase if value && value.matches?(/\A[A-Za-z]+(?:-[A-Za-z]+)*\z/)
+    end.uniq!
   end
 
   private def extract_inline_group_prefix(block : String, group_prefixes : Hash(String, RoutePart), chain_prefix : RoutePart,
@@ -578,13 +573,19 @@ module Analyzer::CSharp::MinimalApiSupport
   # One `LoopContext` per combination of the loop values in scope at the
   # block's `Map*` call; a collection that cannot be read (or a product over
   # MAX_LOOP_COMBINATIONS) stays unread. `[nil]` when loops are not followed.
-  private def loop_combinations(block : String, file : String, line_index : Int32, column : Int32) : Array(LoopContext?)
+  private def loop_combinations(call : Int32, file : String, line_index : Int32, column : Int32) : Array(LoopContext?)
     return [nil] of LoopContext? unless @loop_aware
     scopes = loop_bindings(file)
-    call = Noir::CSharpDeclParser.calls(block, REGISTRATIONS).find(&.member_access).try(&.start) || 0
-    position = scopes.empty? ? 0 : csharp_code(file).line_start(line_index) + column + call
+    return [nil] of LoopContext? if scopes.empty?
+    position = csharp_code(file).line_start(line_index) + column + call
     active = scopes.select(&.body.includes?(position)).sort_by!(&.body.begin)
-    size = active.reduce(1) { |product, scope| product * (scope.values.try(&.size) || 1) }
+    return [nil] of LoopContext? if active.empty?
+    # Stop before a large product overflows and drops the entire file.
+    size = 1_i64
+    active.each do |scope|
+      size *= scope.values.try(&.size) || 1
+      break if size > MAX_LOOP_COMBINATIONS
+    end
     combinations = [[] of Tuple(LoopBinding, String?)]
     active.each do |scope|
       values = (scope.values if size <= MAX_LOOP_COMBINATIONS) || [nil]
@@ -704,7 +705,6 @@ module Analyzer::CSharp::MinimalApiSupport
                                 start_chars : Tuple(Array(Char), Array(Char))? = nil) : String
     io = String::Builder.new
     paren_depth = 0
-    brace_depth = 0
     i = start_index
 
     while i < lines.size
@@ -713,7 +713,6 @@ module Analyzer::CSharp::MinimalApiSupport
       from = i == start_index ? start_column : 0
       if from == 0 && !masked.includes?(';')
         paren_depth += masked.count('(') - masked.count(')')
-        brace_depth += masked.count('{') - masked.count('}')
         io << line
       else
         # Char arrays index in O(1); `String#[]` is O(n) on multi-byte text.
@@ -724,10 +723,8 @@ module Analyzer::CSharp::MinimalApiSupport
           case char
           when '(' then paren_depth += 1
           when ')' then paren_depth -= 1
-          when '{' then brace_depth += 1
-          when '}' then brace_depth -= 1
           when ';'
-            return io.to_s if paren_depth <= 0 && brace_depth <= 0
+            return io.to_s if paren_depth <= 0
           end
         end
       end
@@ -738,44 +735,30 @@ module Analyzer::CSharp::MinimalApiSupport
     io.to_s
   end
 
-  # `request.Headers[TokenHeader]` / `[FromHeader(Name = TokenHeader)]`: a
-  # key held in a string constant.
-  CONST_REFERENCE_RE = /(?:Request|request)\.(?:Query|Headers|Cookies|Form)\[\s*[A-Za-z_]|\[From\w+\s*\(\s*Name\s*=\s*[A-Za-z_]/
-  CONST_STRING_RE    = /\bconst\s+string\s+([A-Za-z_]\w*)\s*=\s*@?"([^"]*)"\s*;/
+  # Only attribute names still need textual substitution. Indexers and
+  # method arguments resolve their keys in CSharpRequestReads.
+  CONST_REFERENCE_RE = /(\[From\w+\s*\(\s*Name\s*=\s*)([A-Za-z_]\w*)\s*(?=[,)])/
+  @request_constants = {} of String => Hash(String, String)
 
-  # The file's `const string Name = "value";` declarations.
-  private def string_consts(lines : Array(String)) : Hash(String, String)
-    consts = {} of String => String
-    lines.each do |line|
-      line.scan(CONST_STRING_RE) { |m| consts[m[1]] = m[2] } if line.includes?("const")
-    end
-    consts
+  private def string_consts(file : String) : Hash(String, String)
+    @request_constants[file] ||= Noir::CSharpRequestReads.constants(csharp_code(file))
   end
 
   # `[FromHeader(Name = TokenHeader)]` with the constant's value inlined.
-  private def inline_binding_name(param_def : String, consts : Hash(String, String)?) : String
-    return param_def unless consts
-    param_def.sub(/(\[From\w+\s*\(\s*Name\s*=\s*)([A-Za-z_]\w*)/) do |text, m|
+  private def inline_binding_name(param_def : String, consts : Hash(String, String)) : String
+    param_def.sub(CONST_REFERENCE_RE) do |text, m|
       (value = consts[m[2]]?) ? "#{m[1]}\"#{value}\"" : text
     end
   end
 
-  private def extract_params_from_block(block : String, consts : Hash(String, String)? = nil) : Array(Param)
+  private def extract_params_from_block(block : String, file : String, lexer : Noir::CSharpLexer? = nil) : Array(Param)
     params = [] of Param
-    {
-      /(?:Request|request)\.Query\[\s*(?:"([^"]+)"|([A-Za-z_]\w*))\s*\]/   => "query",
-      /(?:Request|request)\.Headers\[\s*(?:"([^"]+)"|([A-Za-z_]\w*))\s*\]/ => "header",
-      /(?:Request|request)\.Cookies\[\s*(?:"([^"]+)"|([A-Za-z_]\w*))\s*\]/ => "cookie",
-      /(?:Request|request)\.Form\[\s*(?:"([^"]+)"|([A-Za-z_]\w*))\s*\]/    => "form",
-      /GetProperty\s*\(\s*"([^"]+)"\s*\)/                                  => "json",
-    }.each do |regex, param_type|
-      block.scan(regex) do |match|
-        key = match[1]? || match[2]?.try { |name| consts.try(&.[name]?) }
-        params << Param.new(key, "", param_type) if key && !key.empty?
-      end
+    return params unless block.includes?("Request") || block.includes?("request") || block.includes?("GetProperty")
+    Noir::CSharpRequestReads.each_key(lexer || Noir::CSharpLexer.new(block)) do |location, key, constant|
+      name = constant ? string_consts(file)[key]? : key
+      params << Param.new(name, "", location) if name && !name.empty?
     end
-
-    params.uniq { |param| {param.name, param.param_type} }
+    params
   end
 
   private def extract_json_body_reads(body : String, parameters : String, file : String, implicit_context : Bool = false) : Array(Param)
@@ -785,7 +768,7 @@ module Analyzer::CSharp::MinimalApiSupport
     end
   end
 
-  private def extract_bind_params_from_file(block : String, lines : Array(String), masked_lines : Array(String)) : Array(Param)
+  private def extract_bind_params_from_file(block : String, file : String, lines : Array(String), masked_lines : Array(String)) : Array(Param)
     return [] of Param unless block.includes?("Bind(") || block.includes?("BindAsync(")
 
     params = [] of Param
@@ -795,7 +778,7 @@ module Analyzer::CSharp::MinimalApiSupport
 
       _, end_idx = build_signature(lines, masked_lines, index)
       body = extract_method_block(lines, masked_lines, end_idx)
-      params.concat(extract_params_from_block(body))
+      params.concat(extract_params_from_block(body, file))
     end
 
     params.uniq { |param| {param.name, param.param_type} }
@@ -994,7 +977,7 @@ module Analyzer::CSharp::MinimalApiSupport
     lexer = csharp_code(file)
     definition = definition.gsub(BIND_ATTRIBUTE) { |_, match| "[#{match[1]}" }
     if definition.matches?(CONST_REFERENCE_RE)
-      definition = inline_binding_name(definition, string_consts(lexer.code_lines))
+      definition = inline_binding_name(definition, string_consts(file))
       binding.unresolved = true if definition.matches?(CONST_REFERENCE_RE)
     end
     cleaned = definition.gsub(Common::ATTRIBUTE_LIST_RE, "").sub(/=.*/m, "").strip
@@ -1022,7 +1005,7 @@ module Analyzer::CSharp::MinimalApiSupport
         unless binders.empty?
           opaque = false
           binders.each do |path, decl|
-            keys = extract_params_from_block(decl.body, string_consts(csharp_code(path).code_lines))
+            keys = extract_params_from_block(decl.body, path)
             binding.params.concat(keys)
             opaque = true if keys.empty?
           end

@@ -59,7 +59,7 @@ class Noir::PhpBlockParser
     loop do
       pos = result.last.stop
       following = calls.bsearch { |candidate| candidate.start >= pos }
-      break unless following && following.start == pos && following.operator == "->"
+      break unless following && following.start == pos && following.operator.in?("->", "?->")
       result << following
     end
     result
@@ -77,8 +77,8 @@ class Noir::PhpBlockParser
     idx = spans.bsearch_index { |(_, start, _)| start >= span.begin } || return
     kind, start, stop = spans[idx]
     return unless kind == :string && start == span.begin && stop == span.end
-    quote = text(start...(start + 1))
-    return unless (quote == "'" || quote == "\"") && text((stop - 1)...stop) == quote
+    quote = @lexer.source_char(start)
+    return unless @lexer.source_char(stop - 1) == quote
     text((start + 1)...(stop - 1))
   end
 
@@ -94,7 +94,7 @@ class Noir::PhpBlockParser
       return unless kind == :string && start == pos && stop <= span.end
       return literal(span) if start == span.begin && stop == span.end
       value = literal(start...stop) || return
-      return if text(start...(start + 1)) == "\"" && value.matches?(/\$(?:\w|\{)/)
+      return if @lexer.source_char(start) == '"' && value.matches?(/\$(?:\w|\{)/)
       parts << value
       pos = skip_blank(stop, span.end)
       break if pos == span.end
@@ -178,7 +178,7 @@ class Noir::PhpBlockParser
 
   # A simple variable on the left of an assignment to this call.
   def binding(call : Call) : String?
-    binding_at(call.start)
+    binding_at(function_start(call) || call.start)
   end
 
   def binding_at(start : Int32) : String?
@@ -190,6 +190,10 @@ class Noir::PhpBlockParser
       first -= 1
     end
     return unless first > 0 && first < last && @m[first - 1] == '$'
+    # Variable variables and properties do not bind the local named here.
+    return if first >= 2 && @m[first - 2] == '$'
+    before = trim_blank(0, first - 1)
+    return if member_operator(before)
     text(first...last)
   end
 
@@ -246,6 +250,24 @@ class Noir::PhpBlockParser
     literal(skip_blank(pos + 1, close)...trim_blank(pos + 1, close))
   end
 
+  private def member_operator(stop : Int32) : String?
+    return if stop < 2
+    if @m[stop - 1] == '>' && @m[stop - 2] == '-'
+      stop >= 3 && @m[stop - 3] == '?' ? "?->" : "->"
+    elsif @m[stop - 1] == ':' && @m[stop - 2] == ':'
+      "::"
+    end
+  end
+
+  # Parentheses after language constructs can group an expression.
+  # The same names remain valid on members and variable functions.
+  private NON_CALLS = Set{
+    "use", "if", "elseif", "for", "foreach", "while", "switch", "match",
+    "catch", "function", "fn", "array", "isset", "unset", "empty",
+    "return", "yield", "echo", "print", "include", "include_once",
+    "require", "require_once", "throw", "and", "or", "xor",
+  }
+
   private def collect_calls : Array(Call)
     result = [] of Call
     @m.each_with_index do |ch, open|
@@ -260,10 +282,10 @@ class Noir::PhpBlockParser
       before = trim_blank(0, start)
       operator = ""
       receiver = ""
-      if before >= 2 && (@m[before - 1] == '>' && @m[before - 2] == '-' || @m[before - 1] == ':' && @m[before - 2] == ':')
-        operator = text((before - 2)...before)
-        last = trim_blank(0, before - 2)
-        start = last
+      if op = member_operator(before)
+        operator = op
+        receiver_end = trim_blank(0, before - op.bytesize)
+        start = receiver_end
         while start > 0 && (ident_char?(@m[start - 1]) || @m[start - 1] == '\\')
           start -= 1
         end
@@ -271,16 +293,15 @@ class Noir::PhpBlockParser
         if start >= 7 && @m[start - 1] == '>' && text((start - 7)...start) == "$this->"
           start -= 7
         end
-        receiver = text(start...last)
+        receiver = text(start...receiver_end)
       else
-        next if name.downcase.in?("use", "if", "elseif", "for", "foreach", "while", "switch", "match", "catch", "function", "fn", "array", "isset", "unset", "empty")
+        next if keyword_boundary?(start) && NON_CALLS.includes?(name.downcase)
+        # A declaration may return by reference: function &name(...).
+        before = trim_blank(0, before - 1) if before > 0 && @m[before - 1] == '&'
         next if before >= 8 && kw?(before - 8, "function")
       end
       args = [] of Argument
-      (array_entries(open) || [] of ArrayEntry).each do |entry|
-        # An arrow function can have a top-level => following a named argument.
-        first = entry.key.try(&.begin) || entry.value.begin
-        last = entry.value.end
+      each_entry(open, close) do |first, _, last|
         next if first >= last
         key = nil.as(String?)
         if ident_start?(@m[first])

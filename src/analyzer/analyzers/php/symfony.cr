@@ -1,5 +1,4 @@
 require "../../engines/php_engine"
-require "../../../utils/spec_line_index"
 require "./symfony_security"
 require "./symfony_parameters"
 require "./symfony_route_attributes"
@@ -68,7 +67,7 @@ module Analyzer::Php
     # …)`, a computed `getBlockPrefix`); `?` is not valid in a form name.
     UNKNOWN_FORM_NAME = "?"
 
-    # Symfony route configs also live in YAML under config/routes*.
+    # Symfony's routing and container configuration also live in YAML.
     # Extend the engine's default `.php`-only source set.
     protected def php_source_files : Array(String)
       get_files_by_extension(".php") +
@@ -81,12 +80,12 @@ module Analyzer::Php
     @route_imports = RouteImports.new
     @security_configs = {} of String => SymfonySecurity::Config
     @parameter_bags = [] of SymfonyParameters::Bag
+    @claims = {} of Tuple(String, Int32?, String, String) => Array(Noir::SymfonyRouteNames::Claim?)
 
     def analyze
       files = php_source_files
-      yaml_files = files.select { |path| RouteImports.yaml?(path) && scan_accepts?(path) }
       @route_imports = RouteImports.new
-      @route_imports.collect(yaml_files) { |path| read_file_content(path) }
+      @route_imports.collect(files.select { |path| scan_accepts?(path) }) { |path| read_file_content(path) }
       @parameter_bags = SymfonyParameters.collect(files) { |path| read_file_content(path) }
       @security_configs = {} of String => SymfonySecurity::Config
       files.each do |path|
@@ -95,6 +94,27 @@ module Analyzer::Php
         end
       end
       super
+      drop_replaced_routes if @route_imports.php?
+      result
+    end
+
+    # Symfony serves the last route of a name only. Which one that is shows
+    # once the workers have read every controller.
+    private def drop_replaced_routes
+      result.reject! do |endpoint|
+        @claims[claim_key(endpoint)]?.try(&.all? { |claim| claim ? @route_imports.replaced?(claim) : false })
+      end
+    end
+
+    private def claim_key(endpoint : Endpoint) : Tuple(String, Int32?, String, String)
+      code = endpoint.details.code_paths.first
+      {code.path, code.line, endpoint.method, endpoint.url}
+    end
+
+    # Keeps the name `endpoint` depends on, nil for a route without one.
+    private def claim_name(endpoint : Endpoint, claim : Noir::SymfonyRouteNames::Claim?) : Nil
+      return unless @route_imports.php?
+      @cache_mutex.synchronize { (@claims[claim_key(endpoint)] ||= [] of Noir::SymfonyRouteNames::Claim?) << claim }
     end
 
     def analyze_file(path : String) : Array(Endpoint)
@@ -106,9 +126,9 @@ module Analyzer::Php
         endpoints.concat(analyze_php_routes(path, include_callee))
       end
 
-      # Analyze YAML route files
-      if RouteImports.yaml?(path) && @route_imports.routing_file?(path)
-        endpoints.concat(analyze_yaml_routes(path))
+      # Analyze routing files, YAML or PHP
+      if @route_imports.routing_file?(path)
+        endpoints.concat(emit_config_routes(path))
       end
 
       unless endpoints.empty?
@@ -199,13 +219,15 @@ module Analyzer::Php
       # An `@Route` annotation inside a string literal is text, not a docblock.
       attrs = route_attributes(content, parser).reject { |attr| content[attr.start]? == '@' && lexer.literal?(attr.start) }
       classes = extract_classes(content, parser, attrs)
-      mounts = @route_imports.mounts_for(path)
+      mounts = @route_imports.controller_mounts_for(path)
       routed_classes = Set(Int32).new
+      namespace = php_namespace(content)
+      unnamed = Hash(Int32, Int32).new(0)
 
       attrs.each do |attr|
         next if route_applies_to_class?(content, attr)
         route_paths = extract_symfony_route_localized_paths(attr.args)
-        next if route_paths.empty?
+        next if route_paths.empty? && !@route_imports.php?
         next if docblock_orphaned?(content, attr)
 
         klass = classes.find { |c| attr.start >= c.body_start && attr.start < c.body_end }
@@ -213,9 +235,20 @@ module Analyzer::Php
         # concrete subclass that inherits a routed method without overriding
         # it registers that route; this per-file pass does not follow it.
         next if klass.try(&.abstract_class)
+        sig = offsets.match(SIGNATURE_RE, attr.stop)
+        if sig && @route_imports.php?
+          start = offsets.begin(sig)
+          name = route_name(attr, namespace, klass, sig[1], unnamed[start])
+          unnamed[start] += 1 unless attribute_args(attr.args)[0].has_key?("name")
+        end
+        if route_paths.empty?
+          # The path is not known, but the name is taken.
+          name.try { |own| mounts.each { |mount| @route_imports.attribute_claim(path, mount, own) } }
+          next
+        end
         routed_classes << klass.body_start if klass
-        action = (sig = offsets.match(SIGNATURE_RE, attr.stop)) ? action_at(path, offsets, lexer, sig, klass) : nil
-        emit_attribute_endpoints(endpoints, path, offsets, attr, route_paths, klass, action, mounts, include_callee)
+        action = sig ? action_at(path, offsets, lexer, sig, klass) : nil
+        emit_attribute_endpoints(endpoints, path, offsets, attr, route_paths, klass, action, mounts, include_callee, name, sig)
       end
 
       # Class-level `#[Route]` on an invocable controller (`__invoke`): only
@@ -229,10 +262,54 @@ module Analyzer::Php
         next unless sig = offsets.match(SIGNATURE_RE, invoke_start)
 
         action = action_at(path, offsets, lexer, sig, klass)
-        emit_attribute_endpoints(endpoints, path, offsets, attr, route_paths, nil, action, mounts, include_callee)
+        name = route_name(attr, namespace, klass.copy_with(route_attr: nil), "__invoke", 0) if @route_imports.php?
+        emit_attribute_endpoints(endpoints, path, offsets, attr, route_paths, nil, action, mounts, include_callee, name, sig)
       end
 
       endpoints
+    end
+
+    # The name Symfony gives an attribute route: its class's `name`, then its
+    # own or AttributeRouteControllerLoader's default, a NUL in place of what
+    # is not literal.
+    private def route_name(attr : RouteAttr, namespace : String?, klass : ClassInfo?, method : String, index : Int32) : String?
+      return unless klass
+      prefix = klass.route_attr.try { |own| attribute_args(own.args)[0]["name"]? }
+      own = attribute_args(attr.args)[0]["name"]?
+      name = own.try { |expr| php_literal(expr) || "\0" } || begin
+        default = "#{namespace.try { |scope| "#{scope}\\" }}#{klass.name}_#{method}".gsub('\\', '_').downcase
+        default += "_#{index}" if index > 0
+        default = default.gsub(/(?:bundle|controller)_/, "_")
+        default = default.sub(/action(_\d+)?\z/, "\\1") if method.ends_with?("Action") || method.ends_with?("_action")
+        default.gsub("__", "_")
+      end
+      "#{prefix.try { |expr| php_literal(expr) || "\0" }}#{name}"
+    end
+
+    # The `_locale` default of the routes an attribute declares, its class's
+    # coming after its own. A localized path has its locale instead.
+    private def route_locale(attr : RouteAttr, klass : ClassInfo?, path : String, content : String, sig : Regex::MatchData?) : String?
+      locale = attribute_locale(attr) || klass.try(&.route_attr).try { |own| attribute_locale(own) }
+      return locale if locale || !path.matches?(/\{!?_locale\b/)
+      # An argument's default value counts as the route's.
+      signature = sig.try { |own| content.byte_slice(own.byte_end(0), (content.byte_index('{'.ord.to_u8, own.byte_end(0)) || content.bytesize) - own.byte_end(0)) }
+      return RouteImports::UNKNOWN_LOCALE if signature.try(&.matches?(/\$_locale\s*=/))
+      path[RouteImports::INLINE_LOCALE_RE, 1]?.presence
+    end
+
+    private def attribute_locale(attr : RouteAttr) : String?
+      named, positional = attribute_args(attr.args)
+      # `defaults` and `locale` by position.
+      return RouteImports::UNKNOWN_LOCALE if positional.size > 4
+      if (locale = named["locale"]?) && !locale.matches?(/\Anull\z/i)
+        return php_literal(locale) || RouteImports::UNKNOWN_LOCALE
+      end
+      defaults = named["defaults"]? || return
+      if own = extract_localized_map(defaults).reverse_each.find { |key, _| key == "_locale" }
+        return own[1]
+      end
+      # Whether a locale can come from a constant, a call or an unpacked array.
+      RouteImports::UNKNOWN_LOCALE if defaults.matches?(/_locale\b|\.\.\.|\A(?!\[|\{|array\s*\()|[\w)\]]\s*=>/i)
     end
 
     private def emit_attribute_endpoints(endpoints : Array(Endpoint),
@@ -243,16 +320,32 @@ module Analyzer::Php
                                          klass : ClassInfo?,
                                          action : Action?,
                                          mounts : Array(RouteImports::Mount),
-                                         include_callee : Bool)
+                                         include_callee : Bool,
+                                         name : String?,
+                                         sig : Regex::MatchData?)
       # A class-level `#[Route(methods: ...)]` adds its verbs to each route's.
       methods = (klass.try(&.route_attr).try { |class_attr| route_methods(class_attr) } || [] of String)
       methods = (methods + route_methods(attr)).uniq
       method_body = action.try(&.body)
       body_params = action.try(&.params) || [] of Param
       route_line = offsets.line(attr.start)
+      # Other than `prod`, an environment is one the shared routes are not for.
+      environment = attribute_args(attr.args)[0].find { |key, value| key.in?("env", "envs") && !value.includes?("prod") }.try(&.[1]) if name
 
-      combine_symfony_paths(klass.try(&.prefixes), route_paths).each do |class_path|
-        mounts.each do |mount|
+      combine_symfony_paths(klass.try(&.prefixes), route_paths).each do |path_locale, class_path|
+        locale = path_locale || route_locale(attr, klass, class_path, offsets.content, sig) if mounts.any?(&.locale) || path_locale
+        served = mounts
+        if locale == RouteImports::UNKNOWN_LOCALE
+          # PHP configuration mounts the route at one of its prefixes, nobody
+          # knows which.
+          open = mounts.any? { |mount| mount.php && mount.locale }
+          served = @route_imports.controller_mounts_for(path, php: false) if open
+          name.try { |own| mounts.each { |mount| @route_imports.attribute_claim(path, mount, own) } } if open
+          locale = nil
+        end
+        served.each do |mount|
+          next unless mount.serves?(locale)
+          claim = @route_imports.attribute_claim(path, mount, name, locale, !path_locale.nil?, environment) if name && !open
           full_path = normalize_symfony_placeholders(resolve_route_parameters(mounted_path(mount, class_path), path))
           params = dedup_params(extract_brace_path_params(full_path) + body_params)
 
@@ -261,6 +354,7 @@ module Analyzer::Php
             endpoint = Endpoint.new(full_path, method.upcase, params, details)
             endpoint = apply_action(endpoint, action)
             attach_method_callees(endpoint, method_body, path) if include_callee
+            claim_name(endpoint, claim)
             endpoints << endpoint
           end
         end
@@ -275,13 +369,13 @@ module Analyzer::Php
     end
 
     private def combine_symfony_paths(class_prefixes : Array(Tuple(String?, String))?,
-                                      route_paths : Array(Tuple(String?, String))) : Array(String)
-      return route_paths.map(&.[1]) if class_prefixes.nil? || class_prefixes.empty?
-      combined = [] of String
+                                      route_paths : Array(Tuple(String?, String))) : Array(Tuple(String?, String))
+      return route_paths if class_prefixes.nil? || class_prefixes.empty?
+      combined = [] of Tuple(String?, String)
       class_prefixes.each do |c_locale, c_path|
         route_paths.each do |r_locale, r_path|
           next if c_locale && r_locale && c_locale != r_locale
-          combined << symfony_join(c_path, r_path)
+          combined << {c_locale || r_locale, symfony_join(c_path, r_path)}
         end
       end
       combined
@@ -711,72 +805,52 @@ module Analyzer::Php
       !content.match(DOCBLOCK_FOLLOWER_RE, close + 2)
     end
 
-    private def analyze_yaml_routes(path : String) : Array(Endpoint)
+    # The routes a routing file declares, wherever its importers mount it.
+    private def emit_config_routes(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
-
-      begin
-        content = read_file_content(path)
-
-        # Simple YAML route parsing for Symfony
-        # Look for patterns like:
-        # route_name:
-        #   path: /api/users/{id}
-        #   methods: [GET, POST]
-
-        yaml = YAML.parse(content)
-        # A route in a Symfony YAML routing file is declared by its name key,
-        # so that key's line is where a reviewer has to look.
-        line_index = Noir::SpecLineIndex.yaml(content, max_depth: 1)
-        mounts = @route_imports.mounts_for(path)
-        if routes = yaml.as_h?
-          routes.each do |route_name, route|
-            route_h = route.as_h?
-            next unless route_h
-
-            # SecurityBundle's logout route loader adds a route at each
-            # firewall's logout path.
-            if route_h[YAML::Any.new("resource")]?.try(&.as_s?) == "security.route_loader.logout"
-              loader_line = route_name.as_s?.try { |name| line_index.line(name) }
-              methods = RouteImports.methods(route_h[YAML::Any.new("methods")]?) || [] of String
-              firewall_logout_paths(path).each do |logout_path|
-                mounts.each do |mount|
-                  full_path = mounted_path(mount, logout_path)
-                  mount.methods_for(methods).each do |method|
-                    endpoints << Endpoint.new(full_path, method, [] of Param, Details.new(PathInfo.new(path, loader_line)))
-                  end
-                end
-              end
-              next
-            end
-
-            route_path = route_h[YAML::Any.new("path")]?.try(&.as_s?)
-            next unless route_path
-
-            route_path = normalize_symfony_placeholders(route_path)
-            methods = RouteImports.methods(route_h[YAML::Any.new("methods")]?) || [] of String
-            action = yaml_action(route_h)
-            route_line = route_name.as_s?.try { |name| line_index.line(name) }
-
+      declarations = @route_imports.declarations(path) { |file| read_file_content(file) }
+      mounts = @route_imports.mounts_for(path)
+      declarations.each_with_index do |declaration, index|
+        if declaration.is_a?(RouteImports::Import)
+          next unless declaration.path == RouteImports::LOGOUT_LOADER
+          # SecurityBundle's loader adds a route at each firewall's logout path.
+          firewall_logout_paths(path).each do |logout_path|
             mounts.each do |mount|
-              mounted = mounted_path(mount, route_path)
-              resolved = resolve_route_parameters(mounted, path)
-              full_path = resolved == mounted ? mounted : normalize_symfony_placeholders(resolved)
-              params = dedup_params(extract_brace_path_params(full_path) + (action.try(&.params) || [] of Param))
-              mount.methods_for(methods).each do |method|
-                details = Details.new(PathInfo.new(path, route_line))
-                endpoint = Endpoint.new(full_path, method.upcase, params, details)
-                endpoint = apply_action(endpoint, action)
-                endpoints << endpoint
+              mount = mount.copy_with(chain: mount.chain + [declaration])
+              full_path = mounted_path(mount, logout_path)
+              mount.methods_for([] of String).each do |method|
+                endpoints << Endpoint.new(full_path, method, [] of Param, Details.new(PathInfo.new(path, declaration.line)))
               end
             end
           end
+          next
         end
-      rescue e
-        logger.debug "Error parsing YAML routes in #{path}: #{e}"
-        Noir::SkippedFiles.record(tech, path, e.message.presence || e.class.name)
-      end
+        next unless declaration.certain
 
+        action = declaration.controller.try { |ref| config_action(ref) }
+        declaration.paths.each do |locale, route_path|
+          route_path = normalize_symfony_placeholders(route_path)
+          mounts.each do |mount|
+            next unless mount.serves?(locale)
+            claim = @route_imports.config_claim(path, mount, declaration, locale, index)
+            mounted = mounted_path(mount, route_path)
+            resolved = resolve_route_parameters(mounted, path)
+            full_path = resolved == mounted ? mounted : normalize_symfony_placeholders(resolved)
+            params = dedup_params(extract_brace_path_params(full_path) + (action.try(&.params) || [] of Param))
+            mount.methods_for(declaration.methods).each do |method|
+              details = Details.new(PathInfo.new(path, declaration.line))
+              endpoint = apply_action(Endpoint.new(full_path, method.upcase, params, details), action)
+              claim_name(endpoint, claim)
+              endpoints << endpoint
+            end
+          end
+        end
+      end
       endpoints
+    rescue e
+      logger.debug "Error reading routes in #{path}: #{e}"
+      Noir::SkippedFiles.record(tech, path, e.message.presence || e.class.name)
+      endpoints || [] of Endpoint
     end
 
     # The logout paths of the firewalls in config/packages/security.yaml
@@ -803,15 +877,13 @@ module Analyzer::Php
       [] of String
     end
 
-    # The controller method a YAML route's `controller:` (or
+    # The controller method a configured route's `controller` (or
     # `defaults: {_controller: ...}`) names as `Fqcn::method`, or an
     # invocable `Fqcn`. Service ids (`app.foo:bar`) are not resolved.
-    private def yaml_action(route_h : Hash(YAML::Any, YAML::Any)) : Action?
-      ref = route_h[YAML::Any.new("controller")]?.try(&.as_s?) ||
-            route_h[YAML::Any.new("defaults")]?.try(&.as_h?).try(&.[YAML::Any.new("_controller")]?).try(&.as_s?)
-      return unless ref && (m = ref.match(/\A\\?([A-Za-z_][\w\\]*)(?:::(\w+))?\z/))
+    private def config_action(ref : String) : Action?
+      return unless m = ref.match(/\A\\?([A-Za-z_][\w\\]*)(?:::(\w+))?\z/)
       return unless file = class_file(m[1])
-      source = yaml_controller(file)
+      source = config_controller(file)
       return unless sig = source.signatures[m[2]? || "__invoke"]?
       sig_start = source.offsets.begin(sig)
       klass = source.classes.find { |c| sig_start >= c.body_start && sig_start < c.body_end }
@@ -819,25 +891,25 @@ module Analyzer::Php
     end
 
     # A parsed controller and the first signature of each method name in it.
-    private record YamlController, lexer : Noir::PhpLexer, offsets : Noir::CharOffsets,
+    private record ConfigController, lexer : Noir::PhpLexer, offsets : Noir::CharOffsets,
       classes : Array(ClassInfo), signatures : Hash(String, Regex::MatchData)
 
-    @yaml_controllers = {} of String => YamlController
+    @config_controllers = {} of String => ConfigController
     @class_files = {} of String => String?
     @cache_mutex = Mutex.new
 
-    # A YAML-routed controller parsed once, however many routes name it.
+    # A controller of configured routes parsed once, however many routes name it.
     # `analyze_file` runs in parallel workers, hence the lock.
-    private def yaml_controller(file : String) : YamlController
-      if cached = @cache_mutex.synchronize { @yaml_controllers[file]? }
+    private def config_controller(file : String) : ConfigController
+      if cached = @cache_mutex.synchronize { @config_controllers[file]? }
         return cached
       end
       parser = Noir::PhpBlockParser.new(read_file_content(file))
       content = parser.lexer.without_comments
       signatures = {} of String => Regex::MatchData
       content.scan(SIGNATURE_RE) { |sig| signatures[sig[1]] ||= sig }
-      controller = YamlController.new(parser.lexer, Noir::CharOffsets.new(content), extract_classes(content, parser, [] of RouteAttr), signatures)
-      @cache_mutex.synchronize { @yaml_controllers[file] ||= controller }
+      controller = ConfigController.new(parser.lexer, Noir::CharOffsets.new(content), extract_classes(content, parser, [] of RouteAttr), signatures)
+      @cache_mutex.synchronize { @config_controllers[file] ||= controller }
     end
 
     # `$request->query->get('x')`, `->all('x')`, `->getInt('x')`, ... per

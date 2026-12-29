@@ -17,10 +17,7 @@ class Noir::FastStream
   }
   NAMED_DESTINATIONS = %w[faststream.rabbit.RabbitQueue faststream.redis.PubSub faststream.redis.ListSub faststream.redis.StreamSub faststream.kafka.Topic]
 
-  @calls : Hash(Int32, PythonSourceIndex::Call)
-
   def initialize(@index : PythonSourceIndex)
-    @calls = @index.calls.to_h { |call| {call.start_byte, call} }
   end
 
   def subscriptions : Array(Subscription)
@@ -49,7 +46,7 @@ class Noir::FastStream
   private def assigned_call(name, call)
     value = @index.visible_binding(name, call.scope, call.row)
     return unless value.is_a?(PythonSourceIndex::Assignment)
-    @calls[value.start_byte]? unless value.conditional
+    @index.call_at_byte(value.start_byte) unless value.conditional
   end
 
   # Kafka takes multiple positional topics. Rabbit's second positional
@@ -62,16 +59,32 @@ class Noir::FastStream
 
   private def destination(arg, call) : String?
     return arg.literal if arg.literal
-    constructor = @calls[arg.start_byte]?
+    constructor = @index.call_at_byte(arg.start_byte)
     if !constructor && (name = arg.reference)
       binding = @index.visible_binding(name, call.scope, call.row)
       return unless binding.is_a?(PythonSourceIndex::Assignment)
       return if binding.conditional
       return binding.literal if binding.literal
-      constructor = @calls[binding.start_byte]?
+      constructor = @index.call_at_byte(binding.start_byte)
     end
     return unless constructor && NAMED_DESTINATIONS.includes?(imported(constructor))
-    constructor.argument(0, "name").try(&.literal)
+    key = constructor.argument(0, "name") || return
+    @index.string_argument(key, constructor)
+  end
+
+  # Many subscribers share the same models. Group their annotated fields
+  # once, and keep class metadata out of the message payload.
+  private getter model_fields : Hash(Int32, Array(String)) do
+    groups = Hash(Int32, Array(String)).new { |h, k| h[k] = [] of String }
+    @index.fields.each do |field|
+      scope = field.scope || next
+      next unless @index.class_rows.has_key?(scope)
+      next if field.name.starts_with?('_')
+      field_type = field.type.partition('[')[0].strip
+      next if @index.import_target(field_type, scope, field.row).in?("typing.ClassVar", "typing_extensions.ClassVar")
+      groups[scope] << field.name
+    end
+    groups
   end
 
   private def payload(fn)
@@ -85,9 +98,7 @@ class Noir::FastStream
       next if injection.in?("faststream.Context", "faststream.Depends", "faststream.Header", "faststream.Path")
       binding = @index.visible_binding(param.type, fn.scope, fn.row)
       if binding.is_a?(PythonSourceIndex::Declaration) && binding.bases.any? { |base| @index.import_target(base, binding.scope, binding.row) == "pydantic.BaseModel" }
-        @index.fields.each do |field|
-          fields << field.name if field.scope == binding.row && !field.name.starts_with?('_')
-        end
+        fields.concat(model_fields[binding.row])
       else
         fields << param.name
       end

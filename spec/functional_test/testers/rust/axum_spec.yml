@@ -1,11 +1,7 @@
-# `axum::routing::any(...)` and service mounts (`route_service`,
-# `nest_service`, `fallback_service`) register a route under every
-# HTTP method. noir now fans them out so SARIF / Postman / OpenAPI
-# consumers see real HTTP methods instead of a non-HTTP "ANY"
-# string. The four routes below (/ws, /favicon.ico, /assets/*, /*)
-# each surface as one endpoint per canonical method.
+# /ws and the general fallback accept all canonical methods.
+# The two ServeDir mounts accept only GET and HEAD by default.
 fixture: fixtures/rust/axum/
-counts: {techs: 1, endpoints: 49}
+counts: {techs: 1, endpoints: 39}
 endpoints:
   - url: "/"
     method: "GET"
@@ -80,31 +76,11 @@ endpoints:
   - url: "/favicon.ico"
     method: "GET"
   - url: "/favicon.ico"
-    method: "POST"
-  - url: "/favicon.ico"
-    method: "PUT"
-  - url: "/favicon.ico"
-    method: "PATCH"
-  - url: "/favicon.ico"
-    method: "DELETE"
-  - url: "/favicon.ico"
     method: "HEAD"
-  - url: "/favicon.ico"
-    method: "OPTIONS"
   - url: "/assets/*"
     method: "GET"
   - url: "/assets/*"
-    method: "POST"
-  - url: "/assets/*"
-    method: "PUT"
-  - url: "/assets/*"
-    method: "PATCH"
-  - url: "/assets/*"
-    method: "DELETE"
-  - url: "/assets/*"
     method: "HEAD"
-  - url: "/assets/*"
-    method: "OPTIONS"
   - url: "/*"
     method: "GET"
   - url: "/*"

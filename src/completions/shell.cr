@@ -44,7 +44,7 @@ module Noir::Completions
             when "version"
               [Flag.new("--verbose", "Show build details")]
             else
-              [] of Flag
+              return COMMON.dup
             end
     COMMON + extra
   end
@@ -57,9 +57,26 @@ module Noir::Completions
     Noir::CLI::ScanFlags::FLAGS.find! { |flag| flag.long == name }
   end
 
-  ACTION_VALUE_FLAGS = Noir::CLI::Catalog.completable.flat_map do |(name, _)|
-    flags_for(name).select(&.takes_value?).flat_map(&.names)
-  end.uniq!
+  # Bash and Fish need both the per-command flags and the set of options
+  # that consume a value. Build the table once per script, on demand.
+  record Command, name : String, actions : Array(String), flags : Array(Flag)
+
+  def self.commands : Array(Command)
+    Noir::CLI::Catalog.completable.map do |(name, actions)|
+      Command.new(name, actions, flags_for(name))
+    end
+  end
+
+  def self.action_value_flags(commands : Array(Command)) : Array(String)
+    names = [] of String
+    commands.each do |command|
+      command.flags.each do |flag|
+        next unless flag.takes_value?
+        names.concat(flag.shorts) << flag.long
+      end
+    end
+    names.uniq!
+  end
 
   INSPECT_COMMANDS = Noir::CLI::Catalog::SCAN_LIKE - ["scan"]
 end

@@ -254,4 +254,107 @@ describe Noir::SwiftSourceIndex do
     index = Noir::SwiftSourceIndex.new("@ArgumentParser.Option /* field */ var name: String")
     index.properties.map { |p| {p.wrapper, p.name} }.should eq([{"Option", "name"}])
   end
+
+  it "slices Unicode code and masks across multiple scalars" do
+    lexer = Noir::SwiftLexer.new(%q(가방 = "📦"))
+    lexer.code_slice(1, 8).should eq(%q(방 = "📦"))
+    lexer.masked_slice(1, 8).should eq(%q(방 = " "))
+  end
+
+  it "counts Swift line endings once and ends comments at a bare CR" do
+    source = "// note\rgo()\r\n/* x\ry */next()\nlast()"
+    Noir::SwiftSourceIndex.new(source).calls.map(&.row).should eq([1, 3, 4])
+  end
+
+  it "keeps literal commas and exact offsets on flat lists with trailing commas" do
+    source = %q( "a,b", /* note */ use: handler, )
+    args = Noir::SwiftSourceIndex.arguments(source)
+    args.map(&.text).should eq([%q("a,b"), "handler"])
+    args.last.offset.should eq(source.index!("handler"))
+  end
+
+  it "binds a property after long trivia without crossing declarations" do
+    source = "@Option(help: \"파일\") /* #{"a" * 400} */\nvar path: String\n@Flag() let other = 0\nvar unrelated: Bool"
+    Noir::SwiftSourceIndex.new(source).properties.map(&.name).should eq(["path"])
+  end
+
+  it "excludes static options and reads package access" do
+    source = "@Flag static var global = false\n@Option package var local: String"
+    Noir::SwiftSourceIndex.new(source).properties.map(&.name).should eq(["local"])
+  end
+
+  it "recognizes restricted setters on wrapped properties" do
+    source = "@Flag public private(set) var quiet = false\n@Option internal(set) var file: String"
+    Noir::SwiftSourceIndex.new(source).properties.map(&.name).should eq(["quiet", "file"])
+  end
+
+  it "strips backticks from escaped property identifiers" do
+    source = "@Argument var `default`: String"
+    Noir::SwiftSourceIndex.new(source).properties.first.name.should eq("default")
+  end
+
+  it "accepts comments inside qualified wrapper names" do
+    source = "@ArgumentParser /* module */ .Option var file: String"
+    Noir::SwiftSourceIndex.new(source).properties.first.wrapper.should eq("Option")
+  end
+
+  it "reads typed throws on closure signatures" do
+    ["(req: Request)", "req"].each do |params|
+      source = "run { #{params} async throws(MyError) -> String in req }"
+      index = Noir::SwiftSourceIndex.new(source)
+      index.closure_parameters(source.index!('{')).should eq(["req"])
+    end
+  end
+
+  it "preserves local names on explicit closure parameters" do
+    source = "run { (_ req: Request, _ context: Context) in work() }"
+    index = Noir::SwiftSourceIndex.new(source)
+    index.closure_parameters(source.index!('{')).should eq(["req", "context"])
+  end
+
+  it "requires exact external labels on Swift function references" do
+    index = Noir::SwiftSourceIndex.new("func show(_ input: Request, context ctx: Context) {}")
+    index.handler("show(_:context:)").not_nil!.parameter_names.should eq(["input", "ctx"])
+    index.handler("show(_:ctx:)").should be_nil
+    index.handler("show(input, ctx)").should be_nil
+    index.handler("show(_:)").should be_nil
+  end
+
+  it "selects one overload by labels and rejects unresolved ties" do
+    index = Noir::SwiftSourceIndex.new("func load(_ req: Request) {}; func load(other: Client) {}; func load(other: String) {}")
+    index.handler("load(_:)").not_nil!.parameter_names.should eq(["req"])
+    index.handler("load(other:)").should be_nil
+    index.handler("load").should be_nil
+  end
+
+  it "resolves type-relative method references with labels" do
+    source = "struct Controller { static func run(_ req: Request) {}; func boot() { register() } }"
+    index = Noir::SwiftSourceIndex.new(source)
+    scope = index.scope_at(source.index!("register"))
+    index.handler("Self.run(_:)", scope).not_nil!.name.should eq("run")
+    index.handler("Self.run(_:)").should be_nil
+  end
+
+  it "does not shift context positions after unrecognized syntax" do
+    index = Noir::SwiftSourceIndex.new("func show(@Wrapped input: Request, ctx: Context) {}")
+    index.calls.first.parameter_names.should eq(["_", "ctx"])
+  end
+
+  it "retains wrapper rows in non-ASCII source after multiline arguments" do
+    source = "let 이름 = 1\n@Option(\n help: \"값\"\n)\nprivate(set) var title: String\n"
+    Noir::SwiftSourceIndex.new(source).properties.first.row.should eq(4)
+  end
+
+  it "preserves label order through comments and line breaks" do
+    source = "func show(_ value: Request, on ctx: Context) {}; app.get(\"x\", use: show( _ : /* label */ on : ))"
+    index = Noir::SwiftSourceIndex.new(source)
+    ref = index.calls.find!(&.name.==("get")).argument("use").not_nil!
+    index.handler(ref).not_nil!.name.should eq("show")
+  end
+
+  it "keeps implicit closure arguments when the first call ends in in" do
+    source = "app.get { login($0.query[\"user\"]) }"
+    index = Noir::SwiftSourceIndex.new(source)
+    index.closure_param(source.index!('{')).should eq("$0")
+  end
 end

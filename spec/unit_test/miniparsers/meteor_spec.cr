@@ -24,4 +24,38 @@ describe Noir::Meteor do
       Meteor.subscribe("feed")
       JS
   end
+
+  it "visits only the server arm of a client guard" do
+    routes = Noir::Meteor.new(<<-JS).extract("app.js")
+      import {Meteor as M} from 'meteor/meteor'
+      if (M.isClient) M.methods({stub(){}}); else M.methods({live(){}})
+      if (!M.isServer) { M.methods({bad(){}}) } else { M.methods({ok(){}}) }
+      if (unrelated) {} else M.methods({unknown(){}})
+      JS
+    routes.map(&.path).should eq ["ws://meteor/method/live", "ws://meteor/method/ok"]
+  end
+
+  it "resolves static computed names without guessing runtime keys" do
+    routes = Noir::Meteor.new(<<-JS).extract("server.js")
+      const name = 'preview'
+      Meteor.methods({['save.item'](id){}, [name]: function(page){}, [getName()](){} })
+      JS
+    routes.map(&.path).should eq ["ws://meteor/method/save.item", "ws://meteor/method/preview"]
+    routes.map(&.arguments).should eq [["id"], ["page"]]
+  end
+
+  it "keeps computed WebApp properties separate and resolves constant publication keys" do
+    routes = Noir::Meteor.new(<<-JS).extract("server.js")
+      import { Meteor as Hub } from "meteor/meteor"
+      import { WebApp } from "meteor/webapp"
+      const key = "publish"
+      Hub['methods']({ sync() {} })
+      Hub[key]("items", function(limit) {})
+      Hub.startup(() => { const key = "other"; Hub[key]("shadow", function() {}) })
+      WebApp['handlers']['get']('/ok', (req,res)=>{})
+      WebApp['handlers.get']('/bad', (req,res)=>{})
+      WebApp[choose()].get('/dynamic', (req,res)=>{})
+      JS
+    routes.map(&.path).should eq %w[ws://meteor/method/sync ws://meteor/publication/items /ok]
+  end
 end

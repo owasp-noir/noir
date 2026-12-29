@@ -61,8 +61,12 @@ module Analyzer::Rust
 
     # Indexing adapters have already filtered the snapshot. Reuse that
     # order rather than repeating the Cargo and file-role checks in workers.
+    protected def indexed_scan_files : Array(String)?
+      @accepted_rust_files
+    end
+
     protected def ordered_file_scan(&block : String -> T?) : Array(T) forall T
-      files = @accepted_rust_files
+      files = indexed_scan_files
       return super(&block) unless files
       ordered_parallel_analyze(files) do |path|
         value = nil.as(T?)
@@ -342,7 +346,7 @@ module Analyzer::Rust
       args = Noir::TreeSitter.field(call, "arguments")
       return unless args
       Noir::TreeSitter.each_named_arg(args) do |child|
-        case Noir::TreeSitter.node_type(child)
+        case Noir::TreeSitter.rust_node_type(child)
         when "identifier", "scoped_identifier"
           return Noir::TreeSitter.node_text(child, source)
         end
@@ -364,7 +368,7 @@ module Analyzer::Rust
     # The first named child of `node` whose type is `type`.
     protected def find_named_child(node : LibTreeSitter::TSNode, type : String) : LibTreeSitter::TSNode?
       Noir::TreeSitter.each_named_child(node) do |child|
-        return child if Noir::TreeSitter.node_type(child) == type
+        return child if Noir::TreeSitter.rust_node_type(child) == type
       end
       nil
     end
@@ -395,7 +399,7 @@ module Analyzer::Rust
                                        depth : Int32 = 0) : Nil
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
 
-      case Noir::TreeSitter.node_type(node)
+      case Noir::TreeSitter.rust_node_type(node)
       when "function_item"
         unless RustEngine.inside_test_region?(node, test_regions)
           if name_node = Noir::TreeSitter.field(node, "name")
@@ -448,7 +452,7 @@ module Analyzer::Rust
     # would put every route on the `Router::new()` line.
     protected def call_line(call : LibTreeSitter::TSNode) : Int32
       fn_node = Noir::TreeSitter.field(call, "function")
-      if fn_node && Noir::TreeSitter.node_type(fn_node) == "field_expression" && (field = Noir::TreeSitter.field(fn_node, "field"))
+      if fn_node && Noir::TreeSitter.rust_node_type(fn_node) == "field_expression" && (field = Noir::TreeSitter.field(fn_node, "field"))
         return Noir::TreeSitter.node_start_row(field) + 1
       end
       Noir::TreeSitter.node_start_row(call) + 1
@@ -481,7 +485,7 @@ module Analyzer::Rust
       named = [] of LibTreeSitter::TSNode
       Noir::TreeSitter.each_named_child(node) { |c| named << c }
       named.each_with_index do |child, idx|
-        if Noir::TreeSitter.node_type(child) == "attribute_item"
+        if Noir::TreeSitter.rust_node_type(child) == "attribute_item"
           pair_function = find_paired_function(named, idx + 1)
           block.call(child, pair_function) if pair_function
         end
@@ -495,7 +499,7 @@ module Analyzer::Rust
     protected def find_paired_function(named : Array(LibTreeSitter::TSNode), start : Int32) : LibTreeSitter::TSNode?
       (start...named.size).each do |i|
         next_node = named[i]
-        case Noir::TreeSitter.node_type(next_node)
+        case Noir::TreeSitter.rust_node_type(next_node)
         when "function_item"
           return next_node
         when "attribute_item", "line_comment", "block_comment"
@@ -515,7 +519,7 @@ module Analyzer::Rust
 
     protected def string_literal_content(node : LibTreeSitter::TSNode, source : String) : String?
       16.times do
-        case Noir::TreeSitter.node_type(node)
+        case Noir::TreeSitter.rust_node_type(node)
         when "string_literal", "raw_string_literal"
           return string_content(node, source)
         when "reference_expression"
@@ -524,7 +528,7 @@ module Analyzer::Rust
           node = Noir::TreeSitter.first_named_arg(node) || return
         when "call_expression"
           fn = Noir::TreeSitter.field(node, "function") || return
-          return unless Noir::TreeSitter.node_type(fn) == "field_expression"
+          return unless Noir::TreeSitter.rust_node_type(fn) == "field_expression"
           field = Noir::TreeSitter.field(fn, "field") || return
           return unless Noir::TreeSitter.node_text(field, source).in?("to_owned", "to_string", "as_str", "into")
           args = Noir::TreeSitter.field(node, "arguments") || return
@@ -543,7 +547,7 @@ module Analyzer::Rust
     # A constant it cannot pin down (a macro value, an associated const,
     # one outside the scan, one a block or inline `mod` may shadow) is nil.
     protected def resolve_rust_str(node : LibTreeSitter::TSNode, source : String, from_path : String) : String?
-      case Noir::TreeSitter.node_type(node)
+      case Noir::TreeSitter.rust_node_type(node)
       when "string_literal", "raw_string_literal"
         string_content(node, source)
       when "parenthesized_expression", "reference_expression", "call_expression"
@@ -553,7 +557,7 @@ module Analyzer::Rust
         # In a local macro body $crate is the defining crate, never a
         # caller-provided variable. Leave every other metavariable opaque.
         ref = ref.lchop('$') if ref.starts_with?("$crate::")
-        return if rust_block_scoped?(node, ref.lchop("::").split("::").first, source)
+        return if rust_block_scoped?(node, ref.lchop("::").partition("::")[0], source)
         rust_const_str(ref, from_path, 0)
       end
     end
@@ -570,16 +574,19 @@ module Analyzer::Rust
     # Whether an enclosing block or inline `mod` may bind `head` differently
     # from the file's top level (a local `const`, `static`, `use` or `mod`).
     private def rust_block_scoped?(node : LibTreeSitter::TSNode, head : String, source : String) : Bool
-      word = /\b#{Regex.escape(head)}\b/
+      word = nil.as(Regex?)
       while parent = Noir::TreeSitter.parent(node)
-        case Noir::TreeSitter.node_type(parent)
+        case Noir::TreeSitter.rust_node_type(parent)
         when "mod_item"
           return true
         when "block"
           Noir::TreeSitter.each_named_child(parent) do |item|
-            case Noir::TreeSitter.node_type(item)
+            case Noir::TreeSitter.rust_node_type(item)
             when "const_item", "static_item", "use_declaration", "mod_item"
-              return true if Noir::TreeSitter.node_text(item, source).matches?(word)
+              text = Noir::TreeSitter.node_text(item, source)
+              next unless text.includes?(head)
+              word ||= /\b#{Regex.escape(head)}\b/
+              return true if text.matches?(word)
             end
           end
         end
@@ -609,7 +616,7 @@ module Analyzer::Rust
     # keeps a same-named impl method or cfg twin from standing in for it.
     protected def top_level_fn_at(root : LibTreeSitter::TSNode, line : Int32) : LibTreeSitter::TSNode?
       Noir::TreeSitter.each_named_child(root) do |item|
-        next unless Noir::TreeSitter.node_type(item) == "function_item"
+        next unless Noir::TreeSitter.rust_node_type(item) == "function_item"
         name_node = Noir::TreeSitter.field(item, "name") || next
         return item if Noir::TreeSitter.node_start_row(name_node) + 1 == line
       end
@@ -741,7 +748,7 @@ module Analyzer::Rust
       names = [] of String
       params = Noir::TreeSitter.field(function, "type_parameters") || return names
       Noir::TreeSitter.each_named_child(params) do |param|
-        node = Noir::TreeSitter.node_type(param) == "type_identifier" ? param : (Noir::TreeSitter.field(param, "left") || Noir::TreeSitter.field(param, "name"))
+        node = Noir::TreeSitter.rust_node_type(param) == "type_identifier" ? param : (Noir::TreeSitter.field(param, "left") || Noir::TreeSitter.field(param, "name"))
         names << Noir::TreeSitter.node_text(node, source) if node
       end
       names
@@ -776,7 +783,7 @@ module Analyzer::Rust
     @rust_crate_roots : Tuple(Hash(String, String), Set(String))?
     @rust_imports_by_file = {} of String => Noir::RustUseImports::Imports
     @rust_resolve_mutex = Mutex.new
-    @rust_resolve_memo = {} of String => Tuple(String, String)?
+    @rust_resolve_memo = {} of Tuple(RustItemKind, String, String) => Tuple(String, String)?
 
     enum RustItemKind
       Fn
@@ -816,7 +823,7 @@ module Analyzer::Rust
     # imported that way and still unresolved comes from outside the scan,
     # so a same-named struct of the scan must not stand in for it.
     protected def rust_imported?(name : String, from_path : String) : Bool
-      from = rust_rs_files[Noir::PathScope.expand(from_path)]? || return false
+      from = scanned_rust_path(from_path) || return false
       imports = rust_imports(from)
       imports.names.has_key?(name) || imports.ambiguous.includes?(name)
     end
@@ -849,14 +856,14 @@ module Analyzer::Rust
       Noir::TreeSitter.parse_rust(source) do |root|
         crate_is_test_only = false
         Noir::TreeSitter.each_named_child(root) do |item|
-          next unless Noir::TreeSitter.node_type(item) == "inner_attribute_item"
+          next unless Noir::TreeSitter.rust_node_type(item) == "inner_attribute_item"
           crate_is_test_only ||= Noir::RustCfg.test_only_attribute?(Noir::TreeSitter.node_text(item, source))
         end
         next if crate_is_test_only
 
         attrs = [] of String
         Noir::TreeSitter.each_named_child(root) do |item|
-          item_type = Noir::TreeSitter.node_type(item)
+          item_type = Noir::TreeSitter.rust_node_type(item)
           if item_type == "attribute_item"
             attrs << Noir::TreeSitter.node_text(item, source)
             next
@@ -871,7 +878,7 @@ module Analyzer::Rust
           name = Noir::TreeSitter.node_text(name_node, source).lchop("r#")
           names << name
           type_node = Noir::TreeSitter.field(item, "type") || next
-          unless Noir::TreeSitter.node_type(type_node).in?("type_identifier", "scoped_type_identifier")
+          unless Noir::TreeSitter.rust_node_type(type_node).in?("type_identifier", "scoped_type_identifier")
             targets.delete(name)
             ambiguous << name
             next
@@ -903,8 +910,8 @@ module Analyzer::Rust
     # `{file, leaf}` of the item `ref` names from `from_path`, memoised per
     # `(kind, file, ref)`.
     private def resolve_rust_item(ref : String, from_path : String, kind : RustItemKind) : Tuple(String, String)?
-      from = rust_rs_files[Noir::PathScope.expand(from_path)]? || return
-      key = "#{kind}\0#{from}\0#{ref}"
+      from = scanned_rust_path(from_path) || return
+      key = {kind, from, ref}
       memo = @rust_resolve_mutex.synchronize { @rust_resolve_memo.has_key?(key) ? {@rust_resolve_memo[key]} : nil }
       return memo[0] if memo
       found = resolve_rust_ref(ref, from, kind, Set(String).new)
@@ -919,7 +926,8 @@ module Analyzer::Rust
     private def resolve_rust_ref(ref : String, from : String, kind : RustItemKind,
                                  visited : Set(String)) : Tuple(String, String)?
       return unless visit?(visited, "#{from}\0#{ref}")
-      parts = ref.gsub(/\s+/, "").lchop("::").split("::").reject(&.empty?).map(&.lchop("r#"))
+      parts = ref.gsub(/\s+/, "").split("::", remove_empty: true)
+      parts.map!(&.lchop("r#")) if ref.includes?('#')
       return if parts.empty?
       imports = rust_imports(from)
       if parts.size == 1
@@ -953,9 +961,8 @@ module Analyzer::Rust
 
     private def resolve_rust_path(parts : Array(String), from : String, kind : RustItemKind,
                                   visited : Set(String)) : Tuple(String, String)?
-      parts = parts.map(&.lchop("r#"))
       return if parts.size < 2
-      rest = parts.dup
+      rest = parts.map(&.lchop("r#"))
       head = rest.shift
       module_file = case head
                     when "crate" then rust_crate_root_of(from)
@@ -969,8 +976,29 @@ module Analyzer::Rust
         module_file = rust_parent_module(module_file) || return
       end
       leaf = rest.pop? || return
-      rest.each do |segment|
-        module_file = rust_child_module(module_file, segment) || return
+      rest.each_with_index do |segment, index|
+        if child = rust_child_module(module_file, segment)
+          module_file = child
+          next
+        end
+
+        # A facade can rename a module, not just the final item. Resolve
+        # the remaining path in the exporting module's scope. Bound cycles
+        # even when each alias expansion would grow the suffix.
+        imports = rust_imports(module_file)
+        return if imports.ambiguous.includes?(segment) || imports.mods.includes?(segment)
+        return unless visit?(visited, "#{module_file}\0module\0#{segment}")
+        suffix = (rest[(index + 1)..] + [leaf]).join("::")
+        if imports.pub_names.includes?(segment) && (full = imports.names[segment]?)
+          return resolve_rust_ref("#{full}::#{suffix}", module_file, kind, visited)
+        end
+        candidate = nil
+        imports.pub_globs.each do |glob|
+          found = resolve_rust_ref("#{glob}::#{segment}::#{suffix}", module_file, kind, visited) || next
+          return if candidate && candidate != found
+          candidate = found
+        end
+        return candidate
       end
       return {module_file, leaf} if rust_defines?(kind, module_file, leaf)
       return unless visit?(visited, "#{module_file}\0#{leaf}")
@@ -994,8 +1022,19 @@ module Analyzer::Rust
     protected def rust_imports(file : String, source : String? = nil) : Noir::RustUseImports::Imports
       cached = @rust_resolve_mutex.synchronize { @rust_imports_by_file[file]? }
       return cached if cached
-      imports = Noir::RustUseImports.parse(source || rust_source(file))
+      imports = parse_rust_imports(file, source || rust_source(file))
       @rust_resolve_mutex.synchronize { @rust_imports_by_file[file] ||= imports }
+    end
+
+    # Adapters can collect owned metadata while the import tree is live.
+    protected def parse_rust_imports(file : String, source : String) : Noir::RustUseImports::Imports
+      Noir::RustUseImports.parse(source)
+    end
+
+    # Registered paths are usually already absolute and normalized.
+    private def scanned_rust_path(path : String) : String?
+      files = rust_rs_files
+      files[path]? || files[Noir::PathScope.expand(path)]?
     end
 
     # Expanded path => scanned path of every `.rs` file in the scan.
@@ -1199,7 +1238,7 @@ module Analyzer::Rust
     private def build_fn_ranges(root : LibTreeSitter::TSNode, source : String) : Array(Tuple(Int32, Int32, String))
       ranges = [] of Tuple(Int32, Int32, String)
       walk(root) do |n|
-        next unless Noir::TreeSitter.node_type(n) == "function_item"
+        next unless Noir::TreeSitter.rust_node_type(n) == "function_item"
         name_node = Noir::TreeSitter.field(n, "name")
         next unless name_node
         s = LibTreeSitter.ts_node_start_byte(n).to_i

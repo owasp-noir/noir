@@ -303,7 +303,12 @@ module Noir::GoRequestParamExtractor
     params
   end
 
-  # Only these operations can emit parameters in the framework binding walk.
+  # A framework helper may forward a string argument to a request accessor.
+  # Do not seed the helper walk with every handler containing a literal key.
+  KEY_SIGNATURE = /\bfunc\s+(?:\([^)]*\)\s*)?\w+\s*(?:\[[^\]]*\]\s*)?\([^)]*\bstring\b/
+  KEY_READ      = /Query|Header|Form|Cookie|Param|PathValue|Get|Peek|PostArgs|Queries/
+
+  # Binding operations can emit parameters without a string argument.
   # Include any reference to a potential helper, even a value or a comment.
   # Exact call resolution happens in collect_params_in_body.
   BINDING_READ = /Bind|Decode|Unmarshal|ReadAll/
@@ -327,11 +332,10 @@ module Noir::GoRequestParamExtractor
 
   private def build_binding_helpers(files) : Set(String)?
     reachable = Set(String).new
-    # Without a binding operation there is no seed for the reverse walk.
-    # Avoid populating the body cache for an entire query-only project.
+    # Skip the reverse walk if there are no binders or string-key helpers.
     has_read = files.any? do |path, source|
       next false if path.ends_with?("_test.go")
-      source.matches?(BINDING_READ)
+      source.matches?(BINDING_READ) || (source.includes?("string") && source.matches?(KEY_SIGNATURE) && source.matches?(KEY_READ))
     rescue
       return
     end
@@ -369,7 +373,7 @@ module Noir::GoRequestParamExtractor
   private def index_binding_helper(name, fn, reachable, candidates)
     signature = fn.source.match(HELPER_PARAMS) || return
     return unless request_helper?(signature[1], framework: true, fiber: true)
-    if fn.source.matches?(BINDING_READ)
+    if fn.source.matches?(BINDING_READ) || (signature[1].includes?("string") && fn.source.matches?(KEY_READ))
       reachable << name
     else
       candidates << {name, fn.source}
@@ -397,7 +401,7 @@ module Noir::GoRequestParamExtractor
       return [] of Param unless mentions_helper?(text, helpers)
     end
     dir = File.dirname(file)
-    constants = text.includes?("Method") ? resolver.constants(dir) : Hash(String, String).new
+    constants = text.includes?("Method") || !helpers.try(&.empty?) ? resolver.constants(dir) : Hash(String, String).new
     ctx = Context.new(resolver, file, lines, constants, destinations: destinations)
     result = [] of Param
     named = text.lstrip.matches?(HELPER_PARAMS)
@@ -593,7 +597,7 @@ module Noir::GoRequestParamExtractor
 
     visit_key = "#{fn.file_path}:#{fn.start_row}"
     return if visiting.includes?(visit_key)
-    if resolver && resolver.framework && (reads = resolver.forwarded_bindings(fn))
+    if resolver && resolver.framework && arg_bindings.empty? && (reads = resolver.forwarded_bindings(fn))
       reads.each do |binding|
         dest = destinations.fetch(binding.parameter, binding.fallback)
         append_params(sink, GoBinding.params(binding.kind, http_method, dest, resolver.structs))
@@ -671,10 +675,19 @@ module Noir::GoRequestParamExtractor
     decoded_reads = consumed_byte_reads(body, source, ctx)
     if adapter = context_framework(ctx.resolver.try(&.framework))
       guard = framework_guard(body, source, ctx, adapter)
+      keyed = ctx.parameter_bindings.try { |bindings| !bindings.empty? }
     end
     reachable_nodes(body, source, http_method, guard || ctx.scope.try(&.requests) || ctx.requests, ctx.route_path) do |node|
       flow.try &.mark_reachable(node)
       type = Noir::TreeSitter.node_type(node)
+      # Direct accessor reads belong to the adapter. Here we also know
+      # which literal strings reached a helper at this particular call.
+      if adapter && keyed && type.in?("call_expression", "index_expression")
+        if (read = context_read(node, source, ctx, adapter)).is_a?(Tuple)
+          name, kind = read
+          push_param(sink, Param.new(name, "", GoContextReads.param_type(kind, http_method)), seen)
+        end
+      end
       # `items := r.Form["i"]` reads the form outside any call.
       if type == "index_expression" && !ctx.resolver.try(&.framework)
         request_read(node, source, http_method, ctx).try { |param| push_param(sink, param, seen) }
@@ -1275,14 +1288,29 @@ module Noir::GoRequestParamExtractor
   private def helper_bindings(fn : Noir::GoCalleeExtractor::FunctionBody, call : LibTreeSitter::TSNode, source : String, ctx : Context) : Hash(String, String)
     bindings = Hash(String, String).new
     list = fn.source.match(HELPER_PARAMS).try(&.[1]) || return bindings
+    adapter = context_framework(ctx.resolver.try(&.framework))
+    if adapter
+      return bindings unless list.includes?("string")
+      # A local callable with the same name is not the package helper.
+      function = TS.field(call, "function") || return bindings
+      if TS.node_type?(function, "identifier") && request_local(TS.node_text(function, source), function, source, ctx)
+        return bindings
+      end
+    end
     # `param, defaultValue string` names two parameters of one type.
-    names = list.split(',').map { |part| part.strip.split(/\s+/).first? || "" }
+    parameters = list.split(',')
+    names = parameters.map { |part| part.strip.split(/\s+/).first? || "" }
     args = Noir::TreeSitter.field(call, "arguments") || return bindings
     index = 0
     Noir::TreeSitter.each_named_arg(args) do |arg|
       name = names[index]?
       index += 1
       next unless name && name.matches?(/\A[A-Za-z_]\w*\z/)
+      if adapter && (match = parameters[index - 1].match(/\.(Context|Ctx|Request)\s*\z/))
+        expected = match[1] == "Request" ? :request : :context
+        return Hash(String, String).new unless context_origin(arg, source, ctx, adapter) == expected
+        next
+      end
       value = request_key(arg, source, ctx)
       bindings[name] = value if value
     end

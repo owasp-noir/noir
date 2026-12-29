@@ -10,3 +10,8 @@ pub fn main() void {
     _ = example;
     _ = example_source;
 }
+
+test "CLI examples" {
+    const cli = @import("cli");
+    _ = std.process.argsAlloc(allocator);
+}

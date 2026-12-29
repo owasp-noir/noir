@@ -30,4 +30,28 @@ describe Noir::GoogleFunctionsFramework do
       JS
     Noir::GoogleFunctionsFramework.extract(source, "index.cjs").map(&.name).should eq(["live"])
   end
+
+  it "rejects destructuring from a nested export" do
+    source = <<-JS
+      const {http} = require('@google-cloud/functions-framework').other
+      http('hidden', fn)
+      JS
+    Noir::GoogleFunctionsFramework.extract(source, "index.js").should be_empty
+  end
+
+  it "accepts only static HTTP members on a known namespace" do
+    source = <<-JS
+      import * as ff from '@google-cloud/functions-framework'
+      const key = 'http'
+      let dynamic = 'http'
+      ff[key]('first', fn)
+      ff['http']('second', fn)
+      ff /* note */ .http('third', fn)
+      ff[dynamic]('mutable', fn)
+      ff[later]('early', fn)
+      const later = 'http'
+      other[key]('foreign', fn)
+      JS
+    Noir::GoogleFunctionsFramework.extract(source, "index.js").map(&.name).should eq %w[first second third]
+  end
 end

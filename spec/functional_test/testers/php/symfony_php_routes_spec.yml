@@ -1,0 +1,114 @@
+# Symfony routing configuration written in PHP: `Routes::config([...])`, a
+# plain returned array, a RoutingConfigurator closure and a Kernel. URLs and
+# methods follow what symfony/framework-bundle 7.4 serves for each of these
+# forms. Not reported, by the exact count: excluded, dev-only,
+# commented-out and shadowed routes, a route whose name a later one takes or may
+# take, a bundle's routes that nothing imports, another locale's prefix, the
+# unprefixed controller paths, and what a reader cannot be sure of (a computed
+# path or method list, a loop, a collection whose prefix depends on a
+# condition, a routing file at an unreadable prefix).
+fixture: fixtures/php/symfony_php_routes/
+counts: {techs: 2, endpoints: 56}
+endpoints:
+  # Imported directory, a prefix from a PHP array.
+  - {url: "/shop/cart", method: GET}
+  - url: "/api/v2/jobs/{id}"
+    method: GET
+    params:
+      - {name: id, type: path}
+  # Declared routes, `[X::class, 'm']` and `X::class.'::m'` controllers.
+  - url: "/ping"
+    method: GET
+    params:
+      - {name: q, type: query}
+  - url: "/ping"
+    method: POST
+    params:
+      - {name: q, type: query}
+  - url: "/feed.{format}"
+    method: ANY
+    params:
+      - {name: format, type: path}
+      - {name: q, type: query}
+  # A plain returned array: `when@prod` counts, `when@dev` and a comment do not.
+  - url: "/plain/one/{id}"
+    method: GET
+    params:
+      - {name: id, type: path}
+      - {name: q, type: query}
+  - {url: "/plain/about", method: GET}
+  - {url: "/plain/over", method: GET}
+  - {url: "/plain/when-prod", method: GET}
+  # One directory imported twice under different names.
+  - {url: "/t1/item", method: GET}
+  - {url: "/t2/item", method: GET}
+  - {url: "/t2nl/item", method: GET}
+  # An import that sets the methods.
+  - {url: "/verbs/act", method: PATCH}
+  # `array()` and a concatenated path.
+  - {url: "/long-array", method: GET}
+  - {url: "/long-array", method: POST}
+  # A closure that takes the RoutingConfigurator.
+  - url: "/fluent/ping"
+    method: GET
+    params:
+      - {name: q, type: query}
+  - url: "/fluent/chain/{id}"
+    method: POST
+    params:
+      - {name: id, type: path}
+  - url: "/fluent/chain/{id}"
+    method: PUT
+    params:
+      - {name: id, type: path}
+  - {url: "/fluent/invoke", method: GET}
+  - {url: "/fl/about", method: GET}
+  - {url: "/fl/over", method: GET}
+  - {url: "/verb-const", method: DELETE}
+  - {url: "/fluent-mod/list", method: GET}
+  # `__DIR__` and `dirname(__DIR__, 2)` resources; a localized prefix takes only
+  # its own locale of each route.
+  - {url: "/abs/item", method: GET}
+  - {url: "/en/word", method: GET}
+  - {url: "/nl/woord", method: GET}
+  - {url: "/noslash", method: GET}
+  # `/moved-old` and `/named/cart` lose their names to these, `/named/leaf` its
+  # own to `/outer/deep/leaf`.
+  - {url: "/moved-new", method: GET}
+  - {url: "/basket", method: GET}
+  - {url: "/named/list", method: GET}
+  - {url: "/kind-new", method: GET}
+  # Localized routes of a PHP and a YAML file, and ones that set a locale, under
+  # a localized prefix: each at its own locale's only.
+  - {url: "/en/about", method: GET}
+  - {url: "/nl/over", method: GET}
+  - {url: "/en/terms", method: GET}
+  - {url: "/en/faq", method: GET}
+  - {url: "/nl/vragen", method: GET}
+  - {url: "/en/privacy", method: GET}
+  - {url: "/en/locale/class", method: GET}
+  - {url: "/nl/locale/defaults", method: GET}
+  - {url: "/locale/constant", method: GET}
+  # `type: directory` loads PHP and YAML files alike.
+  - {url: "/parts/one", method: GET}
+  - {url: "/parts/two", method: GET}
+  # One variable bound to two collections, and a nested one.
+  - {url: "/col-a/x", method: GET}
+  - {url: "/col-a/inner/y", method: GET}
+  - {url: "/col-b/x", method: GET}
+  # The collection's methods apply to the route added on it only.
+  - {url: "/grp/first", method: POST}
+  - {url: "/grp/chained", method: ANY}
+  # PHP imports PHP, which imports YAML and a directory; YAML imports PHP.
+  - {url: "/outer/php", method: GET}
+  - {url: "/outer/mid/yaml", method: GET}
+  - {url: "/outer/deep/leaf", method: GET}
+  - {url: "/viayaml/php", method: GET}
+  # Kernel::configureRoutes, after the default routes.
+  - {url: "/kernel/add", method: GET}
+  # A localized path and `when@prod` in YAML; config/routes.php beside
+  # config/routes.yaml is not loaded.
+  - {url: "/yaml/about", method: GET}
+  - {url: "/yaml/over", method: GET}
+  - {url: "/yaml/when-prod", method: GET}
+  - {url: "/home", method: GET}
