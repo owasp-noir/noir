@@ -35,7 +35,7 @@ module Analyzer::Java
     # before the `route(`.
     ROUTER_BLOCK_START_RE = /(?<![\w$])(?:route|nest|andRoute|andNest)\s*\(/
     # Do not consume route() itself: its builder can span several statements.
-    REGEX_ROUTE_CALL    = /(?<![\w$])(?:andRoute|route)\s*\((?=\s*(?:\(\s*)*(?:[\w$]+\s*\.\s*)*[\w$]+\s*[(,])|\.\s*(GET|POST|DELETE|PUT|PATCH|HEAD|OPTIONS)\s*\(/
+    REGEX_ROUTE_CALL    = /(?<![\w$])(?:andRoute|route)\s*\((?=\s*(?:\(\s*)*(?:new\s+)?(?:[\w$]+\s*\.\s*)*[\w$]+\s*[(,])|\.\s*(GET|POST|DELETE|PUT|PATCH|HEAD|OPTIONS)\s*\(/
     ROUTER_PREDICATE_RE = /(?<![\w$])(?:methods?|path|GET|POST|DELETE|PUT|PATCH|HEAD|OPTIONS)\s*\(/
 
     SPRING_WEB_BIND_PACKAGE      = "org.springframework.web.bind.annotation."

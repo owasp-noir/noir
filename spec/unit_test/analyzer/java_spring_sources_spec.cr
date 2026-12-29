@@ -608,3 +608,153 @@ describe "Java Spring router composition prefilter" do
     Noir::JavaRouterComposition.mount_candidate?(%(nest(path("/api"), () -> other.routes()))).should be_true
   end
 end
+
+describe "Java Spring router predicate arguments" do
+  it "binds each call independently at the registration line" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          static final String p = "/field";
+          static final String ROOT = "/api";
+          RequestPredicate endpoint(HttpMethod verb, final String p) {
+            return method(verb).and(path(ROOT + p));
+          }
+          RouterFunction<ServerResponse> routes() {
+            return route(endpoint(HttpMethod.GET, "/x"), this::load)
+              .andRoute(this.endpoint(HttpMethod.POST, "/y"), this::save);
+          }
+          Object load(ServerRequest req) { return req.queryParam("page"); }
+          Object save(ServerRequest req) { return req.headers().firstHeader("X-Trace"); }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url, e.params.map(&.name), e.details.code_paths.first.line} }.should eq([
+        {"GET", "/api/x", ["page"], 8},
+        {"POST", "/api/y", ["X-Trace"], 9},
+      ])
+    end
+  end
+
+  it "keeps argument order and constants in the correct file across wrappers" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        package demo;
+        import static rules.Filters.wrap;
+        class Routes {
+          static final String ROOT = "/caller";
+          RouterFunction<ServerResponse> routes() {
+            final RequestPredicate filter = wrap(ROOT + "/x", "/y");
+            return route(filter, this::read);
+          }
+        }
+        JAVA
+      "Filters.java" => <<-JAVA,
+        package rules;
+        class Filters {
+          static final String ROOT = "/rules";
+          static RequestPredicate wrap(String x, String y) { return pair(y, x); }
+          static RequestPredicate pair(String x, String y) { return GET(y).or(POST(ROOT + x)); }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url} }.should eq([{"GET", "/caller/x"}, {"POST", "/rules/y"}])
+    end
+  end
+
+  it "composes predicate arguments with exclusions and builder constraints" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          RequestPredicate without(RequestPredicate p, HttpMethod v) { return p.and(method(v).negate()); }
+          RequestPredicate writes(String path) { return POST(path); }
+          RouterFunction<ServerResponse> routes() {
+            return route().GET(without(GET("/a").or(POST("/b")), HttpMethod.POST), this::load)
+              .GET(writes("/bad"), this::load)
+              .POST(writes("/c"), this::save).build();
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url} }.should eq([{"GET", "/a"}, {"POST", "/c"}])
+    end
+  end
+
+  it "consumes nested paths only when the same wrapper is used as a prefix" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          RequestPredicate wrap(RequestPredicate value) { return value; }
+          RequestPredicate both(String a, String b) { return wrap(path(a).and(path(b))); }
+          RouterFunction<ServerResponse> routes() {
+            return nest(both("/a", "/b"), new Child().routes())
+              .andRoute(both("/a", "/b"), this::wrong);
+          }
+        }
+        JAVA
+      "Child.java" => <<-JAVA,
+        class Child {
+          RouterFunction<ServerResponse> routes() { return route(GET("/x"), this::read); }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url} }.should eq([{"GET", "/a/b/x"}])
+    end
+  end
+
+  it "recognizes predicate calls on newly constructed receivers" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          RouterFunction<ServerResponse> routes() {
+            return route(new Filters().match("/items"), this::read);
+          }
+        }
+        JAVA
+      "Filters.java" => <<-JAVA,
+        class Filters {
+          RequestPredicate match(String p) { return GET(p); }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url} }.should eq([{"GET", "/items"}])
+    end
+  end
+
+  it "retains the known OR alternative when a router parameter shadows a constant" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          static final String P = "/wrong";
+          RequestPredicate either(String p) { return GET("/known").or(POST(p)); }
+          RouterFunction<ServerResponse> routes(String P) {
+            return route(either(P), this::read);
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url} }.should eq([{"GET", "/known"}])
+    end
+  end
+
+  it "distinguishes arities and stops at overload ambiguity, cycles or dynamic arguments" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          RequestPredicate read(String p) { return GET(p); }
+          RequestPredicate read(HttpMethod v) { return custom(v); }
+          RequestPredicate read() { return read("/known", HttpMethod.GET); }
+          RequestPredicate read(String p, HttpMethod v) { return path(p).and(method(v)); }
+          RequestPredicate loop(String p) { return loop(p + "/more"); }
+          RouterFunction<ServerResponse> routes(String unknown) {
+            return route(read("/ambiguous"), this::wrong)
+              .andRoute(loop("/cycle"), this::wrong)
+              .andRoute(read(unknown, HttpMethod.POST), this::wrong)
+              .andRoute(read(), this::read);
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url} }.should eq([{"GET", "/known"}])
+    end
+  end
+end
