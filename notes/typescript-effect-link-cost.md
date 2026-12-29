@@ -67,3 +67,19 @@ The original comparison uses `100 × (median(after_ms) / median(before_ms) − 1
 TeamWarp and Effect Worker had negative median paired changes in both orders. The other three projects changed direction across orders. Effect Warehouse App also changed direction with the choice of summary. The measurements alone cannot separate execution order from changes in load on the shared machine.
 
 For JSON Resume, omitting one pair at a time gave 30 estimates of the paired median, ranging from +1.71% to +2.84%. No single pair explains the increase, but the difference between orders makes a consistent slowdown uncertain. Managed bytes fell in all 30 pairs, with a median paired change of −17.52%. These checks reuse the original measurements and add no independent runs.
+
+### How sensitive are the wall-time estimates?
+
+Omitting one pair leaves 14 observations in one execution order and 15 in the other. To keep the counts equal, omit one pair from each order and take the median of the remaining 28 percentage changes. The 15 × 15 choices give 225 overlapping subsets, each with 14 pairs in each order. Their range describes sensitivity to omissions in this archive. It cannot estimate uncertainty across new runs.
+
+For a separate check, sort all 30 paired percentage changes for each project and take the 10th and 21st values, counting from one. For independent continuous observations with a common median, this interval covers that median with probability 95.72% under repeated sampling. This coverage applies to each project separately. Shared load and alternating execution order can violate those assumptions, so treat these bounds as descriptive.
+
+| Project | Paired median | Range after balanced omissions | Subsets with a negative median | 10th to 21st values |
+|---|---:|---:|---:|---:|
+| JSON Resume | +2.28% | +1.57% to +3.09% | 0/225 | −15.48% to +16.25% |
+| Motel | −8.26% | −11.29% to −3.63% | 225/225 | −27.01% to +5.20% |
+| Effect Warehouse App | +0.93% | −3.14% to +2.54% | 63/225 | −17.36% to +22.40% |
+| TeamWarp | −28.09% | −29.98% to −26.36% | 225/225 | −37.99% to −8.99% |
+| Effect Worker | −18.35% | −20.27% to −16.15% | 225/225 | −32.29% to +2.85% |
+
+JSON Resume's median stayed positive in all 225 subsets, yet the interval from the full sample spans zero. The data leave both a slowdown and a speedup plausible. TeamWarp is the only project whose wall-time interval lies entirely below zero. Effect Warehouse App is the only one whose median changed sign across the subsets.
