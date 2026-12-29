@@ -91,6 +91,18 @@ describe Noir::PhpBlockParser do
     parser.literal(call.args.first.value).should be_nil
     parser.literal(call.args.last.value).should eq("끝")
   end
+
+  it "looks up attributed callback arguments without confusing nested callbacks" do
+    parser = Noir::PhpBlockParser.new(<<-PHP)
+      <?php
+      wrap(#[A('x,y')] static function() { return fn() => 2; },
+           other(), cb: #[B] fn() => 'value');
+      PHP
+    call = parser.calls.first
+    parser.closure(call.args.first.value).try(&.kind.closure?).should be_true
+    parser.closure(call.args[1].value).should be_nil
+    parser.closure(call.argument(2, "cb")).try(&.kind.arrow_fn?).should be_true
+  end
 end
 
 require "../../../src/miniparsers/php_route_extractor"
