@@ -59,8 +59,8 @@ module Noir::LuaCalleeExtractor
   # the real characters. Public String entry points are kept as thin overloads.
 
   def function_bodies(source : String, file_path : String) : Hash(String, FunctionBody)
-    offsets = Noir::CharOffsets.new(source)
-    function_bodies(offsets, Noir::CharOffsets.new(strip_non_code(offsets.chars)), file_path)
+    offsets = Noir::CharOffsets.new(source, paired_newlines: true)
+    function_bodies(offsets, code_offsets(offsets), file_path)
   end
 
   def function_bodies(offsets : Noir::CharOffsets, mask : Noir::CharOffsets, file_path : String) : Hash(String, FunctionBody)
@@ -78,7 +78,7 @@ module Noir::LuaCalleeExtractor
       end
     end
 
-    stripped.scan(/(?:^|[\n,{])\s*(?:local\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*function\b/) do |match|
+    stripped.scan(/(?:^|[\r\n,{])\s*(?:local\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*function\b/) do |match|
       function_index = mask.end(match) - "function".size
       next unless function_keyword_at?(chars, function_index)
 
@@ -100,7 +100,7 @@ module Noir::LuaCalleeExtractor
         scan_moonscript_line(line, file_path, start_line + offset, entries) unless line.blank?
       end
     else
-      offsets = Noir::CharOffsets.new(stripped)
+      offsets = Noir::CharOffsets.new(stripped, paired_newlines: true)
       stripped.scan(LUA_REFERENCE) do |call|
         next unless call[2]?
         name = normalize_name(call[1])
@@ -139,8 +139,18 @@ module Noir::LuaCalleeExtractor
       end
     end
 
-    line_end = content.index('\n', after_url) || content.size
-    {line_end, content.size}
+    {line_end_at(content, after_url), content.size}
+  end
+
+  # Stop at the first character of a line break, including a CRLF pair.
+  def line_end_at(source : String, start : Int32) : Int32
+    byte = source.char_index_to_byte_index(start) || return source.size
+    reader = Char::Reader.new(source, byte)
+    while reader.has_next? && !line_break?(reader.current_char)
+      reader.next_char
+      start += 1
+    end
+    start
   end
 
   private def first_open_paren_before(chars : Array(Char), start_index : Int32, end_index : Int32) : Int32?
@@ -171,7 +181,7 @@ module Noir::LuaCalleeExtractor
     return if body_end < body_start
 
     return {offsets.slice(body_start, body_end), offsets.line(body_start)} if offsets
-    {chars[body_start...body_end].join, line_number_for(chars, body_start)}
+    {chars[body_start...body_end].join, lua_line_number(chars, body_start)}
   end
 
   # Extract a MoonScript class-action value: everything from `value_start`
@@ -252,81 +262,71 @@ module Noir::LuaCalleeExtractor
     nil
   end
 
-  # Public String overload kept for callers outside this module.
+  def code_offsets(offsets : Noir::CharOffsets) : Noir::CharOffsets
+    return offsets unless needs_mask?(offsets.content)
+    Noir::CharOffsets.new(strip_non_code(offsets.chars), paired_newlines: true)
+  end
+
+  # The markers are ASCII. Avoid decoding or copying an unchanged input.
+  private def needs_mask?(source : String) : Bool
+    return true if source.byte_index('"') || source.byte_index('\'')
+    comments_or_brackets?(source)
+  end
+
+  def comments_or_brackets?(source : String) : Bool
+    return true if source.byte_index('-') && source.byte_index("--")
+    return false unless source.byte_index('[')
+    source.matches?(/\[=*\[/)
+  end
+
   def strip_non_code(source : String) : String
-    strip_non_code(source.chars)
+    needs_mask?(source) ? strip_non_code(source.chars) : source
   end
 
   def strip_non_code(chars : Array(Char)) : String
-    stripped = String::Builder.new(chars.size)
-    index = 0
-
-    while index < chars.size
-      char = chars[index]
-      if char == '-' && comment_start?(chars, index)
-        finish = skip_comment(chars, index, chars.size)
-        append_blanks(stripped, chars, index, finish)
-        index = finish
-        next
-      elsif char == '[' && long_bracket_start?(chars, index)
-        finish = skip_long_bracket(chars, index, chars.size)
-        append_string_placeholder(stripped, chars, index, finish, "[[]]")
-        index = finish
-        next
-      elsif char == '"' || char == '\''
-        finish = skip_short_string(chars, index, chars.size)
-        append_string_placeholder(stripped, chars, index, finish, char == '"' ? %("") : "''")
-        index = finish
-        next
-      end
-
-      stripped << char
-      index += 1
-    end
-
-    stripped.to_s
+    mask_source(chars, keep_strings: false)
   end
 
-  # Blank out comments and long-bracket (`[[ ]]`/`[=[ ]=]`) string bodies but
-  # PRESERVE short-string contents verbatim. Route analyzers need the path
-  # literals (`app:get("/login", …)`) intact while still suppressing `--`
-  # comments and here-strings that would otherwise leak phantom routes.
-  # Newlines are kept so line-anchored scans and line numbering stay aligned.
+  # Keep quoted strings verbatim in this view, but blank long strings
+  # and comments so that text inside them cannot be read as code.
   def strip_comments(source : String) : String
-    strip_comments(source.chars)
+    comments_or_brackets?(source) ? strip_comments(source.chars) : source
   end
 
   def strip_comments(chars : Array(Char)) : String
+    mask_source(chars, keep_strings: true)
+  end
+
+  # Both views preserve character positions and line endings. The code
+  # view retains placeholders for Lua calls with a single string argument.
+  private def mask_source(chars : Array(Char), *, keep_strings : Bool) : String
     stripped = String::Builder.new(chars.size)
     index = 0
-
     while index < chars.size
       char = chars[index]
       if char == '-' && comment_start?(chars, index)
         finish = skip_comment(chars, index, chars.size)
-        append_blanks(stripped, chars, index, finish)
-        index = finish
-        next
+        append_mask(stripped, chars, index, finish)
       elsif char == '[' && long_bracket_start?(chars, index)
         finish = skip_long_bracket(chars, index, chars.size)
-        append_blanks(stripped, chars, index, finish)
-        index = finish
-        next
+        append_mask(stripped, chars, index, finish, keep_strings ? "" : "[[]]")
       elsif char == '"' || char == '\''
         finish = skip_short_string(chars, index, chars.size)
-        cursor = index
-        while cursor < finish && cursor < chars.size
-          stripped << chars[cursor]
-          cursor += 1
+        if keep_strings
+          while index < finish
+            stripped << chars[index]
+            index += 1
+          end
+        else
+          append_mask(stripped, chars, index, finish, char == '"' ? %("") : "''")
         end
-        index = finish
+      else
+        stripped << char
+        index += 1
         next
       end
-
-      stripped << char
-      index += 1
+      index = finish
     end
-
     stripped.to_s
   end
 
@@ -387,7 +387,7 @@ module Noir::LuaCalleeExtractor
                  else
                    Math.min(index + "function".size, limit)
                  end
-        append_blanks(stripped, chars, index, finish)
+        append_mask(stripped, chars, index, finish)
         index = finish
         next
       end
@@ -532,6 +532,25 @@ module Noir::LuaCalleeExtractor
     token_is?(chars, index, finish, "function") && !identifier_part?(chars[finish]? || '\0')
   end
 
+  private def line_break?(char : Char) : Bool
+    char == '\n' || char == '\r'
+  end
+
+  private def lua_line_number(chars : Array(Char), limit : Int32) : Int32
+    line = 1
+    i = 0
+    while i < limit
+      char = chars[i]
+      if line_break?(char)
+        other = char == '\n' ? '\r' : '\n'
+        i += 1 if chars[i + 1]? == other
+        line += 1 if i < limit
+      end
+      i += 1
+    end
+    line
+  end
+
   private def comment_start?(chars : Array(Char), index : Int32) : Bool
     index + 1 < chars.size && chars[index] == '-' && chars[index + 1] == '-'
   end
@@ -541,7 +560,7 @@ module Noir::LuaCalleeExtractor
       skip_long_bracket(chars, index + 2, limit)
     else
       cursor = index
-      while cursor < limit && cursor < chars.size && chars[cursor] != '\n'
+      while cursor < limit && cursor < chars.size && !line_break?(chars[cursor])
         cursor += 1
       end
       cursor
@@ -590,20 +609,24 @@ module Noir::LuaCalleeExtractor
     nil
   end
 
-  private def append_string_placeholder(builder : String::Builder, chars : Array(Char),
-                                        start_index : Int32, finish_index : Int32, placeholder : String)
-    placeholder_index = 0
-    index = start_index
-    while index < finish_index && placeholder_index < placeholder.size
-      if chars[index] == '\n'
-        builder << '\n'
+  private def append_mask(builder : String::Builder, chars : Array(Char),
+                          index : Int32, finish : Int32, placeholder : String = "")
+    pos = 0
+    while index < finish && pos < placeholder.bytesize
+      char = chars[index]
+      if line_break?(char)
+        builder.write_byte(char.ord.to_u8)
       else
-        builder << placeholder[placeholder_index]
-        placeholder_index += 1
+        builder.write_byte(placeholder.byte_at(pos))
+        pos += 1
       end
       index += 1
     end
-    append_blanks(builder, chars, index, finish_index)
+    while index < finish
+      char = chars[index]
+      builder.write_byte(line_break?(char) ? char.ord.to_u8 : ' '.ord.to_u8)
+      index += 1
+    end
   end
 
   private def line_start_for(chars : Array(Char), index : Int32) : Int32

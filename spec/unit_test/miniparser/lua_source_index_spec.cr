@@ -164,4 +164,35 @@ describe Noir::LuaSourceIndex do
     calls.map(&.first.try(&.text)).should eq ["a", "c", nil]
     calls.first.first.try(&.finish).should eq source.index!(" ..")
   end
+
+  it "keeps an expression after a CR-terminated comment in the argument" do
+    source = "emit('a' -- note\r == 'b'\n)\remit('c' -- note\r .. 'd'\n)"
+    calls = Noir::LuaSourceIndex.new(source).calls
+    calls.map(&.first.try(&.text)).should eq [nil, "cd"]
+    calls.map(&.row).should eq [1, 4]
+    calls.last.close.should eq source.size - 1
+  end
+
+  it "keeps aligned raw and masked offsets after mixed line breaks" do
+    source = "-- 🐈\r\n\rwrite([=[\n\r가\r나\r\n다]=])\n\remit('x')"
+    index = Noir::LuaSourceIndex.new(source)
+    index.calls.map(&.row).should eq [3, 7]
+    index.calls.first.first.try(&.text).should eq "가\n나\n다"
+    index.calls.each do |call|
+      index.offsets.line(call.start).should eq call.row
+      index.mask.line(call.start).should eq call.row
+    end
+  end
+
+  it "reuses unchanged source views and stops shorthand at a CR" do
+    source = "local x = book[key]\remit(value)"
+    index = Noir::LuaSourceIndex.new(source)
+    index.mask.same?(index.offsets).should be_true
+    index.source.same?(source).should be_true
+    index.calls.first.row.should eq 2
+
+    text = "emit '가'\rmore()"
+    call = Noir::LuaSourceIndex.new(text).calls.first
+    call.limits(text, call.first.not_nil!.finish).should eq({text.index!('\r'), text.size})
+  end
 end

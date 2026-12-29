@@ -10,16 +10,30 @@ module Noir
   class CharOffsets
     getter content : String
 
-    def initialize(@content : String)
+    def initialize(@content : String, *, paired_newlines : Bool = false)
       # PCRE2 re-validates the whole subject as UTF-8 on every match unless
       # told not to; done once here, so a per-route `match` stays O(match).
       @match_options = content.valid_encoding? ? Regex::MatchOptions::NO_UTF_CHECK : Regex::MatchOptions::None
       bytes = content.to_slice
       @newlines = [] of Int32
       i = 0
-      while nl = bytes.index('\n'.ord.to_u8, i)
-        @newlines << nl
-        i = nl + 1
+      # Lua counts CR, LF, CRLF and LFCR as one line break each.
+      # Keep the usual LF-only byte search for other languages and LF files.
+      if paired_newlines && bytes.index('\r'.ord.to_u8)
+        while i < bytes.size
+          char = bytes[i]
+          if char == '\r'.ord || char == '\n'.ord
+            other = char == '\r'.ord ? '\n'.ord : '\r'.ord
+            i += 1 if bytes[i + 1]? == other
+            @newlines << i
+          end
+          i += 1
+        end
+      else
+        while nl = bytes.index('\n'.ord.to_u8, i)
+          @newlines << nl
+          i = nl + 1
+        end
       end
       @starts = nil.as(Array(Int32)?)
       unless content.bytesize == content.size
@@ -102,7 +116,7 @@ module Noir
       @content.to_unsafe[byte(char_pos)].unsafe_chr.ascii_whitespace?
     end
 
-    # 1-based line of `char_pos`; same answer as `Analyzer#line_number_for_index`.
+    # By default the 1-based line agrees with `Analyzer#line_number_for_index`.
     def line(char_pos : Int32) : Int32
       return 1 if char_pos <= 0
       limit = byte(char_pos)

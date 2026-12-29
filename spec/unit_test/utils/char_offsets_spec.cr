@@ -18,4 +18,15 @@ describe Noir::CharOffsets do
       offsets.match(/\Gx/, content.size - 1).should_not be_nil
     end
   end
+
+  it "counts paired newlines left to right only when requested" do
+    source = "가\r\n\rb\n\r\nc\r\rd"
+    paired = Noir::CharOffsets.new(source, paired_newlines: true)
+    default = Noir::CharOffsets.new(source)
+    %w[가 b c d].map { |s| paired.line(source.index!(s)) }.should eq [1, 3, 5, 7]
+    (0..source.size).each do |i|
+      default.line(i).should eq source[0, i].count('\n') + 1
+      paired.byte(i).should eq default.byte(i)
+    end
+  end
 end
