@@ -21,57 +21,112 @@ module Noir
     getter source : String { LuaCalleeExtractor.strip_comments(@raw) }
     getter raw : Array(Char)
     getter code : String
-    getter calls = [] of Call
+    getter calls : Array(Call)
     getter pairs = {} of Int32 => Int32
     getter offsets : CharOffsets
     getter mask : CharOffsets
 
-    CALL = /(?<![.\w:])(?:([A-Za-z_]\w*)\s*[:.]\s*)?([A-Za-z_]\w*)\s*(?=[("'\{]|\[\[)/
+    MASK_MARKER = /["']|--|\[=*\[/
 
     def initialize(content : String)
       @offsets = CharOffsets.new(content)
       @raw = @offsets.chars
-      @code = LuaCalleeExtractor.strip_non_code(@raw)
-      @mask = CharOffsets.new(@code)
+      @mask = if content.matches?(MASK_MARKER)
+                CharOffsets.new(LuaCalleeExtractor.strip_non_code(@raw))
+              else
+                @offsets
+              end
+      @code = @mask.content
       @masked_chars = @mask.chars
+      openers = index_delimiters
+      @calls = Array(Call).new(openers.size)
+      openers.each { |open| read_call(open) }
+    end
+
+    # Collect possible call sites while pairing delimiters so we can
+    # reserve space for calls and read their closing positions in order.
+    private def index_delimiters
       stack = [] of Int32
+      openers = [] of Int32
       @masked_chars.each_with_index do |char, i|
         case char
-        when '(', '[', '{' then stack << i
-        when ')', ']', '}' then stack.pop?.try { |left| @pairs[left] = i }
+        when '(', '{'
+          stack << i
+        when '['
+          stack << i
+          next unless @masked_chars[i + 1]? == '['
+        when ')', ']', '}'
+          stack.pop?.try { |left| @pairs[left] = i }
+          next
+        when '"', '\''
+          # The mask places both quotes at the start of a string.
+          next unless @masked_chars[i + 1]? == char
+        else
+          next
         end
+        last = before_space(i) - 1
+        openers << i if last >= 0 && identifier_char?(@masked_chars[last])
       end
-      @code.scan(CALL) do |match|
-        start = @mask.begin(match)
-        next if member_at?(start)
-        open = @mask.end(match)
-        parens = @masked_chars[open]? == '('
-        close = parens ? @pairs[open]? : nil
-        first = literal_at(parens ? open + 1 : open)
-        second = if first && @masked_chars[comma = skip_space(first.finish)]? == ','
-                   literal_at(comma + 1)
-                 end
-        @calls << Call.new(match[1]?, match[2], assigned_before(start), start,
-          @offsets.line(start), first, second, close)
+      openers
+    end
+
+    # Read at most a name and its receiver immediately before the opener.
+    # Delimiters in strings and comments are already hidden by the mask.
+    private def read_call(open : Int32)
+      finish = before_space(open)
+      name = identifier_start(finish) || return
+      start = name
+      separator = before_space(name) - 1
+      # A double colon terminates a label.
+      colon = separator >= 0 && @masked_chars[separator] == ':' &&
+              (separator == 0 || @masked_chars[separator - 1] != ':')
+      if colon || member_dot?(separator)
+        last = before_space(separator)
+        start = identifier_start(last) || return
+        return if member_at?(start)
+        receiver = @mask.slice(start, last)
       end
+
+      parens = @masked_chars[open] == '('
+      close = parens ? @pairs[open]? : nil
+      first = if parens
+                literal_at(open + 1, argument: true)
+              elsif token = string_at(open)
+                # In f "x" .. "y", concatenation applies to the call result.
+                token if token.text.valid_encoding?
+              end
+      second = if first && @masked_chars[comma = skip_space(first.finish)]? == ','
+                 literal_at(comma + 1, argument: parens)
+               end
+      @calls << Call.new(receiver, @mask.slice(name, finish), assigned_before(start), start,
+        @offsets.line(start), first, second, close)
+    end
+
+    private def before_space(pos : Int32) : Int32
+      while pos > 0 && @masked_chars[pos - 1].ascii_whitespace?
+        pos -= 1
+      end
+      pos
+    end
+
+    private def identifier_char?(char : Char) : Bool
+      char.ascii_alphanumeric? || char == '_'
+    end
+
+    private def identifier_start(finish : Int32) : Int32?
+      i = finish
+      while i > 0 && identifier_char?(@masked_chars[i - 1])
+        i -= 1
+      end
+      i if i < finish && !@masked_chars[i].ascii_number?
     end
 
     private def assigned_before(start : Int32) : String?
-      i = start - 1
-      chars = @masked_chars
-      while i >= 0 && chars[i].whitespace?
-        i -= 1
-      end
-      return unless i > 0 && chars[i] == '='
-      i -= 1
-      while i >= 0 && chars[i].whitespace?
-        i -= 1
-      end
-      finish = i + 1
-      while i >= 0 && (chars[i].alphanumeric? || chars[i] == '_')
-        i -= 1
-      end
-      @mask.slice(i + 1, finish) if finish > i + 1 && !member_at?(i + 1)
+      equals = before_space(start) - 1
+      return unless equals > 0 && @masked_chars[equals] == '='
+      finish = before_space(equals)
+      name = identifier_start(finish) || return
+      @mask.slice(name, finish) unless member_at?(name)
     end
 
     def skip_space(start : Int32) : Int32
@@ -85,30 +140,48 @@ module Noir
     # A space or a masked comment may separate a receiver from its dot.
     # Two dots are concatenation, so the next name starts a new expression.
     def member_at?(start : Int32) : Bool
-      i = start - 1
-      chars = @masked_chars
-      while i >= 0 && chars[i].whitespace?
-        i -= 1
-      end
-      i >= 0 && chars[i] == '.' && (i == 0 || chars[i - 1] != '.')
+      member_dot?(before_space(start) - 1)
     end
 
-    # A literal prefix of a dynamic expression is not a complete argument.
-    # Fold only chains of literal operands, without repeatedly copying them.
-    def literal_at(pos : Int32) : Literal?
-      part = string_at(skip_space(pos)) || return
+    private def member_dot?(i : Int32) : Bool
+      i >= 0 && @masked_chars[i] == '.' && (i == 0 || @masked_chars[i - 1] != '.')
+    end
+
+    # Grouping does not change the order of literal concatenation. Track
+    # nesting without recursion and append all operands to one buffer.
+    def literal_at(pos : Int32, *, argument : Bool = false) : Literal?
+      depth = 0
       builder = nil
+      pos = skip_space(pos)
       loop do
-        op = skip_space(part.finish)
-        break unless @masked_chars[op]? == '.'
-        return unless @masked_chars[op + 1]? == '.'
-        (builder ||= String::Builder.new) << part.text
-        part = string_at(skip_space(op + 2)) || return
+        while @masked_chars[pos]? == '('
+          depth += 1
+          pos = skip_space(pos + 1)
+        end
+        part = string_at(pos) || return
+        finish = part.finish
+        op = skip_space(finish)
+        while depth > 0 && @masked_chars[op]? == ')'
+          depth -= 1
+          finish = op + 1
+          op = skip_space(finish)
+        end
+        if @masked_chars[op]? == '.'
+          return unless @masked_chars[op + 1]? == '.'
+          (builder ||= String::Builder.new) << part.text
+          pos = skip_space(op + 2)
+          next
+        end
+        return unless depth == 0
+        # A comparison or another expression can start with a string.
+        if argument && (following = @masked_chars[op]?)
+          return unless following == ',' || following == ')'
+        end
+        # Adjacent literals can split a UTF-8 code point.
+        text = builder ? (builder << part.text).to_s : part.text
+        return unless text.valid_encoding?
+        return Literal.new(text, finish)
       end
-      # Lua strings can contain arbitrary bytes. Emit only complete UTF-8
-      # text, even when adjacent literals split a single code point.
-      part = Literal.new((builder << part.text).to_s, part.finish) if builder
-      part if part.text.valid_encoding?
     end
 
     private def string_at(start : Int32) : Literal?

@@ -96,4 +96,72 @@ describe Noir::LuaSourceIndex do
       Noir::LuaSourceIndex.new(source).calls.map(&.first.try(&.text)).should eq [nil, "next"]
     end
   end
+
+  it "folds nested groups across comments and keeps both argument boundaries" do
+    source = %q(emit((("\xEA") .. --[[join]] ("\176\128")), ("n" .. ("e" .. [[xt]])) ))
+    call = Noir::LuaSourceIndex.new(source).calls.first
+    call.first.try(&.text).should eq "가"
+    call.first.try(&.finish).should eq source.index!(',')
+    call.second.try(&.text).should eq "next"
+    call.second.try(&.finish).should eq source.size - 2
+    call.close.should eq source.size - 1
+  end
+
+  it "requires the whole argument to be a string expression" do
+    index = Noir::LuaSourceIndex.new(<<-LUA)
+      emit("a" == name)
+      emit("b" and false, "ignored")
+      emit("c" .. (suffix))
+      emit(("d"):upper())
+      emit("e", ("1") + 1)
+      emit("f", "g" .. "h" ~= value)
+      LUA
+    calls = index.calls.select { |call| call.name == "emit" }
+    calls.map(&.first.try(&.text)).should eq [nil, nil, nil, nil, "e", "f"]
+    calls.compact_map(&.second).should be_empty
+  end
+
+  it "shares grouped key parsing across field access and table iteration" do
+    index = Noir::LuaSourceIndex.new(%({[("a" .. ("b"))] = 1, [("c" == v)] = 2}))
+    index.field_at(1).try(&.text).should eq "ab"
+    index.fields(0).map(&.[0]).should eq ["ab"]
+    keys = [] of String
+    index.each_string_key { |key, _, _| keys << key }
+    keys.should eq ["ab"]
+  end
+
+  it "handles deep grouping without recursive calls" do
+    source = "emit(" + "(" * 10_000 + "'ok'" + ")" * 10_000 + ")"
+    call = Noir::LuaSourceIndex.new(source).calls.first
+    call.first.try(&.text).should eq "ok"
+    call.first.try(&.finish).should eq source.size - 1
+  end
+
+  it "keeps call names, receivers and assignments aligned around comments" do
+    source = <<-LUA
+      -- 설명
+      local value_2 = obj --[[ note ]] : emit_1 ("ok")
+      t . value = collect [[text]]
+      return prefix..obj.send{}..finish()
+      LUA
+    calls = Noir::LuaSourceIndex.new(source).calls
+    calls.map(&.name).should eq %w[emit_1 collect send finish]
+    calls.map(&.receiver).should eq ["obj", nil, "obj", nil]
+    calls.map(&.assigned).should eq ["value_2", nil, nil, nil]
+    calls.first.start.should eq source.index!("obj")
+    calls.first.row.should eq 2
+    calls[1].first.try(&.text).should eq "text"
+  end
+
+  it "skips nested member suffixes and numeric tokens" do
+    index = Noir::LuaSourceIndex.new(%(obj . store : put("x"); t[1] . read(); 42(); ok()))
+    index.calls.map(&.name).should eq ["ok"]
+  end
+
+  it "ends a shorthand argument before operators on the result" do
+    source = %q(::again:: emit "a" .. "b"; emit [[c]] .. suffix; emit "\x80")
+    calls = Noir::LuaSourceIndex.new(source).calls
+    calls.map(&.first.try(&.text)).should eq ["a", "c", nil]
+    calls.first.first.try(&.finish).should eq source.index!(" ..")
+  end
 end
