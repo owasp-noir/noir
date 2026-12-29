@@ -42,7 +42,6 @@ module Noir
       @skip_ranges = nil
       @masked_lines = nil
       @code_lines = nil
-      @source_bytesize = source.bytesize
       scan(0)
     end
 
@@ -79,7 +78,8 @@ module Noir
             when '}'
               depth -= 1
               return {i, true} if depth == 0
-            when '\n'
+            when '\n', '\r'
+              next unless line_end?(c, i - 1)
               # Recover incomplete holes at a column-zero declaration. Each
               # blank line is visited once. Comments and literals consume
               # their own newlines before this check can see them.
@@ -95,9 +95,18 @@ module Noir
       @masked[i] = @code[i] = ' '
     end
 
+    # Scala accepts CR, LF and CRLF. End a CRLF pair on its LF so that
+    # existing character offsets and comment spans remain unchanged.
+    @[AlwaysInline]
+    private def line_end?(c : Char, i : Int32) : Bool
+      c == '\n' || (c == '\r' && (i + 1 == @size || @code[i + 1] != '\n'))
+    end
+
     private def mask_line_comment(i : Int32) : Int32
-      while i < @size && @code[i] != '\n'
-        blank(i) unless @code[i] == '\r'
+      while i < @size
+        c = @code[i]
+        break if line_end?(c, i)
+        blank(i) unless c == '\r'
         i += 1
       end
       i
@@ -153,6 +162,14 @@ module Noir
             @code[i] = @code[i + 1] = ' ' if triple
             i += 2
             next
+          when '"'
+            # Scala 3 uses $" for a literal quote inside an interpolated
+            # string. Leave triple-quoted delimiters to the quote-run logic.
+            unless triple
+              @masked[i] = @masked[i + 1] = ' '
+              i += 2
+              next
+            end
           when '{'
             @masked[i] = ' '
             hole_start = i
@@ -177,12 +194,17 @@ module Noir
           end
           blank(i) unless c == '\n' || c == '\r'
         else
-          return {i + 1, false} if c == '\n'
+          return {i + 1, false} if line_end?(c, i)
           @masked[i] = ' ' unless c == '\r'
           return {i + 1, true} if c == '"'
-          if c == '\\' && i + 1 < @size && @code[i + 1] != '\n' && @code[i + 1] != '\r'
-            i += 1
-            @masked[i] = ' '
+          if c == '\\' && i + 1 < @size
+            # A backslash in a raw path can precede an interpolation.
+            # Only $$ escapes a dollar sign.
+            following = @code[i + 1]
+            unless following.in?('\n', '\r') || (interpolated && following == '$')
+              i += 1
+              @masked[i] = ' '
+            end
           end
         end
         i += 1
@@ -271,10 +293,44 @@ module Noir
     # `matching_delimiter`, `statement_end`, `skip_ranges` and `in_code?` come
     # from `Noir::MaskedLexer`. Only the Scala-specific views live here.
 
-    # Masking can only reduce the UTF-8 byte count. Reserve space once
-    # rather than growing the buffer while joining individual characters.
+    # The code view bounds both widths because structural masking only
+    # replaces characters with spaces. Share this calculation across views.
+    @line_capacity : Int32?
+
+    private def line_capacity : Int32
+      @line_capacity ||= begin
+        width = largest = 0
+        @code.each do |char|
+          if char == '\n'
+            largest = Math.max(largest, width)
+            width = 0
+          else
+            width += char.bytesize
+          end
+        end
+        Math.max(largest, width)
+      end
+    end
+
+    # Reuse a single line buffer, preserving String#lines semantics.
     private def render_lines(chars : Array(Char)) : Array(String)
-      String.build(@source_bytesize) { |io| chars.each { |char| io << char } }.lines
+      lines = [] of String
+      buffer = Bytes.new(line_capacity)
+      used = 0
+      chars.each do |char|
+        if char == '\n'
+          used -= 1 if used > 0 && buffer[used - 1] == '\r'.ord
+          lines << String.new(buffer[0, used])
+          used = 0
+        else
+          char.each_byte do |byte|
+            buffer[used] = byte
+            used += 1
+          end
+        end
+      end
+      lines << String.new(buffer[0, used]) if used > 0
+      lines
     end
 
     # Structural masked source split into lines (1:1 with `String#lines`).
