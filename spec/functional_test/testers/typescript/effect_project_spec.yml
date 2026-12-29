@@ -1,0 +1,13 @@
+fixture: fixtures/typescript/effect_project/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: "/api/v1/accounts"
+    method: "GET"
+  - url: "/api/v1/accounts/:id"
+    method: "PUT"
+    params:
+      - {name: "id", type: "path"}
+      - {name: "email", type: "json"}
+      - {name: "active", type: "json"}
+  - url: "/api/status"
+    method: "GET"

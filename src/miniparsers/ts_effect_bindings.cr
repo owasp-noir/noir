@@ -18,7 +18,9 @@ module Noir::TSContractExtractor
     getter shapes = {} of Pointer(Void) => EffectShape
     getter? from_key : Bool
 
-    def initialize(@source : String)
+    getter file : EffectFile?
+
+    def initialize(@source : String, @file : EffectFile? = nil)
       @from_key = @source.includes?("fromKey")
     end
 
@@ -60,7 +62,7 @@ module Noir::TSContractExtractor
     end
 
     def includes?(name : String)
-      name == "require" || @names.has_key?(name) || @verbs.has_key?(name) || @members.has_key?(name) || @operations.has_key?(name)
+      name == "require" || @file.try(&.imports.has_key?(name)) || @names.has_key?(name) || @verbs.has_key?(name) || @members.has_key?(name) || @operations.has_key?(name)
     end
 
     def [](name : String)
@@ -85,6 +87,9 @@ module Noir::TSContractExtractor
           local = TreeSitter.node_text(TreeSitter.field(spec, "alias") || name, @source)
           exported = TreeSitter.node_text(name, @source)
           value = !type_only && !type_keyword?(spec)
+          if value && (from.starts_with?("./") || from.starts_with?("../"))
+            @file.try { |file| file.imports[local] = {from, exported} }
+          end
           allowed = ROOTS.includes?(from) || from.starts_with?('.') || (from.in?("effect", "@effect/schema") && exported.in?("Schema", "Struct"))
           bind(local, exported, value && allowed)
           if value && EFFECT_VERBS.has_key?(exported) && ROOTS.any? { |root| from == "#{root}/HttpApiEndpoint" }
