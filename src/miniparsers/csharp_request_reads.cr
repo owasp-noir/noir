@@ -10,7 +10,7 @@ module Noir
     STRING    = /(?:"{3,}[^"\r\n]*"{3,}|@"(?:[^"]|"")*"|"(?:[^"\\\n]|\\.)*")/
     CONSTANT  = /\bconst\s+string\s+([A-Za-z_]\w*)\s*=\s*(#{STRING})\s*;/
     KEY       = /(?:#{STRING}|nameof\s*\(\s*(?:\w+\s*\.\s*)*\w+\s*\)|[A-Za-z_]\w*)/
-    READ      = /(?:\b[Rr]equest\s*\??\.\s*(Query|Headers|Cookies|Form)\s*\??\s*(?:\[|\.\s*(?:TryGetValue|ContainsKey)\s*\()|\.\s*(?:Try)?GetProperty\s*\()\s*(#{KEY})\s*(?=[\]),])/
+    READ      = /(?:\b(?:Request|request)\s*\??\.\s*(Query|Headers|Cookies|Form)\s*\??\s*(?:\[|\.\s*(?:TryGetValue|ContainsKey)\s*\()|\.\s*(?:Try)?GetProperty\s*\()\s*(#{KEY})\s*(?=[\]),])/
     LOCATIONS = {"Query" => "query", "Headers" => "header", "Cookies" => "cookie", "Form" => "form"}
 
     def constants(lexer : CSharpLexer) : Hash(String, String)
