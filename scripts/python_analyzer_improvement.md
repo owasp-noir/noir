@@ -2990,3 +2990,134 @@ Serial `just test-compact` passed 47,446 runner, 2,329 component
 and 13,324 core examples (63,099 total). The Python functional filter
 passed 546 examples. The ten focused FastAPI integration examples
 also passed separately. Local counts and measurements precede the rebase.
+
+## FastAPI nested router inputs and field inheritance (rounds 873–922)
+
+Baseline `79befeb45` on main. Run
+`python scripts/check_python_fastapi_inheritance.py bin/noir` with
+Python 3.12, FastAPI 0.115.12 and Pydantic 2.11.5 or 2.14.4.
+The script runs two generated apps without a server. It compares the
+analyzer's static inventory with each app's OpenAPI document by HTTP
+method, path, parameter location and wire name. JSON checks use the
+top-level keys. They do not score defaults, requiredness or nested schemas.
+
+### Coverage
+
+Each round checks one method and path. Within each router group, use
+GET empty, query, header, cookie, nested and security, POST submit,
+GET and PATCH multi, then GET direct. The last route uses
+`add_api_route`. The leaf declares its own header. The first two
+groups share an application header, a parent query and an include
+cookie. The third group uses a separate app.
+
+| Rounds | Prefix | Additional input |
+| --- | --- | --- |
+| 873–882 | `/a/group/leaf` | Header from Security on the outer include |
+| 883–892 | `/b/{org}/group/leaf` | Dependency name bound to a path parameter |
+| 893–902 | `/c/leaf` | Query on a direct include without the other app's inputs |
+
+The remaining rounds cover POST requests to `/model00` through
+`/model43`. Each row checks a plain child, an explicit alias, a
+ClassVar and a further annotation on the aliased child.
+
+| Rounds | Bases | What to check |
+| --- | --- | --- |
+| 903–906 | Left, Right | Left alias and both distinct fields |
+| 907–910 | Right, Left | Reversed order selects the validation alias |
+| 911–914 | Hide, Right | A ClassVar on the left hides the right input. Vary the second field |
+| 915–918 | Record | A dataclass annotation retains the inherited Field default |
+| 919–922 | Plain, Changed | A diamond inherits the left field even when only the right branch redeclares it |
+
+The final corpus replaces some initial single-inheritance controls
+with diamond and ClassVar cases. Both binaries are scored on the same
+final inputs. The cases deliberately exercise specific failure modes.
+Repeated declarations across mounts count separately.
+
+### Implementation limits
+
+An include carries references to its dependencies and its parent's
+constructor dependencies. Resolve them in the original module with
+the final mount path. A separate ASGI mount starts a new chain.
+The analyzer follows explicit lists on statically resolved module-level
+includes. Dynamic lists, arbitrary router factories and conflicting
+registrations at the same method and path are outside this comparison.
+Field resolution targets Pydantic input models and verified dataclasses.
+It does not implement a general Python method resolution order.
+
+### Accuracy checks
+
+Both versions found all 50 routes. The initial router fix alone left
+two incorrect keys, one in the diamond and one in the dataclass.
+Both Pydantic versions gave the same final field counts.
+
+| Comparison | Baseline TP / FP / FN | Final TP / FP / FN |
+| --- | --- | --- |
+| 50 generated routes | 103 / 8 / 81 | 184 / 0 / 0 |
+| Previous 50 routes | 87 / 0 / 0 | 87 / 0 / 0 |
+| FastAPI bigger applications, per variant | 7 / 0 / 8 | 15 / 0 / 0 |
+
+For the independent check, scan each of `app`, `app_an` and
+`app_an_py39` separately under `docs_src/bigger_applications` in the
+FastAPI 0.115.12 source distribution. Run `scan DIR --strict --no-log -f json`.
+These are variants of the same eight routes, so count them once.
+The manually verified list is a query named `token` on all eight,
+an `x-token` header on all three item operations and POST /admin/,
+and the three path inputs. All three variants recovered the seven
+missing queries and the admin header without adding other keys.
+
+The 75 tutorial files from rounds 823–872 retained their 126 routes
+and field inventories. All 58 labeled fixtures still matched 419 routes
+and 504 fields. Across 133 fixture directories, all 1,323 endpoints
+remained. Six routes gained a verified authorization header. The
+private and member mounts gained it while the public and rate-limited
+mounts of the same routers did not. The Airflow OpenAPI 2 and 3
+comparisons retained all 335 public and 55 UI parameters without
+extras in those scopes. Raw Airflow and httpbin inventories were
+unchanged, including the previously documented logging reads.
+
+### Timing and memory
+
+Reuse the workloads and validation checks from rounds 823–872.
+After the sequential full suite, run 12 alternating pairs of fresh
+CLI processes per workload on CPU 2. Times include startup and output
+generation. The table reports medians in ms and KiB (Linux ru_maxrss).
+The plain Flask scan is a control.
+
+| Workload | Output | Base ms | Final ms | Base CPU | Final CPU | Base RSS | Final RSS |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| FastAPI Request | JSON | 530.26 | 542.58 | 527.11 | 534.66 | 65294 | 64336 |
+| Plain Flask | JSON | 575.46 | 587.03 | 570.19 | 574.78 | 72184 | 72144 |
+| FastAPI logging | JSON | 547.08 | 513.42 | 538.51 | 509.91 | 65044 | 64820 |
+| FastAPI logging | OAS3 | 554.53 | 544.07 | 551.23 | 543.07 | 65592 | 65714 |
+| FastAPI factories | JSON | 514.32 | 500.85 | 498.31 | 498.97 | 64012 | 64080 |
+| FastAPI model bodies | JSON | 518.53 | 499.44 | 499.52 | 497.99 | 53912 | 53990 |
+| Airflow with models | OAS3 | 2123.95 | 2116.54 | 2108.04 | 2091.83 | 104720 | 105448 |
+| Airflow API alone | OAS3 | 1795.65 | 1798.64 | 1777.37 | 1778.31 | 87562 | 88108 |
+
+The plain Request handler skips model inference when its only parameter
+has a verified Request import and no default. Elapsed results varied.
+An exploratory 12-pair run during compilation went from 509.20 to
+503.45 ms. The table above shows a 2.3% increase. In 16 pairs on CPU 0
+with byte-verified copies, time fell from 543.72 to 519.94 ms.
+A final 32 pairs on CPU 2 balanced both binary copies and execution order.
+Median time went from 516.91 to 513.78 ms (faster in 21 pairs).
+CPU went from 515.01 to 503.88 ms. Peak RSS fell in all 32 pairs,
+with medians of 67,956 and 65,994 KiB. These results do not establish
+a general speedup or a reduction in memory across workloads.
+
+In a separate diagnostic during the suite build, six runs per binary
+on CPU 0 using `scripts/profile_python_rss.py` showed a decrease of
+878 KiB in sampled anonymous memory for Request. Four pairs with
+`GC_PRINT_STATS=1` still showed ten collections and a slight increase
+in the largest reported heap (14,912 to 15,132 KiB). Airflow with
+models still took 23 collections. Its peak RSS in the table rose
+728 KiB. The scaling test retained its original threshold.
+
+### Verification
+
+`just build`, `just check` and the 136-endpoint Crystal smoke test
+passed. Serial `NOIR_SPEC_JOBS=1 just test-compact` passed 47,726
+runner, 2,362 component and 13,384 core examples (63,472 total).
+The Python functional filter passed 546 examples. Both FastAPI
+comparison scripts passed with both Pydantic versions. The ASGI,
+column and logging checks and eight Python unit tests also passed.

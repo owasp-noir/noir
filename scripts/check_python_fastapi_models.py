@@ -153,20 +153,20 @@ def inputs(doc):
     return routes, fields
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("binary", type=Path)
-    args = parser.parse_args()
+def compare(binary, build_app, apps):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "app.py"
-        generate(path)
+        build_app(path)
         # Only the generated application runs. No server or requests are needed.
         module = runpy.run_path(str(path))
-        first, second = [inputs(module[app].openapi()) for app in ("app", "shared")]
+        first, second = [inputs(module[app].openapi()) for app in apps]
         expected = [a | b for a, b in zip(first, second)]
         assert len(expected[0]) == 50
-        raw = subprocess.check_output([args.binary.resolve(), "scan", tmp, "--strict", "--no-log", "-f", "json"])
-        endpoints = json.loads(raw)["endpoints"]
+        raw = subprocess.check_output([binary.resolve(), "scan", tmp, "--strict", "--no-log", "-f", "json"])
+        report = json.loads(raw)
+        if report.get("errors"):
+            raise SystemExit(report["errors"])
+        endpoints = report["endpoints"]
         actual = [
             {(e["method"], e["url"]) for e in endpoints},
             {(e["method"], e["url"], p["param_type"], p["name"]) for e in endpoints for p in e["params"]},
@@ -177,6 +177,13 @@ def main():
                 print("extra", sorted(got - want), "missing", sorted(want - got))
         if expected != actual:
             raise SystemExit(1)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    args = parser.parse_args()
+    compare(args.binary, generate, ("app", "shared"))
 
 
 if __name__ == "__main__":
