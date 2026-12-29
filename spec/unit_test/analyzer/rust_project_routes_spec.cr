@@ -277,6 +277,160 @@ describe "Rust project route composition", tags: "functional" do
     routes.map(&.url).sort!.should eq(["/group/list", "/other"])
   end
 
+  it "keeps same-named inline Axum factories and handlers under their own mounts" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      mod users {
+          pub fn router() -> Router { Router::new().route("/me", get(show)) }
+          async fn show() {}
+      }
+      mod jobs {
+          pub fn router() -> Router { Router::new().route("/next", post(show)) }
+          async fn show() {}
+      }
+      fn router() -> Router { Router::new().route("/root", get(home)) }
+      fn app() -> Router {
+          let people = users::router();
+          router().nest("/u", people).nest("/j", jobs::router().layer(auth))
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/j/next", "/root", "/u/me"])
+    routes.find! { |e| e.url == "/u/me" }.handler.not_nil!.line.should eq(3)
+    routes.find! { |e| e.url == "/j/next" }.handler.not_nil!.line.should eq(7)
+  end
+
+  it "resolves nested inline Axum modules relative to each mounting function" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      fn app() -> Router { Router::new().nest("/v1", api::router()) }
+      mod api {
+          pub fn router() -> Router { Router::new().nest("/docs", self::docs::router()).merge(health::router()) }
+          mod docs {
+              pub fn router() -> Router { Router::new().nest("/all", super::pages::router()) }
+          }
+          mod pages {
+              pub fn router() -> Router { Router::new().route("/index", get(index)) }
+          }
+          mod health {
+              pub fn router() -> Router { Router::new().route("/ping", get(ping)) }
+          }
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/v1/docs/all/index", "/v1/ping"])
+  end
+
+  it "carries an inline Axum mount into an external module without a root copy" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, <<-USERS)
+      mod users;
+      fn app() -> Router { Router::new().nest("/v1", api::router()) }
+      mod api {
+          pub fn router() -> Router { Router::new().nest("/people", crate::users::router()) }
+      }
+      RUST
+      pub fn router() -> Router { Router::new().route("/list", get(list)) }
+      USERS
+    routes.map(&.url).should eq(["/v1/people/list"])
+  end
+
+  it "resolves imported aliases of inline Axum factories without mixing up their leaf names" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      use crate::one::router as first;
+      mod one { pub fn router() -> Router { Router::new().route("/a", get(a)) } }
+      mod two { pub fn router() -> Router { Router::new().route("/b", get(b)) } }
+      fn app() -> Router {
+          use two::router as second;
+          Router::new().nest("/first", first()).nest("/second", second())
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/first/a", "/second/b"])
+  end
+
+  it "limits tower-http file fallbacks to GET and HEAD at the mounted prefix" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      use tower_http::services::{ServeDir as Assets, ServeFile};
+      fn app() -> Router {
+          let dir = Assets::new("dist").fallback(ServeFile::new("index.html"));
+          Router::new().nest("/app", Router::new().fallback_service(dir.clone()))
+              .nest("/doc", Router::new().fallback_service(ServeFile::new("doc.html")))
+      }
+      RUST
+    routes.map { |e| {e.url, e.method} }.sort!.should eq([
+      {"/app/*", "GET"}, {"/app/*", "HEAD"}, {"/doc/*", "GET"}, {"/doc/*", "HEAD"},
+    ])
+  end
+
+  it "follows get_service and response headers around file fallbacks inside an impl" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      use axum::routing::get_service;
+      use tower::ServiceBuilder;
+      use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer as Header};
+      impl App {
+          fn build() -> Router {
+              let files = get_service(ServeDir::new("assets")).handle_error(handle);
+              let spa = ServiceBuilder::new()
+                  .layer(Header::if_not_present(name, value))
+                  .service(ServeDir::new("dist"));
+              let custom = ServiceBuilder::new().layer(proxy).service(ServeDir::new("other"));
+              Router::new().nest("/assets", Router::new().fallback_service(files))
+                  .nest("/spa", Router::new().fallback_service(spa))
+                  .nest("/custom", Router::new().fallback_service(custom))
+          }
+      }
+      RUST
+    routes.size.should eq(11)
+    ["/assets/*", "/spa/*"].each do |prefix|
+      routes.select { |e| e.url == prefix }.map(&.method).sort!.should eq(%w[GET HEAD])
+    end
+    routes.count { |e| e.url == "/custom/*" }.should eq(7)
+  end
+
+  it "respects the Axum get_service filter across cfg branches and local shadowing" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      use axum::routing::get_service;
+      use tower_http::services::ServeDir;
+      fn app() -> Router {
+          let files = ServeDir::new("dist");
+          #[cfg(feature = "errors")]
+          let files = get_service(files).handle_error(handle);
+          #[cfg(not(feature = "errors"))]
+          let files = get_service(files);
+          let get_service = custom_builder;
+          Router::new().nest("/files", Router::new().fallback_service(files))
+              .nest("/other", Router::new().fallback_service(get_service(proxy)))
+      }
+      RUST
+    routes.select { |e| e.url == "/files/*" }.map(&.method).sort!.should eq(%w[GET HEAD])
+    routes.count { |e| e.url == "/other/*" }.should eq(7)
+  end
+
+  it "keeps an uncertain file service broad and ignores a shadowed tower_http module" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      mod tower_http { pub mod services { pub struct ServeDir; } }
+      fn app() -> Router {
+          let mut svc = ::tower_http::services::ServeDir::new("dist");
+          svc = custom_service();
+          Router::new().nest("/a", Router::new().fallback_service(svc))
+              .nest("/b", Router::new().fallback_service(tower_http::services::ServeDir::new("docs")))
+      }
+      RUST
+    routes.size.should eq(14)
+    routes.select { |e| e.method == "POST" }.map(&.url).sort!.should eq(["/a/*", "/b/*"])
+  end
+
+  it "preserves generic fallback methods for custom services and method delegation" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      use custom::ServeDir;
+      fn app() -> Router {
+          let files = tower_http::services::ServeDir::new("dist")
+              .fallback(proxy).call_fallback_on_method_not_allowed(true);
+          Router::new().nest("/app", Router::new().fallback_service(files))
+              .nest("/custom", Router::new().fallback_service(ServeDir::new("docs")))
+      }
+      RUST
+    routes.size.should eq(14)
+    ["/app/*", "/custom/*"].each do |prefix|
+      routes.select { |e| e.url == prefix }.map(&.method).sort!.should eq(%w[DELETE GET HEAD OPTIONS PATCH POST PUT])
+    end
+  end
+
   it "uses the exact Axum declaration for a returned factory even with warm imports" do
     root = File.expand_path("virtual-axum-returns")
     CodeLocator.instance.clear_all
