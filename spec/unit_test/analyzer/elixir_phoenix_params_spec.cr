@@ -68,3 +68,97 @@ describe "Phoenix action params" do
     routes["POST /hooks/:provider"].should eq(["event:form"])
   end
 end
+
+describe "Phoenix request reads" do
+  it "isolates inline actions and skips examples, unrelated receivers and dynamic keys" do
+    routes = phoenix_routes({
+      "router.ex" => <<-EX,
+        get "/first", PageController, :first
+        get "/second", PageController, :second
+        post "/save", PageController, :save
+        EX
+      "page_controller.ex" => <<-'EX',
+        defmodule PageController do
+          def first(conn, _), do: conn.params["one"]; def second(conn, _), do: conn.cookies["two"]
+          def save(conn, params) do
+            _ = ~S|conn.params["example"]|
+            _ = 'conn.cookies["quoted"]'
+            _ = other_conn.query_params["other"]
+            _ = Other.get_req_header(conn, "unrelated")
+            _ = conn.params["dynamic_#{key}"]
+            _ = conn.body_params[ "field" ]
+            _ = Map.get(conn.query_params, "sort", "asc")
+            _ = Map.has_key?(params, "flag")
+            _ = conn.req_cookies[~s(pref)]
+            conn |> Plug.Conn.get_req_header("accept")
+          end
+        end
+        EX
+    })
+    routes["GET /first"].should eq(["one:query"])
+    routes["GET /second"].should eq(["two:cookie"])
+    routes["POST /save"].should eq(["accept:header", "field:form", "flag:form", "pref:cookie", "sort:query"])
+  end
+
+  it "follows private helpers by receiver and arity, including default arguments" do
+    routes = phoenix_routes({
+      "router.ex" => <<-EX,
+        get "/a", PageController, :first
+        get "/b", PageController, :second
+        EX
+      "page_controller.ex" => <<-EX,
+        defmodule PageController do
+          def first(conn, params), do: conn |> pick()
+          def second(conn, params) do
+            _ = Other.pick(conn)
+            _ = pick(other)
+            _ = "pick(conn)"
+            _ = pick(conn, 2)
+            _ = choose(conn)
+            params |> Map.fetch!("q")
+          end
+          defp pick(conn), do: conn.params["first"]
+          defp pick(conn, _), do: Map.fetch(conn.cookies, "second")
+          defp choose(conn, opts \\\\ []), do: conn |> get_req_header("accept")
+        end
+        EX
+    })
+    routes["GET /a"].should eq(["first:query"])
+    routes["GET /b"].should eq(["accept:header", "q:query", "second:cookie"])
+  end
+end
+
+describe "Phoenix controller module boundaries" do
+  it "keeps operations, helpers and same-named actions in their own module" do
+    routes = phoenix_routes({
+      "router.ex" => <<-EX,
+        get "/a", App.FirstController, :show
+        get "/b", App.SecondController, :show
+        EX
+      "controllers.ex" => <<-'EX',
+        defmodule App.FirstController do
+          operation(:show, parameters: [lang: [in: :query]])
+          def show(conn, params) do
+            _ = quote do
+              conn.params["quoted"]
+              Map.get(params, "fake")
+            end
+            _ = "value=#{params["value"]}"
+            pick(conn)
+          end
+          defp pick(conn), do: conn.query_params["first"]
+        end
+        defmodule App.SecondController do
+          def show(conn, params) do
+            _ = ~S|#{conn.params["raw"]}|
+            _ = ~s|#{params["label"]}|
+            pick(conn)
+          end
+          defp pick(conn), do: conn.cookies["second"]
+        end
+        EX
+    })
+    routes["GET /a"].should eq(["first:query", "lang:query", "value:query"])
+    routes["GET /b"].should eq(["label:query", "second:cookie"])
+  end
+end
