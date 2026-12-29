@@ -1,6 +1,12 @@
 fixture: fixtures/lua/lor/
-counts: {techs: 1, endpoints: 17}
+counts: {techs: 1, endpoints: 18}
 endpoints:
+  - url: "/api/books/list"
+    method: GET
+    params:
+      - {name: "sort-by", type: query}
+      - {name: "제목", type: body}
+      - {name: "page", type: query}
   - url: "/wrapped"
     method: "GET"
   - url: "/auth/inner/health"
