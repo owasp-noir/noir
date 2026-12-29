@@ -1,6 +1,6 @@
 // Run in a disposable copy of the pinned contracts. See notes/typescript-effect-projects.md.
 // Only this reference reader executes contract modules. Noir reads their source.
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { registerHooks } from "node:module"
 import { Schema } from "effect"
 import ts from "typescript"
@@ -9,8 +9,15 @@ const project = process.argv[2]
 const sourceRoot = new URL("./src/", import.meta.url).href
 registerHooks({
   resolve(specifier, context, next) {
-    if (context.parentURL?.startsWith(sourceRoot) && specifier.startsWith("./")) {
-      specifier = specifier.replace(/(?:\.js|\.ts)?$/, ".ts")
+    if (context.parentURL?.startsWith(sourceRoot)) {
+      if (project === "worker" && specifier === "@repo/domain") {
+        specifier = new URL("packages/domain/src/index.ts", sourceRoot).href
+      } else if (project === "warp" && specifier === "@effect-api-example/shared") {
+        specifier = new URL("packages/shared/src/index.ts", sourceRoot).href
+      } else if (specifier.startsWith("./") || specifier.startsWith("../")) {
+        const base = specifier.replace(/\.(js|ts)$/, "")
+        specifier = existsSync(new URL(base + ".ts", context.parentURL)) ? base + ".ts" : base + "/index.ts"
+      }
     }
     return next(specifier, context)
   },
@@ -28,18 +35,22 @@ async function groups() {
       return Object.values((await import("./src/index.ts")).JsonResumeApi.groups)
     case "motel":
       return Object.values((await import("./src/httpApi.ts")).MotelHttpApi.groups)
+    case "worker":
+      return Object.values((await import("./src/packages/contracts/src/api/api.ts")).WorkerApi.groups)
+    case "warp":
+      return Object.values((await import("./src/packages/api/src/definition/WarpApi.ts")).WarpApi.groups)
     case "warehouse":
       const { ProductApi } = await import("./src/ProductApi.ts")
       const { UserApi } = await import("./src/User.ts")
       return [...Object.values(ProductApi.groups), UserApi]
     default:
-      throw new Error("Expected resume, motel or warehouse")
+      throw new Error("Expected resume, motel, warehouse, warp or worker")
   }
 }
 
 const expected = { routes: new Set(), fields: new Set() }
 const actual = { routes: new Set(), fields: new Set() }
-const v3 = project === "warehouse"
+const v3 = project === "warehouse" || project === "warp"
 
 for (const group of await groups()) {
   for (const endpoint of Object.values(group.endpoints)) {

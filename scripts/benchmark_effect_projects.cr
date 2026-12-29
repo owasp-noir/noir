@@ -11,7 +11,7 @@ private def count_routes(files : Hash(String, String))
       next unless source.includes?("HttpApiEndpoint") || (source.includes?("HttpApi") && source.includes?("add") && source.includes?("./"))
       {path, Noir::TSContractExtractor.effect_file(source, path)}
     end.to_h
-    project = Noir::TSContractExtractor::EffectProject.new(files.keys, contracts)
+    project = Noir::TSContractExtractor::EffectProject.new(files.keys, contracts, ->(path : String) { files[path] })
     project.requested.each do |path, names|
       next unless files[path].includes?("Schema")
       project.register(path, Noir::TSContractExtractor.effect_schema_exports(files[path], path, names))
@@ -22,7 +22,7 @@ end
 
 abort "expected one or more contract directories" if ARGV.empty?
 ARGV.each do |dir|
-  files = Dir.glob(File.join(dir, "*.ts")).sort.to_h { |path| {path, File.read(path)} }
+  files = Dir.glob(File.join(dir, "**", "{*.ts,package.json,tsconfig.build.json}")).sort.to_h { |path| {path, File.read(path)} }
   count = count_routes(files)
   abort "no routes in #{dir}" if count == 0
   times = [] of Float64

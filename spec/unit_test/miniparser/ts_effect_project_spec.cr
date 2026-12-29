@@ -3,7 +3,7 @@ require "../../../src/miniparsers/ts_contract_extractor"
 
 private def effect_project(files)
   contracts = files.to_h { |path, source| {path, Noir::TSContractExtractor.effect_file(source, path)} }
-  project = Noir::TSContractExtractor::EffectProject.new(files.keys, contracts)
+  project = Noir::TSContractExtractor::EffectProject.new(files.keys, contracts, ->(path : String) { files[path] })
   project.requested.each do |path, names|
     project.register(path, Noir::TSContractExtractor.effect_schema_exports(files[path], path, names))
   end
