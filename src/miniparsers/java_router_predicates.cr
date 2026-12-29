@@ -36,6 +36,50 @@ class Noir::JavaRouterPredicates
                      @source.includes?("org.springframework.web.reactive.function.server")
   end
 
+  setter lookup : Proc(Node, Bool, Array(Branch)?)? = nil
+
+  # The same named predicate can be used as a route test and a nest
+  # prefix. Store both interpretations, without retaining its syntax tree.
+  def summary(node : Node, nested : Bool) : Array(Branch)
+    return parse(node, 0, nested) unless TS.node_type?(node, "lambda_expression")
+    if (params = TS.field(node, "parameters")) && (body = TS.field(node, "body"))
+      receiver = TS.node_text(params, @source).strip.lchop('(').rchop(')').strip
+      if receiver.matches?(/\A[\w$]+\z/) && (tests = comparisons(body, receiver, 0))
+        # A lambda's default nest tests the full path without consuming it.
+        return tests unless nested && tests.any?(&.path)
+      end
+    end
+    [Branch.new(opaque: true)]
+  end
+
+  private def comparisons(node : Node, receiver : String, depth : Int32) : Array(Branch)?
+    return if depth > MAX_DEPTH
+    if TS.node_type?(node, "binary_expression") && (op = TS.field(node, "operator")) && TS.node_text(op, @source) == "&&"
+      left = TS.field(node, "left") || return
+      right = TS.field(node, "right") || return
+      a = comparisons(left, receiver, depth + 1) || return
+      b = comparisons(right, receiver, depth + 1) || return
+      return intersect(a, b)
+    end
+    text = TS.node_text(node, @source)
+    match = text.match(/\A([\w$]+)\s*\.\s*(method|path)\s*\(\s*\)\s*(?:==\s*(.+)|\.\s*equals\s*\(\s*(.+)\s*\))\z/) || return
+    return unless match[1] == receiver
+    if match[2] == "method"
+      verb = (match[3]? || match[4]).strip.lchop("HttpMethod.")
+      return [Branch.new(verb: verb)] if VERBS.includes?(verb)
+    elsif (expr = match[4]?) && (path = @resolve.call(expr)) && path.starts_with?('/')
+      return [Branch.new(path: path)]
+    end
+    nil
+  end
+
+  def named?(open : Int32, index : UInt32) : Bool
+    lookup = @lookup || return false
+    args = LibTreeSitter.ts_node_named_descendant_for_byte_range(@root, open.to_u32, (open + 1).to_u32)
+    return false unless TS.node_type?(args, "argument_list") && LibTreeSitter.ts_node_named_child_count(args) > index
+    !!lookup.call(LibTreeSitter.ts_node_named_child(args, index), false)
+  end
+
   # The scanner has the byte offset of the opening parenthesis. Look up
   # just this argument list in the existing parse, ignoring declarations
   # and route-looking strings. No syntax node escapes the file's parse.
@@ -115,6 +159,10 @@ class Noir::JavaRouterPredicates
     if TS.node_type?(node, "parenthesized_expression")
       inner = TS.first_named_arg(node) || return [] of Branch
       return parse(inner, depth + 1, nested)
+    end
+    if (lookup = @lookup) && (branches = lookup.call(node, nested))
+      offset = LibTreeSitter.ts_node_start_byte(node).to_i
+      return branches.map(&.copy_with(offset: offset))
     end
     return [Branch.new(opaque: true)] unless TS.node_type?(node, "method_invocation")
     name = TS.field(node, "name") || return [] of Branch
