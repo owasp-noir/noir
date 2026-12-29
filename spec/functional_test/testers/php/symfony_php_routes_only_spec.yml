@@ -1,0 +1,9 @@
+# config/routes.php without a config/routes.yaml: an imported directory takes
+# its prefix (`/cart` alone is not served) and a declared route is reported.
+fixture: fixtures/php/symfony_php_routes_only/
+counts: {techs: 2, endpoints: 3}
+endpoints:
+  - {url: /shop/cart, method: GET}
+  - {url: /ping, method: GET}
+  # Its import's prefix is not readable: the path the controller declares.
+  - {url: /env, method: GET}

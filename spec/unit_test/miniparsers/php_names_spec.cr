@@ -1,0 +1,13 @@
+require "spec"
+require "../../../src/miniparsers/php_names"
+
+describe Noir::PhpNames do
+  it "resolves plain, aliased and grouped imports, the namespace and qualified names" do
+    imports = Noir::PhpNames.imports("<?php\nuse App\\A;\nuse App\\B as C;\nuse Lib\\{D, Sub\\E as F};\n")
+    imports.should eq({"A" => "App\\A", "C" => "App\\B", "D" => "Lib\\D", "F" => "Lib\\Sub\\E"})
+    {"A" => "App\\A", "C\\X" => "App\\B\\X", "Z" => "My\\Z", "\\Z" => "Z"}.each do |ref, fqcn|
+      Noir::PhpNames.qualify(ref, imports, "My").should eq(fqcn)
+    end
+    Noir::PhpNames.qualify("Z", imports, nil).should eq("Z")
+  end
+end
