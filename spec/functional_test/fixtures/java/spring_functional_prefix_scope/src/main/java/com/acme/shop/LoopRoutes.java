@@ -73,7 +73,7 @@ class LoopRoutes {
         return builder.build();
     }
 
-    // A helper's parameter needs the caller's argument: left unresolved.
+    // Each literal argument binds the helper's prefix independently.
     private RouterFunction<ServerResponse> resource(String prefix) {
         return route().path(prefix, b -> b
             .GET("/items/{item}", req -> ok().bodyValue("item"))

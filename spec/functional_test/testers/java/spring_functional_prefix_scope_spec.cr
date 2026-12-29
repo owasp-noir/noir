@@ -4,7 +4,8 @@ require "../../func_spec.cr"
 # `.GET(accept(JSON), h)` or `.GET(h("x"))` serves its enclosing
 # `path(...)` / `nest(...)` prefix, and `builder.path(r.base(), ...)` inside
 # a loop over a literal table registers one prefix per element. A prefix
-# that cannot be evaluated (a helper parameter, a table from a method call
+# supplied by a literal helper argument resolves at each call. A prefix
+# that cannot be evaluated (a table from a method call
 # or a stream pipeline, a parameter that shadows a same-named field table)
 # keeps the route unprefixed and marks it unresolved; a pattern-less verb
 # under it, or under no prefix at all, is not reported.
@@ -31,7 +32,10 @@ expected_endpoints = [
   Endpoint.new("/blue", "GET"),
   Endpoint.new("/loaded/{id}", "GET", [Param.new("id", "", "path")]),
   Endpoint.new("/mapped/{id}", "GET", [Param.new("id", "", "path")]),
-  Endpoint.new("/items/{item}", "GET", [Param.new("item", "", "path")]),
+  Endpoint.new("/left/items/{item}", "GET", [Param.new("item", "", "path")]),
+  Endpoint.new("/right/items/{item}", "GET", [Param.new("item", "", "path")]),
+  Endpoint.new("/left", "GET"),
+  Endpoint.new("/right", "GET"),
   Endpoint.new("/pages/{page}", "GET", [Param.new("page", "", "path")]),
   Endpoint.new("/filters", "GET"),
   Endpoint.new("/filters", "POST"),
@@ -45,7 +49,9 @@ expected_endpoints = [
   Endpoint.new("/supply", "GET"),
   Endpoint.new("/s/{id}", "GET", [Param.new("id", "", "path")]),
   Endpoint.new("/m/{id}", "GET", [Param.new("id", "", "path")]),
-  Endpoint.new("/x/{id}", "GET", [Param.new("id", "", "path")]),
+  Endpoint.new("/one/x/{id}", "GET", [Param.new("id", "", "path")]),
+  Endpoint.new("/one", "POST"),
+  Endpoint.new("/one", "PUT"),
   Endpoint.new("/guarded", "DELETE", [Param.new("force", "", "query")]),
   Endpoint.new("/{gid}", "GET", [Param.new("gid", "", "path")]),
   Endpoint.new("/zz", "GET"),
@@ -72,16 +78,16 @@ describe "spring functional prefix scopes", tags: "functional" do
     urls = tester.endpoints.map { |ep| "#{ep.method} #{ep.url}" }
     ["GET /", "POST /", "PUT /", "GET /{slug}", "GET /stores/{store}", "GET /racks/{rack}",
      "GET /first/{id}", "GET /second/{id}", "GET /red/second/{id}", "GET /blue/first/{id}",
-     "GET /c/loaded/{id}", "GET /left/items/{item}", "GET /left",
+     "GET /c/loaded/{id}", "GET /items/{item}", "GET /left/right/items/{item}",
      "GET /docs/pages/{page}", "GET /legacy/s/{id}", "GET /v2/s/{id}",
-     "GET /z/m/{id}", "GET /one/x/{id}", "GET /keep/{gid}", "GET /skip/{gid}",
+     "GET /z/m/{id}", "GET /x/{id}", "GET /keep/{gid}", "GET /skip/{gid}",
      "GET /old/zz", "GET /new/zz"].each do |wrong|
       urls.should_not contain(wrong)
     end
   end
 
   it "marks only the routes under a prefix it could not evaluate" do
-    unresolved = ["/loaded/{id}", "/mapped/{id}", "/items/{item}", "/pages/{page}", "/s/{id}", "/m/{id}", "/x/{id}",
+    unresolved = ["/loaded/{id}", "/mapped/{id}", "/pages/{page}", "/s/{id}", "/m/{id}",
                   "/{gid}", "/zz"]
     tester.endpoints.each do |ep|
       if unresolved.includes?(ep.url)

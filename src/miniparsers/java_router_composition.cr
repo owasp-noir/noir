@@ -11,15 +11,18 @@ class Noir::JavaRouterComposition
   private alias Key = Tuple(String, String)
   private record Mount, parent : Key?, branches : Array(Branch)
 
-  getter predicate_files = [] of String
-  getter mount_files = [] of String
+  getter predicate_files = Set(String).new
+  getter mount_files = Set(String).new
+  getter router_files = [] of String
+  getter argument_names = Set(String).new
   @factories = Factories.new
   @mounts = {} of Key => Array(Mount)
   @resolved = {} of Key => Array(Branch)
 
-  CANDIDATE = Regex.union("RequestPredicate", "RouterFunction")
-  PREDICATE = /\bRequestPredicate\s+[\w$]+\s*(?:=|\()/
-  MOUNT     = /(?:(?<![\w$])(?:nest|andNest)|\.\s*(?:path|add|andOther))\s*\(/
+  PARAMETERIZED = /\bRouterFunction\s*(?:<[^;{}]*?>)?\s+([\w$]+)\s*\(\s*(?:final\s+)?(?:java\.lang\.)?String\b/
+  CANDIDATE     = Regex.union("RequestPredicate", "RouterFunction")
+  PREDICATE     = /\bRequestPredicate\s+[\w$]+\s*(?:=|\()/
+  MOUNT         = /(?:(?<![\w$])(?:nest|andNest)|\.\s*(?:path|add|andOther))\s*\(/
   # Inline builder lambdas cannot refer to a router factory in their
   # place. Skip their opening only, as the body can still mount a child.
   INLINE_BUILDER = /\G(?:(?<![\w$])nest|\.\s*path)\s*\(\s*(?:[\w$.]+\s*\(\s*)?(?:"(?:[^"\\]|\\.)*"|[\w$.]+)\s*\)?\s*,\s*\(?\s*[\w$]+\s*\)?\s*->/
@@ -82,13 +85,18 @@ class Noir::JavaRouterComposition
       end
     end
 
-    def router(method : Node) : Key?
+    def router(method : Node, allow_arguments = false) : Key?
       type = TS.field(method, "type") || return
       return unless TS.node_text(type, @source).matches?(/\A(?:(?:[\w$]+\.)*Supplier\s*<\s*)?(?:[\w$]+\.)*RouterFunction\b/)
       params = TS.field(method, "parameters") || return
-      return unless TS.named_arg_count(params).zero?
+      arity = TS.named_arg_count(params)
+      return unless allow_arguments || arity.zero?
       name = TS.field(method, "name") || return
-      {owner(method) || return, TS.node_text(name, @source) + "()"}
+      {owner(method) || return, signature(TS.node_text(name, @source), arity)}
+    end
+
+    private def signature(name : String, arity : Int32) : String
+      arity.zero? ? "#{name}()" : "#{name}(#{arity})"
     end
 
     # Parameters and local declarations shadow fields. Restrict locals
@@ -130,16 +138,15 @@ class Noir::JavaRouterComposition
       !!(declaration && TS.node_type?(declaration, "formal_parameter"))
     end
 
-    def reference(node : Node, predicate = false) : Key?
+    def reference(node : Node, allow_arguments = false) : Key?
       case TS.node_type(node)
       when "method_invocation"
         args = TS.field(node, "arguments") || return
         arity = TS.named_arg_count(args)
-        return unless predicate || arity.zero?
+        return unless allow_arguments || arity.zero?
         id = TS.field(node, "name") || return
         receiver = TS.field(node, "object")
-        name = TS.node_text(id, @source)
-        name += arity.zero? ? "()" : "(#{arity})"
+        name = signature(TS.node_text(id, @source), arity)
       when "method_reference"
         return unless TS.named_arg_count(node) == 2
         receiver = TS.first_named_arg(node)
@@ -179,10 +186,20 @@ class Noir::JavaRouterComposition
     end
   end
 
-  def add_predicates(root : Node, source : String, parser : Predicates)
+  def add_predicates(root : Node, source : String, parser : Predicates, collect_arguments = false)
     scope = Scope.new(root, source)
     TS.walk(root) do |node|
       kind = TS.node_type(node)
+      if collect_arguments
+        case kind
+        when "method_declaration"
+          add_signature(node, scope)
+        when "method_invocation"
+          if (id = TS.field(node, "name")) && @argument_names.includes?(TS.node_text(id, source))
+            add_router_call(node, scope, parser)
+          end
+        end
+      end
       next unless kind.in?("method_declaration", "field_declaration", "local_variable_declaration")
       type = TS.field(node, "type") || next
       next unless TS.node_text(type, source).rpartition('.')[2] == "RequestPredicate"
@@ -218,9 +235,15 @@ class Noir::JavaRouterComposition
     bind(parser, scope)
     links = [] of Tuple(UInt32, Key, Mount)
     TS.walk(root) do |node|
+      if !@argument_names.empty? && TS.node_type?(node, "method_declaration")
+        add_signature(node, scope)
+      end
       next unless TS.node_type?(node, "method_invocation")
       name = TS.field(node, "name") || next
       registration = TS.node_text(name, source)
+      if @argument_names.includes?(registration)
+        add_router_call(node, scope, parser)
+      end
       next unless registration.in?("nest", "andNest", "path", "and", "andOther", "add")
       args = TS.field(node, "arguments") || next
       index = registration.in?("nest", "andNest", "path") ? 1_u32 : 0_u32
@@ -273,7 +296,7 @@ class Noir::JavaRouterComposition
   end
 
   def empty? : Bool
-    @mounts.empty? && @factories.empty?
+    @mounts.empty? && @factories.empty? && @calls.empty?
   end
 
   def mounts? : Bool
@@ -317,3 +340,5 @@ class Noir::JavaRouterComposition
 end
 
 require "./java_router_factories"
+
+require "./java_router_arguments"

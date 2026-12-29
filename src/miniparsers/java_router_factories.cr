@@ -8,6 +8,7 @@ class Noir::JavaRouterComposition
     private record Verb, name : String
     private alias Value = String | Verb | Array(Branch)
 
+    EMPTY_PARAMETERS = {} of String => String
     @rules = {} of Key => Rule?
     @names = Set(String).new
 
@@ -24,7 +25,7 @@ class Noir::JavaRouterComposition
       duplicate = @rules.has_key?(key)
       @rules[key] = nil
       return if duplicate || count > Predicates::MAX_DEPTH
-      parameters = {} of String => String
+      parameters = count.zero? ? EMPTY_PARAMETERS : {} of String => String
       TS.each_named_arg(params) do |param|
         return unless TS.node_type?(param, "formal_parameter")
         id = TS.field(param, "name") || return
@@ -42,7 +43,7 @@ class Noir::JavaRouterComposition
     end
 
     def add_field(key : Key, expr : Node, scope : Scope, parser : Predicates)
-      parameters = {} of String => String
+      parameters = EMPTY_PARAMETERS
       @rules[key] = @rules.has_key?(key) ? nil : Rule.new(parameters, Compiler.new(scope, parser, parameters).compile(expr))
     end
 
@@ -51,10 +52,13 @@ class Noir::JavaRouterComposition
         id = TS.field(node, "name") || return
         return unless @names.includes?(TS.node_text(id, scope.source))
       end
-      key = scope.reference(node, predicate: true) || return
-      return unless @rules[key]?
+      key = scope.reference(node, allow_arguments: true) || return
+      rule = @rules[key]? || return
+      if rule.parameters.empty?
+        return Evaluation.new(@rules, parser).evaluate(rule.body, nested).as?(Array(Branch)) || [] of Branch
+      end
       args = TS.field(node, "arguments")
-      compiler = Compiler.new(scope, parser, {} of String => String)
+      compiler = Compiler.new(scope, parser, EMPTY_PARAMETERS)
       call = Term.new(:call, key: key, args: args.try { |list| compiler.arguments(list, 0) })
       Evaluation.new(@rules, parser).evaluate(call, nested).as?(Array(Branch)) || [] of Branch
     end
@@ -88,7 +92,12 @@ class Noir::JavaRouterComposition
           text = TS.node_text(node, source)
           return Term.new(:parameter, text) if @parameters.has_key?(text)
           # A parameter of the enclosing router can shadow a class constant.
-          return Term.new(:unknown) if @scope.formal_parameter?(node, text)
+          if @scope.formal_parameter?(node, text)
+            if value = @parser.router_arguments.try(&.[text]?)
+              return Term.new(:string, value)
+            end
+            return Term.new(:unknown)
+          end
           qualifier, _, name = text.rpartition('.')
           if Predicates::VERBS.includes?(name) && (qualifier.empty? || qualifier.rpartition('.')[2] == "HttpMethod")
             return Term.new(:verb, name)
@@ -115,7 +124,7 @@ class Noir::JavaRouterComposition
               return summary(node)
             end
           end
-          return Term.new(:call, args: arguments(list, depth), key: @scope.reference(node, predicate: true))
+          return Term.new(:call, args: arguments(list, depth), key: @scope.reference(node, allow_arguments: true))
         when "lambda_expression"
           return summary(node) if @parameters.empty?
         end

@@ -36,6 +36,7 @@ class Noir::JavaRouterPredicates
                      @source.includes?("org.springframework.web.reactive.function.server")
   end
 
+  property router_arguments : Hash(String, String)?
   setter lookup : Proc(Node, Bool, Array(Branch)?)? = nil
 
   # The same named predicate can be used as a route test and a nest
