@@ -1049,8 +1049,7 @@ module Analyzer::Java
       code.match(/\b(?:static\s+final\s+String|final\s+static\s+String|const\s+val)\s+#{name}\s*(?::\s*String\s*)?=\s*"((?:[^"\\]|\\.)*)"(?!\s*[+.])/).try(&.[1])
     end
 
-    private def spring_security_endpoints(path : String, base_path : String) : Array(Endpoint)
-      content = read_file_content(path)
+    private def spring_security_endpoints(path : String, base_path : String, content : String = read_file_content(path)) : Array(Endpoint)
       return [] of Endpoint unless content_matches?(content, SPRING_SECURITY_FILE_RE)
       code = JavaEngine.strip_comments(content)
       JavaEngine.spring_security_routes(code).map do |verb, url, params, offset, success, served|
@@ -1368,10 +1367,10 @@ module Analyzer::Java
     # The module's `spring.jackson.property-naming-strategy` (normalised),
     # `spring.jackson.deserialization.UNWRAP_ROOT_VALUE`, and whether it
     # picks Gson as the JSON mapper.
-    private def jackson_defaults(path : String) : {String?, Bool, Bool}
+    private def jackson_defaults(path : String, properties : Hash(String, String)? = nil) : {String?, Bool, Bool}
       root = project_root_for(path)
       @jackson_defaults[root] ||= begin
-        values = spring_config_values_for(root)
+        values = properties || spring_config_values_for(root)
         {values["spring.jackson.property-naming-strategy"]?.try { |raw| Noir::JacksonNaming.strategy(raw) },
          Noir::JacksonNaming.unwrap_root_value?(values),
          GSON_MAPPER_KEYS.any? { |key| values[key]?.try(&.strip.downcase) == "gson" }}
@@ -1400,8 +1399,8 @@ module Analyzer::Java
     # Gson reads JSON by field name, so there a field whose bean property
     # differs (`boolean isFoo`) keeps its field name as the JSON key.
     # Returns a copy: the DTO index is shared across files.
-    private def with_jackson_defaults(index : Hash(String, Array(F)), path : String) : Hash(String, Array(F)) forall F
-      strategy, unwrap, gson = jackson_defaults(path)
+    private def with_jackson_defaults(index : Hash(String, Array(F)), path : String, properties : Hash(String, String)? = nil) : Hash(String, Array(F)) forall F
+      strategy, unwrap, gson = jackson_defaults(path, properties)
       # Only a renamed field (`boolean isFoo` -> `foo`) cares, so skip the walk otherwise.
       gson ||= gson_converter?(path) && index.any? { |_, fields| fields.any? { |field| field.field_name != field.name } }
       return index unless strategy || unwrap || gson
