@@ -44,7 +44,6 @@ module Noir::CLI::Router
     when "query"   then QueryCommand.run(args)
     when "check"   then CheckCommand.run(args)
     when "compare" then CompareCommand.run(strip_global_flags(args))
-    when "tui"     then TuiCommand.run(strip_global_flags(args))
     when "rules"   then RulesCommand.run(strip_global_flags(args))
     else
       # Catalog::NAMES guards this branch — should never be reached.

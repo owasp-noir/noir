@@ -95,6 +95,18 @@ describe "noir CLI surface (built binary)" do
   end
 
   describe "noir tui" do
+    it "validates the saved report before checking for an interactive terminal" do
+      report = File.tempfile("noir-tui", ".json") { |file| file << %({"endpoints":false}) }
+      begin
+        result = run_noir(["--no-spinner", "tui", "--from", report.path, "--no-color"])
+        result.exit_code.should eq(2)
+        result.stdout.should be_empty
+        result.stderr.should contain("expected `endpoints` to be an array")
+      ensure
+        report.delete
+      end
+    end
+
     it "rejects a missing, unreadable or malformed report" do
       broken = File.tempfile("noir-tui", ".json") { |file| file << "{not json" }
       begin
@@ -551,6 +563,26 @@ describe "noir CLI surface (built binary)" do
   end
 
   describe "global flags before the verb" do
+    it "lists only installed YAML files in order through the local rules command" do
+      home = File.tempname("noir-local-rules")
+      path = File.join(home, "passive_rules")
+      Dir.mkdir_p(path)
+      begin
+        %w[z.yml a.yaml notes.txt].each { |name| File.write(File.join(path, name), "") }
+        env = {"NOIR_HOME" => home}
+        result = run_noir(%w[--no-spinner rules -v list --no-color], env: env)
+        result.exit_code.should eq(0)
+        result.stderr.should be_empty
+        result.stdout.lines.last(2).should eq(["  a.yaml", "  z.yml"])
+
+        invalid = run_noir(%w[rules list extra], env: env)
+        invalid.exit_code.should eq(1)
+        invalid.stderr.should contain("Unexpected argument")
+      ensure
+        FileUtils.rm_rf(home)
+      end
+    end
+
     # `noir help` documents `--no-color` / `--no-spinner` as working on
     # "every command's output", but the router only ever tested `argv[0]`
     # for a verb — so a global flag typed first pushed the whole invocation
