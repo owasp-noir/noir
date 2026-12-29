@@ -294,3 +294,123 @@ describe "Java Spring functional predicates" do
     end
   end
 end
+
+describe "Java Spring nested predicates" do
+  it "consumes both sides of a nested AND and preserves path variables across andNest" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        import org.springframework.web.reactive.function.server.*;
+        class Routes {
+          RouterFunction<ServerResponse> build() {
+            String note = "한글";
+            return nest(path("/api").and(GET("/v1")), route(path("/items"), this::read))
+              .andNest(RequestPredicates.GET("{foo}"),
+                nest(GET("/{bar}"), route(GET("/{baz}"), this::read)));
+          }
+          Object read(ServerRequest req) { return req.queryParam("page"); }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url, e.handler.try(&.name), e.details.code_paths.first.line} }.should eq([
+        {"GET", "/api/v1/items", "Routes.read", 5},
+        {"GET", "/{foo}/{bar}/{baz}", "Routes.read", 7},
+      ])
+    end
+  end
+
+  it "keeps OR branches paired and ignores an already consumed literal prefix" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        import org.springframework.web.reactive.function.server.*;
+        class Routes {
+          RouterFunction<ServerResponse> build() {
+            return nest(GET("/a").or(POST("/b")).or(GET("/a/hidden")),
+              route(path("/x"), this::read).andRoute(POST("/y"), this::save));
+          }
+          Object read(ServerRequest req) { return req.queryParam("page"); }
+          Object save(ServerRequest req) { return req.headers().firstHeader("X-Trace"); }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url, e.params.map(&.name)} }.should eq([
+        {"GET", "/a/x", ["page"]}, {"POST", "/b/x", ["page"]}, {"POST", "/b/y", ["X-Trace"]},
+      ])
+    end
+  end
+
+  it "intersects nested methods without changing sibling builders or inventing root paths" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        import org.springframework.web.reactive.function.server.*;
+        class Routes {
+          RouterFunction<ServerResponse> build() {
+            return route()
+              .nest(method(GET), b -> b.GET(this::read).POST("/no", this::save))
+              .nest(methods(GET, POST).and(path("/a")), b -> b
+                .nest(methods(POST, PUT), c -> c.POST(this::save).GET("/bad", this::read)))
+              .GET("/health", this::read).build();
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url} }.should eq([{"POST", "/a"}, {"GET", "/health"}])
+    end
+  end
+
+  it "applies negations to remaining paths and methods without mounting negative paths" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        import org.springframework.web.reactive.function.server.*;
+        class Routes {
+          RouterFunction<ServerResponse> build() {
+            return nest(path("/api").and(path("/hidden").negate()).and(method(POST).negate()),
+              route(GET("/hidden"), this::read).andRoute(POST("/x"), this::save)
+                .andRoute(GET("/visible"), this::read));
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url} }.should eq([{"GET", "/api/visible"}])
+    end
+  end
+
+  it "carries method and path choices to the same supplier and still resolves request DTOs" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        package demo;
+        import org.springframework.web.reactive.function.server.*;
+        import java.util.function.Supplier;
+        class Routes {
+          RouterFunction<ServerResponse> build() {
+            return route().nest(POST("/a"), items()).nest(PUT("/b"), this.items()).build();
+          }
+          Supplier<RouterFunction<ServerResponse>> items() {
+            return () -> route(path("/x"), this::handle);
+          }
+          Object handle(ServerRequest req) { return req.bodyToMono(Item.class); }
+        }
+        JAVA
+      "Item.java" => "package demo; public class Item { public String title; }",
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url, e.params.map(&.name)} }.should eq([
+        {"POST", "/a/x", ["title"]}, {"PUT", "/b/x", ["title"]},
+      ])
+    end
+  end
+
+  it "keeps known prefixes on either side of a dynamic alternative" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        import org.springframework.web.reactive.function.server.*;
+        class Routes {
+          RouterFunction<ServerResponse> build(String other) {
+            return nest(path("/first").or(path(other).and(method(POST))), route(GET("/x"), this::read))
+              .andNest(path(other).and(method(PUT)).or(GET("/last")), route(GET("/y"), this::read));
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |e| {e.method, e.url} }.should eq([{"GET", "/first/x"}, {"GET", "/last/y"}])
+    end
+  end
+end
