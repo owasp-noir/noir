@@ -66,7 +66,8 @@ module Noir::Jsf
         name = literal(node["name"]?) || next
         query << name
       elsif ns == "html" && node.name == "form"
-        form_line ||= node.line_number.try(&.to_i) || 1
+        # Read the libxml2 element line on Crystal versions before XML::Node#line_number.
+        form_line ||= node.to_unsafe.value.line.to_i
         prefix = node["prependId"]? == "false" ? "" : literal(node["id"]?)
         next unless prefix
         node.xpath_nodes(".//*").each do |field|
