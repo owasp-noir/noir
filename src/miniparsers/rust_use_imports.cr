@@ -63,14 +63,14 @@ module Noir::RustUseImports
     conflicting_consts = Set(String).new
     crate_is_test_only = false
     Noir::TreeSitter.each_named_child(root) do |item|
-      next unless Noir::TreeSitter.node_type(item) == "inner_attribute_item"
+      next unless Noir::TreeSitter.rust_node_type(item) == "inner_attribute_item"
       crate_is_test_only ||= RustCfg.test_only_attribute?(Noir::TreeSitter.node_text(item, source))
     end
     return imports if crate_is_test_only
 
     attrs = [] of LibTreeSitter::TSNode
     Noir::TreeSitter.each_named_child(root) do |item|
-      type = Noir::TreeSitter.node_type(item)
+      type = Noir::TreeSitter.rust_node_type(item)
       if type == "attribute_item"
         attrs << item
         next
@@ -138,13 +138,13 @@ module Noir::RustUseImports
     type = Noir::TreeSitter.field(item, "type") || return
     value = Noir::TreeSitter.field(item, "value") || return
     mutable = false
-    Noir::TreeSitter.each_named_child(item) { |child| mutable ||= Noir::TreeSitter.node_type(child) == "mutable_specifier" }
+    Noir::TreeSitter.each_named_child(item) { |child| mutable ||= Noir::TreeSitter.rust_node_type(child) == "mutable_specifier" }
     return if mutable || !code_text(type, source).matches?(STR_TYPE_RE)
     16.times do
-      break unless Noir::TreeSitter.node_type(value) == "parenthesized_expression"
+      break unless Noir::TreeSitter.rust_node_type(value) == "parenthesized_expression"
       value = Noir::TreeSitter.first_named_arg(value) || return
     end
-    case Noir::TreeSitter.node_type(value)
+    case Noir::TreeSitter.rust_node_type(value)
     when "string_literal", "raw_string_literal"
       RustStringLiteral.from_node(value, source).try { |text| ConstValue.new(text, false) }
     when "identifier", "scoped_identifier"
@@ -155,7 +155,7 @@ module Noir::RustUseImports
   private def self.collect(node : LibTreeSitter::TSNode, prefix : String, pub : Bool,
                            source : String, imports : Imports, depth : Int32)
     return if depth > 16
-    case Noir::TreeSitter.node_type(node)
+    case Noir::TreeSitter.rust_node_type(node)
     when "use_as_clause"
       path = Noir::TreeSitter.field(node, "path") || return
       alias_node = Noir::TreeSitter.field(node, "alias") || return
