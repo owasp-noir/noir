@@ -1,0 +1,6 @@
+# `pages: false` turns off page files and `extendPages()` alike.
+fixture: fixtures/javascript/nuxtjs_pages_off/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "/api/ping"
+    method: "GET"

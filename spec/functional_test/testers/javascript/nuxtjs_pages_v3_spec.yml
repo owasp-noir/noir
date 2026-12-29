@@ -1,0 +1,20 @@
+# Nuxt 3 without a nuxt.config: root `pages/`, never `app/pages/`.
+fixture: fixtures/javascript/nuxtjs_pages_v3/
+counts: {techs: 1, endpoints: 6}
+endpoints:
+  - url: "/"
+    method: "GET"
+  - url: "/users/:id"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/price"
+    method: "GET"
+  - url: "/faq"
+    method: "GET"
+  - url: "/faq/:topic"
+    method: "GET"
+    params:
+      - {name: "topic", type: "path"}
+  - url: "/_raw"
+    method: "GET"
