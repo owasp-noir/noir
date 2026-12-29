@@ -362,6 +362,22 @@ Hyperf:
       - {path: 'index.php', content: "<?php echo 'hi';"}
       - {path: 'composer.json', content: "{\"require\": {\"slim/slim\": \"^4.12\"}}"}
 
+Joomla:
+  key: php_joomla
+  files: {extensions: [.php]}
+  match:
+    all:
+      - contains: 'Joomla\'
+      - regex: '(?i)\b(?:onBeforeApiRoute|createCRUDRoutes|addRoutes?)\s*\('
+      - regex: '(?i)\bJoomla\\(?:CMS\\(?:Router\\ApiRouter|Event\\Application\\BeforeApiRouteEvent|Plugin\\CMSPlugin)|Router\\Route|Plugin\\WebServices\\)'
+  examples:
+    match:
+      - {path: content.php, content: 'use Joomla\CMS\Router\ApiRouter; $router->createCRUDRoutes("v1/items", "items");'}
+      - {path: plugin.php, content: 'use Joomla\CMS\Plugin\CMSPlugin; function onBeforeApiRoute(&$router) {}'}
+    no_match:
+      - {path: library.php, content: 'use Joomla\CMS\Plugin\CMSPlugin;'}
+      - {path: other.php, content: '$router->createCRUDRoutes("v1/items", "items");'}
+
 Laminas:
   key: php_laminas
   gate: {extensions: [.php, .phtml], basenames: [composer.json, composer.lock]}

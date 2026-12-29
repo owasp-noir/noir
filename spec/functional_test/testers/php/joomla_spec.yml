@@ -1,0 +1,21 @@
+fixture: fixtures/php/joomla/
+counts: {techs: 1, endpoints: 7}
+options: {only_techs: "php_joomla"}
+endpoints:
+  - {url: /api/index.php/v1/catalog/books, method: GET}
+  - {url: /api/index.php/v1/catalog/books, method: POST}
+  - url: "/api/index.php/v1/catalog/books/{id}"
+    method: GET
+    params: [{name: id, type: path}]
+  - url: "/api/index.php/v1/catalog/books/{id}"
+    method: PATCH
+    params: [{name: id, type: path}]
+  - url: "/api/index.php/v1/catalog/books/{id}"
+    method: DELETE
+    params: [{name: id, type: path}]
+  - url: "/api/index.php/v1/catalog/{id}/cover"
+    method: GET
+    params: [{name: id, type: path}]
+  - url: "/api/index.php/v1/catalog/{id}/cover"
+    method: PUT
+    params: [{name: id, type: path}]
