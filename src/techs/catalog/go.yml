@@ -10,6 +10,17 @@ go_beego:
     websocket: false
   context: {callee: true, guards: true}
 
+go_buffalo:
+  framework: "Buffalo"
+  language: "Go"
+  similar: ["buffalo", "gobuffalo", "go-buffalo", "go_buffalo"]
+  supported:
+    endpoint: true
+    method: true
+    params: {query: false, path: true, body: false, header: false, cookie: false}
+    static_path: false
+    websocket: false
+
 go_chi:
   framework: "Chi"
   language: "Go"

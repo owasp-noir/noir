@@ -10,6 +10,19 @@ Beego:
       - {path: go.mod, content: "github.com/beego/beego // indirect"}
       - {path: go.mod, content: "require github.com/beego/beego-orm v1.0.0"}
 
+Buffalo:
+  key: go_buffalo
+  gate: {extensions: [.go], basenames: [go.mod]}
+  match:
+    go_dependency: 'github\.com/gobuffalo/buffalo(?=$|[/\s"\x60])'
+  examples:
+    match:
+      - {path: go.mod, content: "require github.com/gobuffalo/buffalo v1.1.0"}
+      - {path: app.go, content: 'import b "github.com/gobuffalo/buffalo"'}
+    no_match:
+      - {path: go.mod, content: "require github.com/gobuffalo/buffalo v1.0.0 // indirect"}
+      - {path: app.go, content: 'import "github.com/gobuffalo/buffalo-pop"'}
+
 Chi:
   key: go_chi
   gate: {extensions: [.go], basenames: [go.mod]}

@@ -1,0 +1,23 @@
+fixture: fixtures/go/buffalo/
+counts: {techs: 1, endpoints: 10}
+endpoints:
+  - url: "/api/teams/{team_id}"
+    method: GET
+    params: [{name: team_id, type: path}]
+  - {url: /api/v2/settings, method: PATCH}
+  - {url: /old, method: GET}
+  - {url: /api/books, method: GET}
+  - {url: /api/books, method: POST}
+  - {url: /api/books/new, method: GET}
+  - url: "/api/books/{isbn}"
+    method: GET
+    params: [{name: isbn, type: path}]
+  - url: "/api/books/{isbn}"
+    method: PUT
+    params: [{name: isbn, type: path}]
+  - url: "/api/books/{isbn}"
+    method: DELETE
+    params: [{name: isbn, type: path}]
+  - url: "/api/books/{isbn}/edit"
+    method: GET
+    params: [{name: isbn, type: path}]
