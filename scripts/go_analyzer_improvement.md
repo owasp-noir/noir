@@ -534,3 +534,38 @@ Median paired wall-time changes were −17 ms and −19.5 ms respectively.
 The four-root workload was faster in half the pairs, so the lower
 median alone does not establish a consistent speedup. Median peak RSS
 rose by 648 KiB and 592 KiB respectively.
+
+## Checking the Go measurements
+
+The [example comparison](check_go_examples.py) keeps its original columns.
+`extra_inputs` and `missing_inputs` count differences only where the
+method and URL match. The two columns appended to each row,
+`extra_inputs_all_routes` and `missing_inputs_all_routes`, also count
+inputs on unmatched routes. For example, if an expected route with two
+inputs is absent, it contributes one missing route, zero missing inputs
+on matched routes and two missing inputs across all routes. The two
+input counts overlap, so use one pair of columns at a time.
+
+A route is unique within an example by method and URL. Each distinct
+input name and source counts once on that route. Duplicate labels
+invalidate the comparison. The [memory comparison](go_scan_memory.py)
+preserves duplicate entries when checking output stability and rejects
+an empty reference from the optional example roots.
+
+Both scripts require a version 1 JSON report with an explicit empty
+`errors` array. They check the fields used in the comparison, including
+the `params` array on every endpoint. Older unversioned reports cannot
+be used for these comparisons.
+
+Run `python3 -m unittest scripts.tests.test_go_evaluation` on Linux for
+the [50 offline cases](tests/test_go_evaluation.py). They exercise the
+evaluation scripts with synthetic reports. They do not measure changes
+in analyzer accuracy, speed or memory use.
+
+| Cases | Checks |
+|---|---|
+| 1–12 | Matched routes, parameter identity and ownership |
+| 13–20 | Unmatched routes and both ways of counting inputs |
+| 21–29 | Invalid labels and duplicate results |
+| 30–45 | Incomplete or malformed reports in both scripts |
+| 46–50 | Duplicate preservation, empty reference, warmup and measured mismatches, alternating pairs and medians |
