@@ -157,7 +157,7 @@ module Analyzer::Java
         params = mapping.params + @route.params
         params.uniq! { |param| {param.name, param.param_type, param.value} }
         paths.each do |prefix|
-          path = Noir::URLPath.join_absorbing(prefix, @route.path)
+          path = Noir::TreeSitterJavaRouteExtractor.combine_paths(prefix, @route.path)
           verbs.each do |verb|
             bound = SpringRoute.new(verb, path, @route.class_name, @route.method_name, @route.line, params,
               @route.signature_line, mapping.prefix_unresolved? || @route.prefix_unresolved?, @route.declaration_byte)
@@ -187,11 +187,25 @@ module Analyzer::Java
         @contracts[{project_root, contract.name}] = contract
       end
 
-      private def lookup(project_root, package_name, imports, name) : SpringContract?
-        if name.includes?('.')
-          return @contracts[{project_root, name}]?
+      private def lookup(project_root, package_name, imports, owner, name) : SpringContract?
+        # Enclosing types take precedence over an import or a top-level
+        # contract with the same simple name.
+        scope = owner.rpartition('.')[0]
+        until scope.empty? || scope == package_name
+          if contract = @contracts[{project_root, "#{scope}.#{name}"}]?
+            return contract
+          end
+          scope = scope.rpartition('.')[0]
         end
-        if explicit = imports.find(&.ends_with?(".#{name}"))
+        if name.includes?('.')
+          if contract = @contracts[{project_root, name}]?
+            return contract
+          end
+          outer, _, rest = name.partition('.')
+          if imported = imports.find(&.ends_with?(".#{outer}"))
+            return @contracts[{project_root, "#{imported}.#{rest}"}]?
+          end
+        elsif explicit = imports.find(&.ends_with?(".#{name}"))
           return @contracts[{project_root, explicit}]?
         end
         local = package_name.empty? ? name : "#{package_name}.#{name}"
@@ -215,7 +229,8 @@ module Analyzer::Java
         queue = Deque(Tuple(SpringContract, Hash(String, String)?)).new
         seen = Set(String).new
         selected = Hash(Tuple(String, Array(String)), Tuple(String, UInt32?)).new
-        enqueue(queue, seen, project_root, package_name, imports, implementation.parents, nil)
+        owner = package_name.empty? ? implementation.scoped_name : "#{package_name}.#{implementation.scoped_name}"
+        enqueue(queue, seen, project_root, package_name, imports, owner, implementation.parents, nil)
         while item = queue.shift?
           contract, bindings = item
           mapping ||= contract.declaration.mapping
@@ -227,14 +242,14 @@ module Analyzer::Java
             selected[key] ||= origin
             entries << bound if selected[key] == origin
           end
-          enqueue(queue, seen, project_root, contract.package_name, contract.imports, contract.declaration.parents, bindings)
+          enqueue(queue, seen, project_root, contract.package_name, contract.imports, contract.name, contract.declaration.parents, bindings)
         end
         {mapping, entries}
       end
 
-      private def enqueue(queue, seen, root, package_name, imports, parents, bindings)
+      private def enqueue(queue, seen, root, package_name, imports, owner, parents, bindings)
         parents.each do |ref|
-          parent = lookup(root, package_name, imports, ref.name) || next
+          parent = lookup(root, package_name, imports, owner, ref.name) || next
           next unless seen.add?(parent.name)
           variables = parent.declaration.parameters
           resolved = nil
@@ -336,7 +351,7 @@ module Analyzer::Java
             inherited = Hash(String, SpringRouteMapping).new
             contracts = implementations.map do |impl|
               mapping, entries = interface_route_index.resolve(project_root, package_name, imports, impl)
-              inherited[impl.class_name] = mapping if mapping && !impl.mapping
+              inherited[impl.scoped_name] = mapping if mapping && !impl.mapping
               {mapping, entries}
             end
             Noir::TreeSitterJavaRouteExtractor.extract_routes_from(root, content, visible_meta_mappings, file_constants, inert_annotations, inherited).each do |route|
