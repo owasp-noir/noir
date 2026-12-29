@@ -6,5 +6,14 @@ pub fn registerFormatted(router: *Router) void {
 }
 
 fn formatted(_: anytype, res: anytype) !void {
-    try res.write("formatted");
+    const Formatter = struct {
+        fn @"render-text"() []const u8 {
+            return formatLabel();
+        }
+    };
+    try res.write(Formatter.@"render-text"());
+}
+
+fn formatLabel() []const u8 {
+    return "formatted";
 }
