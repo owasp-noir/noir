@@ -110,13 +110,15 @@ module Analyzer::Perl
 
         method_handlers = rest_handlers[action_key(action)]? || {} of String => RouteAction
         methods = methods_for_action(action, method_handlers)
+        path_params = Noir::URLPath.params(path, Noir::URLPath::COLON_OR_STAR_ASCII)
+        inputs = extract_inputs(action.body)
         methods.each do |method|
           params = [] of Param
           seen_params = Set(Tuple(String, String)).new
-          Noir::URLPath.params(path, Noir::URLPath::COLON_OR_STAR_ASCII).each { |param| push_unique_param(params, param, seen_params) }
-          extract_params_from_body(action.body, method).each { |param| push_unique_param(params, param, seen_params) }
+          path_params.each { |param| push_unique_param(params, param, seen_params) }
+          inputs.each { |input| push_unique_param(params, input.param(method), seen_params) }
           if handler = method_handlers[method]?
-            extract_params_from_body(handler.body, method).each { |param| push_unique_param(params, param, seen_params) }
+            extract_inputs(handler.body).each { |input| push_unique_param(params, input.param(method), seen_params) }
           end
 
           endpoint = Endpoint.new(path, method, params)
@@ -260,7 +262,6 @@ module Analyzer::Perl
         name = sub_match[1]
         declaration = line
         finish = source.ends[index]? || index
-        body_lines = lines[index..finish]
         index = finish
 
         attrs = parse_attrs(declaration)
@@ -273,7 +274,7 @@ module Analyzer::Perl
           namespace,
           path_prefix(namespace, config),
           attrs,
-          body_lines.join("\n"),
+          source.body(start_index).try(&.[0]) || "",
           file_path,
           source.statements[start_index].row
         )
@@ -576,45 +577,35 @@ module Analyzer::Perl
       value.split(',').count { |part| !part.strip.empty? }
     end
 
-    private def extract_params_from_body(body : String, method : String) : Array(Param)
-      params = [] of Param
-      # Action bodies without request accessors skip six PCRE2 scans.
-      return params unless body.includes?("->") && (body.includes?("req") || body.includes?("request"))
+    # Hash access must end at the closing brace. A collection method such
+    # as ->get('key') names the key in its argument, not in the method.
+    COLLECTION_READ = /->\s*(?:req|request)\s*->\s*(query_params|query_parameters|parameters|body_params|body_parameters|body_data|data|cookies?)\s*->\s*(?:#{Helper::HASH_KEY}|get(?:_all)?\s*\(\s*['"]([^'"]+)['"]\s*\))/
+    REQUEST_READ    = /->\s*(?:req|request)\s*->\s*(?:headers\s*->\s*)?(param|cookie|header|upload)\s*\(\s*['"]([^'"]+)['"]\s*\)/
 
-      if body.includes?("param")
-        body.scan(/->\s*(?:req|request)\s*->\s*(?:query_params|query_parameters|parameters)\s*->\s*\{?\s*['"]?([A-Za-z_][A-Za-z0-9_-]*)/) do |match|
-          params << Param.new(match[1], "", "query")
-        end
+    private def extract_inputs(body : String) : Array(Helper::Input)
+      inputs = [] of Helper::Input
+      return inputs unless body.includes?("->") && body.includes?("req")
 
-        body.scan(/->\s*(?:req|request)\s*->\s*(?:body_params|body_parameters)\s*->\s*\{?\s*['"]?([A-Za-z_][A-Za-z0-9_-]*)/) do |match|
-          params << Param.new(match[1], "", "form")
-        end
-
-        body.scan(/->\s*(?:req|request)\s*->\s*param\s*\(\s*['"]([^'"]+)['"]/) do |match|
-          param_type = (method == "GET" || method == "HEAD" || method == "OPTIONS") ? "query" : "form"
-          params << Param.new(match[1], "", param_type)
-        end
+      expression = Noir::PerlSourceIndex::Expression.new(body)
+      expression.each_match(COLLECTION_READ) do |match|
+        name = match[2]? || match[3]? || match[4]? || match[5]
+        source = case match[1]
+                 when "body_params", "body_parameters" then "form"
+                 when "body_data", "data"              then "json"
+                 when "cookie", "cookies"              then "cookie"
+                 else                                       "query"
+                 end
+        inputs << Helper::Input.new(name, source)
       end
-
-      if body.includes?("body_data") || body.includes?("->data") || body.includes?("-> data")
-        body.scan(/->\s*(?:req|request)\s*->\s*(?:body_data|data)\s*->\s*\{?\s*['"]?([A-Za-z_][A-Za-z0-9_-]*)/) do |match|
-          params << Param.new(match[1], "", "json")
-        end
+      expression.each_match(REQUEST_READ) do |match|
+        source = case match[1]
+                 when "param"  then nil
+                 when "upload" then "form"
+                 else               match[1]
+                 end
+        inputs << Helper::Input.new(match[2], source)
       end
-
-      if body.includes?("header")
-        body.scan(/->\s*(?:req|request)\s*->\s*(?:header|headers\s*->\s*header)\s*\(\s*['"]([^'"]+)['"]/) do |match|
-          params << Param.new(match[1], "", "header")
-        end
-      end
-
-      if body.includes?("cookie")
-        body.scan(/->\s*(?:req|request)\s*->\s*cookies?\s*(?:->\s*\{|\(\s*)\s*['"]?([A-Za-z_][A-Za-z0-9_-]*)/) do |match|
-          params << Param.new(match[1], "", "cookie")
-        end
-      end
-
-      params
+      inputs
     end
 
     private def methods_from_attr_value(value : String) : Array(String)
