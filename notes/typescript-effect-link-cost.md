@@ -19,7 +19,7 @@ For two controlled experiments, start each run with a fresh copy of JSON Resume'
 1. Repeat the [30 forwarding variations](typescript-effect-reexports.md#independent-regression-checks), alternating a renamed export with a namespace import.
 2. In another 30 runs, use a namespace import from a new module with two star exports. One forwards the selected group's module. The other forwards a file containing only `export default function GroupName() {}`, substituting the selected identifier. Mount the group through the namespace. A star omits the default export, so that function's local name cannot hide the group. Two distinct named exports would be ambiguous.
 
-Each experiment compares all 110 JSON Resume routes in each of 30 runs. Each route belongs to exactly one of the 30 groups, so it is selected once and serves as a control in the other 29 runs. These repeated observations are separate from the five project totals.
+The [archived counts](typescript-effect-accuracy-runs.csv) have one row per experiment, revision and run. Each experiment compares all 110 JSON Resume routes in each of 30 runs. Each route belongs to exactly one of the 30 groups, so it is selected once and serves as a control in the other 29 runs. These repeated observations are separate from the five project totals.
 
 | Experiment | Revision | Exact runs (routes and fields) | Selected routes matched | All route observations (TP / FP / FN) |
 |---|---|---:|---:|---:|
@@ -27,6 +27,8 @@ Each experiment compares all 110 JSON Resume routes in each of 30 runs. Each rou
 | Forwarding | After | 30/30 | 110/110 | 3,300 / 0 / 0 |
 | Default function | Before | 0/30 | 0/110 | 3,190 / 110 / 110 |
 | Default function | After | 30/30 | 110/110 | 3,300 / 0 / 0 |
+
+For each experiment and revision, count rows with `differing_keys = 0` to get exact runs. Sum `selected_matched` and `selected` for the selected-route fraction. A matched route requires the same method and path. A differing key is a method and path present on only one side or one whose request fields differ. A field-only difference can fail an exact run even when every route matches, so the difference count alone cannot recover route FP and FN.
 
 The default-function baseline matched all 3,190 control observations and missed every selected prefix. This gives 96.67% recall across all observations and 0% recall on the selected groups. Each misplaced route counts once as an extra and once as missing. Thus 110 false positives and 110 false negatives describe 110 misplaced routes.
 
