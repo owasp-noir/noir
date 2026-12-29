@@ -13,12 +13,16 @@ module Noir
         if finish = close
           {finish, finish}
         else
-          {source.index('\n', after) || source.size, source.size}
+          {LuaCalleeExtractor.line_end_at(source, after), source.size}
         end
       end
     end
 
-    getter source : String { LuaCalleeExtractor.strip_comments(@raw) }
+    getter source : String do
+      content = @offsets.content
+      LuaCalleeExtractor.comments_or_brackets?(content) ? LuaCalleeExtractor.strip_comments(@raw) : content
+    end
+
     getter raw : Array(Char)
     getter code : String
     getter calls : Array(Call)
@@ -26,16 +30,10 @@ module Noir
     getter offsets : CharOffsets
     getter mask : CharOffsets
 
-    MASK_MARKER = /["']|--|\[=*\[/
-
     def initialize(content : String)
-      @offsets = CharOffsets.new(content)
+      @offsets = CharOffsets.new(content, paired_newlines: true)
       @raw = @offsets.chars
-      @mask = if content.matches?(MASK_MARKER)
-                CharOffsets.new(LuaCalleeExtractor.strip_non_code(@raw))
-              else
-                @offsets
-              end
+      @mask = LuaCalleeExtractor.code_offsets(@offsets)
       @code = @mask.content
       @masked_chars = @mask.chars
       openers = index_delimiters
@@ -192,7 +190,8 @@ module Noir
         finish = LuaCalleeExtractor.long_bracket_end(chars, start, chars.size) || return
         width = equals + 2
         body = @offsets.slice(start + width, finish - width)
-        return Literal.new(body.gsub(/\r\n|\n\r|\r/, "\n").lchop('\n'), finish)
+        body = body.gsub(/\r\n|\n\r|\r/, "\n") if body.byte_index('\r')
+        return Literal.new(body.lchop('\n'), finish)
       end
       quote = chars[start]?
       return unless quote == '"' || quote == '\''

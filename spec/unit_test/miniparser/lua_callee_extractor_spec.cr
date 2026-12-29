@@ -223,4 +223,55 @@ describe Noir::LuaCalleeExtractor do
     calls.last[0].should eq "items.save1199"
     allocated.should be < 4 * 1024 * 1024
   end
+
+  it "ends a short comment at any Lua newline and counts paired breaks once" do
+    ["\n", "\r", "\r\n", "\n\r"].each do |eol|
+      source = "first() -- 메모 hidden()#{eol}second()#{eol}third()"
+      calls = Noir::LuaCalleeExtractor.callees_for_body(source, "notes.lua", 7)
+      calls.map { |name, _, line| {name, line} }.should eq [
+        {"first", 7}, {"second", 8}, {"third", 9},
+      ]
+    end
+  end
+
+  it "keeps both characters of paired line breaks in masked spans" do
+    source = "--[=[가\r\n--]=] 'a\\\n\rb' [[\r\nx]] -- 🐈\rnext()"
+    code = Noir::LuaCalleeExtractor.strip_non_code(source)
+    comments = Noir::LuaCalleeExtractor.strip_comments(source)
+    [code, comments].each do |view|
+      view.size.should eq source.size
+      view.index!("next").should eq source.index!("next")
+      source.each_char_with_index do |char, i|
+        view[i].should eq char if char == '\n' || char == '\r'
+      end
+    end
+    comments.should contain("'a\\\n\rb'")
+    code.should_not contain("b")
+    code.should contain("[[")
+  end
+
+  it "keeps short string contents and blanks real comments and long strings" do
+    source = %q(show("--[=[data]=]", 'x--y'); --[[hidden]] write([==[text]==]))
+    comments = Noir::LuaCalleeExtractor.strip_comments(source)
+    comments.should contain(%q(show("--[=[data]=]", 'x--y')))
+    comments.should_not contain("hidden")
+    comments.should_not contain("text")
+    Noir::LuaCalleeExtractor.strip_comments(source.chars).should eq comments
+    Noir::LuaCalleeExtractor.strip_non_code(source.chars).should eq Noir::LuaCalleeExtractor.strip_non_code(source)
+  end
+
+  it "uses the same line numbers for direct and indexed function bodies" do
+    source = "-- 설명\rlocal f = function(\r\nx\n\r)\rwrite(x) -- end\rend"
+    body, row = Noir::LuaCalleeExtractor.extract_function_after(source, 0).not_nil!
+    row.should eq 4
+    body.should contain("write(x)")
+    indexed = Noir::LuaCalleeExtractor.function_bodies(source, "notes.lua")["f"]
+    indexed[:body].should eq body
+    indexed[:start_line].should eq row
+  end
+
+  it "keeps line breaks in nested functions without exposing their calls" do
+    body = "local f = function()\rinside()\n\rend\r\noutside()"
+    Noir::LuaCalleeExtractor.callees_for_body(body, "a.lua", 1).should eq [{"outside", "a.lua", 4}]
+  end
 end
