@@ -28,10 +28,8 @@ def tree_inputs(root, suffix=None):
                 yield Path(entry.path)
             elif entry.is_dir():
                 yield from tree_inputs(entry.path, suffix)
-            elif entry.is_file():
-                path = Path(entry.path)
-                if suffix is None or path.suffix == suffix:
-                    yield path
+            elif entry.is_file() and (suffix is None or entry.name.endswith(suffix)):
+                yield Path(entry.path)
 
 
 def app_inputs():
@@ -61,7 +59,8 @@ def inputs(entry):
             yield from tree_inputs(root, ".cr")
 
 
-def fingerprint(entry, flags, *, paths=None):
+def fingerprint(entry, flags, *, paths=None, unit_digests=None):
+    """Hash all inputs, optionally separating unit files for split builds."""
     if os.getenv("CRYSTAL_PATH"):
         return None
     keys = ("CC", "CRYSTAL_OPTS", "CRYSTAL_LIBRARY_PATH", "LIBRARY_PATH",
@@ -71,14 +70,17 @@ def fingerprint(entry, flags, *, paths=None):
     digest = hashlib.sha256(compiler)
     digest.update(repr((os.getcwd(), shutil.which("crystal"), entry, flags, env)).encode())
     buffer = memoryview(bytearray(256 * 1024))
-    for path in sorted(inputs(entry) if paths is None else paths):
+    for path in sorted(inputs(entry) if paths is None else paths, key=os.fspath):
         if path.is_symlink():
             return None
-        digest.update(os.fsencode(path) + b"\0")
         content = hashlib.sha256()
         with path.open("rb", buffering=0) as source:
             for size in iter(lambda: source.readinto(buffer), 0):
                 content.update(buffer[:size])
+        if unit_digests is not None and str(path).startswith("spec/unit_test/"):
+            unit_digests[str(path)] = content.digest()
+            continue
+        digest.update(os.fsencode(path) + b"\0")
         digest.update(content.digest())
     return digest.hexdigest()
 
@@ -161,7 +163,8 @@ def build(flags):
     # One slot for the last handwritten tester or language keeps disk use
     # bounded. Exec under the lock so another scope cannot swap in its
     # binary between validation and launch. Python closes the lock on exec.
-    with binary.with_suffix(".stamp").open("a+") as cache:
+    # Stamps contain only ASCII. A damaged record is a cache miss.
+    with binary.with_suffix(".stamp").open("a+", encoding="ascii", errors="replace") as cache:
         fcntl.flock(cache, fcntl.LOCK_EX)
         status = build_locked(entry, binary, flags, cache)
         if run and not status:

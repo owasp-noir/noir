@@ -13,7 +13,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from build_specs import SUITE, app_inputs, fingerprint, inputs, stamp
+from build_specs import SUITE, app_inputs, fingerprint, stamp
 
 GATE = ["scripts/compile_gate.sh", "crystal"]
 PARTS = ("cli", "runner", "core")
@@ -91,10 +91,11 @@ def partition(units, graph, staged=False):
     return {"cli": cli, "runner": runner | components, "core": core}
 
 
-def sources(staged):
+def sources(staged, units):
     graph = subprocess.check_output(
         [*GATE, "tool", "dependencies", "--format", "dot", "--verbose", SUITE], text=True)
-    units = {str(path) for path in Path("spec/unit_test").rglob("*.cr")}
+    if units is None:
+        units = {str(path) for path in Path("spec/unit_test").rglob("*.cr")}
     return partition(units, graph, staged)
 
 
@@ -134,7 +135,7 @@ def ensure_compiler(tmp):
     compiler_inputs = [flags, toolchain, BINDING_EDITS]
     key = fingerprint(str(COMPILER_SOURCE), compiler_inputs, paths=[COMPILER_SOURCE])
     record = COMPILER.with_suffix(".stamp")
-    if key and record.is_file() and record.read_text() == stamp(COMPILER, key):
+    if key and record.is_file() and record.read_text(errors="replace") == stamp(COMPILER, key):
         return
     version = subprocess.check_output(["crystal", "env", "CRYSTAL_VERSION"], text=True).strip()
     if not version.startswith("1.22.") or os.uname().machine != "x86_64":
@@ -194,7 +195,7 @@ def build_app(tmp):
     key = app_key()
     record = Path("bin/noir_staged_app.stamp")
     current = stamp(APP, key)
-    if key and current and record.is_file() and record.read_text() == current:
+    if key and current and record.is_file() and record.read_text(errors="replace") == current:
         # CLI specs use timestamps to skip stale binaries. A checkout can
         # refresh source mtimes without changing any of the hashed inputs.
         built = APP.stat().st_mtime_ns
@@ -238,15 +239,23 @@ def compile_part(name, files, output, staged):
             path.unlink()
 
 
-def cache_key(name=None, files=None):
-    # All groups depend on the compiler, the driver and shared sources.
-    # A change to a unit spec only affects the binary that requires it.
-    driver = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-    paths = None
-    if files is not None:
-        paths = (p for p in inputs(SUITE)
-                 if Path("spec/unit_test") not in p.parents or str(p) in files)
-    return fingerprint(SUITE, [driver, name], paths=paths)
+class SuiteInputs:
+    """Read shared sources once, before Crystal tells us which units belong together."""
+
+    def __init__(self):
+        self.units = {}
+        driver = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        self.shared = fingerprint(SUITE, [driver], unit_digests=self.units)
+        self.key = self.group_key("all", self.units)
+
+    def group_key(self, name, files):
+        if not self.shared:
+            return None
+        digest = hashlib.sha256(f"{self.shared} {name}\0".encode())
+        for path in sorted(files):
+            digest.update(os.fsencode(path) + b"\0")
+            digest.update(self.units[path])
+        return digest.hexdigest()
 
 
 def read_cache(cache):
@@ -256,6 +265,13 @@ def read_cache(cache):
     except ValueError:
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def write_cache(cache, data):
+    cache.seek(0)
+    cache.truncate()
+    json.dump(data, cache)
+    cache.flush()
 
 
 def run(staged=False, app=False):
@@ -276,18 +292,17 @@ def run(staged=False, app=False):
         # The app and staged suites share a compiler and its cache lock.
         if app:
             return build_app(tmp)
-        key = cache_key()
+        snapshot = SuiteInputs()
+        key = snapshot.key
         saved = read_cache(cache) if key and os.getenv("NOIR_REBUILD_SPECS") != "1" else {}
-        stamps = [stamp(binary, key) for binary in binaries.values()]
+        stamps = {name: stamp(binary, key) for name, binary in binaries.items()}
         # Avoid asking Crystal for dependencies on an unchanged checkout.
-        if all(stamps) and saved.get("outputs") == stamps:
+        if all(stamps.values()) and saved.get("outputs") == stamps:
             groups = None
             print("All spec binaries are up to date", flush=True)
         else:
-            groups = sources(staged)
-            if staged:
-                ensure_compiler(tmp)
-        parts = {}
+            groups = sources(staged, set(snapshot.units) if key else None)
+        compiler_ready = False
 
         # The CLI examples spend most of their time waiting for subprocesses.
         # Start them early. Only tests overlap with the next compile.
@@ -301,15 +316,24 @@ def run(staged=False, app=False):
                     children[-2][1].wait()
                 if groups is not None:
                     files = groups[name]
-                    part_key = cache_key(name, files) if key else None
+                    part_key = snapshot.group_key(name, files)
                     current = stamp(binary, part_key)
                     if not part_key or not current or saved.get(name) != current:
+                        if staged and not compiler_ready:
+                            ensure_compiler(tmp)
+                            compiler_ready = True
                         output = Path(tmp) / binary.name
                         compile_part(name, files, output, staged)
-                        if key and cache_key() != key:
+                        if key and SuiteInputs().key != key:
                             sys.exit("Spec inputs changed during compilation. Run the recipe again.")
                         output.replace(binary)
-                    parts[name] = stamp(binary, part_key)
+                        # Keep completed work if a later group fails. Only
+                        # publish a full-suite hit once every group is ready.
+                        if key:
+                            saved.pop("outputs", None)
+                            saved[name] = stamp(binary, part_key)
+                            stamps[name] = stamp(binary, key)
+                            write_cache(cache, saved)
                 log = Path(tmp) / f"{name}.log"
                 child_env = env
                 if staged and name == "core":
@@ -323,10 +347,10 @@ def run(staged=False, app=False):
                 if serial:
                     child.wait()
             if groups is not None and key:
-                cache.seek(0)
-                cache.truncate()
-                parts["outputs"] = [stamp(binary, key) for binary in binaries.values()]
-                json.dump(parts, cache)
+                # Stamp only the binaries we validated, before any test can
+                # replace one while the remaining groups are being built.
+                saved["outputs"] = stamps
+                write_cache(cache, saved)
         finally:
             for name, child, log in children:
                 if child.wait():

@@ -105,6 +105,7 @@ crystal spec           # without just
 `just test-low-memory` uses Crystal's dependency graph to split the suite into three binaries. Build the CLI with `just build` first to include the CLI examples. The recipe builds one binary at a time and runs completed groups alongside the next build. It lowers peak compiler memory, but the first build can take longer. It does not enforce a memory limit.
 
 - A unit test edit rebuilds the affected group. Shared source changes rebuild all groups. Set `NOIR_REBUILD_SPECS=1` to force a fresh build.
+- If a later group fails to compile, rerun the same recipe. Both `just test-low-memory` and `just test-compact` reuse completed binaries whose inputs still match and run all test groups again.
 - Use `NOIR_SPEC_JOBS=1 just test-low-memory` to avoid overlap if resources are tight or timing checks are unstable.
 - Use `just test-random` for a single randomized order across groups. This requires the larger shared binary.
 
@@ -131,9 +132,9 @@ just fix                      # fix what can be fixed automatically
 `just check` always checks formatting. It reuses clean Ameba results from
 `bin/ameba-clean.json` when the file path, contents, linter binary and
 `.ameba.yml` match. Failed files run again on every check. The first run
-expands rule exclusions once and inspects files in batches of up to 96 to
-limit memory use. With a cache, the linter still reads every file to check
-its contents but retains only the sources that need inspection. Pull
+expands rule exclusions once. The linter reads every file to check its
+contents and inspects cache misses in batches of up to 96 files or 1 MiB
+of source, whichever comes first. Larger files run individually. Pull
 requests and merge queues reuse clean results from `main`. Pushes to `main`,
 manual CI runs and `just fix` check every file when lint runs.
 

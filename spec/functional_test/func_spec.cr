@@ -39,31 +39,25 @@ class FunctionalTester
   # :endpoints
   @expected_count : Hash(Symbol, Int32)
   @expected_endpoints : Array(Endpoint)
-  @app : NoirRunner
+  @option_overrides : Hash(String, YAML::Any)?
   @path : String
   @scanned = false
   @scan_error : Exception? = nil
 
   def initialize(@path, expected_count, expected_endpoints, option_overrides : Hash(String, YAML::Any)? = nil)
-    config_init = ConfigInitializer.new
-    noir_options = config_init.default_options
-    noir_options["base"] = YAML::Any.new([YAML::Any.new("./spec/functional_test/#{@path}")])
-    noir_options["nolog"] = YAML::Any.new(true)
-    option_overrides.try &.each { |k, v| noir_options[k] = v }
+    @expected_count = expected_count || {} of Symbol => Int32
+    @expected_endpoints = expected_endpoints || [] of Endpoint
+    @option_overrides = option_overrides.try(&.dup)
+  end
 
-    if !expected_count.nil?
-      @expected_count = expected_count
-    else
-      @expected_count = Hash(Symbol, Int32).new
-    end
-
-    if !expected_endpoints.nil?
-      @expected_endpoints = expected_endpoints
-    else
-      @expected_endpoints = Array(Endpoint).new
-    end
-
-    @app = NoirRunner.new noir_options
+  # A filtered run still registers every tester. Only allocate full options
+  # and a runner for fixtures that need them, including manifest exports.
+  private getter runner : NoirRunner do
+    options = ConfigInitializer.default_options
+    options["base"] = YAML::Any.new([YAML::Any.new("./spec/functional_test/#{@path}")])
+    options["nolog"] = YAML::Any.new(true)
+    @option_overrides.try { |overrides| options.merge!(overrides) }
+    NoirRunner.new(options)
   end
 
   # Runs the scan once, on first use from inside an example.
@@ -80,8 +74,8 @@ class FunctionalTester
 
     begin
       CodeLocator.instance.clear_all
-      @app.detect
-      @app.analyze
+      runner.detect
+      runner.analyze
     rescue e
       @scan_error = e
       raise e
@@ -94,21 +88,21 @@ class FunctionalTester
   # configuration path, which must not.
   def app
     ensure_scanned
-    @app
+    runner
   end
 
   def endpoints : Array(Endpoint)
     app.endpoints
   end
 
-  # Pre-scan configuration. Writes straight to `@app.options` — going through
+  # Pre-scan configuration. Writes straight to `runner.options` — going through
   # `app` would run the scan and *then* change an option it had already read.
   #
   # The guard is the point: silently configuring a scan that already happened is
   # how a tester ends up asserting against a stale result.
   def url=(url)
     raise "FunctionalTester[#{@path}]: options changed after the scan already ran" if @scanned
-    @app.options["url"] = YAML::Any.new(url)
+    runner.options["url"] = YAML::Any.new(url)
   end
 
   # An expected endpoint's actual counterpart. "Not found" is an assertion
@@ -123,9 +117,8 @@ class FunctionalTester
   # the examples for the protocol, params, values and callees the tester
   # actually declared, and nothing that only restates the lookup key.
   private def actual_endpoint(expected : Endpoint) : Endpoint
-    key = "#{expected.method}::#{expected.url}"
     endpoints.find { |e| e.method == expected.method && e.url == expected.url } ||
-      fail("MISSING ENDPOINT [#{key}] in tester: #{@path}")
+      fail("MISSING ENDPOINT [#{expected.method}::#{expected.url}] in tester: #{@path}")
   end
 
   private def actual_params(expected : Endpoint, name : String) : Array(Param)
@@ -138,9 +131,8 @@ class FunctionalTester
   end
 
   private def actual_callee(expected : Endpoint, name : String) : Callee
-    key = "#{expected.method}::#{expected.url}"
     actual_endpoint(expected).callees.find { |callee| callee.name == name } ||
-      fail("MISSING CALLEE [#{name}] on [#{key}] in tester: #{@path}")
+      fail("MISSING CALLEE [#{name}] on [#{expected.method}::#{expected.url}] in tester: #{@path}")
   end
 
   # Params the scan emitted for `expected`'s address that no expected endpoint
@@ -155,19 +147,18 @@ class FunctionalTester
   # scan may emit the address more than once and a tester may declare it more
   # than once, and `actual_endpoint` only ever looks at the first match.
   private def unasserted_params(expected : Endpoint) : Array(String)
-    declared = @expected_endpoints
-      .select { |e| e.method == expected.method && e.url == expected.url }
-      .flat_map(&.params)
-      .map { |param| {param.name, param.param_type} }
-      .to_set
-    endpoints
-      .select { |e| e.method == expected.method && e.url == expected.url }
-      .flat_map(&.params)
-      .map { |param| {param.name, param.param_type} }
-      .reject { |pair| declared.includes?(pair) }
-      .uniq!
-      .map { |name, type| "#{name} (#{type})" }
-      .sort!
+    extra = Set(Tuple(String, String)).new
+    endpoints.each do |endpoint|
+      next unless endpoint.method == expected.method && endpoint.url == expected.url
+      endpoint.params.each { |param| extra << {param.name, param.param_type} }
+    end
+    return [] of String if extra.empty?
+
+    @expected_endpoints.each do |endpoint|
+      next unless endpoint.method == expected.method && endpoint.url == expected.url
+      endpoint.params.each { |param| extra.delete({param.name, param.param_type}) }
+    end
+    extra.map { |name, type| "#{name} (#{type})" }.sort!
   end
 
   # Addresses that predate the exactness check and still emit params their
@@ -354,8 +345,8 @@ class FunctionalTester
   # The benchmark reads the same expectations as these specs, including
   # handwritten cases registered alongside the YAML fixtures.
   private def record_benchmark_case(output : String)
-    defaults = ConfigInitializer.new.default_options
-    options = @app.options.reject { |name, value| name == "nolog" || defaults[name]? == value }
+    defaults = ConfigInitializer.default_options
+    options = runner.options.reject { |name, value| name == "nolog" || defaults[name]? == value }
     endpoints = @expected_endpoints.map do |endpoint|
       {url: endpoint.url, method: endpoint.method, protocol: endpoint.protocol,
        params: endpoint.params.map { |param| {name: param.name, type: param.param_type} }}

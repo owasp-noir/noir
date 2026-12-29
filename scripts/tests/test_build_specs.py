@@ -255,6 +255,12 @@ esac
         self.assertEqual(binary.stat().st_mtime_ns, modified)
         self.assertEqual(self.build(), 2)
 
+    def test_corrupt_stamp_is_replaced_after_one_successful_build(self):
+        self.assertEqual(self.build(), 1)
+        (self.root / "bin/noir_spec.stamp").write_bytes(b"\xff")
+        self.assertEqual(self.build(), 2)
+        self.assertEqual(self.build(), 2)
+
     def test_linked_source_directory_cannot_hide_changes(self):
         target = self.write("external/foo.cr", "original")
         (self.root / "src").mkdir()
