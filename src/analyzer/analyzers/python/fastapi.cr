@@ -2516,7 +2516,7 @@ module Analyzer::Python
                                            path : ::String, base_path : ::String, depth : Int32, row : Int32) : Array(Param)
       expression = fastapi_dependency_expression?(param.default) ? param.default : param.type
       if expression.matches?(DEPENDENCY_FACTORY_RE)
-        return dependency_factory_params(expression, row, route_path, source, path, base_path, depth)
+        return dependency_factory_params(expression, row, route_path, source, path, base_path, depth, handler_name: param.name)
       end
       callee = param.default.match(DEPENDS_CALLEE_RE).try(&.[1]) || param.type.match(DEPENDS_CALLEE_RE).try(&.[1])
       return [] of Param unless callee

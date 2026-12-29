@@ -925,3 +925,88 @@ describe "FastAPI logging dependencies" do
     ])
   end
 end
+
+describe "FastAPI external column aliases" do
+  filters = <<-PY
+    from __future__ import annotations
+    from typing import Annotated, TYPE_CHECKING
+    from fastapi import Depends, Query
+    from models import Item as I
+    if TYPE_CHECKING:
+        from sqlalchemy.sql import ColumnElement
+
+    def make(col: ColumnElement, key=None):
+        key = key or col.name
+        marker = Query(alias=key, default=None) if flag else Query(alias=key)
+        def read(value: str = marker): return value
+        return read
+
+    State = Annotated[str, Depends(make(I.state))]
+    PY
+  main = <<-PY
+    from fastapi import FastAPI, Depends
+    from filters import State, make
+    from models import Item
+    app = FastAPI()
+    @app.get("/items")
+    def items(state: State, owner=Depends(make(Item.owner)), custom=Depends(make(Item.custom, "client"))): pass
+    PY
+
+  it "marks matching query names while keeping explicit aliases independent" do
+    fields = fastapi_linked_endpoints(main, {"filters.py" => filters}).first.params
+    fields.map(&.name).sort!.should eq(%w[client owner state])
+    fields.each do |field|
+      field.param_type.should eq("query")
+      field.tags.any? { |tag| tag.name == "conditional" && tag.tagger == "python_fastapi" }.should eq(field.name != "client")
+    end
+  end
+
+  it "prefers a mapped name and stops at unknown columns on an available model" do
+    model = <<-PY
+      from sqlalchemy import Column, String
+      class Item(Base):
+          __tablename__ = "items"
+          state = Column("status", String)
+          owner = Column(dynamic(), String)
+      PY
+    fields = fastapi_linked_endpoints(main, {"filters.py" => filters, "models.py" => model}).first.params
+    fields.map(&.name).sort!.should eq(%w[client status])
+    fields.flat_map(&.tags).map(&.name).should_not contain("conditional")
+  end
+
+  it "does not infer through untyped arguments, unrelated markers or string transformations" do
+    source = main.sub(%q(, custom=Depends(make(Item.custom, "client"))), "")
+    variants = [
+      filters.sub(": ColumnElement", ""),
+      filters.sub("from sqlalchemy.sql", "from other"),
+      filters.sub("if TYPE_CHECKING:", "if enabled:"),
+      filters.sub("from fastapi import Depends, Query", "from fastapi import Depends\nfrom other import Query"),
+      filters.gsub("alias=key", "alias=f'x_{key}'"),
+      filters.gsub("Query", "Header"),
+      filters.sub("    key = key", "    col = other\n    key = key"),
+    ]
+    variants.each do |modified|
+      fastapi_linked_endpoints(source, {"filters.py" => modified}).first.params.should be_empty
+    end
+  end
+
+  it "checks the marker and argument list on both arms before inferring a name" do
+    ["Query(alias=key, **options)", "other.Query(alias=key)", "Query(validation_alias=key)"].each do |arm|
+      modified = filters.sub("else Query(alias=key)", "else #{arm}")
+      fields = fastapi_linked_endpoints(main, {"filters.py" => modified}).first.params
+      fields.map(&.name).should eq(["client"])
+    end
+  end
+
+  it "requires matching names, a known fallback and a handler argument" do
+    source = <<-PY
+      from fastapi import FastAPI, Depends, Security
+      from filters import make
+      from models import Item
+      app = FastAPI()
+      @app.get("/items", dependencies=[Depends(make(Item.audit))])
+      def items(other=Depends(make(Item.owner)), state=Depends(make(Item.state, runtime())), token=Security(make(Item.token))): pass
+      PY
+    fastapi_linked_endpoints(source, {"filters.py" => filters}).first.params.should be_empty
+  end
+end
