@@ -215,6 +215,36 @@ module Noir
       end
     end
 
+    # The first variable in each parameter or property declaration.
+    # Ignore nested attributes, default expressions and property hooks.
+    def each_declared_variable(range : Range(Int32, Int32), & : String ->) : Nil
+      pos = range.begin
+      expecting = true
+      while pos < range.end
+        case @m[pos]
+        when '(', '['
+          close = close_of(pos) || break
+          pos = close + 1
+          next
+        when '{'
+          break
+        when ','
+          expecting = true
+        when '='
+          expecting = false
+        when '$'
+          if expecting && pos + 1 < range.end && ident_start?(@m[pos + 1])
+            stop = word_end(pos + 1)
+            yield @lexer.source((pos + 1)...stop)
+            expecting = false
+            pos = stop
+            next
+          end
+        end
+        pos += 1
+      end
+    end
+
     # ---- pass ---------------------------------------------------------------
 
     private def pair_delimiters : Array(Int32)
@@ -502,7 +532,7 @@ module Noir
     # A named function or method: `name (params) [: type] { body }` or `;`.
     private def parse_function(node : Node, name_at : Int32, to : Int32) : Int32
       name_end = word_end(name_at)
-      node.name = @m[name_at...name_end].join
+      node.name = @lexer.source(name_at...name_end)
       node.attributes = take_pending
       p = parse_head(node, name_end, to)
       while p < to && @m[p] != '{' && @m[p] != ';'
@@ -521,15 +551,19 @@ module Noir
         mods << word
         p = skip_ws(p + word.size, to)
       end
-      return unless (word = read_word(p)) && CLASS_KIND.includes?(word)
+      return unless word && CLASS_KIND.includes?(word)
       name_at = skip_ws(p + word.size, to)
       return unless name_at < to && ident_start?(@m[name_at])
-      return if word == "enum" && !(@m[skip_ws(word_end(name_at), to)]?.try { |c| c == '{' || c == ':' || c == 'i' })
+      name_end = word_end(name_at)
+      if word == "enum"
+        after = skip_ws(name_end, to)
+        return unless @m[after]?.in?('{', ':') || kw?(after, "implements")
+      end
       node = Node.new(Kind::Class, pos, parent)
-      node.name = @m[name_at...word_end(name_at)].join
+      node.name = @lexer.source(name_at...name_end)
       node.modifiers = mods
       node.attributes = take_pending
-      class_body(node, word_end(name_at), to)
+      class_body(node, name_end, to)
     end
 
     private def class_body(node : Node, p : Int32, to : Int32) : Int32
@@ -560,10 +594,17 @@ module Noir
         start = pos
         mods = [] of String
         while (word = read_word(pos)) && MODIFIERS.includes?(word)
-          mods << word
           pos = skip_ws(pos + word.size, to)
+          # PHP 8.4 setter visibility is independent of read visibility.
+          if word.in?("private", "protected", "public") && @m[pos]? == '(' && (close = close_of(pos)) && close < to
+            setter = skip_ws(pos + 1, close)
+            if kw?(setter, "set") && skip_ws(setter + 3, close) == close
+              word += "(set)"
+              pos = skip_ws(close + 1, to)
+            end
+          end
+          mods << word
         end
-        word = read_word(pos)
         if word == "function"
           name_at = skip_ws(pos + 8, to)
           name_at = skip_ws(name_at + 1, to) if @m[name_at]? == '&'
@@ -574,7 +615,7 @@ module Noir
             next
           end
         elsif word == "use" || word == "const" || word == "case" || mods.empty?
-          pos = statement_stop(pos, to)
+          pos = statement_stop(pos, to, trait_use: word == "use")
           @pending.clear
           next
         end
@@ -593,11 +634,12 @@ module Noir
       end
     end
 
-    # Index just past the `;` ending the statement at `p` (brackets skipped
-    # whole), or `to`.
-    private def statement_stop(p : Int32, to : Int32) : Int32
+    # Trait adaptations end at their closing brace, without a semicolon.
+    # Other members end at a top-level semicolon.
+    private def statement_stop(p : Int32, to : Int32, trait_use : Bool = false) : Int32
       while p < to
         c = @m[p]
+        return Math.min((close_of(p) || to) + 1, to) if trait_use && c == '{'
         if c == '(' || c == '[' || c == '{'
           p = (close_of(p) || to - 1) + 1
           next
@@ -731,7 +773,7 @@ module Noir
         while stop < close && @m[stop] != ','
           stop += 1
         end
-        attribute = Attribute.new(@m[start...name_end].join, start, stop, args)
+        attribute = Attribute.new(@lexer.source(start...name_end), start, stop, args)
         @attributes << attribute
         @pending << attribute if pending
         p = stop + 1
@@ -741,8 +783,8 @@ module Noir
 
     private def take_pending : Array(Attribute)
       return [] of Attribute if @pending.empty?
-      taken = @pending.dup
-      @pending.clear
+      taken = @pending
+      @pending = [] of Attribute
       taken
     end
 
@@ -800,7 +842,8 @@ module Noir
     # The lower-cased word at `pos` (nil unless an identifier starts there).
     private def read_word(pos : Int32) : String?
       return unless pos < @size && ident_start?(@m[pos])
-      String.build { |io| (pos...word_end(pos)).each { |i| io << @m[i].downcase } }
+      stop = word_end(pos)
+      String.build(stop - pos) { |io| (pos...stop).each { |i| io << @m[i].downcase } }
     end
 
     # Whether the whole word `word` (lower-case) sits at `pos` as a keyword.
