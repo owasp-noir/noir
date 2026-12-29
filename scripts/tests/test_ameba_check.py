@@ -59,6 +59,23 @@ class AmebaCheckTest(unittest.TestCase):
         bad.unlink()
         self.assertNotIn("Inspecting", self.check())
 
+    def test_oversized_source_runs_alone_and_preserves_adjacent_failures(self):
+        (self.root / "a.cr").write_text("puts nil.not_nil!\n")
+        (self.root / "large.cr").write_text("# " + "x" * (1024 * 1024) + "\n")
+        self.source.write_text("puts nil.not_nil!\n")
+        output = self.check(False)
+        self.assertEqual(output.count("Inspecting 1 file\n"), 3)
+        self.assertLess(output.index("a.cr:"), output.index("sample.cr:"))
+        self.assertIn("checked 3  |  cached 0  |  files with issues 2", output)
+        self.assertIn("checked 2  |  cached 1  |  files with issues 2", self.check(False))
+
+    def test_empty_file_set_drops_old_clean_results(self):
+        self.check()
+        self.source.unlink()
+        self.assertIn("checked 0  |  cached 0  |  files with issues 0", self.check())
+        self.source.write_text("puts 42\n")
+        self.assertIn("Inspecting 1 file", self.check())
+
     def test_config_changes_and_renames_invalidate_clean_results(self):
         self.config.write_text("Naming/Filename:\n  Enabled: false\n")
         self.source.rename(self.root / "BadName.cr")

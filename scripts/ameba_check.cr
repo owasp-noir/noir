@@ -35,15 +35,26 @@ end
 private module LintCache
   extend self
 
-  CACHE      = "bin/ameba-clean.json"
-  BATCH_SIZE = 96
+  CACHE       = "bin/ameba-clean.json"
+  BATCH_SIZE  = 96
+  BATCH_BYTES = 1024 * 1024
 
-  # Config#sources eagerly reads and retains every file. Given a snapshot,
-  # use the pinned runner's source-array constructor to keep only misses.
+  # Config#sources reads every file up front. Feed the pinned runner one
+  # batch of cache misses at a time, even on a completely cold check.
   private class CachedRunner < Ameba::Runner
-    def initialize(config : Ameba::Config, sources : Array(Ameba::Source))
-      super(config.rules, sources, config.formatter, config.severity,
+    def initialize(config : Ameba::Config)
+      super(config.rules, [] of Ameba::Source, config.formatter, config.severity,
         config.autocorrect?, config.version, config.root)
+    end
+
+    def check_batch(current)
+      return if sources.empty?
+
+      run
+      sources.each do |source|
+        current.delete(source.path) unless source.valid?
+      end
+      sources.clear
     end
   end
 
@@ -51,27 +62,6 @@ private module LintCache
     Digest::SHA256.hexdigest do |hash|
       hash << settings << path << "\0" << code
     end
-  end
-
-  private def select_runner(config, settings, previous, current)
-    if previous.empty?
-      runner = Ameba::Runner.new(config)
-      runner.sources.each do |source|
-        current[source.path] = fingerprint(settings, source.path, source.code)
-      end
-      return runner
-    end
-
-    pending = config.files.compact_map do |path|
-      code = File.read(path)
-      key = current[path] = fingerprint(settings, path, code)
-      next if previous[path]? == key
-
-      # Match Config#sources and inspect exactly the bytes we hashed.
-      project_path = Path[path].expand.relative_to(config.root).to_s
-      Ameba::Source.new(code, path, project_path)
-    end
-    CachedRunner.new(config, pending)
   end
 
   def check : Bool
@@ -83,31 +73,35 @@ private module LintCache
     config = Ameba::Config.load(path: ".ameba.yml")
     previous = load
     current = {} of String => String
-    runner = select_runner(config, settings, previous, current)
+    runner = CachedRunner.new(config)
+    paths = config.files.sort!
+    checked = bytes = 0
+    paths.each do |path|
+      code = File.read(path)
+      key = current[path] = fingerprint(settings, path, code)
+      next if previous[path]? == key
 
-    total = current.size
-    cached = total - runner.sources.size
-
-    unless runner.sources.empty?
-      config.rules.each(&.prepare_lint_exclusions(runner.root))
-    end
-
-    # Each Source holds its parsed tree until released. Drop completed batches
-    # so a full check does not keep the whole project's trees in memory.
-    pending = runner.sources.dup
-    until pending.empty?
-      runner.sources.replace(pending.shift(BATCH_SIZE))
-      runner.run
-      runner.sources.each do |source|
-        current.delete(source.path) unless source.valid?
+      if checked.zero?
+        config.rules.each(&.prepare_lint_exclusions(runner.root))
       end
+      # Keep large files from concentrating their syntax trees in one
+      # batch. A file larger than the budget runs on its own.
+      if runner.sources.size >= BATCH_SIZE || bytes + code.bytesize > BATCH_BYTES
+        runner.check_batch(current)
+        bytes = 0
+      end
+      project_path = Path[path].expand.relative_to(config.root).to_s
+      runner.sources << Ameba::Source.new(code, path, project_path)
+      bytes += code.bytesize
+      checked += 1
     end
+    runner.check_batch(current)
     unless config_text == File.read(".ameba.yml")
       abort "Ameba configuration changed during inspection. Run just check again."
     end
     save(current) unless current == previous
-    failed = total - current.size
-    puts "Ameba  |  checked #{total - cached}  |  cached #{cached}  |  files with issues #{failed}"
+    failed = paths.size - current.size
+    puts "Ameba  |  checked #{checked}  |  cached #{paths.size - checked}  |  files with issues #{failed}"
     failed.zero?
   end
 
