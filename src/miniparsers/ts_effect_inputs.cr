@@ -11,6 +11,13 @@ module Noir::TSContractExtractor
       inputs << {kind, fields}
     end
 
+    def mounted(prefix)
+      copy = EffectRoute.new(method, TSContractExtractor.effect_prefix(prefix, path), line)
+      copy.params.concat(params)
+      @inputs.try &.each { |kind, fields| copy.set_input(kind, fields) }
+      copy
+    end
+
     def finish
       @inputs.try &.each { |kind, fields| add_fields(fields, location(kind)) }
       @inputs = nil
@@ -35,8 +42,8 @@ module Noir::TSContractExtractor
     # come from the URL and response schemas never describe request data.
     properties(options, ctx).each do |key, value|
       case key
-      when "query"   then route.set_input("query", schema_fields(value, ctx))
-      when "headers" then route.set_input("header", schema_fields(value, ctx))
+      when "query"   then route.set_input("query", effect_input_fields(value, ctx))
+      when "headers" then route.set_input("header", effect_input_fields(value, ctx))
       when "payload" then effect_payload(route, value, ctx)
       end
     end
@@ -54,7 +61,7 @@ module Noir::TSContractExtractor
       end
       formats.each { |kind, fields| route.set_input(kind, fields) }
     else
-      route.set_input(effect_encoding(value, ctx), schema_fields(value, ctx))
+      route.set_input(effect_encoding(value, ctx), effect_input_fields(value, ctx))
     end
   end
 

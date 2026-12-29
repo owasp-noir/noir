@@ -17,7 +17,7 @@ module Noir::TSContractExtractor
     @schemas = {} of String => Array(String)
     @declared = Set(String).new
 
-    def initialize(@source : String)
+    def initialize(@source : String, @file : EffectFile? = nil)
     end
 
     def read : Array(Route)?
@@ -28,7 +28,8 @@ module Noir::TSContractExtractor
       end
       until @offset == @source.bytesize
         keyword = name
-        keyword = name if keyword == "export"
+        exported = keyword == "export"
+        keyword = name if exported
         return unless keyword == "const"
         key = name || return
         return if key.in?("HttpApiGroup", "HttpApiEndpoint", "Schema") || !@declared.add?(key)
@@ -39,7 +40,9 @@ module Noir::TSContractExtractor
           return unless take(".") && take("Struct")
           @schemas[key] = struct_fields(0) || return
         else
+          start = @routes.size
           return unless group?
+          @file.try { |file| file.roots << {exported ? key : nil, @routes[start..]} }
         end
         return unless boundary?
       end
@@ -75,7 +78,7 @@ module Noir::TSContractExtractor
           return false unless take(")")
           (start...@routes.size).each do |i|
             route = @routes[i]
-            route.path = URLPath.join(prefix, route.path)
+            route.path = TSContractExtractor.effect_prefix(prefix, route.path)
           end
         elsif take("annotate")
           return false unless annotation?

@@ -12,6 +12,30 @@ module Analyzer::Typescript
   class Effect < TSContractEngine
     analyzer_for "ts_effect"
 
+    # A parent API may contain only imports and .add calls. Link the
+    # file summaries before finalizing endpoint paths and request fields.
+    def analyze
+      paths = get_files_by_extensions(DEFAULT_EXTENSIONS)
+      files = ordered_scan_files(paths) do |path|
+        content = read_file_content(path)
+        next unless candidate?(content) || (content.includes?("HttpApi") && content.includes?("add") && content.includes?("./"))
+        next if Noir::JSRouteExtractor.test_stub_only?(path, content)
+        {path, Noir::TSContractExtractor.effect_file(content, path)}
+      end.to_h
+      project = Noir::TSContractExtractor::EffectProject.new(paths, files)
+      ordered_scan_files(project.requested.keys) do |path|
+        content = read_file_content(path)
+        next unless content.includes?("Schema")
+        next if Noir::JSRouteExtractor.test_stub_only?(path, content)
+        {path, Noir::TSContractExtractor.effect_schema_exports(content, path, project.requested[path])}
+      end.each { |path, schemas| project.register(path, schemas) }
+
+      files.each do |path, file|
+        file.finish.each { |route| @result << contract_endpoint(path, route) }
+      end
+      @result
+    end
+
     # The module name is the marker; it is imported from the package root,
     # a subpath (`@effect/platform/HttpApiEndpoint`) or a local re-export.
     def candidate?(content : String) : Bool
