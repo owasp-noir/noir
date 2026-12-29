@@ -1010,3 +1010,204 @@ describe "FastAPI external column aliases" do
     fastapi_linked_endpoints(source, {"filters.py" => filters}).first.params.should be_empty
   end
 end
+
+describe "FastAPI model and dependency inputs" do
+  it "keeps the header conversion policy per use of a model" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from fastapi import FastAPI, Header, Query
+      from pydantic import BaseModel, Field
+      from typing import Annotated
+      class Common(BaseModel):
+          if_modified_since: str
+          user_id: str = Field(alias="X_Client")
+          keep_me: str = Header(convert_underscores=False)
+      app = FastAPI()
+      @app.get("/default")
+      def normal(data: Common = Header()): pass
+      @app.get("/raw")
+      def raw(data: Annotated[Common, Header(convert_underscores=False)]): pass
+      @app.get("/query")
+      def query(data: Common = Query()): pass
+      PY
+    endpoints.size.should eq(3)
+    endpoints.each do |endpoint|
+      names = endpoint.params.map(&.name).sort!
+      names.should eq(["X_Client", endpoint.url == "/default" ? "if-modified-since" : "if_modified_since", "keep_me"])
+      endpoint.params.map(&.param_type).uniq!.should eq([endpoint.url == "/query" ? "query" : "header"])
+    end
+  end
+
+  it "replaces inherited aliases by attribute and excludes imported ClassVars" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      import typing
+      from typing import Annotated, ClassVar as Static
+      from fastapi import FastAPI
+      from pydantic import BaseModel, Field
+      class Parent(BaseModel):
+          value: str = Field(alias="old")
+          limit: int = Field(alias="oldLimit")
+          unchanged: str
+      class Child(Parent):
+          value: Annotated[str, Field(validation_alias="client")]
+          limit: int
+          version: Static[int] = 1
+          table: typing.ClassVar[str] = "items"
+      app = FastAPI()
+      @app.post("/items")
+      def save(item: Child): pass
+      PY
+    endpoints.first.params.map(&.name).sort!.should eq(%w[client limit unchanged])
+  end
+
+  it "reads a verified dataclass from another module and skips its KW_ONLY sentinel" do
+    files = {
+      "models.py" => <<-PY,
+        import dataclasses as dc
+        @dc.dataclass
+        class Base:
+            name: str
+        @dc.dataclass(kw_only=True)
+        class Record(Base):
+            marker: dc.KW_ONLY
+            tags: list[str] = dc.field(default_factory=list)
+        PY
+    }
+    endpoints = fastapi_linked_endpoints(<<-PY, files)
+      from fastapi import FastAPI
+      from models import Record
+      app = FastAPI()
+      @app.post("/items")
+      def save(item: Record): pass
+      PY
+    fields = endpoints.first.params
+    fields.map(&.name).sort!.should eq(%w[name tags])
+    fields.find!(&.name.==("tags")).required.should be_false
+  end
+
+  it "does not expand a bare class with an unrelated decorator" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from other import dataclass
+      from fastapi import FastAPI
+      @dataclass
+      class Item:  # (internal)
+          internal: str
+      app = FastAPI()
+      @app.post("/items")
+      def save(item: Item): pass
+      PY
+    endpoints.first.params.map(&.name).should eq(["body"])
+  end
+
+  it "reads an imported callable's bound signature without its constructor arguments" do
+    files = {
+      "filters.py" => <<-PY,
+        from fastapi import Header
+        class Filter:
+            def __init__(self, settings: str): pass
+            async def __call__(instance, x_filter: str = Header()): pass
+        check = Filter("fixed")
+        PY
+    }
+    endpoints = fastapi_linked_endpoints(<<-PY, files)
+      from fastapi import FastAPI, Depends
+      from filters import check as selected
+      app = FastAPI()
+      @app.get("/items")
+      def items(result=Depends(selected)): pass
+      PY
+    endpoints.first.params.map(&.name).should eq(["x-filter"])
+  end
+
+  it "declines rebound and decorated callable instances" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from fastapi import FastAPI, Depends
+      class Filter:
+          def __call__(self, hidden: str): pass
+      class Other:
+          @custom
+          def __call__(self, private: str): pass
+      first = Filter()
+      first = replacement
+      second = Other()
+      app = FastAPI()
+      @app.get("/items", dependencies=[Depends(first), Depends(second)])
+      def items(): pass
+      PY
+    endpoints.first.params.should be_empty
+  end
+
+  it "scopes constructor dependencies to direct routes and deduplicates declared inputs" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from fastapi import FastAPI, Depends, Header
+      def verify(x_tenant: str = Header()): pass
+      scoped = FastAPI(dependencies=[Depends(verify)])
+      public = FastAPI()
+      @scoped.get("/one")
+      def one(x_tenant: str = Header()): pass
+      @public.get("/two")
+      def two(): pass
+      def three(): pass
+      scoped.add_api_route("/three", three, methods=["GET"])
+      PY
+    endpoints.size.should eq(3)
+    endpoints.each do |endpoint|
+      endpoint.params.map(&.name).should eq(endpoint.url == "/two" ? [] of String : ["x-tenant"])
+    end
+  end
+
+  it "keeps instance lookup local to the evaluation site even across cache hits" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from fastapi import FastAPI, Depends
+      app = FastAPI()
+      class Check:
+          def __call__(self, limit: int): pass
+      check = Check()
+      @app.get("/normal")
+      def normal(value=Depends(check)): pass
+      def register(check):
+          @app.get("/local")
+          def local(value=Depends(check)): pass
+      @app.get("/later")
+      def later(value=Depends(late)): pass
+      late = Check()
+      PY
+    endpoints.size.should eq(3)
+    endpoints.each do |endpoint|
+      endpoint.params.map(&.name).should eq(endpoint.url == "/normal" ? ["limit"] : [] of String)
+    end
+  end
+
+  it "resolves named dependencies in the defining module and omits injected values" do
+    files = {
+      "deps.py" => <<-PY,
+        from fastapi import Depends, Header
+        def get_context(x_context: str = Header()): pass
+        def missing(): pass
+        Context = Depends(get_context)
+        Empty = Depends(missing)
+        PY
+    }
+    endpoints = fastapi_linked_endpoints(<<-PY, files)
+      from fastapi import FastAPI, Depends
+      from deps import Context as Config, Empty
+      def get_context(wrong: int): pass
+      def check(context=Config, injected=Empty): pass
+      app = FastAPI(dependencies=[Depends(check)])
+      @app.get("/items")
+      def items(): pass
+      PY
+    endpoints.first.params.map(&.name).should eq(["x-context"])
+  end
+
+  it "ignores constructor markers from another library" do
+    endpoints = fastapi_linked_endpoints(<<-PY)
+      from fastapi import FastAPI
+      from other import Depends
+      def check(hidden: str): pass
+      app = FastAPI(dependencies=[Depends(check)])
+      @app.get("/items")
+      def items(): pass
+      PY
+    endpoints.first.params.should be_empty
+  end
+end
