@@ -260,4 +260,78 @@ describe Noir::PhpLexer do
       out.index!("$app->get('http://x//y'").should eq(src.index!("$app->get('http://x//y'"))
     end
   end
+
+  it "ends both line comments at CR without consuming either part of CRLF" do
+    {"//", "#"}.each do |marker|
+      {"\r", "\r\n"}.each do |newline|
+        comment = "#{marker} 설명"
+        src = "#{comment}#{newline}#[Example] visible();"
+        lexer = Noir::PhpLexer.new(src, php_mode: true)
+        lexer.spans.should eq([{:comment, 0, comment.size}])
+        lexer.masked.join.should eq(" " * comment.size + newline + "#[Example] visible();")
+      end
+    end
+  end
+
+  it "requires a boundary on long tags and still accepts legacy short tags" do
+    src = "<?phpinfo(); ?><?PhP_suffix(); ?><? old(); ?><?PHP ok();"
+    lexer = Noir::PhpLexer.new(src)
+    lexer.in_code?(src.index!("phpinfo")).should be_false
+    lexer.in_code?(src.index!("suffix")).should be_false
+    lexer.in_code?(src.index!("old")).should be_true
+    lexer.in_code?(src.index!("ok")).should be_true
+  end
+
+  it "keeps command text opaque through escapes and embedded PHP markers" do
+    token = %q(`a\` ?> /* foo */ it's // hidden()`)
+    lexer = Noir::PhpLexer.new(token + "; ok();", php_mode: true)
+    lexer.spans.should eq([{:command, 0, token.size}])
+    lexer.literal?(token.size - 1).should be_true
+    lexer.in_code?(token.size).should be_true
+    lexer.without_comments.should eq(token + "; ok();")
+  end
+
+  it "preserves CR and LF in all masked token kinds" do
+    src = "/*\r*/ 'a\rb' \"a\r\nb\" `가\r\n나`"
+    lexer = Noir::PhpLexer.new(src, php_mode: true)
+    lexer.masked.join.should eq(src.gsub(/[^\r\n]/, ' '))
+  end
+
+  it "keeps a single span across braced interpolation and nested strings" do
+    {
+      %q("{$a["hidden()"]}"),
+      %q("${a["?>"]}"),
+      %q("{$a->{"bad()"}}"),
+      %q("{$a["{$b["inner()"]}"]}"),
+      %q("{$a[/* " */ "bad()"]}"),
+      %q(`{$a["`bad()`"]}`),
+      "\"{$a[// \"\r\"bad()\"]}\"",
+    }.each do |token|
+      src = token + "; ok();"
+      lexer = Noir::PhpLexer.new(src, php_mode: true)
+      lexer.skip_ranges.should eq([0..(token.size - 1)])
+      lexer.without_comments.should eq(src)
+      lexer.masked.join.should end_with("; ok();")
+    end
+  end
+
+  it "does not recurse or expose text inside truncated nested expressions" do
+    src = %q("{$a[) * 5000 + "`hidden()"
+    lexer = Noir::PhpLexer.new(src, php_mode: true)
+    lexer.skip_ranges.should eq([0..(src.size - 1)])
+  end
+
+  it "distinguishes multi-byte heredoc labels from longer identifiers" do
+    src = "<<<'끝'\n끝말();\n  끝; done();"
+    lexer = Noir::PhpLexer.new(src, php_mode: true)
+    lexer.in_code?(src.index!("끝말")).should be_false
+    lexer.in_code?(src.index!("done")).should be_true
+  end
+
+  it "reuses unmodified source and removes docblocks on request" do
+    src = "<?php /** 설명 */ echo '한글';"
+    lexer = Noir::PhpLexer.new(src)
+    lexer.without_comments.should be(src)
+    lexer.without_comments(keep_docblocks: false).should eq("<?php " + " " * 9 + " echo '한글';")
+  end
 end
