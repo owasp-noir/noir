@@ -837,11 +837,13 @@ module Analyzer::Python
       "access_control_request_method" => "Access-Control-Request-Method",
     }
 
+    private NO_HANDLER_LINES = [] of ::String
+
     # Reuse the module's event slice. A method guard, nested definition,
     # constructor, form or parser needs the full handler pipeline instead.
-    private def direct_request_fields(syntax : Noir::PythonSourceIndex, row : Int32, lines : Array(::String), path : ::String)
+    private def direct_request_fields(syntax : Noir::PythonSourceIndex, row : Int32, body : ::String, path : ::String)
       events = syntax.function_events(row) || return
-      return if lines.any?(&.includes?("request.method"))
+      return if body.includes?("request.method")
       sites = nil.as(Set(Int32)?)
       computed = false
       events.each do |event|
@@ -854,7 +856,7 @@ module Analyzer::Python
           call = syntax.calls[event.index]
           return if call.name.in?("dict", "parse_args", "type") || call.name[0]?.try(&.uppercase?) ||
                     call.args[1]?.try(&.strings) || call.argument(0, "formdata").try(&.value) == "request.form"
-          if call.scope == row && helper_target(path, call)
+          if call.scope == row && helper_target(path, call, syntax)
             (sites ||= Set(Int32).new) << event.index
           end
         end
@@ -912,7 +914,7 @@ module Analyzer::Python
           members = if is_class_router
                       syntax.methods_by_scope[class_def_index]? || next
                     else
-                      [syntax.function_rows[class_def_index]? || next]
+                      {syntax.function_rows[class_def_index]? || next}
                     end
           members.each do |member|
             _class_def_index = member.row
@@ -938,9 +940,10 @@ module Analyzer::Python
               end
             end
 
-            codeblock_lines = lines[member.row..member.end_row]
-            codeblock = codeblock_lines.join('\n') if callees_needed?
-            direct_fields = direct_request_fields(syntax, member.row, codeblock_lines, path)
+            direct_fields = direct_request_fields(syntax, member.row, member.body, path)
+            collect_callees = callees_needed?
+            codeblock_lines = direct_fields && !collect_callees ? NO_HANDLER_LINES : lines[member.row..member.end_row]
+            codeblock = codeblock_lines.join('\n') if collect_callees
 
             # Get the HTTP method from the function name when it is not specified in the route decorator
             method = http_verb ? http_verb.upcase : "GET"
@@ -948,7 +951,12 @@ module Analyzer::Python
             # decorator's synthesized `methods=['GET']` default must not
             # override it (function routers still honour `methods=`).
             method_extra_params = is_class_router ? [method] : extra_params
-            (prefixes || [prefix]).flat_map { |p| get_endpoints(method, route_path, method_extra_params, codeblock_lines, p, path, direct_fields: direct_fields) }.each do |endpoint|
+            endpoints = if prefixes && prefixes.size > 1
+                          prefixes.flat_map { |p| get_endpoints(method, route_path, method_extra_params, codeblock_lines, p, path, direct_fields: direct_fields) }
+                        else
+                          get_endpoints(method, route_path, method_extra_params, codeblock_lines, prefix, path, direct_fields: direct_fields)
+                        end
+            endpoints.each do |endpoint|
               details = Details.new(PathInfo.new(path, line_index + 1))
               endpoint.details = details
               endpoint.handler = handler_at(lines, _class_def_index, path)
@@ -2296,12 +2304,18 @@ module Analyzer::Python
 
     @module_constructors = Hash(::String, Set(::String)?).new
 
-    private def helper_target(path, call)
+    private def helper_target(path, call, source = nil)
       if call.receiver.empty?
         return if call.name.starts_with?("__") || Noir::PythonCalleeExtractor::BUILTINS.includes?(call.name)
       else
         # Only follow a single, explicitly imported module receiver.
-        return if call.receiver.includes?('.') || !imported_symbols(path)[call.receiver]?.try(&.[1].empty?)
+        return if call.receiver.includes?('.')
+        # Ordinary mapping methods should not trigger import resolution
+        # for the entire file. Only the module index can rule out imports.
+        if source && !@import_symbols_cache.has_key?(path)
+          return unless source.unique_module_binding(call.receiver).is_a?(Noir::PythonSourceIndex::Import)
+        end
+        return unless imported_symbols(path)[call.receiver]?.try(&.[1].empty?)
       end
       function_definition(path, call.callee)
     end
