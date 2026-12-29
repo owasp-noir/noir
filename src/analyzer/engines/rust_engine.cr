@@ -969,8 +969,29 @@ module Analyzer::Rust
         module_file = rust_parent_module(module_file) || return
       end
       leaf = rest.pop? || return
-      rest.each do |segment|
-        module_file = rust_child_module(module_file, segment) || return
+      rest.each_with_index do |segment, index|
+        if child = rust_child_module(module_file, segment)
+          module_file = child
+          next
+        end
+
+        # A facade can rename a module, not just the final item. Resolve
+        # the remaining path in the exporting module's scope. Bound cycles
+        # even when each alias expansion would grow the suffix.
+        imports = rust_imports(module_file)
+        return if imports.ambiguous.includes?(segment) || imports.mods.includes?(segment)
+        return unless visit?(visited, "#{module_file}\0module\0#{segment}")
+        suffix = (rest[(index + 1)..] + [leaf]).join("::")
+        if imports.pub_names.includes?(segment) && (full = imports.names[segment]?)
+          return resolve_rust_ref("#{full}::#{suffix}", module_file, kind, visited)
+        end
+        candidate = nil
+        imports.pub_globs.each do |glob|
+          found = resolve_rust_ref("#{glob}::#{segment}::#{suffix}", module_file, kind, visited) || next
+          return if candidate && candidate != found
+          candidate = found
+        end
+        return candidate
       end
       return {module_file, leaf} if rust_defines?(kind, module_file, leaf)
       return unless visit?(visited, "#{module_file}\0#{leaf}")

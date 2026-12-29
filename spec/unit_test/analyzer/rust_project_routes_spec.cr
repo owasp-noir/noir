@@ -21,6 +21,141 @@ ensure
 end
 
 describe "Rust project route composition", tags: "functional" do
+  it "follows re-exported modules through facades without mixing sibling routers" do
+    modules = {
+      "facade.rs"  => "pub use super::exports::*;",
+      "exports.rs" => "pub use super::left::{self as users}; pub use super::right as admins;",
+      "left.rs"    => %(pub fn routes() -> Router { Router::new().route("/list", get(list)) }),
+      "right.rs"   => %(pub fn routes() -> Router { Router::new().route("/edit", post(edit)) }),
+    }
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, modules: modules)
+      pub mod left; pub mod right; mod exports; mod facade;
+      use facade::admins as staff;
+      fn app() -> Router {
+          Router::new().nest("/a", facade::users::routes()).nest("/b", staff::routes())
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/a/list", "/b/edit"])
+  end
+
+  it "stops at private or cyclic intermediate module aliases" do
+    modules = {
+      "facade.rs" => "use super::users as hidden; pub use super::facade as cycle;",
+      "users.rs"  => %(pub fn routes() -> Router { Router::new().route("/list", get(list)) }),
+    }
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, modules: modules)
+      mod users; mod facade;
+      fn app() -> Router {
+          Router::new().nest("/a", facade::hidden::routes()).nest("/b", facade::cycle::missing())
+      }
+      RUST
+    routes.map(&.url).should eq(["/list"])
+  end
+
+  it "composes mounts through successive let bindings and a local path constant" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, %(pub fn routes() -> Router { Router::new().route("/x", get(x)) }))
+      mod users;
+      fn app() -> Router {
+          const PREFIX: &'static str = "/v1";
+          let public = Router::new().merge(users::routes());
+          let api = Router::new().nest("/public", public);
+          let parent = Router::new().merge(api);
+          Router::new().nest(PREFIX, parent.clone()).nest("/v2", parent)
+      }
+      RUST
+    routes.map(&.url).sort!.should eq(["/v1/public/x", "/v2/public/x"])
+  end
+
+  it "recognizes a root get_service router returned by a fallback factory" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      use axum::{Router, routing::get_service as files};
+      fn assets() -> Router { Router::new().nest_service("/", files(svc)) }
+      fn app() -> Router { Router::new().fallback_service(assets()) }
+      RUST
+    routes.map { |e| {e.url, e.method} }.uniq!.sort!.should eq([{"/*", "GET"}, {"/*", "HEAD"}])
+  end
+
+  it "checks imported service factories using the callee's imports" do
+    modules = {
+      "facade.rs" => "pub use super::files as assets;",
+      "files.rs"  => <<-RUST,
+        use tower_http::{services::ServeDir as Dir, set_header::SetResponseHeaderLayer as Header};
+        pub fn serve() -> impl Service {
+            let files = Dir::new("assets").precompressed_br();
+            Header::if_not_present(name, value).layer(files)
+        }
+        RUST
+    }
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST, modules: modules)
+      pub mod files; mod facade;
+      fn spa() -> impl Service { facade::assets::serve() }
+      fn app() -> Router { Router::new().fallback_service(spa()) }
+      RUST
+    routes.map(&.method).sort!.should eq(%w[GET HEAD])
+  end
+
+  it "does not use a file factory shadowed by an argument or block-local function" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      fn files() -> ServeDir { tower_http::services::ServeDir::new("public") }
+      fn first(files: impl Fn() -> Service) -> Router {
+          Router::new().fallback_service(files())
+      }
+      fn second() -> Router {
+          fn files() -> Service { proxy() }
+          Router::new().fallback_service(files())
+      }
+      RUST
+    routes.size.should eq(14)
+  end
+
+  it "keeps additional methods when a returned method router gains a fallback" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      fn service() -> MethodRouter { axum::routing::get_service(files) }
+      fn app() -> Router { Router::new().fallback_service(service().fallback(other)) }
+      RUST
+    routes.map(&.method).uniq!.size.should eq(7)
+  end
+
+  it "restricts file mounts and GET fallbacks but keeps opaque services broad" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      use tower_http::services::{ServeDir, ServeFile};
+      use axum::routing::{get as read, get_service};
+      fn app() -> Router {
+          let dir = ServeDir::new("static");
+          Router::new().route_service("/logo", ServeFile::new("logo.svg"))
+              .nest_service("/assets", dir)
+              .nest_service("/proxy", custom())
+              .nest("/a", Router::new().fallback(read(handler)))
+              .nest("/b", Router::new().fallback(get_service(files).handle_error(error)))
+              .nest("/c", Router::new().fallback(read(handler).post(other)))
+      }
+      RUST
+    methods = routes.group_by(&.url).transform_values(&.map(&.method).sort!)
+    %w[/logo /assets/* /a/* /b/*].each { |path| methods[path].should eq(%w[GET HEAD]) }
+    %w[/proxy/* /c/*].each { |path| methods[path].size.should eq(7) }
+  end
+
+  it "retains broad methods for uncertain service factories and local overrides" do
+    routes = rust_project_routes(Analyzer::Rust::Axum, <<-RUST)
+      use tower_http::services::ServeDir;
+      fn files() -> ServeDir { ServeDir::new("dist") }
+      fn mixed() -> ServeDir {
+          if flag { return other(); }
+          ServeDir::new("assets")
+      }
+      fn other() -> ServeDir { files().call_fallback_on_method_not_allowed(true) }
+      fn cycle() -> ServeDir { cycle() }
+      fn app() -> Router {
+          let files = || proxy;
+          Router::new().nest("/a", Router::new().fallback_service(files()))
+              .nest("/b", Router::new().fallback_service(mixed()))
+              .nest("/c", Router::new().fallback_service(other()))
+              .nest("/d", Router::new().fallback_service(cycle()))
+      }
+      RUST
+    routes.group_by(&.url).transform_values(&.size).should eq({"/a/*" => 7, "/b/*" => 7, "/c/*" => 7, "/d/*" => 7})
+  end
+
   it "keeps other structs available after a glob lookup misses a name" do
     root = File.expand_path("virtual-rust-globs")
     CodeLocator.instance.clear_all
