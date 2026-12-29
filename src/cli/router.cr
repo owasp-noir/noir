@@ -32,7 +32,7 @@ require "./commands/rules"
 module Noir::CLI::Router
   def self.dispatch(argv : Array(String) = ARGV)
     if pending = prepare(argv)
-      run(*pending) unless run_catalog_command(*pending)
+      run(*pending) unless run_diff_command(*pending)
     end
   end
 

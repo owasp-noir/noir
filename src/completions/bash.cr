@@ -4,6 +4,7 @@ module Noir::Completions::Bash
   extend self
 
   def script : String
+    commands = Noir::Completions.commands
     <<-SCRIPT
       # Read one candidate per line. Command substitution would split paths
       # containing spaces and expand wildcard characters a second time.
@@ -45,7 +46,7 @@ module Noir::Completions::Bash
         fi
 
         case "${cmd}" in
-      #{subcommand_branches}
+      #{subcommand_branches(commands)}
           *)
             opts="#{Noir::CLI::ScanFlags::NAMES.join(" ")}"
             case "${cmd}:${prev}" in
@@ -73,7 +74,7 @@ module Noir::Completions::Bash
         for ((i+=1; i<COMP_CWORD; i++)); do
           word="${COMP_WORDS[i]}"
           case "${word}" in
-            #{Noir::Completions::ACTION_VALUE_FLAGS.join("|")})
+            #{Noir::Completions.action_value_flags(commands).join("|")})
               # In "explain", -f and --format are themselves the topic.
               if [[ ${cmd} == explain ]]; then return 0; fi
               ((i+=1))
@@ -90,21 +91,41 @@ module Noir::Completions::Bash
       SCRIPT
   end
 
-  private def subcommand_branches : String
-    Noir::CLI::Catalog.completable.map do |(name, values)|
-      flags = Noir::Completions.flags_for(name)
-      actions = name == "help" ? "${commands}" : values.join(" ")
-      body = "    #{name})\n      actions=\"#{actions}\"\n      opts=\"#{flags.flat_map(&.names).join(" ")}\""
-      if flags.any?(&.takes_value?)
-        body += "\n      case \"${prev}\" in\n#{value_branches(flags)}\n      esac"
+  private def subcommand_branches(commands : Array(Noir::Completions::Command)) : String
+    String.build do |io|
+      commands.join(io, '\n') do |command, body|
+        name = command.name
+        flags = command.flags
+        body << "    " << name << ")\n      actions=\""
+        if name == "help"
+          body << "${commands}"
+        else
+          command.actions.join(body, ' ')
+        end
+        body << "\"\n      opts=\""
+        flag_names(body, flags, ' ')
+        body << '"'
+        if flags.any?(&.takes_value?)
+          body << "\n      case \"${prev}\" in\n" << value_branches(flags) << "\n      esac"
+        end
+        if name.in?("check", "compare", "diff")
+          body << "\n      if [[ \"${cur}\" != -* ]]; then _noir_files; return 0; fi"
+        end
+        body << "\n      ;;"
       end
-      body += "\n      if [[ \"${cur}\" != -* ]]; then _noir_files; return 0; fi" if name.in?("check", "compare", "diff")
-      "#{body}\n      ;;"
-    end.join("\n")
+    end
+  end
+
+  # Short aliases precede the long form in both option lists and case arms.
+  private def flag_names(io : IO, flags : Array(Noir::Completions::Flag), separator : Char) : Nil
+    flags.join(io, separator) do |flag, output|
+      flag.shorts.each { |short| output << short << separator }
+      output << flag.long
+    end
   end
 
   private def value_branches(flags : Array(Noir::Completions::Flag)) : String
-    flags.select(&.takes_value?).group_by do |flag|
+    groups = flags.select(&.takes_value?).group_by do |flag|
       if flag.arg.file? || flag.arg.url?
         "_noir_files; "
       elsif flag.choices.empty?
@@ -112,8 +133,13 @@ module Noir::Completions::Bash
       else
         "COMPREPLY=( $(compgen -W \"#{flag.choice_list}\" -- \"${cur}\") ); "
       end
-    end.map do |action, group|
-      "        #{group.flat_map(&.names).join("|")}) #{action}return 0 ;;"
-    end.join("\n")
+    end
+    String.build do |io|
+      groups.join(io, '\n') do |(action, group), line|
+        line << "        "
+        flag_names(line, group, '|')
+        line << ") " << action << "return 0 ;;"
+      end
+    end
   end
 end

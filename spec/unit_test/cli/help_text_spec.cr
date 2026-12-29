@@ -24,6 +24,15 @@ describe Noir::CLI::HelpText do
     io.to_s.should eq(text + "\n")
   end
 
+  it "keeps plain multibyte words intact across narrow wraps" do
+    io = IO::Memory.new
+    Noir::CLI::HelpText.print(io, "  abcdefgh 한글테스트\n\nend", 5)
+    io.to_s.should eq("  abc\n  def\n  gh\n  한글테\n  스트\n\nend\n")
+    io.clear
+    Noir::CLI::HelpText.print(io, "  a한b", 1)
+    io.to_s.should eq("a\n한\nb\n")
+  end
+
   describe ".width" do
     it "uses an explicit COLUMNS value even when help is redirected" do
       with_help_text_columns("42") do
@@ -78,7 +87,13 @@ describe "CLI command suggestions" do
   # spellchecker:on
   it "omits ambiguous or unrelated guesses" do
     Noir::CLI.suggestion("test", %w[best rest]).should be_empty
+    Noir::CLI.suggestion("test", %w[best best]).should be_empty
+    Noir::CLI.suggestion("test", [] of String).should be_empty
     Noir::CLI.suggestion("unrelated").should be_empty
     Noir::CLI.suggestion("x").should be_empty
+  end
+
+  it "accepts a closer match after an earlier tie" do
+    Noir::CLI.suggestion("tests", %w[rest best test]).should contain("'test'")
   end
 end

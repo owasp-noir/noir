@@ -21,7 +21,7 @@ src/detector/detectors/java/jaxrs.cr: files = %w[src/main/java/**/*.java src/mai
 src/detector/detectors/java/jaxrs.cr: files.empty? ? %w[**/*.java **/*.kt].flat_map { |glob| glob_under(root, glob) } : files
 src/llm/acp/client.cr: File.open(File::NULL, "w")
 src/llm/cache.cr: content = File.read(path)
-src/llm/cache.cr: Dir.children(cache_dir).each do |entry|
+src/llm/cache.cr: Dir.each_child(dir) do |entry|
 src/miniparsers/import_graph.cr: glob_under(dir, pattern).each { |p| block.call(p) }
 src/miniparsers/import_graph.cr: Dir.children(dir).to_set
 src/mobile/linker/ios.cr: !glob_under(dir, "*.xcodeproj").empty? || !glob_under(dir, "*.xcworkspace").empty?

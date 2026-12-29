@@ -3,14 +3,12 @@ require "./commands/list"
 require "./commands/diff"
 
 module Noir::CLI::Router
-  # Both commands use the tagger registry. A saved-report diff and the
-  # built-in catalogs can run without initializing detectors and analyzers.
-  def self.run_catalog_command(command : String, args : Array(String)) : Bool
-    case command
-    when "list" then ListCommand.run(strip_global_flags(args))
-    when "diff" then DiffCommand.run(strip_global_flags(args))
-    else             return false
-    end
+  # A saved-report diff needs the tagger registry but not the scan engine.
+  # Keep the list command's requires here so the standalone catalog printers
+  # only initialize the metadata they access during Router.prepare.
+  def self.run_diff_command(command : String, args : Array(String)) : Bool
+    return false unless command == "diff"
+    DiffCommand.run(strip_global_flags(args))
     true
   rescue ex : IO::Error
     handle_io_error(ex)

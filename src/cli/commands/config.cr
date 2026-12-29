@@ -55,7 +55,7 @@ module Noir::CLI::ConfigCommand
           i += 1
         end
       when .starts_with?("--config-file=")
-        value = a.split("=", 2)[1]
+        value = a.lchop("--config-file=")
         if value.empty?
           error ||= "--config-file requires an argument."
         else
@@ -205,9 +205,17 @@ module Noir::CLI::ConfigCommand
   def self.detect_legacy_keys(content : String) : Hash(String, String)
     # Regexes skip PCRE2's UTF check, so invalid bytes would raise.
     content = content.scrub unless content.valid_encoding?
-    ConfigInitializer::LEGACY_CONFIG_KEY_MAP.select do |old_key, _|
-      content =~ /^\s*#{Regex.escape(old_key)}\s*:/m
+    # Match all keys in one pass. Leading whitespace must stay on this
+    # line or a run of blank lines is scanned again from every newline.
+    keys = ConfigInitializer::LEGACY_CONFIG_KEY_MAP
+    names = keys.keys.join("|") { |key| Regex.escape(key) }
+    found = Set(String).new
+    content.scan(/^[^\S\n]*(#{names})\s*:/m) do |match|
+      found << match[1]
+      break if found.size == keys.size
     end
+    # Keep the warning order stable even when the file reorders keys.
+    keys.select { |key, _| found.includes?(key) }
   end
 
   def self.init

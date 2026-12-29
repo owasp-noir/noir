@@ -89,10 +89,23 @@ module Noir::CLI
   def self.suggestion(input : String?, choices : Array(String) = Catalog::NAMES) : String
     return "" unless input && input.size.in?(2..32)
     word = input.downcase
-    scores = choices.map { |choice| {Levenshtein.distance(word, choice), choice} }
-    distance, guess = scores.min? || return ""
-    return "" if distance > 2 || scores.count { |score, _| score == distance } > 1
-    return "" if distance == 2 && word.size < 5 && word.chars.sort! != guess.chars.sort!
+    length = word.size
+    max_distance = 2
+    distance = max_distance + 1
+    guess = nil
+    choices.each do |choice|
+      # At least one edit is required for every extra character.
+      next if (length - choice.size).abs > max_distance
+      score = Levenshtein.distance(word, choice)
+      if score < distance
+        guess = choice
+        distance = score
+      elsif score == distance
+        guess = nil
+      end
+    end
+    return "" unless guess
+    return "" if distance == 2 && length < 5 && word.chars.sort! != guess.chars.sort!
     "\nDid you mean '#{guess}'?"
   end
 

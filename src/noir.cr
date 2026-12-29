@@ -21,7 +21,7 @@ pending = Noir::CLI::Router.prepare(ARGV)
 exit unless pending
 
 require "./cli/catalog_commands"
-exit if Noir::CLI::Router.run_catalog_command(*pending)
+exit if Noir::CLI::Router.run_diff_command(*pending)
 
 require "./cli/router"
 require "./ext/macos_ca"
