@@ -84,6 +84,17 @@ php_hyperf:
     websocket: false
   context: {callee: true}
 
+php_joomla:
+  framework: "Joomla"
+  language: "PHP"
+  similar: ["joomla", "joomla-cms", "php-joomla", "php_joomla"]
+  supported:
+    endpoint: true
+    method: true
+    params: {query: false, path: true, body: false, header: false, cookie: false}
+    static_path: false
+    websocket: false
+
 php_laminas:
   framework: "Laminas"
   language: "PHP"
