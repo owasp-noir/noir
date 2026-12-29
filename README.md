@@ -104,8 +104,17 @@ To contribute, see [CONTRIBUTING.md](./.github/CONTRIBUTING.md) and open a pull 
 
 Hak (학) is Noir’s mascot, named after the Korean word for crane.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/static/images/mascot/hak-footer-moonlight.webp">
+  <img alt="Hak in hanbok beside the snow-covered Gyeonghoeru Pavilion in Seoul" src="./docs/static/images/mascot/hak-footer-sunrise.webp">
+</picture>
+
+**Happy New Year 2027!** Thank you, [@danny-secnews](https://github.com/danny-secnews), for the [New Year artwork](https://github.com/owasp-noir/noir-artwork/pull/11)!
+
+<!-- Restore the Inwangsan wallpaper and credit after January 2027.
 ![Hak overlooking moonlit Seoul from Inwangsan, with red lines tracing routes through the city](docs/static/images/mascot/hak-wallpaper.webp)
 
 The wallpaper draws on an [Inwangsan photograph from the Seoul Tourism Archive](https://commons.wikimedia.org/wiki/File:Downtown_Seoul_from_Inwangsan_in_2023.jpg), licensed under [KOGL Type 1](https://www.kogl.or.kr/info/licenseType1.do).
+-->
 
 More artwork is in the [noir-artwork repository](https://github.com/owasp-noir/noir-artwork).
