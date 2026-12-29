@@ -75,6 +75,10 @@ module Analyzer::Php
     # is a real served path.
     HIDDEN_DIR_URL_RE = %r{(?:^|/)\.(?!well-known/)[^/]+/}
 
+    # Match only a guard before executable code in a Joomla web services
+    # plugin. A guard inside a helper must not hide a stand-alone page.
+    JOOMLA_PLUGIN_GUARD = /\A\s*<\?php\s+(?:(?:namespace|use)\s+[\w\\,\s]+;\s*)*\\?defined\s*\(\s*(['"])_JEXEC\1\s*\)\s*(?:or|\|\|)\s*(?:die|exit)\b/
+
     LARAVEL_ROUTE_IMPORT_RE = /\buse\s+\\?Illuminate\\Support\\Facades\\Route\s*;/i
     LARAVEL_ROUTE_METHOD_RE = /\A(?:get|post|put|patch|delete|options|head|query|any|match|addRoute|group|prefix|middleware|(?:api)?(?:resources?|singleton)|redirect|permanentRedirect|view|inertia|livewire)\z/i
 
@@ -254,6 +258,11 @@ module Analyzer::Php
       # the Composer manifest or front controller. Files inside a known
       # document root still have their own URLs.
       return endpoints if !explicit_web_root && laravel_route_declarations?(path, content)
+
+      if content.includes?("_JEXEC") && content.includes?("Joomla\\") && relative_path.matches?(%r{(?:^|/)plugins/webservices/})
+        code = Noir::PhpLexer.new(content).without_comments(keep_docblocks: false)
+        return endpoints if code.matches?(JOOMLA_PLUGIN_GUARD)
+      end
 
       inputs = Inputs.new
       has_superglobals = content.matches?(INPUT_NAME_RE)

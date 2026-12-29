@@ -49,6 +49,7 @@ module Noir::GoogleFunctionsFramework
     # CommonJS destructuring, including { http: register }.
     source.scan(JSHandlerResolver::REQUIRE_NAMED_RE) do |match|
       next unless match[2] == PACKAGE && code.byte_at(match.byte_begin(0)) != ' '.ord
+      next if JSRouteImports::UNKNOWN_MEMBER.match_at_byte_index(source, match.byte_end(0))
       match[1].split(',').each do |entry|
         if item = entry.match(/\A\s*http(?:\s*:\s*([\w$]+))?\s*\z/)
           names << (item[1]? || "http")

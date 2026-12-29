@@ -413,6 +413,27 @@ module Noir
       result
     end
 
+    # Resolve only a direct literal or a definite assignment at this call.
+    # A call expression can have a reference too, but its result is unknown.
+    def string_argument(arg : Argument, call : Call) : String?
+      return arg.literal if arg.literal
+      return unless arg.kind == "identifier"
+      value = visible_binding(arg.value, call.scope, call.row)
+      value.literal if value.is_a?(Assignment) && !value.conditional
+    end
+
+    # Calls are visited outside-in, but comprehensions need not be in source
+    # order. Keep the outermost call at each offset and avoid copying Call records.
+    private getter call_positions : Hash(Int32, Int32) do
+      positions = Hash(Int32, Int32).new(initial_capacity: @calls.size)
+      @calls.each_with_index { |call, i| positions[call.start_byte] ||= i }
+      positions
+    end
+
+    def call_at_byte(offset : Int32) : Call?
+      call_positions[offset]?.try { |i| @calls[i] }
+    end
+
     # Resolve a read at its evaluation site. A later local write makes
     # the name local throughout a function, even before its first write.
     # An uncertain value blocks fallback to a different namespace.

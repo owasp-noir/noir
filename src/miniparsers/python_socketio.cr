@@ -6,10 +6,7 @@ module Noir
     alias Declaration = PythonSourceIndex::Declaration
     record Event, name : String, namespace : String, row : Int32, handler : Declaration?
 
-    @constructors : Hash(Int32, Call)
-
     def initialize(@index : PythonSourceIndex)
-      @constructors = @index.calls.select(&.binding).to_h { |call| {call.start_byte, call} }
     end
 
     def events : Array(Event)
@@ -40,7 +37,7 @@ module Noir
       binding = @index.visible_binding(name, scope, row)
       return unless binding.is_a?(PythonSourceIndex::Assignment)
       return if binding.conditional
-      @constructors[binding.start_byte]?
+      @index.call_at_byte(binding.start_byte).try { |call| call if call.binding }
     end
 
     private def server_type(name, scope, row)
@@ -49,17 +46,10 @@ module Noir
       target if target.in?("socketio.Server", "socketio.AsyncServer", "flask_socketio.SocketIO")
     end
 
-    private def string(arg, call) : String?
-      return arg.literal if arg.literal
-      return unless arg.kind == "identifier"
-      binding = @index.visible_binding(arg.value, call.scope, call.row)
-      binding.literal if binding.is_a?(PythonSourceIndex::Assignment) && !binding.conditional
-    end
-
     private def namespace(call, position) : String?
       arg = call.argument(position, "namespace")
       return "" if !arg || arg.value == "None"
-      string(arg, call).try(&.strip('/'))
+      @index.string_argument(arg, call).try(&.strip('/'))
     end
 
     private def add_registration(result, call, flask)
@@ -79,7 +69,7 @@ module Noir
         event = fn.try(&.name) || return
       else
         arg = call.argument(0, flask ? "message" : "event") || return
-        event = string(arg, call) || return
+        event = @index.string_argument(arg, call) || return
       end
       # Flask's on(message, namespace) differs from on(event, handler, namespace).
       position = flask && call.name == "on" ? 1 : 2
@@ -94,7 +84,7 @@ module Noir
       return unless call.name == (flask ? "on_namespace" : "register_namespace")
       arg = call.argument(0, "namespace_handler") || return
       init = if arg.kind == "call"
-               @index.calls.find { |item| item.start_byte == arg.start_byte }
+               @index.call_at_byte(arg.start_byte)
              else
                constructor(arg.value, call.scope, call.row)
              end

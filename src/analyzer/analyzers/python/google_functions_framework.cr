@@ -13,7 +13,7 @@ module Analyzer::Python
       syntax = Noir::PythonSourceIndex.parse(source)
       syntax.functions.compact_map do |fn|
         next if fn.scope
-        decorators = syntax.decorators[fn.row]? || next
+        decorators = syntax.bare_decorators[fn.row]? || next
         next unless decorators.any? { |name| syntax.import_target(name, nil, fn.row) == "functions_framework.http" }
         request = fn.params.first? || next
         fields = Noir::PythonRequestFields.extract(fn.body, request.name, FlaskFamily::REQUEST_ATTRIBUTES)

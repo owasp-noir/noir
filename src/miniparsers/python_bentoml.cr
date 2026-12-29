@@ -60,9 +60,10 @@ class Noir::PythonBentoML
   end
 
   private def option(call, name, fallback)
-    arg = call.try &.args.find(&.keyword.==(name))
+    return fallback unless call
+    arg = call.args.find(&.keyword.==(name))
     return fallback if !arg || arg.value == "None"
-    arg.literal
+    @index.string_argument(arg, call)
   end
 
   # A positional-only input is the root payload, without a JSON field name.
