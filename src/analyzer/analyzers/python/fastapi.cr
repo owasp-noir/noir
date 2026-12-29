@@ -5,6 +5,7 @@ require "../../engines/python_engine"
 require "../../../utils/top_level_split"
 require "../../../miniparsers/python_route_extractor_ts"
 require "./python_helper"
+require "./asgi_request_inputs"
 require "./fastapi_pagination"
 require "./fastapi_dependency_factories"
 require "../../../miniparsers/python_declarations"
@@ -12,6 +13,8 @@ require "../../../miniparsers/python_factory_call"
 
 module Analyzer::Python
   class FastAPI < PythonEngine
+    include ASGIRequestInputs
+
     analyzer_for "python_fastapi"
 
     # Library subclasses of `fastapi.APIRouter`, constructed like it.
@@ -1825,9 +1828,10 @@ module Analyzer::Python
         end
 
         fields = [] of Param
-        if param_type.nil? && model == "Request"
-          if block = parse_code_block(codelines[def_line..])
-            params.concat(find_dictionary_params(block, FunctionParameter.new(param.name, "Request", param.default)))
+        if param_type.nil? && model && fastapi_request_type?(model, codelines)
+          syntax = python_syntax(codelines)
+          if function = syntax.function_rows[def_line]?
+            params.concat(asgi_request_inputs(syntax, function, param.name, starlette: false, path_keys: path_param_names))
           end
           next
         elsif (param_type.nil? || param_type == "json") && fastapi_peeled_type(param.type).try(&.matches?(DICT_BODY_TYPE_RE))
@@ -2210,6 +2214,17 @@ module Analyzer::Python
     BODY_EMBED_RE         = /\bembed\s*=\s*True\b/
     MODEL_TYPE_WRAPPER_RE = /^(?:typing\.)?(Optional|Annotated|Union)\[(.*)\]$/m
     MODEL_FIELD_LINE_RE   = /^[A-Za-z]\w*\s*:/
+
+    private def fastapi_request_type?(model : ::String, lines : Array(::String)) : Bool
+      root, _, tail = model.partition('.')
+      binding = python_syntax(lines).unique_module_binding(root)
+      # Keep the conventional bare name in partial sources. A local
+      # Pydantic class named Request must still go through model lookup.
+      return model == "Request" unless binding
+      return false unless binding.is_a?(Noir::PythonSourceIndex::Import)
+      target = tail.empty? ? binding.target : "#{binding.target}.#{tail}"
+      target.in?("fastapi.Request", "fastapi.requests.Request", "starlette.requests.Request")
+    end
 
     # The class a parameter annotation names once `Optional[...]`,
     # `Union[X, None]`, `X | None` and `Annotated[X, ...]` are peeled off;

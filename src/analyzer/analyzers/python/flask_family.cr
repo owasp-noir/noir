@@ -74,10 +74,11 @@ module Analyzer::Python
       end
       methods << method.upcase if methods.empty?
 
-      methods.uniq.each do |http_method_name|
-        route_url = "#{prefix}#{route_path}"
-        route_url = "/#{route_url}" unless route_url.starts_with?("/")
-
+      route_url = prefix.empty? ? route_path : "#{prefix}#{route_path}"
+      route_url = "/#{route_url}" unless route_url.starts_with?("/")
+      route_url = route_url.gsub("//", "/") if route_url.includes?("//")
+      methods.uniq! if methods.size > 1
+      methods.each do |http_method_name|
         params = if direct_fields.is_a?(Proc)
                    get_filtered_params(http_method_name, direct_fields.call(http_method_name))
                  elsif direct_fields
@@ -85,7 +86,7 @@ module Analyzer::Python
                  else
                    handler_request_params(codeblock_lines, http_method_name, path)
                  end
-        endpoints << Endpoint.new(route_url.gsub("//", "/"), http_method_name, params)
+        endpoints << Endpoint.new(route_url, http_method_name, params)
       end
 
       endpoints

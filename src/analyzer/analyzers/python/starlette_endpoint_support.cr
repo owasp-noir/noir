@@ -1,14 +1,12 @@
 require "../../engines/python_engine"
-require "../../../miniparsers/python_request_fields"
+require "./asgi_request_inputs"
 
 module Analyzer::Python
   # Starlette's path syntax and the request reads in a Starlette endpoint
   # body, shared by every adapter whose handlers are Starlette endpoints
   # (Starlette itself, FastMCP's `custom_route`).
   module StarletteEndpointSupport
-    REQUEST_TYPES = {"path_params" => "path", "query_params" => "query", "headers" => "header", "cookies" => "cookie",
-                     "json()" => "json", "form()" => "form"}
-    BODY_METHODS = {"json" => "json", "form" => "form"}
+    include ASGIRequestInputs
 
     private def normalize_route_url(prefix : ::String, route_path : ::String) : ::String
       full_url = Noir::URLPath.normalize(prefix + route_path, collapse: true)
@@ -28,13 +26,9 @@ module Analyzer::Python
                                           *,
                                           definition_base_path : ::String,
                                           source : ::String) : Tuple(Array(Param), Array(Callee))
-      params = [] of Param
-      function = python_syntax(lines).function_rows[def_line]? || return {params, [] of Callee}
-      body = Noir::PythonSourceIndex.parse(function.body)
-      Noir::PythonRequestFields.extract(body, request_name, REQUEST_TYPES,
-        alternate_accessor: "self.request", body_methods: BODY_METHODS).each do |name, type|
-        params << Param.new(name, "", type)
-      end
+      syntax = python_syntax(lines)
+      function = syntax.function_rows[def_line]? || return {[] of Param, [] of Callee}
+      params = asgi_request_inputs(syntax, function, request_name, starlette: true)
       callees = build_callees_from(function.body, function.body_row, path, definition_base_path: definition_base_path, source: source)
       {params, callees}
     end
