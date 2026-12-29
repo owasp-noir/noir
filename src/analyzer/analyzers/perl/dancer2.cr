@@ -28,6 +28,8 @@ module Analyzer::Perl
   class Dancer2 < PerlEngine
     analyzer_for "perl_dancer2"
 
+    private alias Input = Helper::Input
+
     # Verb spellings accepted inside an `any [...]` method list. Dancer2
     # normalizes `del` to `delete` and registers HEAD alongside GET, so the
     # arrayref form takes both the route-keyword spelling (`del`) and the
@@ -35,10 +37,10 @@ module Analyzer::Perl
     ANY_LIST_VERBS = %w[get head post put del delete patch options]
     ANY_METHODS    = %w[GET POST PUT DELETE PATCH OPTIONS HEAD]
 
-    VERB_STRING_RE  = /^\s*(get|post|put|patch|options|del)\s+(['"])([^'"]*)\2/
-    VERB_QR_RE      = /^\s*(get|post|put|patch|options|del)\s+qr\s*(?:\{([^}]*)\}|\/((?:[^\/\\]|\\.)*)\/|!([^!]*)!|#([^#]*)#|\(([^)]*)\))/
-    ANY_LIST_RE     = /^\s*any\s*\[([^\]]*)\]\s*=>\s*(['"])([^'"]*)\2/
-    ANY_BARE_RE     = /^\s*any\s+(['"])([^'"]*)\1/
+    VERB_STRING_RE  = /^\s*(get|post|put|patch|options|del)(?:\s*\(\s*|\s+)(['"])([^'"]*)\2/
+    VERB_QR_RE      = /^\s*(get|post|put|patch|options|del)(?:\s*\(\s*|\s+)qr\s*(?:\{([^}]*)\}|\/((?:[^\/\\]|\\.)*)\/|!([^!]*)!|#([^#]*)#|\(([^)]*)\))/
+    ANY_LIST_RE     = /^\s*any\s*\(?\s*\[([^\]]*)\]\s*=>\s*(['"])([^'"]*)\2/
+    ANY_BARE_RE     = /^\s*any(?:\s*\(\s*|\s+)(['"])([^'"]*)\1/
     PREFIX_BLOCK_RE = /^\s*prefix\s+(['"])([^'"]*)\1\s*=>\s*sub\b/
     PREFIX_RESET_RE = /^\s*prefix\s+(?:undef|''|""|'\/'|"\/")\s*;/
     PREFIX_PROC_RE  = /^\s*prefix\s+(['"])([^'"]*)\1\s*;/
@@ -46,12 +48,11 @@ module Analyzer::Perl
     ROUTE_MARKER_RE = /\b(?:get|post|put|patch|options|del|any)\b/
 
     private struct RouteHit
-      property url, methods, line_index, char_offset, handler_name
+      property url, methods, statement_index, handler_name
 
       def initialize(@url : String,
                      @methods : Array(String),
-                     @line_index : Int32,
-                     @char_offset : Int32,
+                     @statement_index : Int32,
                      @handler_name : String?)
       end
     end
@@ -85,42 +86,33 @@ module Analyzer::Perl
     def analyze_content(content : String, file_path : String, include_callee : Bool) : Array(Endpoint)
       return [] of Endpoint unless content.matches?(ROUTE_MARKER_RE)
 
-      routes = collect_routes(PerlEngine.source_index(content))
+      source = PerlEngine.source_index(content, nested_callbacks: true)
+      # Lite and Dancer2 share verb names. Check actual imports so an
+      # example in POD or a comment cannot switch the framework.
+      if content.includes?("Mojolicious::Lite") && source.statements.any? { |stmt| stmt.text.matches?(/\Ause\s+Mojolicious::Lite\b/) }
+        return [] of Endpoint unless source.statements.any?(&.text.matches?(/\Ause\s+Dancer2\b/))
+      end
+      routes = collect_routes(source)
       return [] of Endpoint if routes.empty?
 
-      decl_offsets = routes.map(&.char_offset)
-      # Routes wired to a named sub via `=> \&handler` need the file's
-      # named-sub bodies resolved so their params/callees are still
-      # discovered. Inline-sub routes (the common case) don't, so only
-      # pay for the index when a code-ref route is actually present.
-      named_bodies = routes.any?(&.handler_name) ? Noir::PerlCalleeExtractor.named_sub_bodies(content, file_path) : nil
-
+      named = source.named_subs if routes.any?(&.handler_name)
       endpoints = [] of Endpoint
-      routes.each_with_index do |route, idx|
-        search_limit = decl_offsets[idx + 1]? || content.size
-        body = body_for_route(content, route, search_limit, named_bodies)
-        body_code = body.try { |body_text, _| body_text.lines.map { |line| PerlEngine.strip_line_comment(line) }.join('\n') }
+      routes.each do |route|
+        index = route.statement_index
+        handler = route.handler_name
+        body_index = handler ? named.try(&.[handler]?) : index
+        body = source.body(body_index) if body_index
+        inputs = body.try { |text, _| extract_inputs(text) }
+        callees = Noir::PerlCalleeExtractor.callees_for_body(body[0], file_path, body[1]) if include_callee && body
 
         path_params = Noir::URLPath.params(route.url, Noir::URLPath::COLON_ASCII, Noir::URLPath::NAMED_CAPTURE)
 
         route.methods.each do |method|
           endpoint = Endpoint.new(route.url, method)
-          endpoint.details = Details.new(PathInfo.new(file_path, route.line_index + 1))
+          endpoint.details = Details.new(PathInfo.new(file_path, source.statements[index].row))
           path_params.each { |param| endpoint.push_param(param) unless param.name.empty? }
-          # Legacy `param`/`params` accessors bucket by HTTP method (query
-          # vs form), so an `any` route's params must be resolved per
-          # generated method rather than once for the first method.
-          if body_code
-            extract_params_from_body(body_code, method).each { |param| endpoint.push_param(param) unless param.name.empty? }
-          end
-
-          if include_callee && body
-            Noir::PerlCalleeExtractor.attach_to(
-              endpoint,
-              Noir::PerlCalleeExtractor.callees_for_body(body[0], file_path, body[1])
-            )
-          end
-
+          inputs.try &.each { |input| endpoint.push_param(input.param(method)) }
+          Noir::PerlCalleeExtractor.attach_to(endpoint, callees) if callees
           endpoints << endpoint
         end
       end
@@ -136,36 +128,29 @@ module Analyzer::Perl
       prefix_stack = [] of Tuple(Int32, String, String)
       proc_prefix = ""
 
-      source.statements.each do |statement|
+      source.statements.each_with_index do |statement, index|
         depth = statement.depth
         while !prefix_stack.empty? && prefix_stack.last[0] >= depth
           prefix_stack.pop
         end
         line = statement.text
-        stripped = line.strip
-        unless stripped.empty? || stripped.starts_with?('#')
-          if stripped.includes?("prefix")
-            if block = line.match(PREFIX_BLOCK_RE)
-              segment = normalize_prefix(block[2])
-              prefix_stack << {depth, segment, join_url(current_prefix(proc_prefix, prefix_stack), segment)}
-            elsif line.matches?(PREFIX_RESET_RE)
-              proc_prefix = ""
-              cumulative = proc_prefix
-              prefix_stack.each_with_index do |entry, entry_index|
-                cumulative = join_url(cumulative, entry[1])
-                prefix_stack[entry_index] = {entry[0], entry[1], cumulative}
-              end
-            elsif (proc = line.match(PREFIX_PROC_RE)) && prefix_stack.empty?
-              proc_prefix = normalize_prefix(proc[2])
-            else
-              line_to_routes(line, statement.row - 1, statement.start, current_prefix(proc_prefix, prefix_stack)).each do |route|
-                routes << route
-              end
+        if line.starts_with?("prefix")
+          if block = line.match(PREFIX_BLOCK_RE)
+            segment = normalize_prefix(block[2])
+            prefix_stack << {depth, segment, join_url(current_prefix(proc_prefix, prefix_stack), segment)}
+          elsif line.matches?(PREFIX_RESET_RE)
+            proc_prefix = ""
+            cumulative = proc_prefix
+            prefix_stack.each_with_index do |entry, entry_index|
+              cumulative = join_url(cumulative, entry[1])
+              prefix_stack[entry_index] = {entry[0], entry[1], cumulative}
             end
-          else
-            line_to_routes(line, statement.row - 1, statement.start, current_prefix(proc_prefix, prefix_stack)).each do |route|
-              routes << route
-            end
+          elsif (proc = line.match(PREFIX_PROC_RE)) && prefix_stack.empty?
+            proc_prefix = normalize_prefix(proc[2])
+          end
+        elsif dancer_route_lead?(line)
+          if route = line_to_route(line, index, current_prefix(proc_prefix, prefix_stack))
+            routes << route
           end
         end
       end
@@ -177,32 +162,25 @@ module Analyzer::Perl
       prefix_stack.last?.try(&.[2]) || proc_prefix
     end
 
-    private def line_to_routes(line : String, index : Int32, offset : Int32, prefix : String) : Array(RouteHit)
-      result = [] of RouteHit
-      leading = line.lstrip
-      # Route keywords sit at statement start; skip ordinary body lines.
-      return result unless dancer_route_lead?(leading)
-
+    private def line_to_route(line : String, index : Int32, prefix : String) : RouteHit?
       handler = line.includes?("\\&") ? line.match(CODEREF_RE).try(&.[1]) : nil
 
       if m = line.match(VERB_STRING_RE)
         url = join_url(prefix, m[3])
-        result << RouteHit.new(url, [http_method(m[1])], index, offset, handler)
-      elsif leading.includes?("qr") && (m = line.match(VERB_QR_RE))
+        RouteHit.new(url, [http_method(m[1])], index, handler)
+      elsif line.includes?("qr") && (m = line.match(VERB_QR_RE))
         body = m[2]? || m[3]? || m[4]? || m[5]? || m[6]? || ""
         url = join_url(prefix, regex_route_path(body))
-        result << RouteHit.new(url, [http_method(m[1])], index, offset, handler)
+        RouteHit.new(url, [http_method(m[1])], index, handler)
       elsif m = line.match(ANY_LIST_RE)
         url = join_url(prefix, m[3])
         methods = methods_from_list(m[1])
-        methods = ANY_METHODS if methods.empty?
-        result << RouteHit.new(url, methods, index, offset, handler)
+        return if methods.empty?
+        RouteHit.new(url, methods, index, handler)
       elsif m = line.match(ANY_BARE_RE)
         url = join_url(prefix, m[2])
-        result << RouteHit.new(url, ANY_METHODS.dup, index, offset, handler)
+        RouteHit.new(url, ANY_METHODS, index, handler)
       end
-
-      result
     end
 
     private def dancer_route_lead?(leading : String) : Bool
@@ -210,23 +188,6 @@ module Analyzer::Perl
         leading.starts_with?("put") || leading.starts_with?("patch") ||
         leading.starts_with?("options") || leading.starts_with?("del") ||
         leading.starts_with?("any")
-    end
-
-    private def body_for_route(content : String,
-                               route : RouteHit,
-                               search_limit : Int32,
-                               named_bodies : Hash(String, Noir::PerlCalleeExtractor::SubBody)?) : Tuple(String, Int32)?
-      # A `=> \&handler` route has no inline `sub`, so resolve it straight
-      # from the named-sub index. Scanning forward would otherwise latch
-      # onto an unrelated `sub` (e.g. a following `prefix ... => sub {`).
-      if name = route.handler_name
-        if named_bodies && (sub = named_bodies[name]?)
-          return {sub[:body], sub[:start_line]}
-        end
-        return
-      end
-
-      Noir::PerlCalleeExtractor.extract_sub_after(content, route.char_offset, search_limit)
     end
 
     private def http_method(verb : String) : String
@@ -255,63 +216,34 @@ module Analyzer::Perl
       path.starts_with?('/') ? path : "/#{path}"
     end
 
-    private def extract_params_from_body(body : String, method : String) : Array(Param)
-      params = [] of Param
-      read_method = method == "GET" || method == "HEAD" || method == "OPTIONS"
+    COLLECTIONS     = {"route_parameters" => "path", "query_parameters" => "query", "body_parameters" => "form", "cookies" => "cookie"}
+    REQUEST         = /(?:request\s*(?:\(\s*\)\s*)?|\$(?:req|request)\s*)->\s*/
+    COLLECTION_READ = /(?<![:\w>$@%])(?:#{REQUEST})?(route_parameters|query_parameters|body_parameters|params|cookies)\s*(?:\(\s*\)\s*)?->\s*(?:#{Helper::HASH_KEY}|get(?:_all)?\s*\(\s*['"]([^'"]+)['"]\s*\))/
+    SINGLE_READ     = /(?<![:\w>$@%])(?:#{REQUEST})?(param|upload|cookie)(?:\s*\(\s*['"]([^'"]+)['"]\s*\)|\s+['"]([^'"]+)['"](?!\s*(?:=>|,)))/
+    HEADER_READ     = /(?<![:\w>$@%])#{REQUEST}(?:headers\s*->\s*)?header\s*\(\s*['"]([^'"]+)['"]\s*\)/
 
-      if body.includes?("route_parameters")
-        body.scan(/\broute_parameters\s*->\s*(?:get(?:_all)?\s*\(\s*['"]([^'"]+)['"]|\{\s*['"]?([A-Za-z_][A-Za-z0-9_-]*))/) do |m|
-          name = m[1]? || m[2]?
-          params << Param.new(name, "", "path") if name
+    private def extract_inputs(body : String) : Array(Input)
+      inputs = [] of Input
+      expression = Noir::PerlSourceIndex::Expression.new(body)
+      if body.includes?("->")
+        expression.each_match(COLLECTION_READ) do |match|
+          name = match[2]? || match[3]? || match[4]? || match[5]
+          inputs << Input.new(name, COLLECTIONS[match[1]]?)
+        end
+        if body.includes?("header")
+          expression.each_match(HEADER_READ) { |match| inputs << Input.new(match[1], "header") }
         end
       end
-
-      if body.includes?("query_parameters")
-        body.scan(/\bquery_parameters\s*->\s*(?:get(?:_all)?\s*\(\s*['"]([^'"]+)['"]|\{\s*['"]?([A-Za-z_][A-Za-z0-9_-]*))/) do |m|
-          name = m[1]? || m[2]?
-          params << Param.new(name, "", "query") if name
+      if body.includes?("param") || body.includes?("upload") || body.includes?("cookie")
+        expression.each_match(SINGLE_READ) do |match|
+          source = case match[1]
+                   when "upload" then "form"
+                   when "cookie" then "cookie"
+                   end
+          inputs << Input.new(match[2]? || match[3], source)
         end
       end
-
-      if body.includes?("body_parameters")
-        body.scan(/\bbody_parameters\s*->\s*(?:get(?:_all)?\s*\(\s*['"]([^'"]+)['"]|\{\s*['"]?([A-Za-z_][A-Za-z0-9_-]*))/) do |m|
-          name = m[1]? || m[2]?
-          params << Param.new(name, "", "form") if name
-        end
-      end
-
-      if body.includes?("upload")
-        body.scan(/\bupload(?:\s*\(\s*|\s+)['"]([^'"]+)['"]/) do |m|
-          params << Param.new(m[1], "", "form")
-        end
-      end
-
-      if body.includes?("header")
-        body.scan(/->\s*header\s*\(\s*['"]([^'"]+)['"]/) do |m|
-          params << Param.new(m[1], "", "header")
-        end
-      end
-
-      if body.includes?("cookie")
-        body.scan(/\bcookies?\s*(?:->\s*\{\s*['"]?([A-Za-z_][A-Za-z0-9_-]*)|\(\s*['"]([^'"]+)['"])/) do |m|
-          name = m[1]? || m[2]?
-          params << Param.new(name, "", "cookie") if name
-        end
-      end
-
-      # Legacy mixed-source accessors: `param('x')` and `params->{x}`.
-      # Bucket by HTTP method since the source is ambiguous.
-      if body.includes?("param")
-        param_type = read_method ? "query" : "form"
-        body.scan(/(?<![:\w>])param(?:\s*\(\s*|\s+)['"]([^'"]+)['"]/) do |m|
-          params << Param.new(m[1], "", param_type)
-        end
-        body.scan(/\bparams\s*->\s*\{\s*['"]?([A-Za-z_][A-Za-z0-9_-]*)/) do |m|
-          params << Param.new(m[1], "", param_type)
-        end
-      end
-
-      params
+      inputs
     end
 
     private def normalize_prefix(prefix : String) : String
@@ -321,7 +253,7 @@ module Analyzer::Perl
     end
 
     private def join_url(prefix : String, leaf : String) : String
-      cleaned_leaf = strip_type_constraints(leaf)
+      cleaned_leaf = leaf.includes?('[') ? strip_type_constraints(leaf) : leaf
       Noir::URLPath.normalize(Noir::URLPath.join(prefix, cleaned_leaf, :preserve_root_prefix), trim: true)
     end
 
