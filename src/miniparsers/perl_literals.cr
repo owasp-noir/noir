@@ -3,32 +3,33 @@ module Noir
   module PerlLiterals
     # In a file, keep both views byte-aligned for slicing. In an expression
     # keep character positions for regex matches against the original text.
-    # Comments and POD are blanked in both views. Replacing each character
+    # Comments, POD and heredocs are blanked in both views. Replacing each character
     # there with one space preserves the public offsets even for UTF-8.
     def self.views(text : String, file : Bool = false) : Tuple(String, String)
       cursor = plain_start = 0
       plain = nil.as(String::Builder?)
-      limit = text.bytesize
-      masked = String.build(text.bytesize) do |output|
-        limit = each_span(text, documents: file) do |start, finish, comment|
-          output.write(text.to_slice[cursor...start])
-          if comment
-            builder = plain ||= String::Builder.new(text.bytesize)
-            builder.write(text.to_slice[plain_start...start])
-            text.byte_slice(start...finish).each_char do |ch|
-              blank = ch == '\n' ? '\n' : ' '
-              output << blank
-              builder << blank
-            end
-            plain_start = finish
-          elsif file
-            # A literal's bytes are intact in the statement text.
-            text.to_slice[start...finish].each { |byte| output << (byte == '\n'.ord ? '\n' : ' ') }
-          else
-            text.byte_slice(start...finish).each_char { |ch| output << (ch == '\n' ? '\n' : ' ') }
+      mask = nil.as(String::Builder?)
+      limit = each_span(text, documents: file) do |start, finish, comment|
+        output = mask ||= String::Builder.new(text.bytesize)
+        output.write(text.to_slice[cursor...start])
+        if comment
+          builder = plain ||= String::Builder.new(text.bytesize)
+          builder.write(text.to_slice[plain_start...start])
+          text.byte_slice(start...finish).each_char do |ch|
+            blank = ch == '\n' ? '\n' : ' '
+            output << blank
+            builder << blank
           end
-          cursor = finish
+          plain_start = finish
+        elsif file
+          # A literal's bytes are intact in the statement text.
+          text.to_slice[start...finish].each { |byte| output << (byte == '\n'.ord ? '\n' : ' ') }
+        else
+          text.byte_slice(start...finish).each_char { |ch| output << (ch == '\n' ? '\n' : ' ') }
         end
+        cursor = finish
+      end
+      if output = mask
         output.write(text.to_slice[cursor...limit])
       end
       if builder = plain
@@ -37,18 +38,35 @@ module Noir
       elsif limit < text.bytesize
         text = text.byte_slice(0, limit)
       end
-      {text, masked}
+      {text, mask.try(&.to_s) || text}
     end
 
     # A hash inside a string, regex, or $#array is not a comment.
     # Return the byte offset where code ends, before any data section.
     def self.each_span(line : String, documents : Bool = false, &) : Int32
       size = line.bytesize
+      body_start = -1
+      body_end = 0
+      utf = nil
       i = 0
       while i < size
         start = i
         byte = line.byte_at(i)
-        if documents && byte == '='.ord && i + 1 < size && line.byte_at(i + 1).unsafe_chr.ascii_letter? && line_start?(line, i)
+        if i == body_start
+          yield i, body_end, true
+          i = body_end
+          body_start = -1
+          body_end = 0
+          next
+        elsif documents && byte == '<'.ord && i + 1 < size && line.byte_at(i + 1) == '<'.ord
+          options = utf ||= line.valid_encoding? ? Regex::MatchOptions::NO_UTF_CHECK : Regex::MatchOptions::None
+          if marker = heredoc_at(line, i, body_end, options)
+            i, first, body_end = marker
+            body_start = first if body_start < 0
+            yield start, i, true
+            next
+          end
+        elsif documents && byte == '='.ord && i + 1 < size && line.byte_at(i + 1).unsafe_chr.ascii_letter? && line_start?(line, i)
           i = pod_end(line, i)
           yield start, i, true
           next
@@ -90,6 +108,72 @@ module Noir
         i += 1
       end
       size
+    end
+
+    # Quoted labels can contain spaces and punctuation, or be empty.
+    # Only quoted labels permit whitespace after the operator.
+    HEREDOC = /\G<<(~)?(?:[ \t]*(["'`])([^\r\n]*?)\2|(\\?)([A-Za-z_]\w*))/
+
+    # Keep shifts such as 1<<MAX and $mask<<BITS out of the terminator
+    # search. An output handle before << is not the left operand of a shift.
+    private def self.shift_operand?(text : String, index : Int32) : Bool
+      i = index - 1
+      while i >= 0 && {' ', '\t'}.includes?(text.byte_at(i).unsafe_chr)
+        i -= 1
+      end
+      return false if i < 0
+      last = text.byte_at(i).unsafe_chr
+      return true if {')', ']', '"', '\'', '`'}.includes?(last)
+      if last == '}'
+        while i >= 0 && !{'{', '\n'}.includes?(text.byte_at(i).unsafe_chr)
+          i -= 1
+        end
+      else
+        return false unless last.ascii_alphanumeric? || last == '_'
+        while i >= 0 && (text.byte_at(i).unsafe_chr.ascii_alphanumeric? || text.byte_at(i) == '_'.ord)
+          i -= 1
+        end
+        return true if text.byte_at(i + 1).unsafe_chr.ascii_number?
+        return false unless i >= 0 && {'$', '@', '%'}.includes?(text.byte_at(i).unsafe_chr)
+      end
+      return true if i <= 0
+      # print $fh <<END and say {$fh} <<END
+      i -= 1
+      while i >= 0 && {' ', '\t'}.includes?(text.byte_at(i).unsafe_chr)
+        i -= 1
+      end
+      finish = i + 1
+      while i >= 0 && text.byte_at(i).unsafe_chr.ascii_letter?
+        i -= 1
+      end
+      !{"print", "printf", "say"}.includes?(text.byte_slice(i + 1...finish))
+    end
+
+    private def self.heredoc_at(text : String, index : Int32, pending_end : Int32, utf : Regex::MatchOptions) : Tuple(Int32, Int32, Int32)?
+      return if shift_operand?(text, index)
+      return unless marker = HEREDOC.match_at_byte_index(text, index, utf)
+      token_end = marker.byte_end(0)
+      # Subsequent labels on the same line start after the previous body.
+      start = pending_end > 0 ? pending_end : (text.byte_index('\n'.ord, token_end) || return) + 1
+      indented = !!marker[1]?
+      quoted = marker[3]?
+      tag = (quoted || marker[5]).to_slice
+      cursor = start
+      while cursor < text.bytesize
+        finish = text.byte_index('\n'.ord, cursor) || text.bytesize
+        following = finish < text.bytesize ? finish + 1 : finish
+        finish -= 1 if finish > cursor && text.byte_at(finish - 1) == '\r'.ord
+        if indented
+          while cursor < finish && {' ', '\t'}.includes?(text.byte_at(cursor).unsafe_chr)
+            cursor += 1
+          end
+        end
+        return {token_end, start, following} if text.to_slice[cursor...finish] == tag
+        cursor = following
+      end
+      # A bare name without a terminator may be a shift by a constant.
+      return unless quoted || indented || marker[4]? == "\\"
+      {token_end, start, text.bytesize}
     end
 
     # Check directives only between tokens. Text such as __END__ or =pod
