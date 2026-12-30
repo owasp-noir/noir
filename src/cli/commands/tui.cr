@@ -25,12 +25,12 @@ module Noir::CLI::TuiCommand
     end
 
     # Load first, so a bad report is reported before the terminal changes.
-    count = Inspect.load_report(path).sum(&.endpoints.size)
+    endpoints = Inspect.load_report(path).first.endpoints
 
     unless terminal.interactive?
       Noir::CLI.die("noir tui needs an interactive terminal. Use `noir query --from` in a script.", Inspect::EXIT_USAGE)
     end
-    Noir::TUI::Session.new(count).run(terminal)
+    Noir::TUI::Session.new(endpoints).run(terminal)
   rescue ex : OptionParser::Exception
     Noir::CLI.die(ControlChars.escape("noir tui: #{ex.message}"), Inspect::EXIT_USAGE)
   end

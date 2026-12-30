@@ -19,7 +19,7 @@ class Noir::JavaRouterComposition
   @mounts = {} of Key => Array(Mount)
   @resolved = {} of Key => Array(Branch)
 
-  PARAMETERIZED = /\bRouterFunction\s*(?:<[^;{}]*?>)?\s+([\w$]+)\s*\(\s*(?:final\s+)?(?:java\.lang\.)?String\b/
+  PARAMETERIZED = /\bRouterFunction\s*(?:<[^;{}]*?>)?\s+([\w$]+)\s*\(\s*(?:final\s+)?(?:(?:java\.lang\.)?String\b|(?:java\.util\.)?List\s*<\s*(?:java\.lang\.)?String\s*>)/
   CANDIDATE     = Regex.union("RequestPredicate", "RouterFunction")
   PREDICATE     = /\bRequestPredicate\s+[\w$]+\s*(?:=|\()/
   MOUNT         = /(?:(?<![\w$])(?:nest|andNest)|\.\s*(?:path|add|andOther))\s*\(/
@@ -186,8 +186,7 @@ class Noir::JavaRouterComposition
     end
   end
 
-  def add_predicates(root : Node, source : String, parser : Predicates, collect_arguments = false)
-    scope = Scope.new(root, source)
+  def add_predicates(root : Node, source : String, parser : Predicates, collect_arguments = false, scope = Scope.new(root, source))
     TS.walk(root) do |node|
       kind = TS.node_type(node)
       if collect_arguments
@@ -230,8 +229,7 @@ class Noir::JavaRouterComposition
 
   # Follow only the router operand, never references in the predicate or
   # in a handler. A supplier may be a method reference or a zero-arg lambda.
-  def add_mounts(root : Node, source : String, parser : Predicates, &path : String -> String?)
-    scope = Scope.new(root, source)
+  def add_mounts(root : Node, source : String, parser : Predicates, scope = Scope.new(root, source), &path : String -> String?)
     bind(parser, scope)
     links = [] of Tuple(UInt32, Key, Mount)
     TS.walk(root) do |node|
@@ -295,8 +293,20 @@ class Noir::JavaRouterComposition
     branches
   end
 
+  # With no other file contributing predicates or routers we can collect
+  # all summaries on the tree used to read the routes themselves.
+  getter deferred_file : String?
+
+  def defer_single_file? : Bool
+    return false if @argument_names.empty? || @router_files.size != 1
+    file = @router_files.first
+    return false unless @predicate_files.all? { |path| path == file }
+    @deferred_file = file
+    true
+  end
+
   def empty? : Bool
-    @mounts.empty? && @factories.empty? && @calls.empty?
+    !@deferred_file && @mounts.empty? && @factories.empty? && @calls.empty?
   end
 
   def mounts? : Bool

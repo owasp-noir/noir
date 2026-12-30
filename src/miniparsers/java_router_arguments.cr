@@ -3,10 +3,12 @@
 class Noir::JavaRouterComposition
   private record Slot, name : String
   private alias Argument = Array(String | Slot)
-  private record Call, caller : Key, arguments : Array(Argument), prefixes : Array(Branch)
-  record Invocation, values : Hash(String, String), prefixes : Array(Branch)
+  private record Parameter, name : String, kind : Symbol
+  private record Table, kind : Symbol, items : Array(Argument)
+  private record Call, caller : Key, arguments : Array(Argument | Table), prefixes : Array(Branch)
+  record Invocation, values : Hash(String, String), prefixes : Array(Branch), tables : Hash(String, Array(String))? = nil
 
-  @signatures = {} of Key => Array(String)?
+  @signatures = {} of Key => Array(Parameter)?
   @calls = {} of Key => Array(Call)
   @instances = {} of Key => Array(Invocation)
 
@@ -15,25 +17,59 @@ class Noir::JavaRouterComposition
     return unless @argument_names.includes?(TS.node_text(name, scope.source))
     key = scope.router(method, allow_arguments: true) || return
     params = TS.field(method, "parameters") || return
-    return if TS.named_arg_count(params).zero?
+    arity = TS.named_arg_count(params)
+    return if arity.zero?
     # Reserve even unsupported signatures so an overload cannot borrow
     # another method's parameter names.
     duplicate = @signatures.has_key?(key)
     @signatures[key] = nil
-    return if duplicate
-    # Reassigned formals and branching bodies need data-flow analysis.
+    return if duplicate || arity > Predicates::MAX_DEPTH
     body = TS.field(method, "body") || return
-    statement = TS.first_named_arg(body) || return
-    return unless TS.named_arg_count(body) == 1 && TS.node_type?(statement, "return_statement")
-    names = [] of String
+    parameters = [] of Parameter
     TS.each_named_arg(params) do |param|
       return unless TS.node_type?(param, "formal_parameter")
       type = TS.field(param, "type") || return
-      return unless TS.node_text(type, scope.source).in?("String", "java.lang.String")
+      text = TS.node_text(type, scope.source)
+      if dimensions = TS.field(param, "dimensions")
+        text += TS.node_text(dimensions, scope.source)
+      end
+      kind = case text
+             when "String", "java.lang.String"                                  then :string
+             when /\A(?:java\.lang\.)?String\s*\[\s*\]\z/                       then :array
+             when /\A(?:java\.util\.)?List\s*<\s*(?:java\.lang\.)?String\s*>\z/ then :list
+             else                                                                    return
+             end
       id = TS.field(param, "name") || return
-      names << TS.node_text(id, scope.source)
+      parameters << Parameter.new(TS.node_text(id, scope.source), kind)
     end
-    @signatures[key] = names
+    statement = TS.first_named_arg(body) || return
+    unless TS.named_arg_count(body) == 1 && TS.node_type?(statement, "return_statement")
+      return unless parameters.any? { |param| param.kind != :string }
+      return unless builder_body?(body, scope.source)
+      parameters.each do |param|
+        return unless Noir::JavaLoopBinding.stable_parameter?(body, param.name, scope.source, param.kind != :string)
+      end
+    end
+    @signatures[key] = parameters
+  end
+
+  # A collection helper may populate a builder in a loop before returning it.
+  private def builder_body?(body : Node, source : String) : Bool
+    returned = false
+    TS.each_named_arg(body) do |statement|
+      return false if returned
+      case TS.node_type(statement)
+      when "local_variable_declaration", "enhanced_for_statement", "expression_statement"
+      when "return_statement"
+        call = TS.first_named_arg(statement) || return false
+        return false unless TS.node_type?(call, "method_invocation")
+        return false unless TS.field(call, "name").try { |id| TS.node_text(id, source) } == "build"
+        returned = true
+      else
+        return false
+      end
+    end
+    returned
   end
 
   # Only follow a returned router or the router operand of a composition.
@@ -83,14 +119,43 @@ class Noir::JavaRouterComposition
       id = TS.field(param, "name") || return
       names << TS.node_text(id, scope.source)
     end
-    args = [] of Argument
+    args = [] of Argument | Table
     TS.each_named_arg(list) do |arg|
+      node_arg = TS.node_type?(arg, "parenthesized_expression") ? TS.unwrap_expression(arg) : arg
+      if TS.node_type(node_arg).in?("method_invocation", "array_creation_expression")
+        args << (collect_table(node_arg, names, scope.source, parser) || return)
+        next
+      end
       parts = Argument.new
-      return unless collect_parts(arg, names, scope.source, parser, parts, 0)
+      return unless collect_parts(node_arg, names, scope.source, parser, parts, 0)
       args << parts
     end
     prefixes = enclosing_prefixes(node, node, scope.source, parser) { |text| parser.resolve_path(text) } || return
     (@calls[target] ||= [] of Call) << Call.new(caller, args, prefixes)
+  end
+
+  private def collect_table(node : Node, names : Array(String), source : String, parser : Predicates) : Table?
+    if TS.node_type?(node, "array_creation_expression")
+      type = TS.field(node, "type") || return
+      return unless TS.node_text(type, source).in?("String", "java.lang.String")
+      items = TS.field(node, "value") || return
+      kind = :array
+    else
+      receiver = TS.field(node, "object") || return
+      method = TS.field(node, "name") || return
+      owner = TS.node_text(receiver, source).lchop("java.util.")
+      return unless {owner, TS.node_text(method, source)}.in?({"List", "of"}, {"Arrays", "asList"})
+      items = TS.field(node, "arguments") || return
+      kind = :list
+    end
+    return if TS.named_arg_count(items) > Predicates::MAX_BRANCHES
+    values = [] of Argument
+    TS.each_named_arg(items) do |item|
+      parts = Argument.new
+      return unless collect_parts(item, names, source, parser, parts, 0)
+      values << parts
+    end
+    Table.new(kind, values)
   end
 
   # Capture literals in the caller's scope and refer to its formals by
@@ -126,11 +191,50 @@ class Noir::JavaRouterComposition
     expand(key, Set(Key).new)
   end
 
+  MAX_ARGUMENT_BYTES = 8192
+
+  private def materialize(parts : Argument, parent : Invocation) : String?
+    if parts.size == 1
+      part = parts.first
+      value = part.is_a?(Slot) ? parent.values[part.name]? : part
+      return value if value && value.bytesize <= MAX_ARGUMENT_BYTES
+      return
+    end
+    String.build do |io|
+      parts.each do |part|
+        fragment = part.is_a?(Slot) ? (parent.values[part.name]? || return) : part
+        return if io.bytesize + fragment.bytesize > MAX_ARGUMENT_BYTES
+        io << fragment
+      end
+    end
+  end
+
+  private def bind_call(link : Call, parameters : Array(Parameter), parent : Invocation) : Invocation?
+    values = {} of String => String
+    tables = nil
+    link.arguments.each_with_index do |arg, i|
+      param = parameters[i]
+      if arg.is_a?(Table)
+        return unless arg.kind == param.kind
+        items = arg.items.map { |parts| materialize(parts, parent) || return }.uniq!
+      elsif param.kind == :string
+        values[param.name] = materialize(arg, parent) || return
+        next
+      else
+        slot = arg.first?
+        return unless arg.size == 1 && slot.is_a?(Slot)
+        items = parent.tables.try(&.[slot.name]?) || return
+      end
+      (tables ||= {} of String => Array(String))[param.name] = items
+    end
+    Invocation.new(values, Predicates.nest(parent.prefixes, link.prefixes), tables)
+  end
+
   private def expand(key : Key, visiting : Set(Key)) : Array(Invocation)?
     if known = @instances[key]?
       return known
     end
-    names = @signatures[key]? || return
+    parameters = @signatures[key]? || return
     links = @calls[key]? || return
     return if visiting.size >= Predicates::MAX_DEPTH || !visiting.add?(key)
     result = [] of Invocation
@@ -142,19 +246,8 @@ class Noir::JavaRouterComposition
         parents = [Invocation.new({} of String => String, outer)]
       end
       parents.each do |parent|
-        values = {} of String => String
-        link.arguments.each_with_index do |parts, i|
-          value = String.build do |io|
-            parts.each do |part|
-              fragment = part.is_a?(Slot) ? (parent.values[part.name]? || return) : part
-              return if io.bytesize + fragment.bytesize > 8192
-              io << fragment
-            end
-          end
-          values[names[i]] = value
-        end
         return if result.size >= Predicates::MAX_BRANCHES
-        result << Invocation.new(values, Predicates.nest(parent.prefixes, link.prefixes))
+        result << (bind_call(link, parameters, parent) || return)
       end
     end
     visiting.delete(key)

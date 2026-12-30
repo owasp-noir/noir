@@ -16,7 +16,13 @@ module Noir
 
       def each_match(pattern : Regex, &)
         @text.scan(pattern) do |match|
-          next if chars[match.begin(0)].whitespace?
+          start = match.begin(0)
+          # String#size is cached. Avoid a character array for ASCII masks.
+          if code.bytesize == code.size
+            next if code.byte_at(start).unsafe_chr.ascii_whitespace?
+          else
+            next if chars[start].whitespace?
+          end
           yield match
         end
       end
