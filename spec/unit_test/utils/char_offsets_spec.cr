@@ -29,4 +29,18 @@ describe Noir::CharOffsets do
       paired.byte(i).should eq default.byte(i)
     end
   end
+
+  it "finds the next break from either half of a pair or an adjacent break" do
+    ["", "no break", "\r\n\r\n\n\r\r", "가\r\n\rb\n\r\n😀\r\rc\n\n끝"].each do |source|
+      paired = Noir::CharOffsets.new(source, paired_newlines: true, collect_chars: true)
+      default = Noir::CharOffsets.new(source)
+      paired.chars.should eq source.chars
+      paired.chars.same?(paired.chars).should be_true
+      (0..source.size).each do |pos|
+        paired.char(paired.byte(pos)).should eq pos
+        paired.line_end(pos).should eq(source.index(/[\r\n]/, pos) || source.size)
+        default.line_end(pos).should eq(source.index('\n', pos) || source.size)
+      end
+    end
+  end
 end

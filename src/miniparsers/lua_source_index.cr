@@ -6,12 +6,37 @@ module Noir
   # Read names from the code view, but slice literals from the aligned
   # original source so quotes, commas and Unicode keep their positions.
   class LuaSourceIndex
+    # Masked Lua is usually ASCII even when the original strings contain
+    # Unicode. Use the existing bytes directly in that case.
+    private struct CodeChars
+      include Indexable(Char)
+
+      def initialize(mask : CharOffsets)
+        @bytes = mask.content.to_slice
+        @chars = mask.ascii? ? nil : mask.chars
+      end
+
+      def size : Int32
+        @chars.try(&.size) || @bytes.size
+      end
+
+      def unsafe_fetch(index : Int) : Char
+        if chars = @chars
+          chars.unsafe_fetch(index)
+        else
+          @bytes.unsafe_fetch(index).unsafe_chr
+        end
+      end
+    end
+
     record Literal, text : String, finish : Int32
     record Call, receiver : String?, name : String, assigned : String?, start : Int32,
       row : Int32, first : Literal?, second : Literal?, close : Int32? do
-      def limits(source : String, after : Int32) : Tuple(Int32, Int32)
+      def limits(source : String | CharOffsets, after : Int32) : Tuple(Int32, Int32)
         if finish = close
           {finish, finish}
+        elsif source.is_a?(CharOffsets)
+          {source.line_end(after), source.content.size}
         else
           {LuaCalleeExtractor.line_end_at(source, after), source.size}
         end
@@ -20,10 +45,13 @@ module Noir
 
     getter source : String do
       content = @offsets.content
-      LuaCalleeExtractor.comments_or_brackets?(content) ? LuaCalleeExtractor.strip_comments(@raw) : content
+      LuaCalleeExtractor.comments_or_brackets?(content) ? LuaCalleeExtractor.strip_comments(raw) : content
     end
 
-    getter raw : Array(Char)
+    def raw : Array(Char)
+      @offsets.chars
+    end
+
     getter code : String
     getter calls : Array(Call)
     getter pairs = {} of Int32 => Int32
@@ -34,11 +62,10 @@ module Noir
     @parameter_end : Int32?
 
     def initialize(content : String)
-      @offsets = CharOffsets.new(content, paired_newlines: true)
-      @raw = @offsets.chars
+      @offsets = CharOffsets.new(content, paired_newlines: true, collect_chars: true)
       @mask = LuaCalleeExtractor.code_offsets(@offsets)
       @code = @mask.content
-      @masked_chars = @mask.chars
+      @masked_chars = CodeChars.new(@mask)
       openers = index_delimiters
       @calls = Array(Call).new(openers.size)
       openers.each { |open| read_call(open) }
@@ -247,9 +274,10 @@ module Noir
     end
 
     private def string_at(start : Int32) : Literal?
-      # The mask hides long strings. Read them from the original
-      # input only after the masked view has identified the token position.
-      chars = @raw
+      # The original view is reused only when no string or comment
+      # markers exist. In that case we never need a raw character array.
+      return if @mask.same?(@offsets)
+      chars = raw
       if chars[start]? == '[' && (equals = LuaCalleeExtractor.long_bracket_equals(chars, start))
         finish = LuaCalleeExtractor.long_bracket_end(chars, start, chars.size) || return
         width = equals + 2
@@ -283,7 +311,7 @@ module Noir
 
     # Return the character position after a Lua short-string escape.
     private def read_escape(out_text : String::Builder, pos : Int32) : Int32?
-      chars = @raw
+      chars = raw
       char = chars[pos]? || return
       i = pos + 1
       case char
@@ -405,7 +433,8 @@ module Noir
         end
         # Commas and semicolons within a closure separate statements or
         # locals, not fields of the enclosing table.
-        if @masked_chars[i] == 'f' && (finish = LuaCalleeExtractor.function_end_at(@masked_chars, i, close))
+        if @masked_chars[i] == 'f' && LuaCalleeExtractor.function_keyword_at?(@masked_chars, i) &&
+           (finish = LuaCalleeExtractor.function_end_at(@mask.chars, i, close))
           i = finish + 3
           field_start = false
           next

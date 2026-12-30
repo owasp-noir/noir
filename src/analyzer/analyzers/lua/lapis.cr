@@ -357,7 +357,7 @@ module Analyzer::Lua
     private def route_call_callees(path : String, index : Noir::LuaSourceIndex,
                                    call : Noir::LuaSourceIndex::Call, after_url : Int32,
                                    handler_bodies : Hash(String, Noir::LuaCalleeExtractor::FunctionBody)) : Array(Noir::LuaCalleeExtractor::Entry)
-      search_limit, body_limit = call.limits(index.offsets.content, after_url)
+      search_limit, body_limit = call.limits(index.offsets, after_url)
       if body = Noir::LuaCalleeExtractor.extract_function_after(index.raw, after_url, search_limit, body_limit, index.offsets)
         return Noir::LuaCalleeExtractor.callees_for_body(body[0], path, body[1])
       end
