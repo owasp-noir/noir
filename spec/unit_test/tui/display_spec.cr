@@ -11,7 +11,7 @@ describe Noir::TUI::Display do
   end
 
   it "counts wide symbols even without an emoji presentation selector" do
-    {"⚡", "☕", "✅", "⌚", "⏰"}.each do |glyph|
+    {"⚡", "☕", "✅", "⌚", "⏰", "🀄", "🃏", "🆎", "🆓"}.each do |glyph|
       Noir::TUI::Display.clip(glyph * 3, 4).should eq(glyph * 2)
       Noir::TUI::Display.clip("a#{glyph}", 2).should eq("a")
     end

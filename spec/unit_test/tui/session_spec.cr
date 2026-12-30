@@ -224,9 +224,10 @@ describe "Noir::TUI layout" do
   it "uses the new viewport for keys that arrive with a resize" do
     normal = Noir::TerminalSize.new(36, 4)
     tiny = Noir::TerminalSize.new(8, 2)
-    terminal = ResizingTerminal.new("/xy\u0003".chars, size: normal)
-    terminal.sizes = [normal, tiny, normal]
+    terminal = ResizingTerminal.new("/xqQy\u0003".chars, size: normal)
+    terminal.sizes = [normal, tiny, tiny, tiny, normal]
     browser.run(terminal)
+    terminal.frames[2].first.should contain("Ctrl-C")
     terminal.frames.last.last.should contain("Route> y_")
 
     page = ResizingTerminal.new([Noir::TUI::Key::PageDown, 'q'])
@@ -261,6 +262,19 @@ describe "Noir::TUI layout" do
     page.offset = 3
     page.screen(24, 2)[1].should eq("파하")
     page.screen(12, 2)[1].should eq("파하")
+  end
+
+  it "remembers a logical position across consecutive resizes and a full-page view" do
+    page = Noir::TUI::Page.new("Title", ["a" * 60 + "seek" + "b" * 136])
+    page.screen(20, 2)
+    page.offset = 3
+    {20, 21, 22, 23, 120, 20}.each do |columns|
+      page.screen(columns, 2)[1..-2].join.should contain("seek")
+    end
+    page.offset = page.limit
+    page.screen(120, 2)
+    page.screen(20, 2)
+    page.offset.should eq(page.limit)
   end
 
   it "keeps the end of a long search visible while editing" do

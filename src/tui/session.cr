@@ -63,7 +63,7 @@ module Noir::TUI
 
     def handle(key : Input) : Bool
       return false if INTERRUPTS.includes?(key)
-      return key != 'q' && key != 'Q' if @too_small
+      return @filters.editing? || (key != 'q' && key != 'Q') if @too_small
       if @filters.editing?
         refilter if @filters.edit(key)
       elsif key == 'q' || key == 'Q'
@@ -131,7 +131,8 @@ module Noir::TUI
       @too_small = size.rows < 3 || size.columns < 12
       if @too_small
         return [] of String if size.rows <= 0 || size.columns <= 0
-        return [Display.clip("q quit  Resize window", size.columns)]
+        hint = @filters.editing? ? "Ctrl-C quit" : "q quit"
+        return [Display.clip("#{hint}  Resize window", size.columns)]
       end
 
       @page_size = size.rows - 2
