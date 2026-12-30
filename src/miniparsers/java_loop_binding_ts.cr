@@ -49,6 +49,38 @@ module Noir
       elements.map { |element| TS.node_text(record_argument(root, source, element, component) || return, source) }
     end
 
+    # Caller-provided tables contain decoded strings, not nodes in this tree.
+    # Only substitute the formal used as this particular loop's iterable.
+    def parameter_values(root : Node, source : String, position : Int32, expression : String, tables : Hash(String, Array(String))) : Array(String)?
+      name = expression.strip
+      return unless name.matches?(/\A[A-Za-z_$][\w$]*\z/)
+      site = node_at(root, position)
+      binder = binding(site, name, position, source) || return
+      collection = iterable(binder, source) || return
+      if TS.node_type?(collection, "method_invocation")
+        return unless TS.field(collection, "name").try { |id| TS.node_text(id, source) } == "stream"
+        return unless TS.field(collection, "arguments").try { |args| TS.named_arg_count(args) } == 0
+        collection = TS.field(collection, "object") || return
+      end
+      return unless TS.node_type?(collection, "identifier")
+      values = tables[TS.node_text(collection, source)]? || return
+      return unless declaration(collection, source).try { |decl| TS.node_type?(decl, "method_declaration") }
+      body = TS.field(binder, "body") || return
+      # Reusing the same variable in a nested registration would combine
+      # each iteration with every other one. Leave that inner use unknown.
+      while LibTreeSitter.ts_node_start_byte(site) > LibTreeSitter.ts_node_start_byte(body)
+        site = TS.parent(site) || return
+        next unless TS.node_type?(site, "argument_list")
+        first = TS.first_named_arg(site) || next
+        return if TS.node_type?(first, "identifier") && TS.node_text(first, source) == name
+      end
+      values unless assigned?(body, name, source) || skips?(body, position, source)
+    end
+
+    def stable_parameter?(body : Node, name : String, source : String, table : Bool) : Bool
+      !assigned?(body, name, source) && !(table && escapes?(body, name, source))
+    end
+
     # The declarator of the field or local `reference` names, or the loop,
     # method or lambda that binds it, looked up `outward` through every class.
     def declaration(reference : Node, source : String) : Node?

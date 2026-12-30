@@ -1,3 +1,4 @@
+require "./java_loop_binding_ts"
 require "../ext/tree_sitter/tree_sitter"
 require "../utils/url_path"
 
@@ -37,6 +38,14 @@ class Noir::JavaRouterPredicates
   end
 
   property router_arguments : Hash(String, String)?
+  property router_tables : Hash(String, Array(String))?
+
+  def table_values(position : Int32, expression : String) : Array(String)?
+    if tables = @router_tables
+      Noir::JavaLoopBinding.parameter_values(@root, @source, position, expression, tables)
+    end
+  end
+
   setter lookup : Proc(Node, Bool, Array(Branch)?)? = nil
 
   # The same named predicate can be used as a route test and a nest
