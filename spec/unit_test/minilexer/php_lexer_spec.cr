@@ -321,6 +321,73 @@ describe Noir::PhpLexer do
     lexer.skip_ranges.should eq([0..(src.size - 1)])
   end
 
+  describe "nested literal boundaries" do
+    it "keeps label-shaped lines inside interpolated expressions" do
+      {
+        %q({$a["a) + "\nOUT\n" + %q(b"]}),
+        %q({$a[/*) + "\nOUT\n" + %q(*/ 1]}),
+        %q({$a['a) + "\nOUT\n" + %q(b']}),
+        %q({$a[<<<IN) + "\nOUT\nIN\n]}",
+        %q({$a[<<<'OUT') + "\nvalue\nOUT\n]}",
+      }.each do |expr|
+        {"\n", "\r\n", "\r"}.each do |nl|
+          token = "<<<OUT\n#{expr}\nOUT".gsub("\n", nl)
+          lex = Noir::PhpLexer.new(token + "; next();", php_mode: true)
+          lex.spans.should eq([{:heredoc, 0, token.size}])
+          lex.masked.join.should eq(token.gsub(/[^\r\n]/, ' ') + "; next();")
+        end
+      end
+    end
+
+    it "resumes the enclosing string after a nested nowdoc" do
+      token = "\"{$a[<<<'끝'\n}\" /*\n끝\n]} after\""
+      lex = Noir::PhpLexer.new(token + "; done();", php_mode: true)
+      lex.spans.should eq([{:string, 0, token.size}])
+      lex.in_code?(token.size).should be_true
+    end
+
+    it "does not open an expression for nowdoc text or an escaped interpolation" do
+      {"<<<'LABEL'\n{$a[", "<<<LABEL\n\\{$a[", "<<<LABEL\nvalue\\"}.each do |body|
+        token = body + "\r\nLABEL"
+        lex = Noir::PhpLexer.new(token + "; rest();", php_mode: true)
+        lex.spans.should eq([{:heredoc, 0, token.size}])
+      end
+    end
+
+    it "handles deeply nested heredocs iteratively and keeps truncated input bounded" do
+      prefix = "<<<OUT\n{$a[" * 3000
+      token = prefix + "0" + "]}\nOUT\n" * 3000
+      lex = Noir::PhpLexer.new(token, php_mode: true)
+      lex.spans.should eq([{:heredoc, 0, token.size - 1}])
+      truncated = Noir::PhpLexer.new(prefix, php_mode: true)
+      truncated.spans.should eq([{:heredoc, 0, prefix.size}])
+    end
+
+    it "rejects trailing blanks after an opening label without masking the next line" do
+      {"NAME", "'NAME'", "\"NAME\""}.each do |label|
+        {" ", "\t"}.each do |blank|
+          src = "<<< #{label}#{blank}\nvisible();"
+          lex = Noir::PhpLexer.new(src, php_mode: true)
+          lex.in_code?(src.index!("visible")).should be_true
+          lex.spans.any? { |kind, _, _| kind == :heredoc }.should be_false
+        end
+      end
+    end
+  end
+
+  it "only preserves docblocks introduced by PHP whitespace" do
+    {" ", "\t", "\r", "\n"}.each do |ch|
+      src = "/**#{ch}keep */"
+      Noir::PhpLexer.new(src, php_mode: true).without_comments.should eq(src)
+    end
+    {"\v", "\f", "\u00a0", "\u3000"}.each do |ch|
+      src = "/**#{ch}blank */"
+      lex = Noir::PhpLexer.new(src, php_mode: true)
+      lex.without_comments.should eq(" " * src.size)
+      lex.prelude(1, src.size - 1).should eq(" " * (src.size - 2))
+    end
+  end
+
   it "distinguishes multi-byte heredoc labels from longer identifiers" do
     src = "<<<'끝'\n끝말();\n  끝; done();"
     lexer = Noir::PhpLexer.new(src, php_mode: true)

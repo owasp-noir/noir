@@ -44,7 +44,8 @@ module Noir
       # For ASCII the character count is known and every byte is a code
       # point. Fill the buffer directly instead of appending one by one.
       @masked = if source.ascii_only?
-                  Array(Char).new(source.bytesize) { |i| source.byte_at(i).unsafe_chr }
+                  bytes = source.to_slice
+                  Array(Char).new(bytes.size) { |i| bytes[i].unsafe_chr }
                 else
                   source.chars
                 end
@@ -78,13 +79,14 @@ module Noir
         elsif c == '/' && @masked[i + 1]? == '*'
           i = mask_block_comment(i)
         elsif c == '<' && @masked[i + 1]? == '<' && i + 2 < @size && @masked[i + 2] == '<'
-          i = mask_heredoc(i) || i + 1
+          i = (doc = heredoc_at(i)) ? mask_literal(i, doc) : i + 1
         elsif c == '\'' || c == '"' || c == '`'
-          i = mask_string(i, c)
+          i = mask_literal(i, c)
         else
           i += 1
         end
       end
+      @contexts = nil
     end
 
     # `start` is the first character of an inert region: the top of a file that
@@ -186,60 +188,98 @@ module Noir
       i
     end
 
-    # A command is a value like a string, but never a quoted constant.
-    # For "{$a["key"]}" keep the whole outer token as one disjoint span.
-    # Only braced interpolation needs a stack. Use '}' as the closing
-    # delimiter for PHP expressions and the quote itself for nested strings.
-    private def mask_string(start : Int32, quote : Char) : Int32
-      @masked[start] = ' '
-      i = start + 1
-      close = quote
-      stack = nil
-      while i < @size
-        c = @masked[i]
-        if c == close
-          @masked[i] = ' '
-          i += 1
-          close = stack.try(&.pop?) || break
-          next
-        elsif close == '}'
-          if c == '/' && @masked[i + 1]? == '/' || c == '#' && @masked[i + 1]? != '['
+    private record Heredoc, label : Int32, length : Int32, body : Int32, nowdoc : Bool
+    private alias Context = Char | Heredoc
+
+    # Only interpolated literals need a stack. Reuse its storage across
+    # tokens but don't retain it once scanning is finished.
+    private getter contexts : Array(Context) { [] of Context }
+
+    # A quote or heredoc can contain an expression which in turn contains
+    # another literal. Keep just one span for the outer token, even when
+    # nested literals share its delimiter. '}' denotes an expression.
+    private def mask_literal(start : Int32, token : Context) : Int32
+      state = token
+      i = if token.is_a?(Heredoc)
+            token.body
+          else
+            @masked[start] = ' '
+            start + 1
+          end
+      loop do
+        if state == '}'
+          break if i >= @size
+          c = @masked[i]
+          if c == '}'
+            @masked[i] = ' '
+            i += 1
+            state = contexts.pop
+          elsif c == '/' && @masked[i + 1]? == '/' || c == '#' && @masked[i + 1]? != '['
             i = line_comment_end(i)
-            next
           elsif c == '/' && @masked[i + 1]? == '*'
             i = block_comment_end(i)
-            next
+          elsif c == '<' && @masked[i + 1]? == '<' && @masked[i + 2]? == '<' && (doc = heredoc_at(i))
+            contexts << state
+            state = doc
+            i = doc.body
           elsif c.in?('{', '"', '\'', '`')
-            (stack ||= [] of Char) << close
-            close = c == '{' ? '}' : c
+            contexts << state
+            state = c == '{' ? '}' : c
+            @masked[i] = ' '
+            i += 1
+          else
+            @masked[i] = ' ' unless c.in?('\n', '\r')
+            i += 1
           end
-        elsif c == '\\'
-          @masked[i] = ' '
-          i += 1
-          break if i == @size
-        elsif close != '\'' && ((c == '{' && @masked[i + 1]? == '$') || (c == '$' && @masked[i + 1]? == '{'))
-          (stack ||= [] of Char) << close
-          close = '}'
-          @masked[i] = ' '
-          i += 1 if c == '$'
+          next
         end
-        @masked[i] = ' ' unless @masked[i].in?('\n', '\r')
-        i += 1
+
+        if state.is_a?(Heredoc)
+          i, interpolate = mask_doc_text(i, state)
+        else
+          i, interpolate = mask_quoted_text(i, state)
+        end
+        if interpolate
+          contexts << state
+          state = '}'
+          @masked[i] = @masked[i + 1] = ' '
+          i += 2
+        else
+          state = @contexts.try(&.pop?) || break
+        end
       end
-      @spans << {quote == '`' ? :command : :string, start, i}
+      kind = token.is_a?(Heredoc) ? :heredoc : (token == '`' ? :command : :string)
+      @spans << {kind, start, i}
       i
     end
 
-    # `start` points at the first `<` of a `<<<` heredoc/nowdoc opener. Returns
-    # the index just past the closing label, or nil when the construct is not a
-    # real heredoc (so the caller can fall back to treating `<` as code).
-    #
-    # Opener:  `<<<` [ws] (LABEL | "LABEL" | 'LABEL') to end of line.
-    # Closer:  a line whose first non-blank run is LABEL followed by a
-    #          non-identifier character (PHP 7.3+ allows the label to be
-    #          indented). Nowdoc uses a single-quoted label; both bodies are
-    #          masked identically here since we never read inside them.
-    private def mask_heredoc(start : Int32) : Int32?
+    private def interpolation_at?(c : Char, i : Int32) : Bool
+      (c == '{' && @masked[i + 1]? == '$') || (c == '$' && @masked[i + 1]? == '{')
+    end
+
+    # Stop before braced interpolation or just past the closing quote.
+    private def mask_quoted_text(i : Int32, quote : Char) : Tuple(Int32, Bool)
+      chars = @masked
+      while i < chars.size
+        c = chars[i]
+        if c == quote
+          chars[i] = ' '
+          return {i + 1, false}
+        elsif c == '\\'
+          chars[i] = ' '
+          i += 1
+          break if i == chars.size
+        elsif quote != '\'' && interpolation_at?(c, i)
+          return {i, true}
+        end
+        chars[i] = ' ' unless chars[i].in?('\n', '\r')
+        i += 1
+      end
+      {i, false}
+    end
+
+    # Validate the entire opener before modifying any characters.
+    private def heredoc_at(start : Int32) : Heredoc?
       i = start + 3
       # optional spaces/tabs between <<< and the label
       while i < @size && (@masked[i] == ' ' || @masked[i] == '\t')
@@ -263,53 +303,43 @@ module Noir
       return if quote != '\0' && (i >= @size || @masked[i] != quote)
       i += 1 if quote != '\0'
 
-      # The remainder of the opener line must be only blanks before the line
-      # break: PHP forbids any code after the label on the opener line, so
-      # anything else means this isn't a heredoc opener. A line break is
-      # `\n`, `\r\n`, or a bare `\r` (classic-Mac endings).
-      j = i
-      while j < @size && @masked[j] != '\n' && @masked[j] != '\r'
-        ch = @masked[j]
-        return unless ch == ' ' || ch == '\t'
-        j += 1
-      end
-      return if j >= @size # opener with no body/line break → not heredoc
+      # Blanks may precede a label but cannot follow it.
+      return unless i < @size && @masked[i].in?('\r', '\n')
+      @masked.fill(' ', start, i - start)
+      Heredoc.new(label_start, label_size, i, quote == '\'')
+    end
 
-      # Blank the opener from `start` up to (not including) the line break.
-      @masked.fill(' ', start, j - start)
-      i = j # at the line break
-
-      # Walk body lines until a line that closes the label.
-      while i < @size
-        # i sits at a line break; leave it intact, treating `\r\n` as a unit.
-        if @masked[i] == '\r' && i + 1 < @size && @masked[i + 1] == '\n'
-          i += 2
-        else
+    # A closing label counts only at a line boundary in the current
+    # literal, never inside a nested expression, comment or string.
+    private def mask_doc_text(i : Int32, doc : Heredoc) : Tuple(Int32, Bool)
+      chars = @masked
+      while i < chars.size
+        c = chars[i]
+        case c
+        when '\r', '\n'
           i += 1
+          i += 1 if c == '\r' && chars[i]? == '\n'
+          while i < chars.size && chars[i].in?(' ', '\t')
+            chars[i] = ' '
+            i += 1
+          end
+          if matches_label?(i, doc.label, doc.length)
+            @masked.fill(' ', i, doc.length)
+            return {i + doc.length, false}
+          end
+          next
+        when '\\'
+          if !doc.nowdoc && i + 1 < chars.size && !chars[i + 1].in?('\r', '\n')
+            chars[i] = ' '
+            i += 1
+          end
+        when '{', '$'
+          return {i, true} if !doc.nowdoc && interpolation_at?(c, i)
         end
-        line_start = i
-        k = i
-        while k < @size && (@masked[k] == ' ' || @masked[k] == '\t')
-          k += 1
-        end
-        if matches_label?(k, label_start, label_size)
-          # Blank the indentation + label, then continue normal scanning from
-          # the char after the label (could be `;`, `,`, `)`, a line break...).
-          @masked.fill(' ', line_start, k + label_size - line_start)
-          @spans << {:heredoc, start, k + label_size}
-          return k + label_size
-        end
-
-        # Not a closer: blank the whole line up to the next line break.
-        while i < @size && @masked[i] != '\n' && @masked[i] != '\r'
-          @masked[i] = ' '
-          i += 1
-        end
+        chars[i] = ' '
+        i += 1
       end
-
-      # Unterminated heredoc: everything to EOF was masked.
-      @spans << {:heredoc, start, @size}
-      @size
+      {i, false}
     end
 
     # The opener is already masked. Compare against the original label
@@ -381,38 +411,47 @@ module Noir
     # Doctrine-style `@Route` annotations live in them, and PHP only reads
     # annotations from that form.
     def without_comments(keep_docblocks : Bool = true) : String
-      # Build output only once we know a comment needs removing.
-      first = @spans.index { |(kind, start, _)| kind == :comment && !(keep_docblocks && docblock?(start)) }
-      return @source unless first
-
-      render_slice(0, @size, first, keep_docblocks)
+      render_slice(0, @size, 0, keep_docblocks)
     end
 
+    # A prelude often contains only attributes, strings and docblocks.
+    # Allocate the builder only when a comment actually needs blanking.
     private def render_slice(from : Int32, to : Int32, first : Int32, keep_docblocks : Bool) : String
       original = @original
-      capacity = from == 0 && to == @size ? @source.bytesize : to - from
-      String.build(capacity) do |io|
-        pos = from
-        (first...@spans.size).each do |idx|
-          kind, start, stop = @spans[idx]
-          break if start >= to
-          next unless kind == :comment
-          next if keep_docblocks && docblock?(start)
-          start = Math.max(start, from)
-          stop = Math.min(stop, to)
-          write_original(io, original, pos, start)
-          (start...stop).each { |i| io << (original[i].in?('\n', '\r') ? original[i] : ' ') }
-          pos = stop
-        end
-        write_original(io, original, pos, to)
+      whole_file = from == 0 && to == @size
+      io = nil
+      pos = from
+      (first...@spans.size).each do |idx|
+        kind, start, stop = @spans[idx]
+        break if start >= to
+        next unless kind == :comment
+        next if keep_docblocks && docblock?(start)
+        io ||= String::Builder.new(whole_file ? @source.bytesize : to - from)
+        start = Math.max(start, from)
+        stop = Math.min(stop, to)
+        write_original(io, original, pos, start)
+        # The mask already contains just spaces and line endings here.
+        (start...stop).each { |i| io.write_byte(@masked[i].ord.to_u8) }
+        pos = stop
       end
+      return whole_file ? @source : source(from...to) unless io
+      write_original(io, original, pos, to)
+      io.to_s
     end
 
     private def write_original(io : IO, original : String | Array(Char), start : Int32, stop : Int32) : Nil
       if original.is_a?(String)
         io.write(original.to_slice[start...stop])
       else
-        (start...stop).each { |i| io << original[i] }
+        # Even in a multibyte file most PHP syntax is a single byte.
+        (start...stop).each do |i|
+          c = original[i]
+          if c.ascii?
+            io.write_byte(c.ord.to_u8)
+          else
+            io << c
+          end
+        end
       end
     end
 
@@ -432,7 +471,7 @@ module Noir
     # empty comment.
     private def docblock?(start : Int32) : Bool
       @original[start + 1]? == '*' && @original[start + 2]? == '*' &&
-        !!@original[start + 3]?.try(&.whitespace?)
+        @original[start + 3]?.in?(' ', '\t', '\n', '\r')
     end
 
     # Index of the first top-level expression terminator (`,` `;` or a closing
