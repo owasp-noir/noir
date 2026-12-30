@@ -56,7 +56,9 @@ shards build      # without (on Linux add --link-flags=-Wl,--no-export-dynamic)
 
 Compiling recipes share a limit across worktrees that use the same temporary directory. The default is two concurrent compiles, or one on Linux if physical memory or the cgroup limit is below 30 GiB. Set `NOIR_COMPILE_SLOTS` to a positive integer to change the limit or to `0` to disable it. Negative or nonnumeric values stop the build with exit code 2.
 
-On Linux with `flock`, a single-slot build waits for the previous build to release its lock. The empty `slot*.lock` files under `$TMPDIR/noir-compile-gate` can remain between builds. They do not indicate an active compile. The directory-based limit also works without `flock`.
+On Linux with `flock`, a single-slot build waits for the previous build to release its lock. With multiple slots, one waiter per limit watches for any build to exit using Python 3.9+ and Linux `pidfd_open`. Other waiters share that notification through a queue lock. If these features are unavailable, the gate checks the slot directories periodically.
+
+Empty `slot*.lock` and `wait-*.lock` files under `$TMPDIR/noir-compile-gate` can remain between builds. They do not indicate an active compile.
 
 ### Test
 

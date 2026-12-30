@@ -16,6 +16,15 @@
 # and lets a single-slot waiter sleep until the previous build exits.
 set -eu
 
+# Both fields we need occur near the start of their proc files. Read the
+# second column into proc_value without spawning awk or grep per slot.
+read_proc_field() {
+  while read -r key proc_value _; do
+    [ "$key" != "$1" ] || return 0
+  done 2>/dev/null < "$2"
+  return 1
+}
+
 # Two suite builds can exhaust a 24 GiB runner. Budget 15 GiB per slot
 # on Linux, using the lower of physical RAM and a cgroup v2 container cap.
 # Keep the two-slot default when no limit is known.
@@ -29,9 +38,8 @@ if [ -z "$slots" ]; then
       slots=1
     fi
   fi
-  if [ "$slots" -gt 1 ] && [ -r /proc/meminfo ]; then
-    total_kb=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo)
-    if [ "${total_kb:-0}" -gt 0 ] && [ "$total_kb" -lt "$two_slots_kb" ]; then
+  if [ "$slots" -gt 1 ] && read_proc_field MemTotal: /proc/meminfo; then
+    if [ "${proc_value:-0}" -gt 0 ] && [ "$proc_value" -lt "$two_slots_kb" ]; then
       slots=1
     fi
   fi
@@ -53,20 +61,23 @@ announce_wait() {
   fi
 }
 
-owner_exited() {
+stale_slot() {
   # A missing pid can mean the owner is still publishing its slot.
-  case "$1" in ''|*[!0-9]*|0) return 1 ;; esac
-  if kill -0 "$1" 2>/dev/null; then
+  pid=""
+  IFS= read -r pid 2>/dev/null < "$slot/pid" || :
+  case "$pid" in ''|*[!0-9]*|0) return 1 ;; esac
+  if kill -0 "$pid" 2>/dev/null; then
     # Linux keeps an exited child visible to kill -0 until it is reaped.
-    [ -r "/proc/$1/status" ] && grep -q '^State:[[:space:]]*Z' "/proc/$1/status" 2>/dev/null
+    read_proc_field State: "/proc/$pid/status" && [ "$proc_value" = Z ]
   else
     # A process owned by another user may exist but reject the signal.
-    [ ! -d "/proc/$1" ]
+    [ ! -d "/proc/$pid" ]
   fi
 }
 
+# Never overwrite an open descriptor passed through to the build command.
 use_flock=0
-if [ -d /proc/self ] && command -v flock >/dev/null 2>&1; then
+if [ -d /proc/self ] && [ ! -L "/proc/$$/fd/9" ] && command -v flock >/dev/null 2>&1; then
   use_flock=1
 fi
 
@@ -91,9 +102,7 @@ claim_directory() {
     mkdir "$slot" 2>/dev/null
     return
   fi
-  pid=""
-  IFS= read -r pid 2>/dev/null < "$slot/pid" || :
-  owner_exited "$pid" || return 1
+  stale_slot || return 1
 
   # Elect one successor even without flock. Reuse the directory in place:
   # deleting it here could remove a different waiter's newly acquired slot.
@@ -104,17 +113,71 @@ claim_directory() {
   [ "$current" = "$pid" ]
 }
 
-held=""
+# Give short jobs a cheap retry before starting a watcher. Keep the
+# directory-only path for older kernels and worktrees without the helper.
 delay=0.05
 retry=0
+queued=0
+waiter=""
+if [ "$slots" -gt 1 ] && [ "$use_flock" -eq 1 ] && [ ! -L "/proc/$$/fd/8" ]; then
+  delay=0.01
+  waiter="${0%/*}/wait_for_compile.py"
+fi
+
+wait_for_slot() {
+  if [ "$queued" -eq 1 ]; then
+    # The queue leader can retry cheaply for short bursts without
+    # waking every other waiter or starting an interpreter.
+    if [ "$retry" -eq 0 ] && sleep 0.02 2>/dev/null; then
+      retry=1
+      return 0
+    fi
+    retry=0
+    # Wait for any holder to exit, then recheck all slots under their own locks.
+    python3 -IS "$waiter" "$dir" "$slots" 8>&- && return 0
+    exec 8>&-
+    queued=0
+    waiter=""
+    return 0
+  fi
+  if [ -n "$waiter" ] && [ "$retry" -ne 0 ]; then
+    # One watcher per limit. Another slot may already be free by the
+    # time we get the lock, so rescan before starting the helper.
+    retry=0
+    if [ "$use_flock" -eq 1 ] && [ -r "$waiter" ] && command -v python3 >/dev/null 2>&1; then
+      exec 8>>"$dir/wait-$slots.lock"
+      if flock 8; then
+        queued=1
+        return 0
+      fi
+      exec 8>&-
+    fi
+    waiter=""
+    return 0
+  fi
+  # Check directory releases more often than stale owners.
+  if sleep "$delay" 2>/dev/null; then
+    delay=0.25
+    retry=$(((retry + 1) % 4))
+  else
+    sleep 1
+  fi
+}
+
+held=""
 while [ -z "$held" ]; do
   i=0
   while [ "$i" -lt "$slots" ]; do
     slot="$dir/slot$i"
     i=$((i + 1))
     # Between full checks, looking for a free directory needs no subprocess.
-    if [ "$retry" -ne 0 ] && [ -d "$slot" ]; then
-      continue
+    if [ -d "$slot" ]; then
+      [ "$retry" -eq 0 ] || continue
+      # Skip busy slots without forking flock. Recheck before claiming.
+      # The single-slot path blocks on its lock instead.
+      if [ "$slots" -gt 1 ]; then
+        stale_slot || continue
+      fi
     fi
     if [ "$use_flock" -eq 1 ] && ! lock_slot; then
       continue
@@ -123,23 +186,25 @@ while [ -z "$held" ]; do
       held="$slot"
       break
     fi
-    exec 9>&-
+    if [ "$use_flock" -eq 1 ]; then
+      exec 9>&-
+    fi
   done
   if [ -z "$held" ]; then
     announce_wait
-    # Retry quickly for short jobs, then check for released slots every
-    # quarter second. Recheck stale owners about once per second.
-    if sleep "$delay" 2>/dev/null; then
-      delay=0.25
-      retry=$(((retry + 1) % 4))
-    else
-      sleep 1
-    fi
+    wait_for_slot
   fi
 done
 
 trap 'rm -rf "$held"' EXIT
 trap 'exit 130' INT TERM
 echo $$ > "$held/pid"
-# The gate owns the lock. A background child must not keep it alive.
-"$@" 9>&-
+if [ "$queued" -eq 1 ]; then
+  exec 8>&-
+fi
+if [ "$use_flock" -eq 1 ]; then
+  # A background child must not keep the gate's lock alive.
+  "$@" 9>&-
+else
+  "$@"
+fi
