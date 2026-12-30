@@ -9,7 +9,14 @@ module Noir::RubyRouteExtractor
   # The same, for a verb given a constant without parentheses.
   CONSTANT_CANDIDATE = /(?<![\w.])(?:self\s*\.\s*)?(?:#{HTTP_VERBS.join('|')})(?:\s|\\\r?\n)+[A-Z]/
   record Route, methods : Array(String), path : String, line : Int32, body : String,
-    body_line : Int32, prefixes : Array(String), owner : String, parameters : Array(String) = [] of String
+    body_line : Int32, prefixes : Array(String), owner : String, parameters : Array(String) = [] of String, hook : Int32? = nil
+
+  # The app that a call registers on, that of `hook` if set, and the calls around it that prefix its path.
+  record Target, hook : Int32?, scopes : Array(Int32)
+
+  # Blocks that run once on the app, or on a namespace of it, and as they are met.
+  REBINDING = %w[class_eval class_exec instance_eval instance_exec namespace]
+  ITERATING = %w[each each_pair each_key each_value each_with_index each_with_object map times upto]
 
   # Starts a pattern that also matches without its first part.
   OPTIONAL = /\A[(*]/
@@ -25,19 +32,58 @@ module Noir::RubyRouteExtractor
     source.matches?(CANDIDATE) || (constants && source.matches?(CONSTANT_CANDIDATE))
   end
 
+  # What `call` registers on. nil when that is not an app, as in most methods.
+  # Only with `hooks` is a call in a `registered` or `included` hook read.
+  def target(call : RubySourceIndex::Call, index : RubySourceIndex, prefix_calls : Array(String) = ["namespace"], *, hooks : Bool = false) : Target?
+    if hooks && (hook = call.hook)
+      parameter = index.hooks[hook].parameter || return
+      return reach(call, index, parameter).try { |scopes| Target.new(hook, scopes) }
+    end
+    return if call.in_method || !call.receiver.in?("", "self")
+    Target.new(nil, call.ancestors.select { |id| prefix_calls.includes?(index.calls[id].name) && index.calls[id].receiver.in?("", "self") })
+  end
+
+  # The namespaces that `call` runs in, out to the hook, class or file around it.
+  # nil when a block may run it on something else or later, or when it is not on
+  # what the hook calls `parameter`.
+  def reach(call : RubySourceIndex::Call, index : RubySourceIndex, parameter : String? = nil) : Array(Int32)?
+    bare = call.receiver.in?("", "self")
+    return if parameter && !bare && call.receiver != parameter
+    scopes = [] of Int32
+    inside = bare # Whether a namespace further out still applies.
+    call.ancestors.reverse_each do |id|
+      around = index.calls[id]
+      break if around.hook != call.hook || around.scope != call.scope
+      next unless around.has_block
+      return if parameter && around.parameters.includes?(parameter)
+      own = around.receiver.in?("", "self")
+      handed = !parameter.nil? && around.receiver == parameter
+      if around.name.in?(REBINDING) && (handed || (own && around.name == "namespace"))
+        scopes.unshift(id) if inside && around.name == "namespace"
+        inside &&= own
+        bare = own
+      elsif around.name == "configure" && (own || handed)
+        bare ||= own
+      elsif own || handed || !around.name.in?(ITERATING)
+        return
+      end
+    end
+    scopes unless parameter && bare
+  end
+
   # Read registrations and lexical prefix scopes from syntax, independently
   # of physical lines. Frameworks choose which DSL calls introduce a prefix.
   # With a `view`, constants are read, a prefix that has no value stays as a
   # placeholder, and a route whose joined path no request matches is left out.
-  def extract(source : String, prefix_calls : Array(String) = ["namespace"], *, require_block : Bool = false, view : RubyConstantTable::View? = nil) : Array(Route)
+  # With `hooks`, so are those that extension hooks add to the app they are handed.
+  def extract(source : String, prefix_calls : Array(String) = ["namespace"], *, require_block : Bool = false, view : RubyConstantTable::View? = nil, hooks : Bool = false) : Array(Route)
     index = Noir::RubySourceIndex.parse(source)
     routes = [] of Route
     scopes = {} of Int32 => Part?
     given = view ? strings_given(source, index, prefix_calls, view) : Set(Int32).new
     index.calls.each do |call|
-      next if call.in_method
-      next unless call.receiver.empty? || call.receiver == "self"
       next unless HTTP_VERBS.includes?(call.name) || call.name == "route"
+      target = target(call, index, prefix_calls, hooks: hooks) || next
       next if require_block && !call.has_block && !call.arguments.any?(&.kind.==("block_argument"))
       path_at = call.name == "route" ? call.arguments.index { |arg| route_part(arg, call.scope, view) } : 0
       next unless path_at && (argument = call.arguments[path_at]?) && (path = route_part(argument, call.scope, view))
@@ -52,17 +98,31 @@ module Noir::RubyRouteExtractor
                 ancestor = index.calls[parent]
                 ancestor.receiver.in?("", "self") && (HTTP_VERBS.includes?(ancestor.name) || ancestor.name == "route")
               end
-      prefixes = call.ancestors.compact_map do |parent|
+      prefixes = view && target.hook ? namespaces(source, target.scopes, view) : target.scopes.compact_map do |parent|
         scope = index.calls[parent]
-        next unless prefix_calls.includes?(scope.name) && scope.receiver.in?("", "self")
         arg = scope.arguments.first? || next
         next path_value(arg).try { |text| Part.new(text, true) } unless view
         scopes.fetch(parent) { scopes[parent] = resolve(arg, scope.scope, view, conditions: !given.includes?(scope.start_byte)) }
       end
       next if view && unreachable?(prefixes + [path])
-      routes << Route.new(methods, path.text, call.line, call.body.to_s, call.body_line, prefixes.map(&.text), call.owner, call.parameters)
+      next if target.hook && !certain?(prefixes + [path])
+      routes << Route.new(methods, path.text, call.line, call.body.to_s, call.body_line, prefixes.map(&.text), call.owner, call.parameters, target.hook)
     end
     routes
+  end
+
+  # What the namespaces `ids` of `source` add to a path of an extension, "{}" if that is not read.
+  def namespaces(source : String, ids : Array(Int32), view : RubyConstantTable::View) : Array(Part)
+    calls = Noir::RubySourceIndex.parse(source).calls
+    ids.compact_map do |id|
+      arg = calls[id].arguments.first?
+      resolve(arg, calls[id].scope, view) || (Part.new("{}", false) unless arg.kind.in?("hash", "pair")) if arg
+    end
+  end
+
+  # Whether a request matches `parts` and it is known where each of them starts.
+  def certain?(parts : Array(Part)) : Bool
+    parts.none?(&.text.starts_with?('{')) && !unreachable?(parts)
   end
 
   # Joins prefixes and a path as text, as Sinatra does. A placeholder, which
@@ -126,16 +186,16 @@ module Noir::RubyRouteExtractor
   end
 
   # Names of the constants that registrations and the scopes around them read.
-  def constant_names(source : String, prefix_calls : Array(String) = ["namespace"]) : Array(String)
+  def constant_names(source : String, prefix_calls : Array(String) = ["namespace"], *, hooks : Bool = false) : Array(String)
     index = Noir::RubySourceIndex.parse(source)
-    scopes = index.calls.select { |call| !call.in_method && call.receiver.in?("", "self") && call.name.in?(prefix_calls) && call.arguments.first?.try(&.kind.in?(EXPRESSIONS)) }
+    scopes = index.calls.select { |call| call.name.in?(prefix_calls) && call.arguments.first?.try(&.kind.in?(EXPRESSIONS)) && target(call, index, hooks: hooks) }
     leaned = {} of Int32 => Array(String)
     RubyStringExpression.given(source, scopes) do |call|
       names = leaned[call.start_byte.to_i] = [] of String
       ->(name : String) { names << name; false }
     end
     index.calls.flat_map do |call|
-      next [] of String if call.in_method || !call.receiver.in?("", "self", "Rack::URLMap")
+      next [] of String if (call.in_method || call.receiver != "Rack::URLMap") && target(call, index, hooks: hooks).nil?
       scope = call.name.in?(prefix_calls)
       arguments = url_map_pairs(call).map(&.elements.first)
       arguments = call.arguments.first(call.name == "route" ? 9 : 1) if scope || call.name == "route" || call.name.in?(HTTP_VERBS)

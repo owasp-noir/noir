@@ -1,0 +1,42 @@
+# Routes that an extension's `registered` or `included` hook adds to the apps
+# that register it. The counts are exact: `/ghost`, `/remote`, `/in-handler`,
+# an unprefixed `/health` and everything in unsure.rb but `/heir/child` are not served.
+fixture: fixtures/ruby/sinatra_extensions/
+counts: {techs: 1, endpoints: 26}
+endpoints:
+  # As in the issue, beside a route of the class itself.
+  - {url: "/login", method: "GET"}
+  - {url: "/login", method: "POST", params: [{name: "user", type: "query"}]}
+  - {url: "/logout/:token", method: "DELETE", params: [{name: "token", type: "path"}]}
+  - {url: "/profile", method: "GET"}
+  # `class << self`, another parameter name, a constant path, `configure`.
+  - {url: "/naming/status", method: "GET"}
+  - {url: "/naming/:key", method: "PUT", params: [{name: "key", type: "path"}]}
+  # Two hooks in one file.
+  - {url: "/pair/first", method: "GET"}
+  - {url: "/pair/second", method: "POST"}
+  # One extension on two apps, each with its own prefix.
+  - {url: "/left/health", method: "GET"}
+  - {url: "/right/health", method: "GET"}
+  - {url: "/left/own", method: "GET"}
+  # self rebound by `namespace` and `class_eval`.
+  - {url: "/scoped/ns/list", method: "GET"}
+  - {url: "/scoped/ns/deep/:id", method: "DELETE", params: [{name: "id", type: "path"}]}
+  - {url: "/scoped/unprefixed", method: "GET"}
+  - {url: "/scoped/const/item", method: "GET"}
+  - {url: "/scoped/evaled", method: "GET"}
+  # An extension registered by another one.
+  - {url: "/chain/inner", method: "GET"}
+  - {url: "/chain/outer", method: "GET"}
+  # On the classic app and on a modular one.
+  - {url: "/session-info", method: "GET"}
+  - {url: "/session/session-info", method: "GET"}
+  # Two modules with the same last name.
+  - {url: "/alpha/alpha-only", method: "GET"}
+  - {url: "/beta/beta-only", method: "GET"}
+  # The hook that `include` runs.
+  - {url: "/included/direct", method: "GET"}
+  - {url: "/included/evaled", method: "POST"}
+  # Registered in a namespace.
+  - {url: "/nested/v1/item", method: "GET"}
+  - {url: "/heir/child", method: "GET"}

@@ -52,7 +52,7 @@ module Noir
     end
     record Call, name : String, receiver : String, arguments : Array(Argument),
       line : Int32, start_byte : Int32, end_byte : Int32, body : String?, body_line : Int32,
-      ancestors : Array(Int32), owner : String, parameters : Array(String), scope : Int32?, in_method : Bool, has_block : Bool, collection : Argument?, conditional : Bool = false do
+      ancestors : Array(Int32), owner : String, parameters : Array(String), scope : Int32?, in_method : Bool, has_block : Bool, collection : Argument?, conditional : Bool = false, hook : Int32? = nil do
       def signature : String
         head = receiver.empty? ? name : "#{receiver}.#{name}"
         arguments.empty? ? head : "#{head} #{arguments.join(", ", &.text)}"
@@ -86,6 +86,9 @@ module Noir
 
     record Scope, name : String, superclass : String, nesting : Array(String)
 
+    # A module's `registered` or `included`. `parameter` is nil when it is set again.
+    record Hook, owner : String, name : String, parameter : String?
+
     # Code under one of these may not run.
     BRANCHES = %w[if unless if_modifier unless_modifier conditional case case_match while until while_modifier until_modifier rescue rescue_modifier]
 
@@ -95,6 +98,9 @@ module Noir
     getter calls = [] of Call
     getter types = [] of Type
     getter reads = [] of Read
+    # `Call#hook` is a position in here, nil for a call that runs apart from it.
+    getter hooks = [] of Hook
+    @apart = [] of {Int32, Int32} # First and last bytes of each `class << x` and `-> { }`.
 
     @@cache = Hash(UInt64, RubySourceIndex).new
     @@mutex = Mutex.new
@@ -112,7 +118,29 @@ module Noir
       TS.parse_ruby(source) { |root| collect(root, source, [] of Int32, nil, false) }
     end
 
-    private def collect(node : LibTreeSitter::TSNode, source : String, ancestors : Array(Int32), scope : Int32?, in_method : Bool, conditional = false)
+    # Whether `call` runs on another object than the code around it, or later.
+    def apart?(call : Call) : Bool
+      @apart.any? { |first, last| first <= call.start_byte < last }
+    end
+
+    # `source` with a space for each comment.
+    def self.uncommented(source : String) : String
+      String.build(source.bytesize) do |code|
+        at = 0
+        TS.parse_ruby(source) do |root|
+          TS.walk(root) do |node|
+            next unless TS.node_type(node) == "comment"
+            first = LibTreeSitter.ts_node_start_byte(node).to_i
+            next if first < at
+            code << source.byte_slice(at, first - at) << ' '
+            at = LibTreeSitter.ts_node_end_byte(node).to_i
+          end
+        end
+        code << source.byte_slice(at)
+      end
+    end
+
+    private def collect(node : LibTreeSitter::TSNode, source : String, ancestors : Array(Int32), scope : Int32?, in_method : Bool, conditional = false, hook : Int32? = nil)
       kind = TS.node_type(node)
       conditional ||= kind.in?(BRANCHES) || (kind == "binary" && AST.field_text(node, "operator", source).in?("&&", "||", "and", "or"))
       owner = scope ? @scopes[scope].name : ""
@@ -130,7 +158,11 @@ module Noir
           @types << Type.new(owner, superclass, line(node), methods, scope)
         end
       elsif kind.in?("method", "singleton_method")
+        hook = (add_hook(node, source, scope, ancestors) unless in_method)
         in_method = true
+      elsif kind.in?("singleton_class", "lambda")
+        hook = nil
+        @apart << {LibTreeSitter.ts_node_start_byte(node).to_i, LibTreeSitter.ts_node_end_byte(node).to_i}
       elsif kind == "scope_resolution"
         @constants << TS.node_text(node, source).lchop("::")
       elsif kind == "call"
@@ -147,7 +179,7 @@ module Noir
         index = @calls.size
         @calls << Call.new(AST.field_text(node, "method", source), receiver.try { |part| RubySourceIndex.receiver_name(part, source) }.to_s, args,
           line(node), LibTreeSitter.ts_node_start_byte(node).to_i, LibTreeSitter.ts_node_end_byte(node).to_i,
-          body.try { |part| TS.node_text(part, source) }, body.try { |part| line(part) } || line(node), ancestors.dup, owner, parameters(block, source), scope, in_method, !block.nil?, collection, conditional)
+          body.try { |part| TS.node_text(part, source) }, body.try { |part| line(part) } || line(node), ancestors.dup, owner, parameters(block, source), scope, in_method, !block.nil?, collection, conditional, hook)
         ancestors << index
       elsif kind == "assignment"
         if (right = TS.field(node, "right")) && TS.node_type(right).in?("string", "simple_symbol", "array", "symbol_array", "string_array", "hash")
@@ -166,8 +198,37 @@ module Noir
         end
       end
 
-      TS.each_named_child(node) { |child| collect(child, source, ancestors, scope, in_method, conditional) }
+      forget_parameter(node, kind, source, hook) if hook
+      TS.each_named_child(node) { |child| collect(child, source, ancestors, scope, in_method, conditional, hook) }
       ancestors.pop if kind == "call"
+    end
+
+    # `def self.registered(app)`, `def Name.registered(app)`, or the same without
+    # a receiver in `class << self`, directly in a module.
+    private def add_hook(node : LibTreeSitter::TSNode, source : String, scope : Int32?, ancestors : Array(Int32)) : Int32?
+      name = AST.field_text(node, "name", source)
+      return unless scope && name.in?("registered", "included") && @types.none?(&.scope.==(scope))
+      return if ancestors.any? { |id| @calls[id].scope == scope && @calls[id].has_block }
+      owner = @scopes[scope].name
+      if TS.node_type(node) == "singleton_method"
+        return unless AST.field_text(node, "object", source).in?("self", owner, owner.split("::").last)
+      else
+        opened = TS.parent(node).try { |body| TS.node_type(body) == "singleton_class" ? body : TS.parent(body) }
+        return unless opened && TS.node_type(opened) == "singleton_class" && AST.field_text(opened, "value", source) == "self"
+        # A private `registered` is not called.
+        return if name == "registered" && source.byte_slice(LibTreeSitter.ts_node_start_byte(opened)...LibTreeSitter.ts_node_start_byte(node)).matches?(/^\s*private\s*$/m)
+      end
+      first = TS.field(node, "parameters").try { |list| TS.first_named_arg(list) } || return
+      return unless TS.node_type(first) == "identifier"
+      @hooks << Hook.new(owner, name, TS.node_text(first, source))
+      @hooks.size - 1
+    end
+
+    private def forget_parameter(node : LibTreeSitter::TSNode, kind : String, source : String, hook : Int32) : Nil
+      field = {"assignment" => "left", "operator_assignment" => "left", "for" => "pattern"}[kind]?
+      target = field ? TS.field(node, field) : (node if kind == "exception_variable")
+      return unless target && (parameter = @hooks[hook].parameter)
+      @hooks[hook] = @hooks[hook].copy_with(parameter: nil) if TS.node_text(target, source).matches?(/(?<![\w.@$:])#{parameter}(?![\w.\[])/)
     end
 
     private def parameters(node : LibTreeSitter::TSNode?, source : String) : Array(String)
