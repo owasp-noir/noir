@@ -1,15 +1,9 @@
+require "../utils/terminal_size"
+
 # Only help pages go through this formatter. In particular, terminal width
 # must never change generated shell scripts or machine-readable output.
 module Noir::CLI::HelpText
   extend self
-
-  {% if flag?(:linux) || flag?(:darwin) || flag?(:freebsd) %}
-    lib Terminal
-      fun ioctl(fd : Int32, request : LibC::ULong, ...) : Int32
-    end
-
-    TIOCGWINSZ = {% if flag?(:linux) %} 0x5413 {% else %} 0x40087468 {% end %}
-  {% end %}
 
   # Respect an explicit width even when redirecting help. Otherwise leave
   # pipes alone and query the destination terminal, not the input stream.
@@ -19,16 +13,7 @@ module Noir::CLI::HelpText
     end
     return unless io.tty?
 
-    {% if flag?(:linux) || flag?(:darwin) || flag?(:freebsd) %}
-      if io.is_a?(IO::FileDescriptor)
-        # struct winsize: rows, columns, x pixels, y pixels.
-        size = StaticArray(UInt16, 4).new(0_u16)
-        if Terminal.ioctl(io.fd, TIOCGWINSZ, size.to_unsafe) == 0 && size[1] > 0
-          return size[1].to_i
-        end
-      end
-    {% end %}
-    80
+    Noir::TerminalSize.read(io).columns
   end
 
   def print(io : IO, text : String, columns : Int32? = width(io)) : Nil

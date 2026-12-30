@@ -1,18 +1,32 @@
-# The terminal input and output `noir tui` needs.
+require "../utils/terminal_size"
+
 module Noir::TUI
+  enum Key
+    Up
+    Down
+    PageUp
+    PageDown
+    Home
+    End
+    Escape
+    Unknown
+  end
+
+  alias Input = Key | Char
+
   module Terminal
-    # Whether someone is there to see the screen and press a key.
     abstract def interactive? : Bool
-    abstract def puts(line : String) : Nil
-    # Runs the block with unbuffered, unechoed input, then restores the
-    # terminal, also when the block raises.
+    abstract def size : Noir::TerminalSize
+    abstract def draw(lines : Array(String)) : Nil
     abstract def raw(& : -> Nil) : Nil
     # nil once the input is closed.
-    abstract def read_key : Char?
+    abstract def read_key : Input?
   end
 
   class StandardTerminal
     include Terminal
+
+    @pending : UInt8?
 
     def initialize(@input : IO::FileDescriptor = STDIN, @output : IO::FileDescriptor = STDOUT)
     end
@@ -21,41 +35,91 @@ module Noir::TUI
       @input.tty? && @output.tty?
     end
 
-    def puts(line : String) : Nil
-      @output.puts line
+    def size : Noir::TerminalSize
+      Noir::TerminalSize.read(@output)
+    end
+
+    def draw(lines : Array(String)) : Nil
+      # In raw mode a line feed alone leaves the cursor in the same column.
+      @output << "\e[H\e[2J#{lines.join("\r\n")}"
       @output.flush
     end
 
     def raw(& : -> Nil) : Nil
       restore_on_terminate
       begin
-        @input.raw { yield }
+        @input.raw do
+          @output << "\e[?1049h\e[?25l"
+          yield
+        ensure
+          leave_screen
+        end
       ensure
         Process.restore_interrupts!
       end
     end
 
-    # `raw` restores in an `ensure`, which a kill signal never reaches.
+    private def leave_screen : Nil
+      @output << "\e[?25h\e[?1049l"
+      @output.flush
+    end
+
+    # A kill signal bypasses the raw block's ensure.
     private def restore_on_terminate : Nil
       {% if flag?(:win32) %}
         Process.on_terminate do
           @input.cooked!
+          leave_screen
           exit 130
         end
       {% else %}
-        # Not `cooked!`: it sets its own defaults, not the user's settings.
         return unless LibC.tcgetattr(@input.fd, out saved) == 0
         Process.on_terminate do |reason|
           LibC.tcsetattr(@input.fd, LibC::TCSANOW, pointerof(saved))
+          leave_screen
           exit(reason.interrupted? ? 130 : 143)
         end
       {% end %}
     end
 
-    def read_key : Char?
-      # A byte, not `read_char`: a key can send bytes that are not UTF-8,
-      # which would raise. Every key handled here is ASCII.
-      @input.read_byte.try(&.unsafe_chr)
+    def read_key : Input?
+      byte = @pending || @input.read_byte
+      @pending = nil
+      return unless byte
+      byte == 0x1b ? escape_key : byte.unsafe_chr
+    end
+
+    # Escape can be a key on its own. Wait briefly for a CSI or SS3
+    # sequence, preserving an ordinary key typed right after Escape.
+    private def escape_key : Key
+      previous = @input.read_timeout
+      @input.read_timeout = 50.milliseconds
+      prefix = @input.read_byte
+      unless prefix == '['.ord || prefix == 'O'.ord
+        @pending = prefix
+        return Key::Escape
+      end
+
+      code = String.build do |io|
+        16.times do
+          byte = @input.read_byte || break
+          io.write_byte(byte)
+          break if byte.in?(0x40..0x7e)
+        end
+      end
+      case code
+      when "A"             then Key::Up
+      when "B"             then Key::Down
+      when "5~"            then Key::PageUp
+      when "6~"            then Key::PageDown
+      when "H", "1~", "7~" then Key::Home
+      when "F", "4~", "8~" then Key::End
+      else                      Key::Unknown
+      end
+    rescue IO::TimeoutError
+      Key::Escape
+    ensure
+      @input.read_timeout = previous
     end
   end
 end
