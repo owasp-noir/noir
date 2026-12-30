@@ -111,9 +111,6 @@ module Analyzer::Perl
     # Preserve the character positions of POD, trailing comments and CRLF
     # for consumers that look up a handler in the original source.
     def self.source_index(content : String, nested_callbacks : Bool = false) : Noir::PerlSourceIndex
-      # Mask the statement text as well as its separators. Otherwise a
-      # heredoc becomes the head of the next statement, hiding real routes.
-      content = Noir::PerlCalleeExtractor.code_chars(content).join if content.includes?("<<")
       Noir::PerlSourceIndex.new(content, nested_callbacks)
     end
 
