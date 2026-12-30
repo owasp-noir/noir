@@ -90,15 +90,19 @@ class CompileGateTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stderr, "")
 
+    def start_waiter(self, slots, command="echo entered"):
+        waiter = subprocess.Popen([GATE, "/bin/sh", "-c", command],
+                                  env=dict(self.env, NOIR_COMPILE_SLOTS=slots),
+                                  cwd=self.root, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True)
+        self.addCleanup(waiter.communicate, timeout=10)
+        self.assertIn("waiting", self.read_line(waiter.stderr))
+        self.assertIsNone(waiter.poll())
+        return waiter
+
     def check_wait(self, slots="1"):
         with self.hold_slot(slots):
-            waiter = subprocess.Popen([GATE, "/bin/sh", "-c", "echo entered"],
-                                      env=dict(self.env, NOIR_COMPILE_SLOTS=slots),
-                                      cwd=self.root, stdout=subprocess.PIPE,
-                                      stderr=subprocess.PIPE, text=True)
-            self.addCleanup(waiter.communicate, timeout=10)
-            self.assertIn("waiting", self.read_line(waiter.stderr))
-            self.assertIsNone(waiter.poll())
+            waiter = self.start_waiter(slots)
         output, warnings = waiter.communicate(timeout=10)
         self.assertEqual((output, warnings, waiter.returncode), ("entered\n", "", 0))
 
@@ -108,6 +112,84 @@ class CompileGateTest(unittest.TestCase):
     def test_waiter_can_take_slot_one_while_slot_zero_stays_busy(self):
         with self.hold_slot(slots="2"):
             self.check_wait(slots="2")
+
+    def install_tool(self, name, script):
+        path = self.root / name
+        path.write_text("#!/bin/sh\n" + script)
+        path.chmod(0o755)
+        self.env["PATH"] = f"{self.root}:{self.env['PATH']}"
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("flock"), "Linux flock")
+    def test_watcher_releases_queue_before_running_command(self):
+        # Tell the parent when the watcher owns the queue instead of
+        # depending on the duration of the gate's initial short retry.
+        self.env["PYTHON"] = sys.executable
+        self.install_tool("python3", 'echo watching\nexec "$PYTHON" "$@"\n')
+        with self.hold_slot(slots="2"):
+            with self.hold_slot(slots="2"):
+                check = 'test ! -e /proc/self/fd/8 && test ! -e /proc/self/fd/9'
+                waiter = self.start_waiter("2", check)
+                self.assertEqual(self.read_line(waiter.stdout), "watching\n")
+            out, err = waiter.communicate(timeout=10)
+            self.assertEqual((waiter.returncode, out, err), (0, "", ""))
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("flock"), "Linux flock")
+    def test_unavailable_pidfds_fall_back_once(self):
+        self.install_tool("python3", "echo attempted >> attempts\nexit 1\n")
+        self.install_tool("sleep", "if [ -f attempts ]; then echo polling; fi\nexec /bin/sleep 0.05\n")
+        with self.hold_slot(slots="2"):
+            with self.hold_slot(slots="2"):
+                waiter = self.start_waiter("2")
+                self.assertEqual(self.read_line(waiter.stdout), "polling\n")
+            out, err = waiter.communicate(timeout=10)
+            self.assertTrue(out.endswith("entered\n"))
+            self.assertEqual((waiter.returncode, err), (0, ""))
+            self.assertEqual((self.root / "attempts").read_text(), "attempted\n")
+
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "Linux pidfds")
+    def test_watcher_distinguishes_releases_from_unpublished_owners(self):
+        helper = GATE.with_name("wait_for_compile.py")
+        command = [sys.executable, "-IS", helper, self.gate, "1"]
+        slot = self.gate / "slot0"
+        for state, expected in (("released", 0), ("unpublished", 1), ("invalid", 1)):
+            with self.subTest(state=state):
+                if state == "unpublished":
+                    slot.mkdir(parents=True)
+                elif state == "invalid":
+                    (slot / "pid").write_text("invalid\n")
+                result = subprocess.run(command, capture_output=True, timeout=10)
+                self.assertEqual((result.returncode, result.stderr), (expected, b""))
+
+    @unittest.skipUnless(hasattr(os, "pidfd_open") and hasattr(os, "WNOWAIT"), "Linux pidfds")
+    def test_watcher_falls_back_for_an_already_exited_owner(self):
+        slot = self.gate / "slot0"
+        slot.mkdir(parents=True)
+        with subprocess.Popen(["/bin/true"]) as owner:
+            os.waitid(os.P_PID, owner.pid, os.WEXITED | os.WNOWAIT)
+            (slot / "pid").write_text(f"{owner.pid}\n")
+            helper = GATE.with_name("wait_for_compile.py")
+            result = subprocess.run([sys.executable, "-IS", helper, self.gate, "1"],
+                                    capture_output=True, timeout=10)
+            self.assertEqual((result.returncode, result.stderr), (1, b""))
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux descriptor locks")
+    def test_contended_build_preserves_open_descriptors(self):
+        self.install_tool("sleep", 'if [ -f "$READY" ]; then echo retry; else : > "$READY"; fi\n'
+                                   'exec /bin/sleep 0.02\n')
+        for fd in (8, 9):
+            with self.subTest(fd=fd), self.hold_slot(slots="2"):
+                with self.hold_slot(slots="2"):
+                    env = dict(self.env, NOIR_COMPILE_SLOTS="2", READY=f"ready{fd}")
+                    command = ["/bin/sh", "-c", f'exec {fd}>result{fd}; exec "$@"', "sh",
+                               GATE, "/bin/sh", "-c", f"echo done >&{fd}"]
+                    waiter = subprocess.Popen(command, env=env, cwd=self.root, text=True,
+                                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    self.addCleanup(waiter.communicate, timeout=10)
+                    self.assertIn("waiting", self.read_line(waiter.stderr))
+                    self.assertEqual(self.read_line(waiter.stdout), "retry\n")
+                _, err = waiter.communicate(timeout=10)
+                self.assertEqual((waiter.returncode, err), (0, ""))
+                self.assertEqual((self.root / f"result{fd}").read_text(), "done\n")
 
     def without_flock(self):
         tools = self.root / "tools"
@@ -130,10 +212,7 @@ class CompileGateTest(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("flock"), "Linux flock")
     def test_single_slot_uses_blocking_lock_without_leaking_it(self):
         # Record polling without relying on the scheduler or a time limit.
-        sleep = self.root / "sleep"
-        sleep.write_text("#!/bin/sh\necho polled >> polling\n/bin/sleep 0.01\n")
-        sleep.chmod(0o755)
-        self.env["PATH"] = f"{self.root}:{self.env['PATH']}"
+        self.install_tool("sleep", "echo polled >> polling\nexec /bin/sleep 0.01\n")
         self.check_wait()
         self.assertFalse((self.root / "polling").exists())
         result = self.run_gate("/bin/sh", "-c", "test ! -e /proc/self/fd/9")
