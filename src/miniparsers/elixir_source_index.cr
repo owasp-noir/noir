@@ -347,7 +347,7 @@ module Noir
       return name unless TS.node_type?(key, "quoted_keyword")
       return if name.bytesize < 2 || TS.node_has_error?(key)
       TS.each_named_child(key) { |child| return if TS.node_type?(child, "interpolation") }
-      decode_escapes(name.byte_slice(1, name.bytesize - 2))
+      decode_escapes(name.to_slice[1, name.bytesize - 2])
     end
 
     # Keep the immediate entries of list-valued DSL options. Nested
@@ -417,14 +417,16 @@ module Noir
       # Skip heredocs, whose values depend on the closing indentation.
       return if delimiter.in?('"', '\'') && value.byte_at(start + 1) == delimiter.ord && value.byte_at?(start + 2) == delimiter.ord
 
-      body = value.byte_slice(start + 1, value.bytesize - start - 2)
+      body = value.to_slice[start + 1, value.bytesize - start - 2]
       if value.starts_with?("~S")
-        return body unless body.includes?('\\')
-        return body.gsub("\\#{closing}", closing.to_s)
+        raw = String.new(body)
+        return raw unless raw.includes?('\\')
+        return raw.gsub("\\#{closing}", closing.to_s)
       end
       # An escaped interpolation marker is literal text. Use the grammar
       # to distinguish it from an expression after an escaped backslash.
-      return decode_escapes(body) unless body.includes?(%q(#{))
+      brace_sigil = delimiter == '{'
+      return decode_escapes(body, brace_sigil) unless value.includes?(%q(#{))
 
       offset = LibTreeSitter.ts_node_start_byte(node).to_i + start + 1
       parts = [] of String
@@ -433,48 +435,95 @@ module Noir
         next unless TS.node_type?(child, "interpolation")
         from = LibTreeSitter.ts_node_start_byte(child).to_i - offset
         to = LibTreeSitter.ts_node_end_byte(child).to_i - offset
-        parts << (decode_escapes(body.byte_slice(cursor, from - cursor)) || return)
-        parts << body.byte_slice(from + 2, to - from - 3)
+        parts << (decode_escapes(body[cursor, from - cursor], brace_sigil) || return)
+        parts << String.new(body[from + 2, to - from - 3])
         cursor = to
       end
-      return decode_escapes(body) if parts.empty?
-      parts << (decode_escapes(body.byte_slice(cursor, body.bytesize - cursor)) || return)
+      tail = decode_escapes(body[cursor..], brace_sigil) || return
+      parts.empty? ? tail : parts << tail
     end
 
-    # Elixir's \xHH writes one byte. Consecutive escapes may together
-    # encode a single UTF-8 character. Decode once, without interpreting
-    # a backslash produced by a previous escape.
-    ESCAPE = /\\(?:u\{([0-9A-Fa-f]{1,6})\}|u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2})|(\r\n|.))/m
-
-    private def decode_escapes(body : String) : String?
-      return body unless body.includes?('\\')
-      decoded = body.gsub(ESCAPE) do |_, match|
-        if hex = match[1]? || match[2]?
-          code = hex.to_i(16)
-          return if code > Char::MAX_CODEPOINT || (0xD800..0xDFFF).includes?(code)
-          code.chr.to_s
-        elsif byte = match[3]?
-          String.new(Bytes[byte.to_u8(16)])
-        else
-          case char = match[4]
-          when "0"          then "\0"
-          when "a"          then "\a"
-          when "b"          then "\b"
-          when "d"          then "\u007f"
-          when "e"          then "\e"
-          when "f"          then "\f"
-          when "n"          then "\n"
-          when "r"          then "\r"
-          when "s"          then " "
-          when "t"          then "\t"
-          when "v"          then "\v"
-          when "\n", "\r\n" then ""
-          when "u", "x"     then return
-          else                   char
+    # Copy literal runs and emit escapes into one buffer. Consecutive
+    # \xHH bytes can form a single UTF-8 character, so validate at the end.
+    private def decode_escapes(body : Bytes, brace_sigil : Bool = false) : String?
+      slash = body.index('\\'.ord)
+      return String.new(body) unless slash
+      decoded = String.build(body.size) do |io|
+        cursor = 0
+        while pos = slash
+          io.write(body[cursor, pos - cursor])
+          byte = body[pos + 1]? || return
+          cursor = pos + 2
+          case char = byte.chr
+          when 'u', 'x'
+            cursor = write_hex_escape(io, body, cursor, char, brace_sigil) || return
+          when '\n'
+            # Line continuation.
+          when '\r'
+            if body[cursor]? == '\n'.ord
+              cursor += 1
+            else
+              io.write_byte(byte)
+            end
+          else
+            io.write_byte(escaped_byte(byte))
           end
+          slash = body.index('\\'.ord, cursor)
         end
+        io.write(body[cursor..])
       end
       decoded if decoded.valid_encoding?
+    end
+
+    private def escaped_byte(byte : UInt8) : UInt8
+      char = case byte.chr
+             when '0' then '\0'
+             when 'a' then '\a'
+             when 'b' then '\b'
+             when 'd' then '\u007f'
+             when 'e' then '\e'
+             when 'f' then '\f'
+             when 'n' then '\n'
+             when 'r' then '\r'
+             when 's' then ' '
+             when 't' then '\t'
+             when 'v' then '\v'
+             else          return byte
+             end
+      char.ord.to_u8
+    end
+
+    # Return the first unread byte. Elixir still accepts the legacy
+    # single-digit \xH and braced \x{...} codepoint forms.
+    private def write_hex_escape(io : IO, body : Bytes, start : Int32, kind : Char, brace_sigil : Bool) : Int32?
+      braced = body[start]? == '{'.ord
+      first = braced ? start + 1 : start
+      limit = braced ? 6 : (kind == 'u' ? 4 : 2)
+      cursor = first
+      code = 0
+      while cursor - first < limit && (digit = body[cursor]?.try(&.chr.to_i?(16)))
+        code = code * 16 + digit
+        cursor += 1
+      end
+      return if cursor == first
+      if braced
+        # In ~s{...} the tokenizer consumes the backslash protecting the
+        # closing brace before the sigil interprets the codepoint.
+        if brace_sigil
+          return unless body[cursor]? == '\\'.ord
+          cursor += 1
+        end
+        return unless body[cursor]? == '}'.ord
+        cursor += 1
+      elsif kind == 'x'
+        io.write_byte(code.to_u8)
+        return cursor
+      elsif cursor - first != 4
+        return
+      end
+      return if code > Char::MAX_CODEPOINT || (0xD800..0xDFFF).includes?(code)
+      io << code.chr
+      cursor
     end
   end
 end
