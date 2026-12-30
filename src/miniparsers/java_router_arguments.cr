@@ -125,7 +125,12 @@ class Noir::JavaRouterComposition
     args = [] of Argument | Table
     TS.each_named_arg(list) do |arg|
       node_arg = TS.node_type?(arg, "parenthesized_expression") ? TS.unwrap_expression(arg) : arg
-      if TS.java_node_type(node_arg).in?("method_invocation", "array_creation_expression")
+      if TS.node_type?(node_arg, "identifier") && !names.includes?(TS.node_text(node_arg, scope.source))
+        if table = local_table(node_arg, names, scope.source, parser)
+          args << table
+          next
+        end
+      elsif TS.java_node_type(node_arg).in?("method_invocation", "array_creation_expression", "object_creation_expression")
         args << (collect_table(node_arg, names, scope.source, parser) || return)
         next
       end
@@ -135,30 +140,6 @@ class Noir::JavaRouterComposition
     end
     prefixes = enclosing_prefixes(node, node, scope.source, parser) { |text| parser.resolve_path(text) } || return
     (@calls[target] ||= [] of Call) << Call.new(caller, args, prefixes)
-  end
-
-  private def collect_table(node : Node, names : Array(String), source : String, parser : Predicates) : Table?
-    if TS.node_type?(node, "array_creation_expression")
-      type = TS.field(node, "type") || return
-      return unless TS.node_text(type, source).in?("String", "java.lang.String")
-      items = TS.field(node, "value") || return
-      kind = :array
-    else
-      receiver = TS.field(node, "object") || return
-      method = TS.field(node, "name") || return
-      owner = TS.node_text(receiver, source).lchop("java.util.")
-      return unless {owner, TS.node_text(method, source)}.in?({"List", "of"}, {"Arrays", "asList"})
-      items = TS.field(node, "arguments") || return
-      kind = :list
-    end
-    return if TS.named_arg_count(items) > Predicates::MAX_BRANCHES
-    values = [] of Argument
-    TS.each_named_arg(items) do |item|
-      parts = Argument.new
-      return unless collect_parts(item, names, source, parser, parts, 0)
-      values << parts
-    end
-    Table.new(kind, values)
   end
 
   # Capture literals in the caller's scope and refer to its formals by
@@ -178,7 +159,13 @@ class Noir::JavaRouterComposition
         collect_parts(right, names, source, parser, parts, depth + 1)
     when "identifier", "string_literal", "field_access"
       text = TS.node_text(node, source)
-      parts << (names.includes?(text) ? Slot.new(text) : (parser.resolve_path(text) || return false))
+      if names.includes?(text)
+        parts << Slot.new(text)
+      else
+        # The file constant table cannot resolve a local of the same name.
+        return false if !TS.node_type?(node, "string_literal") && Noir::JavaLoopBinding.scope_bound?(node, source)
+        parts << (parser.resolve_path(text) || return false)
+      end
       true
     else
       false
@@ -260,3 +247,5 @@ class Noir::JavaRouterComposition
     @instances[key] = result.uniq!
   end
 end
+
+require "./java_router_tables"

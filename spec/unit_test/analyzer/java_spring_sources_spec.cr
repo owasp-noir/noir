@@ -1125,3 +1125,169 @@ describe "Java Spring router collection arguments" do
     end
   end
 end
+
+describe "Java Spring local router collections" do
+  it "replays straight-line additions and copies without mixing independent calls" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          static final String A = "/a";
+          RouterFunction<ServerResponse> root() {
+            final List<String> roots = new ArrayList<>(List.of(A));
+            roots.add("/" + "b");
+            roots.addAll(Arrays.asList("/c", "/b"));
+            var more = Collections.singletonList("/d");
+            return pages(List.copyOf(roots), "/x").and(pages(more, "/y"));
+          }
+          RouterFunction<ServerResponse> pages(List<String> prefixes, String leaf) {
+            RouterFunctions.Builder b = route();
+            prefixes.forEach(p -> b.path(p, r -> r.GET(leaf, this::read)));
+            return b.build();
+          }
+          Object read(ServerRequest req) { return req.queryParam("page"); }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map(&.url).sort!.should eq(["/a/x", "/b/x", "/c/x", "/d/y"])
+      endpoints.each do |ep|
+        ep.handler.try(&.name).should eq("Routes.read")
+        ep.params.map(&.name).should eq(["page"])
+        ep.resolution.should be_nil
+      end
+    end
+  end
+
+  it "takes snapshots at addAll and copyOf, before later writes to either source" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          RouterFunction<ServerResponse> root() {
+            var original = new ArrayList<String>();
+            original.add("/first");
+            List<String> roots = new LinkedList<>();
+            roots.addAll(original);
+            original.add("/late");
+            roots.add("/second");
+            var saved = List.copyOf(roots);
+            roots.clear();
+            return pages(saved);
+          }
+          RouterFunction<ServerResponse> pages(List<String> roots) {
+            RouterFunctions.Builder b = route();
+            roots.forEach(p -> b.GET(p, this::read));
+            return b.build();
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map(&.url).sort!.should eq(["/first", "/second"])
+    end
+  end
+
+  it "keeps Unicode, CRLF, handler and registration offsets aligned across blocks" do
+    spring_source_scan({
+      "Routes.java" => (<<-JAVA).gsub("\n", "\r\n"),
+        class Routes {
+          RouterFunction<ServerResponse> root() {
+            String paths[] = {"/서울", "/제주"};
+            return pages(paths).and(other());
+          }
+          RouterFunction<ServerResponse> pages(String[] roots) {
+            RouterFunctions.Builder b = route();
+            for (String p : roots) {
+              b.path(p, r -> r.GET(p, this::read));
+            }
+            return b.build();
+          }
+          RouterFunction<ServerResponse> other() {
+            return route().GET("/별", this::read)
+              .POST("/moon", this::write).build();
+          }
+          Object read(ServerRequest req) { return req.queryParam("page"); }
+          Object write(ServerRequest req) { return req.headers().firstHeader("X-Trace"); }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.sort_by(&.url).map { |ep| {ep.url, ep.details.code_paths.first.line, ep.handler.try(&.line)} }.should eq([
+        {"/moon", 15, 18}, {"/별", 14, 17}, {"/서울/서울", 9, 17}, {"/제주/제주", 9, 17},
+      ])
+    end
+  end
+
+  it "distinguishes a known empty list from a list with runtime values" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          RouterFunction<ServerResponse> root() {
+            var roots = new LinkedList<String>();
+            return pages(roots);
+          }
+          RouterFunction<ServerResponse> pages(List<String> roots) {
+            RouterFunctions.Builder b = route();
+            roots.forEach(p -> b.path(p, r -> r.GET("/x", this::read)));
+            return b.POST("/fixed", this::write).build();
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map(&.url).should eq(["/fixed"])
+    end
+  end
+
+  it "does not reuse a local array after an element write" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          RouterFunction<ServerResponse> root() {
+            String[] roots = {"/stale"};
+            roots[0] = load();
+            return pages(roots);
+          }
+          RouterFunction<ServerResponse> pages(String[] roots) {
+            RouterFunctions.Builder b = route();
+            for (String p : roots) { b.path(p, r -> r.GET("/x", this::read)); }
+            return b.build();
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map(&.url).should eq(["/x"])
+      endpoints.first.resolution.should eq({"prefix" => "unresolved"})
+    end
+  end
+
+  it "rejects branches, aliases, escapes, unknown entries and unmodeled writes" do
+    [
+      "if (enabled()) roots.add(\"/b\");",
+      "var alias = roots; alias.add(\"/b\");",
+      "edit(roots);",
+      "roots.clear();",
+      "roots = new ArrayList<>();",
+      "roots.add(load());",
+      "String part = load(); roots.add(part);",
+      "roots.addAll(List.of(#{(1..64).map { |i| %("/#{i}") }.join(", ")}));",
+    ].each do |update|
+      spring_source_scan({
+        "Routes.java" => <<-JAVA,
+          class Routes {
+            static final String part = "/wrong";
+            RouterFunction<ServerResponse> root() {
+              List<String> roots = new ArrayList<>();
+              roots.add("/a");
+              #{update}
+              return pages(roots);
+            }
+            RouterFunction<ServerResponse> pages(List<String> roots) {
+              RouterFunctions.Builder b = route();
+              roots.forEach(p -> b.path(p, r -> r.GET("/x", this::read)));
+              return b.build();
+            }
+          }
+          JAVA
+      }) do |endpoints, _|
+        endpoints.map(&.url).should eq(["/x"])
+        endpoints.first.resolution.should eq({"prefix" => "unresolved"})
+      end
+    end
+  end
+end
