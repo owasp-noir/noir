@@ -40,7 +40,7 @@ class Noir::JavaRouterPredicates
   property router_arguments : Hash(String, String)?
   property router_tables : Hash(String, Array(String))?
 
-  def table_values(position : Int32, expression : String) : Array(String)?
+  def table_values(position : Int32, expression : String) : (Noir::JavaLoopBinding::Iteration | Symbol)?
     if tables = @router_tables
       Noir::JavaLoopBinding.parameter_values(@root, @source, position, expression, tables)
     end

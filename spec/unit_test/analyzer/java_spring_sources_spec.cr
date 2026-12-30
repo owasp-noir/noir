@@ -1017,24 +1017,111 @@ describe "Java Spring router collection arguments" do
     end
   end
 
-  it "does not combine a repeated loop variable with other iterations" do
+  it "pairs a repeated loop variable with its own prefix and keeps literal siblings" do
     spring_source_scan({
       "Routes.java" => <<-JAVA,
         class Routes {
+          static final String p = "/wrong";
           RouterFunction<ServerResponse> root() { return pages(List.of("/a", "/b")); }
           RouterFunction<ServerResponse> pages(List<String> roots) {
             RouterFunctions.Builder b = route();
             roots.forEach(p -> b.path(p, r -> r.GET(p, this::read).POST("/ok", this::write)));
             return b.build();
           }
+          Object read(ServerRequest req) { return req.queryParam("page"); }
+          Object write(ServerRequest req) { return req.headers().firstHeader("X-Trace"); }
         }
         JAVA
     }) do |endpoints, _|
-      urls = endpoints.map(&.url)
-      urls.should contain("/a/ok")
-      urls.should contain("/b/ok")
-      urls.should_not contain("/a/b")
-      urls.should_not contain("/b/a")
+      endpoints.map { |ep| {ep.method, ep.url, ep.params.map(&.name)} }.sort!.should eq([
+        {"GET", "/a/a", ["page"]}, {"GET", "/b/b", ["page"]},
+        {"POST", "/a/ok", ["X-Trace"]}, {"POST", "/b/ok", ["X-Trace"]},
+      ])
+      endpoints.each(&.resolution.should(be_nil))
+    end
+  end
+
+  it "keeps array entries paired across nested path builders and separate mounts" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          RouterFunction<ServerResponse> root() {
+            return nest(path("/v1"), pages(new String[]{"/a", "/b"}))
+              .andNest(path("/v2"), pages(new String[]{"/c"}));
+          }
+          RouterFunction<ServerResponse> pages(String[] roots) {
+            RouterFunctions.Builder b = route();
+            for (String p : roots) {
+              b.path(p, r -> r.path("/중간", s -> s.path(p, t -> t.GET(p, this::read))));
+            }
+            return b.build();
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map(&.url).sort!.should eq(["/v1/a/중간/a/a", "/v1/b/중간/b/b", "/v2/c/중간/c/c"])
+      endpoints.each { |ep| ep.details.code_paths.first.line.should eq(9) }
+    end
+  end
+
+  it "treats independent loops over one list separately even when the inner value is repeated" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          RouterFunction<ServerResponse> root() { return pages(List.of("/a", "/b")); }
+          RouterFunction<ServerResponse> pages(List<String> roots) {
+            RouterFunctions.Builder b = route();
+            roots.forEach(p -> b.path(p, r ->
+              roots.forEach(q -> r.path(q, t -> t.GET(q, this::read)))));
+            return b.build();
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map(&.url).sort!.should eq(["/a/a/a", "/a/b/b", "/b/a/a", "/b/b/b"])
+    end
+  end
+
+  it "counts distinct loops toward the branch limit and discards an oversized product in full" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          RouterFunction<ServerResponse> root() {
+            return pages(List.of("/1", "/2", "/3", "/4", "/5", "/6", "/7", "/8", "/9"));
+          }
+          RouterFunction<ServerResponse> pages(List<String> roots) {
+            RouterFunctions.Builder b = route();
+            roots.forEach(p -> b.path(p, r -> {
+              r.GET(p, this::read);
+              roots.forEach(q -> r.POST(q, this::write));
+            }));
+            return b.build();
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |ep| {ep.method, ep.url} }.sort!.should eq((1..9).map { |i| {"GET", "/#{i}/#{i}"} })
+    end
+  end
+
+  it "skips conditional reads inside a builder lambda" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          static final String p = "/wrong";
+          RouterFunction<ServerResponse> root() { return pages(List.of("/a", "/b")); }
+          RouterFunction<ServerResponse> pages(List<String> roots) {
+            RouterFunctions.Builder b = route();
+            roots.forEach(p -> b.path(p, r -> {
+              if (enabled(p)) r.GET(p, this::read);
+              r.POST("/ok", this::write);
+            }));
+            return b.build();
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map(&.url).sort!.should eq(["/a/ok", "/b/ok"])
     end
   end
 end
