@@ -4,10 +4,9 @@ require "../../func_spec.cr"
 # `.GET(accept(JSON), h)` or `.GET(h("x"))` serves its enclosing
 # `path(...)` / `nest(...)` prefix, and `builder.path(r.base(), ...)` inside
 # a loop over a literal table registers one prefix per element. A prefix
-# supplied by a literal helper argument resolves at each call. A prefix
-# that cannot be evaluated (a table from a method call
-# or a stream pipeline, a parameter that shadows a same-named field table)
-# keeps the route unprefixed and marks it unresolved; a pattern-less verb
+# supplied by a literal helper argument or table resolves at each call,
+# even when the parameter shadows a field. An unknown table or a transformed
+# stream keeps the route unprefixed and marks it unresolved. A pattern-less verb
 # under it, or under no prefix at all, is not reported.
 expected_endpoints = [
   Endpoint.new("/local/한글", "GET", [Param.new("term", "", "query")]),
@@ -47,8 +46,8 @@ expected_endpoints = [
   Endpoint.new("/tree", "GET"),
   Endpoint.new("/supply/{batch}", "GET", [Param.new("batch", "", "path")]),
   Endpoint.new("/supply", "GET"),
-  Endpoint.new("/s/{id}", "GET", [Param.new("id", "", "path")]),
-  Endpoint.new("/m/{id}", "GET", [Param.new("id", "", "path")]),
+  Endpoint.new("/v2/s/{id}", "GET", [Param.new("id", "", "path")]),
+  Endpoint.new("/custom/m/{id}", "GET", [Param.new("id", "", "path")]),
   Endpoint.new("/one/x/{id}", "GET", [Param.new("id", "", "path")]),
   Endpoint.new("/one", "POST"),
   Endpoint.new("/one", "PUT"),
@@ -79,7 +78,7 @@ describe "spring functional prefix scopes", tags: "functional" do
     ["GET /", "POST /", "PUT /", "GET /{slug}", "GET /stores/{store}", "GET /racks/{rack}",
      "GET /first/{id}", "GET /second/{id}", "GET /red/second/{id}", "GET /blue/first/{id}",
      "GET /c/loaded/{id}", "GET /items/{item}", "GET /left/right/items/{item}",
-     "GET /docs/pages/{page}", "GET /legacy/s/{id}", "GET /v2/s/{id}",
+     "GET /docs/pages/{page}", "GET /legacy/s/{id}", "GET /s/{id}", "GET /m/{id}",
      "GET /z/m/{id}", "GET /x/{id}", "GET /keep/{gid}", "GET /skip/{gid}",
      "GET /old/zz", "GET /new/zz"].each do |wrong|
       urls.should_not contain(wrong)
@@ -87,8 +86,7 @@ describe "spring functional prefix scopes", tags: "functional" do
   end
 
   it "marks only the routes under a prefix it could not evaluate" do
-    unresolved = ["/loaded/{id}", "/mapped/{id}", "/pages/{page}", "/s/{id}", "/m/{id}",
-                  "/{gid}", "/zz"]
+    unresolved = ["/loaded/{id}", "/mapped/{id}", "/pages/{page}", "/{gid}", "/zz"]
     tester.endpoints.each do |ep|
       if unresolved.includes?(ep.url)
         ep.resolution.should eq({"prefix" => "unresolved"})

@@ -562,22 +562,31 @@ module Analyzer::Java
           # not once-per-block).
           mount_constants = {} of String => String
           Noir::TreeSitter.parse_java(content) do |root|
-            project_constants = content_matches?(content, REGEX_ROUTER_CODE_BLOCK) ? java_project_constants(path) : nil
+            index = routers[project_root]?
+            deferred = index.try(&.deferred_file) == path
+            project_constants = deferred || content_matches?(content, REGEX_ROUTER_CODE_BLOCK) ? java_project_constants(path) : nil
             constants = Noir::TreeSitterJavaRouteExtractor.extract_string_constants_from(root, content, project_constants)
             mount_constants = constants
             predicates = Noir::JavaRouterPredicates.new(root, content, ->(arg : String) { resolve_router_path(arg, constants) })
-            index = routers[project_root]?
-            scope = Noir::JavaRouterComposition::Scope.new(root, content) if index
-            index.bind(predicates, scope) if index && scope
+            if index
+              scope = Noir::JavaRouterComposition::Scope.new(root, content)
+              if deferred
+                index.add_predicates(root, content, predicates, false, scope) if index.predicate_files.includes?(path)
+                index.add_mounts(root, content, predicates, scope) { |arg| resolve_router_path(arg, constants) }
+              else
+                index.bind(predicates, scope)
+              end
+            end
             each_router_block(content) do |method_code, block_offset, block_byte|
               # A helper can be returned from several callers. Apply only
               # one call's bindings and prefixes at a time, on this same tree.
               instances = index.invocations(scope, root, block_byte) if index && scope
               (instances || UNBOUND_ROUTER).each do |instance|
                 if instance && scope && index
-                  bound = constants.merge(instance.values)
+                  bound = instance.values.empty? ? constants : constants.merge(instance.values)
                   parser = Noir::JavaRouterPredicates.new(root, content, ->(arg : String) { resolve_router_path(arg, bound) })
                   parser.router_arguments = instance.values
+                  parser.router_tables = instance.tables
                   index.bind(parser, scope)
                   outer = instance.prefixes
                 else
@@ -666,6 +675,7 @@ module Analyzer::Java
     # Resolve declarations before mounts, and mounts before emitting
     # endpoints. Only candidate files take an additional parse.
     private def index_router_composition(index : Noir::JavaRouterComposition)
+      return if index.defer_single_file?
       unless index.argument_names.empty?
         index.router_files.each do |path|
           # Without mounts, predicate files already have a tree on which
@@ -1318,6 +1328,13 @@ module Analyzer::Java
           receiver = code[Math.max(0, match.begin - 64)...match.begin].rstrip
           next if receiver.ends_with?("RequestPredicates")
         end
+        if verb && arg_list.size == 2 && handler_arg && (paths = predicates.table_values(block_byte + match.byte_end(0) - 1, first_arg))
+          handler_ref = handler_method_reference(handler_arg)
+          lambda = handler_arg if handler_ref.empty? && handler_arg.includes?("->")
+          paths.each { |value| calls << {pos, verb, value, handler_ref, pos, lambda, false} }
+          consumed = close_idx + 1
+          next
+        end
         path = resolve_router_path(first_arg, constants) if verb
         # GET("/x", predicate, handler) and GET(predicate, handler)
         # both constrain the predicate to GET.
@@ -1741,7 +1758,8 @@ module Analyzer::Java
           args = code[(open_idx + 1)...close_idx]
           next unless args.includes?("->")
           predicate = first_argument(args)
-          prefixes = resolve_router_path(predicate, constants).try { |prefix| [prefix] }
+          prefixes = predicates.table_values(block_byte + match.byte_end(0) - 1, predicate)
+          prefixes ||= resolve_router_path(predicate, constants).try { |prefix| [prefix] }
           arg_list = top_level_arguments(args)
           next unless prefixes || (arg_list.size == 2 && arg_list[1].matches?(/\A(?:\([^()]*\)|[\w$]+)\s*->/))
           prefixes ||= loop_bound_prefixes(predicate, root, content, offset + open_idx, constants)

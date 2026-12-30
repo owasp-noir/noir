@@ -904,3 +904,137 @@ describe "Java Spring router arguments" do
     end
   end
 end
+
+describe "Java Spring router collection arguments" do
+  it "pairs each list with its own suffix, including forwarded scalars and duplicate entries" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          static final String BASE = "/a";
+          RouterFunction<ServerResponse> root() {
+            return via(BASE).and(pages(java.util.Arrays.asList("/b", "/b"), "/y"));
+          }
+          RouterFunction<ServerResponse> via(String prefix) {
+            return pages(List.of(prefix, prefix + "/inner"), "/x");
+          }
+          RouterFunction<ServerResponse> pages(final java.util.List<java.lang.String> roots, String suffix) {
+            RouterFunctions.Builder b = route();
+            roots.stream().forEach(p -> b.path(p, r -> r.GET(suffix, this::read)));
+            return b.build();
+          }
+          Object read(ServerRequest req) { return req.queryParam("page"); }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map(&.url).sort!.should eq(["/a/inner/x", "/a/x", "/b/y"])
+      endpoints.each do |ep|
+        ep.params.map(&.name).should eq(["page"])
+        ep.resolution.should be_nil
+      end
+    end
+  end
+
+  it "forwards an array to a different file and keeps the outer mount on direct verbs" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          RouterFunction<ServerResponse> root() {
+            return nest(path("/v1"), via(new String[]{"/left", "/right"}));
+          }
+          RouterFunction<ServerResponse> via(String[] args) { return new Pages().pages(args); }
+        }
+        JAVA
+      "Pages.java" => <<-JAVA,
+        class Pages {
+          RouterFunction<ServerResponse> pages(String names[]) {
+            RouterFunctions.Builder b = route();
+            for (String name : names) { b.POST(name, this::write); }
+            return b.build();
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map { |ep| {ep.method, ep.url} }.sort!.should eq([{"POST", "/v1/left"}, {"POST", "/v1/right"}])
+    end
+  end
+
+  it "keeps empty tables distinct from unknown ones and leaves siblings alone" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          RouterFunction<ServerResponse> root() { return pages(List.of(), new String[]{}); }
+          RouterFunction<ServerResponse> pages(List<String> roots, String[] names) {
+            RouterFunctions.Builder b = route();
+            roots.forEach(p -> b.path(p, r -> r.GET("/x", this::read)));
+            for (String name : names) { b.POST(name, this::write); }
+            return b.GET("/other", this::read).build();
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map(&.url).should eq(["/other"])
+    end
+  end
+
+  it "does not use partially known, changed, escaped or conditionally skipped tables" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          RouterFunction<ServerResponse> root() {
+            return mixed(List.of("/a", load())).and(changed(new String[]{"/b"}))
+              .and(escaped(Arrays.asList("/c"))).and(filtered(List.of("/d")));
+          }
+          RouterFunction<ServerResponse> mixed(List<String> roots) {
+            RouterFunctions.Builder b = route();
+            roots.forEach(p -> b.path(p, r -> r.GET("/mixed", this::read)));
+            return b.build();
+          }
+          RouterFunction<ServerResponse> changed(String[] roots) {
+            RouterFunctions.Builder b = route();
+            roots[0] = load();
+            for (String p : roots) { b.path(p, r -> r.GET("/changed", this::read)); }
+            return b.build();
+          }
+          RouterFunction<ServerResponse> escaped(List<String> roots) {
+            RouterFunctions.Builder b = route();
+            edit(roots);
+            roots.forEach(p -> b.path(p, r -> r.GET("/escaped", this::read)));
+            return b.build();
+          }
+          RouterFunction<ServerResponse> filtered(List<String> roots) {
+            RouterFunctions.Builder b = route();
+            for (String p : roots) {
+              if (skip(p)) continue;
+              b.path(p, r -> r.GET("/filtered", this::read));
+            }
+            return b.build();
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      endpoints.map(&.url).sort!.should eq(["/changed", "/escaped", "/filtered", "/mixed"])
+      endpoints.each { |ep| ep.resolution.should eq({"prefix" => "unresolved"}) }
+    end
+  end
+
+  it "does not combine a repeated loop variable with other iterations" do
+    spring_source_scan({
+      "Routes.java" => <<-JAVA,
+        class Routes {
+          RouterFunction<ServerResponse> root() { return pages(List.of("/a", "/b")); }
+          RouterFunction<ServerResponse> pages(List<String> roots) {
+            RouterFunctions.Builder b = route();
+            roots.forEach(p -> b.path(p, r -> r.GET(p, this::read).POST("/ok", this::write)));
+            return b.build();
+          }
+        }
+        JAVA
+    }) do |endpoints, _|
+      urls = endpoints.map(&.url)
+      urls.should contain("/a/ok")
+      urls.should contain("/b/ok")
+      urls.should_not contain("/a/b")
+      urls.should_not contain("/b/a")
+    end
+  end
+end
