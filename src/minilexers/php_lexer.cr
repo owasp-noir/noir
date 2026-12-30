@@ -443,7 +443,15 @@ module Noir
       if original.is_a?(String)
         io.write(original.to_slice[start...stop])
       else
-        (start...stop).each { |i| io << original[i] }
+        # Even in a multibyte file most PHP syntax is a single byte.
+        (start...stop).each do |i|
+          c = original[i]
+          if c.ascii?
+            io.write_byte(c.ord.to_u8)
+          else
+            io << c
+          end
+        end
       end
     end
 
