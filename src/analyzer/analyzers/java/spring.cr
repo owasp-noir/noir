@@ -8,6 +8,7 @@ require "../../../miniparsers/java_loop_binding_ts"
 require "../../../miniparsers/java_router_composition"
 require "../../../miniparsers/java_router_handlers"
 require "../../../miniparsers/java_router_predicates"
+require "../../../utils/char_offsets"
 require "../../../utils/js_literal_scanner"
 require "../../../utils/spring_property_path"
 require "../../engines/java_engine"
@@ -544,6 +545,9 @@ module Analyzer::Java
           # {verb calls, nest prefixes, offset of the block in `content`}.
           # The first two hold positions relative to the block, so the block's
           # own offset is what turns a call position into a file line.
+          # Reuse the same character, byte and line index for every
+          # registration and handler in this comment-stripped source.
+          offsets = Noir::CharOffsets.new(content)
           route_blocks = [] of Tuple(Array(RouterCall), Array(NestRegion), Int32)
           reactive_callees = {} of String => Array(Callee)
           handlers = {} of Int32 => Noir::JavaRouterHandlers::Definition
@@ -577,7 +581,7 @@ module Analyzer::Java
                 index.bind(predicates, scope)
               end
             end
-            each_router_block(content) do |method_code, block_offset, block_byte|
+            each_router_block(offsets) do |method_code, block_offset, block_byte|
               # A helper can be returned from several callers. Apply only
               # one call's bindings and prefixes at a time, on this same tree.
               instances = index.invocations(scope, root, block_byte) if index && scope
@@ -596,7 +600,7 @@ module Analyzer::Java
                 end
                 calls = collect_router_route_calls(method_code, bound, parser, block_byte)
                 next if calls.empty?
-                regions = collect_nest_prefixes(method_code, bound, root, content, block_offset, parser, block_byte)
+                regions = collect_nest_prefixes(method_code, bound, root, content, parser, block_byte)
                 regions.unshift({0, method_code.size, outer}) if outer && outer != NO_NEST
                 route_blocks << {calls, regions, block_offset}
                 calls.each do |call|
@@ -612,7 +616,7 @@ module Analyzer::Java
             # callees so reactive endpoints carry handler context too.
             reactive_callees = build_reactive_method_callees(root, content, path, wanted, local_callees) if include_callee
             # ...and to the request inputs they read off `ServerRequest`.
-            handlers = Noir::JavaRouterHandlers.bindings(root, content) unless wanted.empty?
+            handlers = Noir::JavaRouterHandlers.bindings(root, offsets) unless wanted.empty?
             unless wanted.empty? && lambda_handler_texts.empty?
               reactive_index = request_body_index(dto_builder, path, content, root)
               handler_params = reactive_handler_params(root, content, wanted, reactive_index, local_params)
@@ -632,7 +636,7 @@ module Analyzer::Java
                 target = branch.mount(verb, leaf) || next
                 method, composed = target
                 composed = Noir::URLPath.join_rooted(mount, composed) if mount
-                details = Details.new(PathInfo.new(path, line_number_for_index(content, block_offset + verb_pos)))
+                details = Details.new(PathInfo.new(path, offsets.line(block_offset + verb_pos)))
                 reactive_endpoint = spring_endpoint(spring_properties,
                   Noir::URLPath.join_rooted(configured_base_path, composed),
                   method, details
@@ -1473,33 +1477,24 @@ module Analyzer::Java
     # holds a builder the following `b.GET(...)` statements fill, so its
     # block runs to the end of the enclosing `{ }` instead.
     #
-    # Works in byte offsets (every delimiter is ASCII, and UTF-8 never
-    # reuses ASCII bytes); the char offset handed to the block is counted
-    # incrementally, so a non-ASCII file is not re-indexed per block.
-
-    private def each_router_block(code : String, & : String, Int32, Int32 ->) : Nil
+    # Delimiters are ASCII. Only convert the block boundaries between
+    # the byte offsets used by tree-sitter and the scanner's characters.
+    private def each_router_block(offsets : Noir::CharOffsets, & : String, Int32, Int32 ->) : Nil
+      code = offsets.content
       bytes = code.to_slice
       offset = 0
-      char_offset = 0
-      counted_to = 0
-      while match = ROUTER_BLOCK_START_RE.match_at_byte_index(code, offset)
+      while match = offsets.match(ROUTER_BLOCK_START_RE, offset)
         start = match.byte_begin(0)
         open = match.byte_end(0) - 1
         stop = router_statement_end(bytes, open, true)
-        if !code.byte_slice(start, stop - start).matches?(REGEX_ROUTE_CALL)
+        block = code.byte_slice(start, stop - start)
+        unless block.matches?(REGEX_ROUTE_CALL)
           stop = router_statement_end(bytes, open, false)
+          block = code.byte_slice(start, stop - start)
         end
-        char_offset += utf8_char_count(bytes, counted_to, start)
-        counted_to = start
-        yield code.byte_slice(start, stop - start), char_offset, start
-        offset = stop
+        yield block, offsets.char(start), start
+        offset = offsets.char(stop)
       end
-    end
-
-    private def utf8_char_count(bytes : Bytes, from : Int32, to : Int32) : Int32
-      count = 0
-      (from...to).each { |index| count += 1 unless bytes[index] & 0xC0 == 0x80 }
-      count
     end
 
     # Byte offset just past the statement that opens at `from`: its `;` at
@@ -1777,7 +1772,6 @@ module Analyzer::Java
                                       constants : Hash(String, String),
                                       root : LibTreeSitter::TSNode,
                                       content : String,
-                                      offset : Int32,
                                       predicates : Noir::JavaRouterPredicates,
                                       block_byte : Int32) : Array(NestRegion)
       regions = [] of NestRegion
@@ -1790,14 +1784,15 @@ module Analyzer::Java
         close_idx = JavaEngine.find_matching_paren(code, open_idx)
         next unless close_idx
 
+        open_byte = block_byte + match.byte_end(0) - 1
         if match[1]?
-          branches = predicates.prefixes(block_byte + match.byte_end(0) - 1)
+          branches = predicates.prefixes(open_byte)
           regions << {open_idx, close_idx, branches}
         else
           args = code[(open_idx + 1)...close_idx]
           next unless args.includes?("->")
           predicate = first_argument(args)
-          if table = predicates.table_values(block_byte + match.byte_end(0) - 1, predicate)
+          if table = predicates.table_values(open_byte, predicate)
             regions << {open_idx, close_idx, table.as?(LoopValues)}
             next
           end
@@ -1805,7 +1800,7 @@ module Analyzer::Java
           unless prefixes
             arg_list = top_level_arguments(args)
             next unless arg_list.size == 2 && arg_list[1].matches?(/\A(?:\([^()]*\)|[\w$]+)\s*->/)
-            prefixes = loop_bound_prefixes(predicate, root, content, offset + open_idx, constants)
+            prefixes = loop_bound_prefixes(predicate, root, content, open_byte, constants)
           end
           regions << {open_idx, close_idx, prefixes.try &.map { |prefix| NestBranch.new(path: prefix) }}
         end
@@ -1817,8 +1812,7 @@ module Analyzer::Java
     # One prefix per element when the prefix is a loop variable (or a record
     # component of one) over a literal table; nil when not certain.
     private def loop_bound_prefixes(expression : String, root : LibTreeSitter::TSNode, content : String,
-                                    position : Int32, constants : Hash(String, String)) : Array(String)?
-      return unless byte = content.char_index_to_byte_index(position)
+                                    byte : Int32, constants : Hash(String, String)) : Array(String)?
       return unless values = Noir::JavaLoopBinding.element_values(root, content, byte, expression)
       values.map { |value| resolve_router_path(value, constants) || return }.uniq!
     end
