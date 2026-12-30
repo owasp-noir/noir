@@ -1,5 +1,7 @@
 require "./terminal"
 require "./filters"
+require "./detail"
+require "./page"
 require "../utils/control_chars"
 
 module Noir::TUI
@@ -13,6 +15,7 @@ module Noir::TUI
     @filters = Filters.new
     @matches : Array(Int32)
     @anchor = 0
+    @detail : Page?
 
     def initialize(@endpoints : Array(Endpoint))
       @matches = @filters.matching_indices(@endpoints)
@@ -34,6 +37,16 @@ module Noir::TUI
         refilter if @filters.edit(key)
       elsif key == 'q' || key == 'Q'
         return false
+      elsif page = @detail
+        if key == Key::Escape || key == '\u007f' || key == '\b'
+          @detail = nil
+        else
+          page.offset = destination(key, page.offset, page.limit)
+        end
+      elsif key == '\r' || key == '\n'
+        if index = @matches[@selection]?
+          @detail = Page.new("Endpoint", Detail.lines(@endpoints[index]))
+        end
       elsif key.is_a?(Char) && Filters::LABELS.has_key?(key)
         @filters.start(key)
       elsif key == 'r'
@@ -66,8 +79,18 @@ module Noir::TUI
     end
 
     def screen(size : Noir::TerminalSize) : Array(String)
+      @page_size = Math.max(1, size.rows - 2)
+      lines = if page = @detail
+                page.screen(Math.max(1, size.columns), @page_size)
+              else
+                list
+              end
+      lines.first(size.rows).map { |line| ControlChars.escape(line)[0, size.columns] }
+    end
+
+    private def list : Array(String)
       summary = @filters.summary
-      @page_size = Math.max(1, size.rows - (summary ? 3 : 2))
+      @page_size -= 1 if summary && @page_size > 1
       count = @matches.size
       # Keep the current row visible without scrolling the list until the
       # selection crosses an edge. Fill the page at the end of a report.
@@ -90,9 +113,9 @@ module Noir::TUI
       if prompt = @filters.prompt
         lines << "#{prompt}  Enter apply  Esc cancel  Ctrl-U clear"
       else
-        lines << "j/k move  / route  m method  t tech  # tag  r reset  q quit"
+        lines << "Enter details  j/k move  / route  m method  t tech  # tag  r reset  q quit"
       end
-      lines.first(size.rows).map { |line| ControlChars.escape(line)[0, size.columns] }
+      lines
     end
   end
 end

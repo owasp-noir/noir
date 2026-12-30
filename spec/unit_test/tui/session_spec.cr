@@ -140,3 +140,58 @@ describe "Noir::TUI filters" do
     terminal.raw_active?.should be_false
   end
 end
+
+describe "Noir::TUI endpoint details" do
+  it "shows recorded fields, choices and source paths without inventing line numbers" do
+    terminal = FakeTerminal.new(['j', '\r', 'q'])
+    browser.run(terminal)
+    rows = terminal.frames.last
+    rows.should contain("POST /books")
+    rows.should contain("  json title  |  string  |  required")
+    rows.should contain("  json cover  |  string  |  optional")
+    rows.should contain(%(    enum: "hard", "soft"))
+    rows.should contain("  books.go:18")
+    rows.should contain("  openapi.yml")
+  end
+
+  it "distinguishes missing schema and requiredness from optional fields" do
+    terminal = FakeTerminal.new(['\n', Noir::TUI::Key::Escape, 'G', '\r', 'q'])
+    browser.run(terminal)
+    terminal.frames[1].should contain("  query page  |  type unknown  |  requiredness unknown")
+    terminal.frames.last.should contain("  No parameters recorded.")
+    terminal.frames.last.should contain("  No source locations recorded.")
+  end
+
+  it "scrolls long details without moving the filtered list" do
+    terminal = FakeTerminal.new("/books\rj\rGg\bq".chars, size: Noir::TerminalSize.new(52, 4))
+    browser.run(terminal)
+    frames = terminal.frames
+    frames[-5].should eq(frames.last)
+    frames.last[2].should start_with("> POST")
+    frames.last[1].should eq("Route=books")
+    frames[-4].should eq(frames[-2])
+    frames[-3].should contain("  openapi.yml")
+  end
+
+  it "keeps nested schema types, handler locations and escaped text readable" do
+    child = Param.new("size", "private example", "json")
+    child.schema = ParamSchema.new("integer", types: ["integer", "string"], nullable: true)
+    param = Param.new("books", "", "json")
+    param.schema = ParamSchema.new("array", items: ParamSchema.new("object", properties: [child]))
+    endpoint = Endpoint.new("/books", "POST", [param])
+    endpoint.handler = Handler.new("create", "src/\e[2Jbooks.go", 42)
+    session = Noir::TUI::Session.new([endpoint])
+    terminal = FakeTerminal.new(['\r', 'q'])
+    session.run(terminal)
+    rows = terminal.frames.last.join("\n")
+    rows.should contain("books[].size  |  integer | string | null")
+    rows.should contain("src/\\x1b[2Jbooks.go:42")
+    rows.should_not contain("private example")
+  end
+
+  it "ignores Enter on an empty result" do
+    terminal = FakeTerminal.new("/missing\r\rq".chars)
+    browser.run(terminal)
+    terminal.frames.last.should eq(terminal.frames[-2])
+  end
+end
