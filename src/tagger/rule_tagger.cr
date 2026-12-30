@@ -206,7 +206,10 @@ module NoirTagRules
         raise RuleError.new("#{where}: at_least count #{count} must be between 1 and the #{list.size} conditions in 'of'")
       end
       subs = list.map { |c| compile(c, where) }
-      ->(ep : Endpoint) { subs.count(&.call(ep)) >= count }
+      ->(ep : Endpoint) do
+        matched = 0
+        subs.any? { |matcher| matcher.call(ep) && (matched += 1) >= count }
+      end
     when "path_segment"
       words = strings(value, key, where).map(&.downcase).to_set
       if bad = words.find(&.matches?(SEGMENT_SEP))
@@ -261,7 +264,10 @@ module NoirTagRules
       types: h["type"]?.try { |v| strings(v, "type", where).map(&.downcase).to_set },
       values: h["value_contains"]?.try { |v| strings(v, "value_contains", where).map(&.downcase) },
     )
-    ->(ep : Endpoint) { ep.params.count { |p| filter.match?(p) } >= min }
+    ->(ep : Endpoint) do
+      matched = 0
+      ep.params.size >= min && ep.params.any? { |param| filter.match?(param) && (matched += 1) >= min }
+    end
   end
 
   private def self.parse_examples(node : YAML::Any?, source : String) : Array(Endpoint)

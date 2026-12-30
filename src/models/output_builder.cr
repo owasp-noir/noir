@@ -329,6 +329,8 @@ class OutputBuilder
 
     final_url = url
     final_body = ""
+    query_buffer = nil.as(String::Builder?)
+    body_buffer = nil.as(String::Builder?)
     final_path_params = [] of String
     final_headers = [] of String
     final_cookies = [] of String
@@ -395,17 +397,20 @@ class OutputBuilder
             # syntax and all of it has to be encoded before this pair
             # opens the real one.
             final_url = escape_route_question_marks(final_url, final_url.size)
-            final_url += "?#{pair}"
-            first_query = false
-          else
-            final_url += "&#{pair}"
           end
+          # Keep the original URL until the first appended pair, then grow
+          # one buffer instead of copying the full URL for every parameter.
+          buffer = query_buffer ||= String::Builder.new
+          buffer << final_url if buffer.empty?
+          buffer << (first_query ? '?' : '&') << pair
+          first_query = false
         end
       end
 
       if param.request_type == "form"
-        final_body += "&" unless first_form
-        final_body += www_form_pair(param.name, param.value)
+        buffer = body_buffer ||= String::Builder.new
+        buffer << '&' unless first_form
+        buffer << www_form_pair(param.name, param.value)
         first_form = false
       end
 
@@ -442,6 +447,7 @@ class OutputBuilder
       end
     end
 
+    final_url = query_buffer.to_s if query_buffer
     if is_json
       final_body = if typed_body
                      Noir::RequestBodyExample.json(params)
@@ -449,6 +455,8 @@ class OutputBuilder
                      params.select { |param| param.request_type == "json" }.to_h { |param| {param.name, param.value} }.to_json
                    end
     end
+
+    final_body = body_buffer.to_s if !is_json && body_buffer
 
     @logger.debug { "Baked endpoints" }
     @logger.debug { " + Final URL: #{final_url}" }
