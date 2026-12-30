@@ -8,6 +8,9 @@ class Noir::JavaRouterComposition
   private record Call, caller : Key, arguments : Array(Argument | Table), prefixes : Array(Branch)
   record Invocation, values : Hash(String, String), prefixes : Array(Branch), tables : Hash(String, Array(String))? = nil
 
+  # Calls from a top-level, unmounted router have no outer bindings.
+  private ROOT_CALLER = Invocation.new({} of String => String, [Branch.new])
+
   @signatures = {} of Key => Array(Parameter)?
   @calls = {} of Key => Array(Call)
   @instances = {} of Key => Array(Invocation)
@@ -58,7 +61,7 @@ class Noir::JavaRouterComposition
     returned = false
     TS.each_named_arg(body) do |statement|
       return false if returned
-      case TS.node_type(statement)
+      case TS.java_node_type(statement)
       when "local_variable_declaration", "enhanced_for_statement", "expression_statement"
       when "return_statement"
         call = TS.first_named_arg(statement) || return false
@@ -76,7 +79,7 @@ class Noir::JavaRouterComposition
   # Ignore calls in predicates, handlers, and other argument positions.
   private def returned_router?(node : Node, source : String) : Bool
     while parent = TS.parent(node)
-      case TS.node_type(parent)
+      case TS.java_node_type(parent)
       when "return_statement"
         return true
       when "parenthesized_expression"
@@ -122,7 +125,7 @@ class Noir::JavaRouterComposition
     args = [] of Argument | Table
     TS.each_named_arg(list) do |arg|
       node_arg = TS.node_type?(arg, "parenthesized_expression") ? TS.unwrap_expression(arg) : arg
-      if TS.node_type(node_arg).in?("method_invocation", "array_creation_expression")
+      if TS.java_node_type(node_arg).in?("method_invocation", "array_creation_expression")
         args << (collect_table(node_arg, names, scope.source, parser) || return)
         next
       end
@@ -162,7 +165,7 @@ class Noir::JavaRouterComposition
   # name. The source file and syntax tree can then be released.
   private def collect_parts(node : Node, names : Array(String), source : String, parser : Predicates, parts : Argument, depth : Int32) : Bool
     return false if depth > Predicates::MAX_DEPTH || parts.size >= Predicates::MAX_BRANCHES
-    case TS.node_type(node)
+    case TS.java_node_type(node)
     when "parenthesized_expression"
       inner = TS.first_named_arg(node) || return false
       collect_parts(inner, names, source, parser, parts, depth + 1)
@@ -227,7 +230,8 @@ class Noir::JavaRouterComposition
       end
       (tables ||= {} of String => Array(String))[param.name] = items
     end
-    Invocation.new(values, Predicates.nest(parent.prefixes, link.prefixes), tables)
+    prefixes = parent.prefixes.same?(ROOT_CALLER.prefixes) ? link.prefixes : Predicates.nest(parent.prefixes, link.prefixes)
+    Invocation.new(values, prefixes, tables)
   end
 
   private def expand(key : Key, visiting : Set(Key)) : Array(Invocation)?
@@ -241,9 +245,11 @@ class Noir::JavaRouterComposition
     links.each do |link|
       if @signatures.has_key?(link.caller)
         parents = expand(link.caller, visiting) || return
-      else
+      elsif @mounts.has_key?(link.caller)
         outer = resolve(link.caller, Set(Key).new) || return
-        parents = [Invocation.new({} of String => String, outer)]
+        parents = {Invocation.new({} of String => String, outer)}
+      else
+        parents = {ROOT_CALLER}
       end
       parents.each do |parent|
         return if result.size >= Predicates::MAX_BRANCHES

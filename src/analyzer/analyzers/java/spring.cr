@@ -597,7 +597,7 @@ module Analyzer::Java
                 calls = collect_router_route_calls(method_code, bound, parser, block_byte)
                 next if calls.empty?
                 regions = collect_nest_prefixes(method_code, bound, root, content, block_offset, parser, block_byte)
-                regions.unshift({0, method_code.size, outer}) if outer
+                regions.unshift({0, method_code.size, outer}) if outer && outer != NO_NEST
                 route_blocks << {calls, regions, block_offset}
                 calls.each do |call|
                   next unless lambda = call[5]
@@ -626,12 +626,10 @@ module Analyzer::Java
             mount = mounts.find { |from, to, _| block_offset >= from && block_offset < to }.try(&.[2])
             calls.each do |call|
               pos, verb, endpoint, handler_ref, verb_pos, _, inherits = call
-              branches, unresolved = nest_paths(nest_prefixes, pos)
-              # A pattern-less verb needs a resolved enclosing prefix.
-              next if inherits && unresolved
-              branches.each do |branch|
-                next if inherits && !branch.path
-                target = branch.mount(verb, endpoint) || next
+              each_nested_path(nest_prefixes, pos, endpoint) do |branch, leaf, unresolved|
+                # A pattern-less verb needs a resolved enclosing prefix.
+                next if inherits && (unresolved || !branch.path)
+                target = branch.mount(verb, leaf) || next
                 method, composed = target
                 composed = Noir::URLPath.join_rooted(mount, composed) if mount
                 details = Details.new(PathInfo.new(path, line_number_for_index(content, block_offset + verb_pos)))
@@ -1305,7 +1303,8 @@ module Analyzer::Java
     # The registration position binds its handler and enclosing prefixes.
     # The predicate position attributes each alternative to its own line.
     # {registration, verb, path, handler, predicate, inline lambda, inherits}.
-    alias RouterCall = Tuple(Int32, String, String, String, Int32, String?, Bool)
+    private alias LoopValues = Noir::JavaLoopBinding::Iteration
+    alias RouterCall = Tuple(Int32, String, String | LoopValues, String, Int32, String?, Bool)
 
     private def collect_router_route_calls(code : String,
                                            constants : Hash(String, String),
@@ -1329,10 +1328,11 @@ module Analyzer::Java
           next if receiver.ends_with?("RequestPredicates")
         end
         if verb && arg_list.size == 2 && handler_arg && (paths = predicates.table_values(block_byte + match.byte_end(0) - 1, first_arg))
+          consumed = close_idx + 1
+          next unless paths.is_a?(LoopValues)
           handler_ref = handler_method_reference(handler_arg)
           lambda = handler_arg if handler_ref.empty? && handler_arg.includes?("->")
-          paths.each { |value| calls << {pos, verb, value, handler_ref, pos, lambda, false} }
-          consumed = close_idx + 1
+          calls << {pos, verb, paths, handler_ref, pos, lambda, false}
           next
         end
         path = resolve_router_path(first_arg, constants) if verb
@@ -1712,26 +1712,65 @@ module Analyzer::Java
     # over a literal table gives several) and is nil when a prefix exists
     # but cannot be evaluated.
     private alias NestBranch = Noir::JavaRouterPredicates::Branch
-    alias NestRegion = Tuple(Int32, Int32, Array(NestBranch)?)
+    alias NestRegion = Tuple(Int32, Int32, (Array(NestBranch) | LoopValues)?)
 
     NO_NEST        = [NestBranch.new]
     UNBOUND_ROUTER = {nil}
 
-    # Filter and compose in a single pass without allocating an enclosing
-    # region array for each route. Regions are ordered outermost first.
-    private def nest_paths(regions : Array(NestRegion), pos : Int32) : Tuple(Array(NestBranch), Bool)
-      paths = nil
-      unresolved = false
-      regions.each do |start, stop, prefixes|
-        next unless start <= pos < stop
-        unless prefixes
-          unresolved = true
-          next
+    # The innermost loop advances every step. Outer loops advance once
+    # per complete inner cycle. A single loop needs no lookup table.
+    private struct LoopSteps
+      getter count = 1
+      @inner : UInt32?
+      @strides : Hash(UInt32, Int32)?
+
+      def add?(loop : LoopValues) : Bool
+        if @inner
+          return true if loop.binder == @inner
+          strides = @strides ||= {} of UInt32 => Int32
+          return true if strides.has_key?(loop.binder)
+          strides[loop.binder] = @count
+        else
+          @inner = loop.binder
         end
-        paths = paths ? Noir::JavaRouterPredicates.nest(paths, prefixes) : prefixes
-        break if paths.empty?
+        @count *= loop.values.size
+        @count.in?(1..Noir::JavaRouterPredicates::MAX_BRANCHES)
       end
-      {paths || NO_NEST, unresolved}
+
+      def value(loop : LoopValues, index : Int32) : String
+        stride = @strides.try(&.[loop.binder]?) || 1
+        loop.values[(index // stride) % loop.values.size]
+      end
+    end
+
+    private def each_nested_path(regions : Array(NestRegion), pos : Int32, endpoint : String | LoopValues, &)
+      steps = LoopSteps.new
+      return if endpoint.is_a?(LoopValues) && !steps.add?(endpoint)
+      regions.reverse_each do |start, stop, prefixes|
+        next unless prefixes.is_a?(LoopValues) && start <= pos < stop
+        return unless steps.add?(prefixes)
+      end
+
+      steps.count.times do |index|
+        paths = nil
+        unresolved = false
+        regions.each do |start, stop, prefixes|
+          next unless start <= pos < stop
+          unless prefixes
+            unresolved = true
+            next
+          end
+          if prefixes.is_a?(LoopValues)
+            prefixes = [NestBranch.new(path: steps.value(prefixes, index))]
+          end
+          paths = paths ? Noir::JavaRouterPredicates.nest(paths, prefixes) : prefixes
+          break if paths.empty?
+        end
+        branches = paths || NO_NEST
+        return if steps.count > 1 && branches.size * steps.count > Noir::JavaRouterPredicates::MAX_BRANCHES
+        leaf = endpoint.is_a?(LoopValues) ? steps.value(endpoint, index) : endpoint
+        branches.each { |branch| yield branch, leaf, unresolved }
+      end
     end
 
     private def collect_nest_prefixes(code : String,
@@ -1758,11 +1797,16 @@ module Analyzer::Java
           args = code[(open_idx + 1)...close_idx]
           next unless args.includes?("->")
           predicate = first_argument(args)
-          prefixes = predicates.table_values(block_byte + match.byte_end(0) - 1, predicate)
-          prefixes ||= resolve_router_path(predicate, constants).try { |prefix| [prefix] }
-          arg_list = top_level_arguments(args)
-          next unless prefixes || (arg_list.size == 2 && arg_list[1].matches?(/\A(?:\([^()]*\)|[\w$]+)\s*->/))
-          prefixes ||= loop_bound_prefixes(predicate, root, content, offset + open_idx, constants)
+          if table = predicates.table_values(block_byte + match.byte_end(0) - 1, predicate)
+            regions << {open_idx, close_idx, table.as?(LoopValues)}
+            next
+          end
+          prefixes = resolve_router_path(predicate, constants).try { |prefix| [prefix] }
+          unless prefixes
+            arg_list = top_level_arguments(args)
+            next unless arg_list.size == 2 && arg_list[1].matches?(/\A(?:\([^()]*\)|[\w$]+)\s*->/)
+            prefixes = loop_bound_prefixes(predicate, root, content, offset + open_idx, constants)
+          end
           regions << {open_idx, close_idx, prefixes.try &.map { |prefix| NestBranch.new(path: prefix) }}
         end
       end

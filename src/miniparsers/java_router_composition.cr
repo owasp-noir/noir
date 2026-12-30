@@ -66,7 +66,7 @@ class Noir::JavaRouterComposition
     def owner(node : Node) : String?
       names = [] of String
       while parent = TS.parent(node)
-        if TS.node_type(parent).in?("class_declaration", "interface_declaration", "record_declaration")
+        if TS.java_node_type(parent).in?("class_declaration", "interface_declaration", "record_declaration")
           name = TS.field(parent, "name") || return
           names << TS.node_text(name, @source)
         end
@@ -103,7 +103,7 @@ class Noir::JavaRouterComposition
     # to preceding declarations in enclosing blocks.
     private def variable(node : Node, name : String, field_only : Bool) : Node?
       while parent = TS.parent(node)
-        kind = TS.node_type(parent)
+        kind = TS.java_node_type(parent)
         if kind == "method_declaration" && !field_only
           if params = TS.field(parent, "parameters")
             TS.each_named_arg(params) do |param|
@@ -115,7 +115,7 @@ class Noir::JavaRouterComposition
         elsif kind == "class_body" || (kind == "block" && !field_only)
           TS.each_named_child(parent) do |decl|
             break if kind == "block" && LibTreeSitter.ts_node_start_byte(decl) >= LibTreeSitter.ts_node_start_byte(node)
-            next unless TS.node_type(decl).in?("field_declaration", "local_variable_declaration")
+            next unless TS.java_node_type(decl).in?("field_declaration", "local_variable_declaration")
             TS.each_named_child(decl) do |part|
               next unless TS.node_type?(part, "variable_declarator")
               id = TS.field(part, "name") || next
@@ -139,7 +139,7 @@ class Noir::JavaRouterComposition
     end
 
     def reference(node : Node, allow_arguments = false) : Key?
-      case TS.node_type(node)
+      case TS.java_node_type(node)
       when "method_invocation"
         args = TS.field(node, "arguments") || return
         arity = TS.named_arg_count(args)
@@ -188,7 +188,7 @@ class Noir::JavaRouterComposition
 
   def add_predicates(root : Node, source : String, parser : Predicates, collect_arguments = false, scope = Scope.new(root, source))
     TS.walk(root) do |node|
-      kind = TS.node_type(node)
+      kind = TS.java_node_type(node)
       if collect_arguments
         case kind
         when "method_declaration"
@@ -256,7 +256,7 @@ class Noir::JavaRouterComposition
           next unless TS.node_text(params, source).matches?(/\A\(\s*\)\z/)
           target = TS.field(target, "body") || next
         end
-        next unless TS.node_type(target).in?("method_invocation", "method_reference")
+        next unless TS.java_node_type(target).in?("method_invocation", "method_reference")
         key = scope.reference(target) || next
         method = scope.enclosing_method(node) || next
         type = TS.field(method, "type") || next
@@ -274,7 +274,7 @@ class Noir::JavaRouterComposition
   private def enclosing_prefixes(node : Node, target : Node, source : String, parser : Predicates, &path : String -> String?) : Array(Branch)?
     branches = [Branch.new]
     current = node
-    while TS.node_type(current) != "method_declaration"
+    while TS.java_node_type(current) != "method_declaration"
       if TS.node_type?(current, "method_invocation") && (id = TS.field(current, "name")) &&
          (actual = TS.field(current, "arguments")) && TS.named_arg_count(actual) == 2 &&
          LibTreeSitter.ts_node_start_byte(actual) < LibTreeSitter.ts_node_start_byte(target)
