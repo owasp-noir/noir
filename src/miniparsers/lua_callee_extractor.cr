@@ -520,7 +520,7 @@ module Noir::LuaCalleeExtractor
     cursor
   end
 
-  private def token_is?(chars : Array(Char), start : Int32, finish : Int32, token : String) : Bool
+  private def token_is?(chars : Indexable(Char), start : Int32, finish : Int32, token : String) : Bool
     return false unless finish - start == token.size
     token.each_char_with_index do |char, offset|
       return false unless chars[start + offset] == char
@@ -528,7 +528,7 @@ module Noir::LuaCalleeExtractor
     true
   end
 
-  def function_keyword_at?(chars : Array(Char), index : Int32) : Bool
+  def function_keyword_at?(chars : Indexable(Char), index : Int32) : Bool
     return false if index < 0
     finish = index + "function".size
     return false unless chars[index]? == 'f' && finish <= chars.size

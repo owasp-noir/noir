@@ -192,8 +192,34 @@ describe Noir::LuaSourceIndex do
     index.calls.first.row.should eq 2
 
     text = "emit '가'\rmore()"
-    call = Noir::LuaSourceIndex.new(text).calls.first
-    call.limits(text, call.first.not_nil!.finish).should eq({text.index!('\r'), text.size})
+    shorthand = Noir::LuaSourceIndex.new(text)
+    call = shorthand.calls.first
+    finish = call.first.not_nil!.finish
+    call.limits(text, finish).should eq({text.index!('\r'), text.size})
+    call.limits(shorthand.offsets, finish).should eq call.limits(text, finish)
+  end
+
+  it "keeps character positions when the masked code still contains Unicode" do
+    source = "\uFEFFlocal n = 1;\n(obj.emit) [==[가\r\n나]==]\n\rlog '끝'"
+    index = Noir::LuaSourceIndex.new(source)
+    index.mask.ascii?.should be_false
+    index.raw.should eq source.chars
+    index.calls.map(&.start).should eq [source.index!('('), source.index!("log")]
+    index.calls.map(&.first.try(&.text)).should eq ["가\n나", "끝"]
+    index.calls.each do |call|
+      finish = call.first.not_nil!.finish
+      call.limits(index.offsets, finish).should eq call.limits(source, finish)
+    end
+  end
+
+  it "indexes plain ASCII calls without allocating a full character array" do
+    source = " " * 1_000_000 + "emit(value)"
+    before = GC.stats.total_bytes
+    index = Noir::LuaSourceIndex.new(source)
+    allocated = GC.stats.total_bytes - before
+    allocated.should be < source.bytesize
+    index.calls.first.start.should eq 1_000_000
+    index.raw.last.should eq ')'
   end
 
   it "separates control flow and return values from calls" do

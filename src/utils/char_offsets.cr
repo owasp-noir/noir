@@ -10,7 +10,7 @@ module Noir
   class CharOffsets
     getter content : String
 
-    def initialize(@content : String, *, paired_newlines : Bool = false)
+    def initialize(@content : String, *, @paired_newlines : Bool = false, collect_chars : Bool = false)
       # PCRE2 re-validates the whole subject as UTF-8 on every match unless
       # told not to; done once here, so a per-route `match` stays O(match).
       @match_options = content.valid_encoding? ? Regex::MatchOptions::NO_UTF_CHECK : Regex::MatchOptions::None
@@ -19,7 +19,7 @@ module Noir
       i = 0
       # Lua counts CR, LF, CRLF and LFCR as one line break each.
       # Keep the usual LF-only byte search for other languages and LF files.
-      if paired_newlines && bytes.index('\r'.ord.to_u8)
+      if @paired_newlines && bytes.index('\r'.ord.to_u8)
         while i < bytes.size
           char = bytes[i]
           if char == '\r'.ord || char == '\n'.ord
@@ -38,12 +38,16 @@ module Noir
       @starts = nil.as(Array(Int32)?)
       unless content.bytesize == content.size
         starts = Array(Int32).new(content.size + 1)
+        # Character scanners can collect the decoded text on this pass.
+        chars = Array(Char).new(content.size) if collect_chars
         reader = Char::Reader.new(content)
         while reader.has_next?
+          chars << reader.current_char if chars
           starts << reader.pos
           reader.next_char
         end
         starts << content.bytesize
+        @chars = chars if chars
         @starts = starts
       end
     end
@@ -53,7 +57,7 @@ module Noir
       @starts.nil?
     end
 
-    # `content.chars`, built on first use, for char-array scanners.
+    # `content.chars`, cached on first use unless collected during indexing.
     getter chars : Array(Char) { @content.chars }
 
     # Byte offset of char index `char_pos`.
@@ -114,6 +118,20 @@ module Noir
     def ascii_whitespace?(char_pos : Int32) : Bool
       return false unless 0 <= char_pos < @content.size
       @content.to_unsafe[byte(char_pos)].unsafe_chr.ascii_whitespace?
+    end
+
+    # First line break at or after char_pos, or the end of the string.
+    # The line index stores the last byte of each break. An adjacent
+    # newline belongs to this pair only if it did not end the previous one.
+    def line_end(char_pos : Int32) : Int32
+      from = byte(char_pos)
+      index = @newlines.bsearch_index { |nl| nl >= from } || return @content.size
+      last = @newlines[index]
+      if @paired_newlines && last > from && (index == 0 || @newlines[index - 1] < last - 1)
+        previous = @content.byte_at(last - 1)
+        last -= 1 if previous == '\r'.ord || previous == '\n'.ord
+      end
+      char(last)
     end
 
     # By default the 1-based line agrees with `Analyzer#line_number_for_index`.
