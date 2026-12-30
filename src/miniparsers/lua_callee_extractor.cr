@@ -8,10 +8,13 @@ module Noir::LuaCalleeExtractor
 
   alias FunctionBody = NamedTuple(body: String, path: String, start_line: Int32)
 
-  RESERVED = Set{
+  KEYWORDS = Set{
     "and", "break", "do", "else", "elseif", "end", "false", "for",
     "function", "goto", "if", "in", "local", "nil", "not", "or",
     "repeat", "return", "then", "true", "until", "while",
+  }
+
+  RESERVED = KEYWORDS | Set{
     "assert", "collectgarbage", "dofile", "error", "getmetatable",
     "ipairs", "load", "loadfile", "next", "pairs", "pcall", "print",
     "rawequal", "rawget", "rawlen", "rawset", "require", "select",
@@ -525,7 +528,8 @@ module Noir::LuaCalleeExtractor
     true
   end
 
-  private def function_keyword_at?(chars : Array(Char), index : Int32) : Bool
+  def function_keyword_at?(chars : Array(Char), index : Int32) : Bool
+    return false if index < 0
     finish = index + "function".size
     return false unless chars[index]? == 'f' && finish <= chars.size
     return false if index > 0 && identifier_part?(chars[index - 1])

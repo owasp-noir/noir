@@ -16,7 +16,7 @@ describe Noir::LuaSourceIndex do
         "name", "/안녕,()",
         function() return nested(")") end)
       LUA
-    index.calls.map(&.name).should eq %w[require get function nested]
+    index.calls.map(&.name).should eq %w[require get nested]
     index.calls.first.assigned.should eq "r"
     index.calls.first.first.try(&.text).should eq "routes"
     index.calls[1].second.try(&.text).should eq "/안녕,()"
@@ -41,7 +41,7 @@ describe Noir::LuaSourceIndex do
       app:get('/it\\'s', h)
       return {["/a" .. "/b"] = h, ["/a" .. id] = h}
       LUA
-    index.calls.map(&.first.try(&.text)).should eq [nil, "name", "/it's", nil]
+    index.calls.map(&.first.try(&.text)).should eq [nil, "name", "/it's"]
     index.calls[1].second.try(&.text).should eq "/book/list"
     keys = [] of String
     index.each_string_key { |key, _, _| keys << key }
@@ -194,5 +194,102 @@ describe Noir::LuaSourceIndex do
     text = "emit '가'\rmore()"
     call = Noir::LuaSourceIndex.new(text).calls.first
     call.limits(text, call.first.not_nil!.finish).should eq({text.index!('\r'), text.size})
+  end
+
+  it "separates control flow and return values from calls" do
+    index = Noir::LuaSourceIndex.new(<<-LUA)
+      if (ready) then run() end
+      while (available()) do break end
+      local x = not (finished) and "ok" or "later"
+      repeat tick() until (done)
+      return {value = finish()}
+      LUA
+    index.calls.map(&.name).should eq %w[run available tick finish]
+  end
+
+  it "skips declaration headers but keeps calls inside their bodies" do
+    index = Noir::LuaSourceIndex.new(<<-LUA)
+      local function --[[ note ]] read(x) return load(x) end
+      function book . save(y) write(y) end
+      function book -- 메모
+        : close() flush() end
+      local f = function(z) return (format(z)) end
+      LUA
+    index.calls.map(&.name).should eq %w[load write flush format]
+  end
+
+  it "keeps names that resemble keywords and Lua library calls" do
+    index = Noir::LuaSourceIndex.new(<<-LUA)
+      local t = require "lib"
+      print("hi")
+      ifx(); function2(); class(); _end(); returnValue()
+      return obj:format("value")
+      LUA
+    index.calls.map(&.name).should eq %w[require print ifx function2 class _end returnValue format]
+    index.calls.first.assigned.should eq "t"
+  end
+
+  it "preserves the whole grouped call span, assignment and arguments" do
+    source = <<-LUA
+      -- 메모
+      local value = ( --[[leading]]
+        (store --[[ note ]] . read)
+      )("가", ("b" .. "c"))
+      LUA
+    calls = Noir::LuaSourceIndex.new(source).calls
+    calls.size.should eq 1
+    call = calls.first
+    {call.receiver, call.name, call.assigned}.should eq({"store", "read", "value"})
+    call.start.should eq source.index!('(')
+    call.row.should eq 2
+    call.first.try(&.text).should eq "가"
+    call.second.try(&.text).should eq "bc"
+    call.close.should eq source.size - 1
+  end
+
+  it "supports grouped names before each shorthand argument" do
+    index = Noir::LuaSourceIndex.new(%((put) 'item'; (save) {1}; return ((obj.send)) [=[값]=]))
+    index.calls.map(&.name).should eq %w[put save send]
+    index.calls.map(&.first.try(&.text)).should eq ["item", nil, "값"]
+    index.calls.last.receiver.should eq "obj"
+  end
+
+  it "does not reinterpret a call result or expression as its last identifier" do
+    index = Noir::LuaSourceIndex.new(<<-LUA)
+      factory(handler)("a")
+      choose((obj.method)) "b"
+      (primary or other)("c")
+      list[1](handler)({})
+      (a .. (suffix))("d")
+      LUA
+    index.calls.map(&.name).should eq %w[factory choose]
+  end
+
+  it "reads direct identifiers without treating list expressions as fields" do
+    source = %({a1 --[[ comment ]] = 1, foo == b, function() local x, y = 1, 2 end; _k = "가", ["other"] = 3})
+    index = Noir::LuaSourceIndex.new(source)
+    fields = index.fields(0)
+    fields.map(&.[0]).should eq %w[a1 _k other]
+    fields.map { |_, start| source[start - 1] }.should eq ['=', '=', '=']
+    access = "t . --[[가]] value_2.foo"
+    key = Noir::LuaSourceIndex.new(access).field_at(1).not_nil!
+    key.text.should eq "value_2"
+    key.finish.should eq access.index!(".foo")
+  end
+
+  it "distinguishes parameter lists from calls before a grouped name" do
+    index = Noir::LuaSourceIndex.new(<<-LUA)
+      function outer() (emit)("x") end
+      local f = function(a) --[[ note ]] ((obj.read))(a) end
+      factory()(handler)("x")
+      LUA
+    index.calls.map(&.name).should eq %w[emit read factory]
+  end
+
+  it "keeps adjacent calls independent when equal-length names change" do
+    index = Noir::LuaSourceIndex.new(%(a:run("가"); b:log("나"); b:log("다"); flush()))
+    index.calls.map(&.name).should eq %w[run log log flush]
+    index.calls.map(&.receiver).should eq ["a", "b", "b", nil]
+    index.calls.map(&.first.try(&.text)).should eq ["가", "나", "다", nil]
   end
 end
