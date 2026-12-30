@@ -50,7 +50,7 @@ describe Noir::TUI::Session do
   end
 
   it "quits on q, Ctrl-C and Ctrl-D, ignoring other keys" do
-    Noir::TUI::Session::QUIT_KEYS.each do |quit|
+    {'q', 'Q', '\u0003', '\u0004'}.each do |quit|
       terminal = FakeTerminal.new(['x', 'j', quit, 'z'])
       browser.run(terminal)
       terminal.keys_read.should eq(3)
@@ -67,6 +67,47 @@ describe Noir::TUI::Session do
   it "restores the terminal when reading fails" do
     terminal = FakeTerminal.new([] of Char, fail: true)
     expect_raises(IO::Error) { browser.run(terminal) }
+    terminal.raw_active?.should be_false
+  end
+end
+
+describe "Noir::TUI filters" do
+  it "combines query criteria using URL globs, comma lists and secondary technologies" do
+    terminal = FakeTerminal.new("j/*books*\rmget, post\rtoas3\r#catalog\rq".chars)
+    browser.run(terminal)
+    frame = terminal.frames.last
+    frame.first.should contain("1/5 matches")
+    frame[1].should eq("Route=*books*  Method=get, post  Tech=oas3  Tag=catalog")
+    frame[2].should start_with("> POST    /books")
+  end
+
+  it "edits a prior value, cancels without applying and clears one criterion" do
+    keys = "/books\rmget\rm\u0015post\r".chars
+    terminal = FakeTerminal.new(keys + ['/', 'q', Noir::TUI::Key::Escape, 'm', '\u0015', '\r', 'q'])
+    browser.run(terminal)
+    frame = terminal.frames[keys.size]
+    frame.first.should contain("1/5 matches")
+    terminal.frames[keys.size + 2].last.should contain("Route> booksq_")
+    terminal.frames[keys.size + 3].should eq(frame)
+    terminal.frames.last.first.should contain("3/5 matches")
+    terminal.frames.last[1].should eq("Route=books")
+    terminal.frames.last[3].should start_with("> POST")
+  end
+
+  it "recovers the same report row after no matches and reset" do
+    terminal = FakeTerminal.new("G/missing\rjrq".chars, size: Noir::TerminalSize.new(60, 4))
+    browser.run(terminal)
+    empty = terminal.frames[-2]
+    empty.first.should contain("0/5 matches")
+    empty[2].should contain("Press r to reset")
+    terminal.frames.last.should eq(terminal.frames[1])
+  end
+
+  it "accepts non-ASCII input, backspace and an interrupt in the editor" do
+    terminal = FakeTerminal.new("/도서X\u007f관\r/\u0003x".chars)
+    browser.run(terminal)
+    terminal.frames.last[2].should eq("> GET     /도서관")
+    terminal.keys_read.should eq(9)
     terminal.raw_active?.should be_false
   end
 end

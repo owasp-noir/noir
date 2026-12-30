@@ -86,7 +86,31 @@ module Noir::TUI
       byte = @pending || @input.read_byte
       @pending = nil
       return unless byte
-      byte == 0x1b ? escape_key : byte.unsafe_chr
+      return escape_key if byte == 0x1b
+      return byte.unsafe_chr if byte < 0x80
+      utf8_key(byte)
+    end
+
+    # A malformed sequence must not consume the next command (e.g. q).
+    private def utf8_key(first : UInt8) : Input
+      length = case first
+               when 0xc2..0xdf then 2
+               when 0xe0..0xef then 3
+               when 0xf0..0xf4 then 4
+               else                 return Key::Unknown
+               end
+      bytes = Bytes.new(length)
+      bytes[0] = first
+      (1...length).each do |i|
+        byte = @input.read_byte || return Key::Unknown
+        unless byte.in?(0x80..0xbf)
+          @pending = byte
+          return Key::Unknown
+        end
+        bytes[i] = byte
+      end
+      text = String.new(bytes)
+      text.valid_encoding? ? text[0] : Key::Unknown
     end
 
     # Escape can be a key on its own. Wait briefly for a CSI or SS3
