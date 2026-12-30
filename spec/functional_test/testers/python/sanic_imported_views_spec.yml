@@ -1,0 +1,105 @@
+# Handlers passed to add_route and declared in another module (#4916). The exact
+# count covers what must stay out: PUT /child (`put = None`), GET /closed
+# (`get = None`), PUT and DELETE /switched (declared under if/else), POST /left,
+# GET /right, QUERY /orders/* (a helper method), /history, /plain and /region
+# without a blueprint prefix, and every /unresolved/* path: an unmounted
+# blueprint, one mounted in both arms of an if/else, a conditional registration,
+# a module nothing imports, a prefix set later, a mount that runs too early, a
+# class decorator. POST /trimmed is set to None after the class.
+fixture: fixtures/python/sanic_imported_views/
+counts: {techs: 1, endpoints: 40}
+options:
+  include_callee: true
+endpoints:
+  - url: "/items/{item_id}"
+    method: "GET"
+    params:
+      - {name: "item_id", type: "path"}
+      - {name: "fields", type: "query"}
+    callees:
+      - {name: "text", path: "./spec/functional_test/fixtures/python/sanic_imported_views/views.py", line: 9}
+      - {name: "load_item", path: "./spec/functional_test/fixtures/python/sanic_imported_views/store.py", line: 1}
+      - {name: "request.args.get", path: "./spec/functional_test/fixtures/python/sanic_imported_views/views.py", line: 9}
+  - {url: "/cart/checkout", method: "POST"}
+  - {url: "/cart/summary", method: "GET"}
+  # The blueprint is imported too, so its prefix comes from another file.
+  - {url: "/cart/history", method: "GET"}
+  # So do those of a class and a function declared next to the call.
+  - {url: "/cart/notes", method: "GET"}
+  - {url: "/cart/notes", method: "POST"}
+  - {url: "/cart/plain", method: "GET"}
+  - url: "/cart/health"
+    method: "GET"
+    params:
+      - {name: "X-Probe", type: "header"}
+  - {url: "/v2/api/reports/daily", method: "GET"}
+  # Mounted as `admin_bp`; the mount's prefix replaces the blueprint's own.
+  - {url: "/admin/audit", method: "POST"}
+  - {url: "/v2/current/status", method: "GET"}
+  - {url: "/v2/current/status", method: "POST"}
+  # One helper called with two blueprints.
+  - {url: "/north/region", method: "GET"}
+  - {url: "/north/region", method: "POST"}
+  - {url: "/south/region", method: "GET"}
+  - {url: "/south/region", method: "POST"}
+  # Two functions of one file import different classes as `View`.
+  - {url: "/left", method: "GET"}
+  - {url: "/right", method: "POST"}
+  # Declared in the registering file; GET comes from the base class.
+  - {url: "/local", method: "POST"}
+  - {url: "/local", method: "GET"}
+  - {url: "/orders/alias", method: "GET"}
+  - url: "/orders/alias"
+    method: "POST"
+    params:
+      - {name: "sku", type: "json"}
+  - {url: "/orders/module", method: "GET"}
+  - url: "/orders/module"
+    method: "POST"
+    params:
+      - {name: "sku", type: "json"}
+  - {url: "/orders/dotted", method: "POST"}
+  # Sanic ignores methods= for a class view.
+  - {url: "/orders/narrowed", method: "GET"}
+  - url: "/orders/narrowed"
+    method: "POST"
+    params:
+      - {name: "sku", type: "json"}
+  - {url: "/orders/exported", method: "GET"}
+  - url: "/orders/exported"
+    method: "POST"
+    params:
+      - {name: "sku", type: "json"}
+  - url: "/bound"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+  - url: "/bound"
+    method: "PATCH"
+    params:
+      - {name: "title", type: "form"}
+  - url: "/child"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+  - url: "/child"
+    method: "PATCH"
+    params:
+      - {name: "title", type: "form"}
+  - {url: "/closed", method: "DELETE"}
+  - url: "/switched"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+  - {url: "/stock", method: "DELETE"}
+  - url: "/health"
+    method: "GET"
+    params:
+      - {name: "X-Probe", type: "header"}
+  # The version is the sixth argument.
+  - {url: "/v2/positional", method: "GET"}
+  - url: "/v2/positional"
+    method: "POST"
+    params:
+      - {name: "sku", type: "json"}
+  - {url: "/trimmed", method: "GET"}

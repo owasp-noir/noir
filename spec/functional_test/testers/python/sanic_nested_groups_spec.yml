@@ -1,0 +1,16 @@
+# Blueprint groups in groups (#4926). Every enclosing group and the mount add
+# their prefix. A group that only an unused function builds adds nothing, and
+# names shared by app.py and other.py stay apart.
+fixture: fixtures/python/sanic_nested_groups/
+counts: {techs: 1, endpoints: 10}
+endpoints:
+  - {url: "/admin/security/audit/events", method: "GET"}
+  - {url: "/admin/security/roles/{role_id}", method: "GET", params: [{name: "role_id", type: "path"}]}
+  - {url: "/admin/security/roles/log", method: "GET"}
+  - {url: "/admin/billing/charge", method: "POST"}
+  - {url: "/one/flat/list", method: "GET"}
+  - {url: "/v2/api/content/authors/{name}", method: "GET", params: [{name: "name", type: "path"}]}
+  - {url: "/v2/api/content/authors/{name}", method: "PUT", params: [{name: "name", type: "path"}]}
+  - {url: "/v2/api/info/about", method: "GET"}
+  - {url: "/shop/pets/cats/", method: "GET"}
+  - {url: "/tools/inner/log/tail", method: "GET"}
