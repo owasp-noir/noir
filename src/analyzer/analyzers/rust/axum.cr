@@ -48,7 +48,7 @@ module Analyzer::Rust
     # legacy fallback the regex analyzer used. `any` covers
     # `axum::routing::any(handler)` — a verb-agnostic registration
     # commonly used for WebSocket upgrades and reverse-proxy fallbacks.
-    HTTP_VERBS = Set{"get", "post", "put", "delete", "patch", "head", "options", "trace", "any", "query"}
+    HTTP_VERBS = Set{"get", "post", "put", "delete", "patch", "head", "options", "trace", "connect", "any", "query"}
 
     # Generic services have no method filter. A tower-http filesystem
     # fallback has its own method check before it serves a file.
@@ -234,7 +234,7 @@ module Analyzer::Rust
                     endpoint.handler = attach_cached_handler_context(endpoint, context)
                   else
                     name = handler_name
-                    if bindings.inline_modules? && (qualified = inline_reference(node, name, source)) && function_index.has_key?(qualified)
+                    if bindings.inline_modules? && (qualified = inline_reference(node, name, source, bindings.immutable)) && function_index.has_key?(qualified)
                       name = qualified
                     end
                     endpoint.handler = attach_handler_context(endpoint, function_index, source, path, name, include_callee, handler_context_cache)
@@ -657,10 +657,10 @@ module Analyzer::Rust
 
     private def inline_factory(fn : RouterNode, ref : String, source : String, bindings : RouterBindings) : String?
       functions = bindings.functions || return
-      local = inline_reference(fn, ref, source) || return
+      local = inline_reference(fn, ref, source, bindings.immutable) || return
       return local if functions.has_key?(local)
       if (imported = bindings.resolve_import(fn, ref)) && imported != ref
-        qualified = inline_reference(fn, imported, source) || return
+        qualified = inline_reference(fn, imported, source, bindings.immutable) || return
         return qualified if functions.has_key?(qualified)
       end
       # Block-local functions are not in the top-level function index.
@@ -669,10 +669,10 @@ module Analyzer::Rust
 
     # Rust paths are relative to the enclosing module. Keep the full path
     # in the mount queue so sibling modules can both expose `router()`.
-    private def inline_reference(node : RouterNode, ref : String, source : String) : String?
+    private def inline_reference(node : RouterNode, ref : String, source : String, scopes : Noir::RustBindings? = nil) : String?
       return ref.lchop("crate::") if ref.starts_with?("crate::")
       modules = [] of String
-      while parent = Noir::TreeSitter.parent(node)
+      while parent = (scopes ? scopes.lexical_parent(node) : Noir::TreeSitter.parent(node))
         node = parent
         next unless Noir::TreeSitter.rust_node_type(node) == "mod_item"
         ident = Noir::TreeSitter.field(node, "name") || return
@@ -762,7 +762,7 @@ module Analyzer::Rust
         return if named.size < 2
         path = resolve_rust_str(named[0], source, file_path)
         return unless path
-        {path, decode_handler(resolve_method_router(named[1], source, bindings, router_functions), source)}
+        {path, decode_handler(resolve_method_router(named[1], source, bindings, router_functions), source, bindings)}
       when "route_service", "nest_service"
         named = named_arguments(call)
         return if named.empty?
@@ -954,17 +954,18 @@ module Analyzer::Rust
     # callee / AI-context output does not leak one method's body onto
     # its sibling method at the same path. Falls
     # back to a single GET endpoint when the shape doesn't match.
-    private def decode_handler(node : LibTreeSitter::TSNode, source : String) : Array(Tuple(String, String?))
+    private def decode_handler(node : LibTreeSitter::TSNode, source : String, bindings : RouterBindings) : Array(Tuple(String, String?))
       handlers = [] of Tuple(String, String?)
 
       cursor = node
       while Noir::TreeSitter.rust_node_type(cursor) == "call_expression"
         fn_node = Noir::TreeSitter.field(cursor, "function")
         break unless fn_node
+        fn_node = unwrap_generic_function(fn_node)
         case Noir::TreeSitter.rust_node_type(fn_node)
         when "identifier", "scoped_identifier"
           # Innermost: `get(handler)`, `query(handler)`, `on(MethodFilter::QUERY, handler)`, or aide's `get_with(handler, op)`.
-          call_name = Noir::TreeSitter.node_text(fn_node, source).split("::").last
+          call_name = method_constructor_name(fn_node, source, bindings) || break
           if on_method_filter_call?(call_name)
             verbs, handler_name = extract_on_call(cursor, source)
             verbs.reverse_each do |verb|
@@ -1008,6 +1009,24 @@ module Analyzer::Rust
       handlers
     end
 
+    # Resolve function values at their declaration sites, then expand a lexical
+    # import. Module aliases and generic calls preserve the constructor name.
+    private def method_constructor_name(node : RouterNode, source : String, bindings : RouterBindings) : String?
+      node = bindings.immutable.resolve(node)
+      return if bindings.immutable.locally_bound?(node)
+      return unless Noir::TreeSitter.rust_node_type(node).in?("identifier", "scoped_identifier")
+      ref = Noir::TreeSitter.node_text(node, source)
+      target = bindings.resolve_import(node, ref, callable: true) || return
+      if target != ref
+        full = target.lchop("::")
+        return unless full.starts_with?("axum::routing::") || full.starts_with?("axum::handler::") || full.starts_with?("aide::axum::routing::") || full.starts_with?("axum_codec::routing::")
+      else
+        local = bindings.inline_modules? ? inline_reference(node, ref, source, bindings.immutable) : ref
+        return if bindings.functions.try { |functions| local && functions.has_key?(local) }
+      end
+      target.rpartition("::")[2]
+    end
+
     # `.route("/p", submit)` with `let submit = post(h);`, or
     # `.route("/p", login_routes())` with `fn login_routes() -> MethodRouter { post(h) }`:
     # the method router the name stands for, read from this file. Let aliases
@@ -1027,14 +1046,18 @@ module Analyzer::Rust
           node = bindings.lookup(node).try(&.value) || break
         when "call_expression"
           fn_node = Noir::TreeSitter.field(node, "function") || break
+          fn_node = bindings.immutable.resolve(unwrap_generic_function(fn_node))
+          break if bindings.immutable.locally_bound?(fn_node)
+          if method_name = method_constructor_name(fn_node, source, bindings)
+            break if normalize_method_verb(method_name) || on_method_filter_call?(method_name)
+          end
           unless Noir::TreeSitter.rust_node_type(fn_node) == "identifier"
             node = wrapped_router(node, source) || break
             next
           end
           name = Noir::TreeSitter.node_text(fn_node, source)
-          break if normalize_method_verb(name) || on_method_filter_call?(name)
           if bindings.inline_modules?
-            name = inline_reference(fn_node, name, source) || break
+            name = inline_reference(fn_node, name, source, bindings.immutable) || break
           end
           body = router_functions[name]? || break
           node = block_tail_expression(body) || break
@@ -1124,7 +1147,7 @@ module Analyzer::Rust
           text = Noir::TreeSitter.node_text(node, source)
           leaf = text.split("::").last
           case leaf.upcase
-          when "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE", "QUERY"
+          when "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE", "CONNECT", "QUERY"
             verbs << leaf.upcase
           when "ALL"
             verbs << "ANY"
@@ -2165,11 +2188,11 @@ module Analyzer::Rust
 
       # `use` declarations in a block take precedence over the module's,
       # and imports in the parent module are not inherited.
-      def resolve_import(node : RouterNode, ref : String) : String?
+      def resolve_import(node : RouterNode, ref : String, *, callable = false) : String?
         return ref if ref.starts_with?("::")
         head, _, tail = ref.partition("::")
         scopes = @imports ||= {} of ByteRange => Noir::RustUseImports::Imports
-        while parent = Noir::TreeSitter.parent(node)
+        while parent = immutable.lexical_parent(node)
           node = parent
           kind = Noir::TreeSitter.rust_node_type(node)
           if tail.empty? && kind.in?("function_item", "closure_expression")
@@ -2190,7 +2213,7 @@ module Analyzer::Rust
           # A re-parsed function slice lacks the module's use declarations.
           imports = scopes[key] ||= (kind == "source_file" ? @file_imports : nil) || Noir::RustUseImports.parse(node, @source)
           return if tail.empty? && kind == "block" && (imports.fns.has_key?(head) || imports.ambiguous_fns.includes?(head))
-          return if imports.ambiguous.includes?(head) || imports.declared_types.includes?(head) || imports.mods.includes?(head)
+          return if imports.ambiguous.includes?(head) || imports.declared_types.includes?(head) || (imports.mods.includes?(head) && !(callable && tail.empty?))
           if imported = imports.names[head]?
             return tail.empty? ? imported : "#{imported}::#{tail}"
           end
