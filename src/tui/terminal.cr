@@ -24,6 +24,42 @@ module Noir::TUI
     abstract def read_key : Input?
   end
 
+  # The Windows console uses ReadConsoleW, which ignores descriptor timeouts.
+  # Keep a single outstanding read across idle resize checks and a lone Esc.
+  class TimedConsoleInput
+    property read_timeout : Time::Span?
+    @result = Channel(UInt8 | Exception?).new(1)
+    @waiting = false
+
+    def initialize(@input : IO)
+    end
+
+    def read_byte : UInt8?
+      unless @waiting
+        @waiting = true
+        spawn do
+          @result.send(@input.read_byte)
+        rescue ex
+          @result.send(ex)
+        end
+      end
+
+      result = if delay = @read_timeout
+                 select
+                 when byte = @result.receive
+                   byte
+                 when timeout(delay)
+                   raise IO::TimeoutError.new("Console read timed out")
+                 end
+               else
+                 @result.receive
+               end
+      @waiting = false
+      raise result if result.is_a?(Exception)
+      result
+    end
+  end
+
   class StandardTerminal
     include Terminal
 
@@ -32,6 +68,14 @@ module Noir::TUI
 
     def initialize(@input : IO::FileDescriptor = STDIN, @output : IO::FileDescriptor = STDOUT)
     end
+
+    {% if flag?(:win32) %}
+      private getter reader : TimedConsoleInput { TimedConsoleInput.new(@input) }
+    {% else %}
+      private def reader : IO::FileDescriptor
+        @input
+      end
+    {% end %}
 
     def interactive? : Bool
       @input.tty? && @output.tty?
@@ -48,12 +92,12 @@ module Noir::TUI
     end
 
     def raw(& : -> Nil) : Nil
-      previous = @input.read_timeout
+      previous = reader.read_timeout
       restore_on_terminate
       begin
         # A bounded wait lets an idle browser notice a resize without
         # installing a process-wide window-change signal handler.
-        @input.read_timeout = 200.milliseconds
+        reader.read_timeout = 200.milliseconds
         @input.raw do
           @output << "\e[?1049h\e[?25l"
           yield
@@ -61,7 +105,7 @@ module Noir::TUI
           leave_screen
         end
       ensure
-        @input.read_timeout = previous
+        reader.read_timeout = previous
         Process.restore_interrupts!
       end
     end
@@ -98,7 +142,7 @@ module Noir::TUI
     end
 
     private def next_key : Input?
-      byte = @pending || @input.read_byte
+      byte = @pending || reader.read_byte
       @pending = nil
       return unless byte
       return escape_key if byte == 0x1b
@@ -117,7 +161,7 @@ module Noir::TUI
       bytes = Bytes.new(length)
       bytes[0] = first
       (1...length).each do |i|
-        byte = @input.read_byte || return Key::Unknown
+        byte = reader.read_byte || return Key::Unknown
         unless byte.in?(0x80..0xbf)
           @pending = byte
           return Key::Unknown
@@ -133,9 +177,9 @@ module Noir::TUI
     # Escape can be a key on its own. Wait briefly for a CSI or SS3
     # sequence, preserving an ordinary key typed right after Escape.
     private def escape_key : Key
-      previous = @input.read_timeout
-      @input.read_timeout = 50.milliseconds
-      prefix = @input.read_byte
+      previous = reader.read_timeout
+      reader.read_timeout = 50.milliseconds
+      prefix = reader.read_byte
       unless prefix == '['.ord || prefix == 'O'.ord
         @pending = prefix
         return Key::Escape
@@ -143,7 +187,7 @@ module Noir::TUI
 
       code = String.build do |io|
         16.times do
-          byte = @input.read_byte || break
+          byte = reader.read_byte || break
           io.write_byte(byte)
           break if byte.in?(0x40..0x7e)
         end
@@ -160,7 +204,7 @@ module Noir::TUI
     rescue IO::TimeoutError
       Key::Escape
     ensure
-      @input.read_timeout = previous
+      reader.read_timeout = previous
     end
   end
 end

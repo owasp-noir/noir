@@ -1,6 +1,26 @@
 require "spec"
 require "../../../src/tui/terminal"
 
+describe Noir::TUI::TimedConsoleInput do
+  it "reuses the pending console read after timeouts without dropping a key" do
+    input, keyboard = IO.pipe
+    begin
+      reader = Noir::TUI::TimedConsoleInput.new(input)
+      reader.read_timeout = 5.milliseconds
+      2.times { expect_raises(IO::TimeoutError) { reader.read_byte } }
+      keyboard << "ab"
+      keyboard.close
+      reader.read_timeout = 3.seconds
+      reader.read_byte.should eq('a'.ord)
+      reader.read_byte.should eq('b'.ord)
+      reader.read_byte.should be_nil
+    ensure
+      input.close
+      keyboard.close
+    end
+  end
+end
+
 describe Noir::TUI::StandardTerminal do
   it "decodes UTF-8 and skips invalid bytes without swallowing the next command" do
     input, keyboard = IO.pipe
