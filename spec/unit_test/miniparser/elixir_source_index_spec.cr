@@ -55,6 +55,65 @@ describe "Elixir definitions" do
 end
 
 describe "Elixir literal values" do
+  it "distinguishes hex bytes from legacy braced codepoints and stops at the first non-hex digit" do
+    index = Noir::ElixirSourceIndex.parse(<<-'EX')
+      label "\xAz\x41b"
+      label '\x{e9}'
+      label ~s|\x{1F431}\xC3\xA9|
+      label "\x5cx41\u005cn"
+      label "\xFF"
+      EX
+    index.calls.map(&.literal(0)).should eq(["\nzAb", "é", "🐱é", "\\x41\\n", nil])
+  end
+
+  it "decodes quoted keyword names without accepting dynamic keys" do
+    index = Noir::ElixirSourceIndex.parse(<<-'EX')
+      label "na\x{6D}e": 1, "한\xEA\xB8\x80": 2, "#{key}": 3
+      EX
+    index.calls.first.options.keys.should eq(["name", "한글"])
+  end
+
+  it "keeps the sigil delimiter separate from a braced codepoint" do
+    index = Noir::ElixirSourceIndex.parse(<<-'EX')
+      label ~s{a\u{41\}\x{42\}b}
+      label ~s{\u0041\x42\}}
+      label ~s{\\u{41\}}
+      label ~S{\u{41\}}
+      label ~s|\u{41}|
+      label "after"
+      EX
+    index.calls.map(&.literal(0)).should eq(["aABb", "AB}", "\\u{41}", "\\u{41}", "A", "after"])
+  end
+
+  it "decodes each segment once without treating an interpolation as literal text" do
+    index = Noir::ElixirSourceIndex.parse(<<-'EX')
+      label ~s{한\u{41\}#{render(name)}\x{1F431\}}
+      EX
+    arg = index.calls.first.args.first
+    arg.literal.should be_nil
+    arg.interpolate { |expression| "[#{expression}]" }.should eq("한A[render(name)]🐱")
+    index.calls.last.target.should eq("render")
+  end
+
+  it "rejects incomplete or invalid escapes without losing the following literal" do
+    [
+      %q(~s{\u{41}}), %q(~s{\u{DFFF\}}), %q(~s{\x{110000\}}),
+      %q("\x{0000000}"), %q("\u123"), %q("\xC3"), %q("\xGG"),
+    ].each do |value|
+      index = Noir::ElixirSourceIndex.parse(%(label(#{value})\nlabel("ok")))
+      index.calls.map(&.literal(0)).should eq([nil, "ok"])
+    end
+  end
+
+  it "handles escaped controls, UTF-8 and line continuations" do
+    index = Noir::ElixirSourceIndex.parse(<<-'EX')
+      label "\0\a\b\d\e\f\n\r\s\t\v\q\한"
+      EX
+    index.calls.first.literal(0).should eq("\0\a\b\u007f\e\f\n\r \t\vq한")
+    source = "label(\"a\\\nb\\\r\nc\\\rd\")"
+    Noir::ElixirSourceIndex.parse(source).calls.first.literal(0).should eq("abc\rd")
+  end
+
   it "decodes codepoints and byte escapes once while retaining the source spelling" do
     index = Noir::ElixirSourceIndex.parse(<<-'EX')
       label "한\xC3\xA9\u0061\u{1F431}"

@@ -214,6 +214,14 @@ static bool scan_quoted_content(TSLexer *lexer, const QuotedContentInfo *info) {
           // We need to know about the newline to correctly recognise
           // heredoc end delimiter, so we intentionally ignore
           // escaping
+        } else if (info->token_type == QUOTED_CONTENT_I_CURLY &&
+                   (lexer->lookahead == 'u' || lexer->lookahead == 'x')) {
+          // noir local patch: in ~s{\u{41\}} the sigil handles \} before
+          // decoding the codepoint. Keep the prefix as content so the
+          // grammar can still recognize the escaped delimiter separately.
+          advance(lexer);
+          if (lexer->lookahead != '{') return has_content;
+          advance(lexer);
         } else if (info->supports_interpol ||
                    lexer->lookahead == info->end_delimiter) {
           return has_content;

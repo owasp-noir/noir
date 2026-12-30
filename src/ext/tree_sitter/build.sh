@@ -73,7 +73,7 @@ fi
 # `scanner.c` (hand-written custom lexer for context-sensitive tokens) —
 # Go does not, so we compile scanner.c only when the file exists.
 # Local patches to re-apply when re-vendoring (grep "noir local patch"):
-#   elixir/scanner.c              consume paired backslashes in raw sigils.
+#   elixir/scanner.c              handle raw backslashes and braced sigil escapes.
 #   rust/parser.c                 allow separators after the first hex digit in braced Unicode escapes.
 #   kotlin/scanner.c              stack_push fails the token instead of abort().
 #   typescript,tsx/scanner.c      point #include at ts_common/scanner.h.
