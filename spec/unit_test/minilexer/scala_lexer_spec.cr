@@ -199,6 +199,78 @@ describe Noir::ScalaLexer do
     end
   end
 
+  describe "interpolation escapes" do
+    it "keeps dollar-escaped quotes and comment markers inside one string" do
+      {"s", "f", "raw", "custom"}.each do |prefix|
+        src = "wrap(#{prefix}\"a $\"/* } ( //$\" b\"); after()"
+        lexer = Noir::ScalaLexer.new(src)
+        lexer.skip_ranges.should eq([src.index!('"')..src.index!("); after") - 1])
+        lexer.matching_delimiter(src.index!('(')).should eq(src.index!("); after"))
+        lexer.code.join.should eq(src)
+        lexer.masked.join.should end_with("); after()")
+      end
+    end
+
+    it "preserves nested holes between escaped quotes" do
+      src = %(s"${s"$"${label(n)}$""} end")
+      lexer = Noir::ScalaLexer.new(src)
+      lexer.skip_ranges.should eq([1..src.size - 1])
+      lexer.masked.join.should contain("{label(n)}")
+      lexer.masked.count('{').should eq(2)
+      lexer.masked.count('}').should eq(2)
+    end
+
+    it "allows a plain dollar or an escaped pair just before the closing quote" do
+      {"\"$\"", "s\"$$\"", "s\"$$$$\"", "s\"$$$\"name$\"\""}.each do |expr|
+        lexer = Noir::ScalaLexer.new("#{expr} + next()")
+        lexer.skip_ranges.should eq([expr.index!('"')..expr.size - 1])
+        lexer.masked.join.strip.should eq("+ next()")
+      end
+    end
+
+    it "recognizes interpolation after a backslash in raw paths" do
+      src = %(raw"C:\\${folder("docs")}\\$${literal}")
+      lexer = Noir::ScalaLexer.new(src)
+      lexer.code.join.should eq(src)
+      lexer.skip_ranges.should eq([3..src.size - 1])
+      lexer.masked.join.strip.should eq("{folder(      )}")
+    end
+  end
+
+  describe "source line boundaries" do
+    it "resumes scanning after standalone CR in a comment or an incomplete string" do
+      {"// comment", "\"missing quote", "\"trailing\\\\"}.each do |text|
+        src = "#{text}\rnext(42)"
+        lexer = Noir::ScalaLexer.new(src)
+        lexer.masked.join.should end_with("\rnext(42)")
+        lexer.code.join.should end_with("\rnext(42)")
+        lexer.in_code?(src.index!("next")).should be_true
+      end
+    end
+
+    it "ends interpolation comments on CR, LF and CRLF" do
+      {"\r", "\n", "\r\n"}.each do |newline|
+        src = "s\"${ // }#{newline} value() }\""
+        lexer = Noir::ScalaLexer.new(src)
+        lexer.masked.join.should contain("#{newline} value() }")
+        lexer.skip_ranges.should eq([1..src.size - 1])
+      end
+    end
+
+    it "renders both views like String#lines regardless of which one is requested first" do
+      {"", "\n", "\n\n", "\r\n\r\n", "\r\r\n", "a\r", "x\0y\nz",
+       "a\nval 값 = \"🚀한글\" // π\r\n\n", "一\n" + "😀" * 1024, "/* 가 */\nabc"}.each do |src|
+        lexer = Noir::ScalaLexer.new(src)
+        lexer.masked_lines.should eq(lexer.masked.join.lines)
+        lexer.code_lines.should eq(lexer.code.join.lines)
+
+        other = Noir::ScalaLexer.new(src)
+        other.code_lines.should eq(lexer.code_lines)
+        other.masked_lines.should eq(lexer.masked_lines)
+      end
+    end
+  end
+
   describe "string interpolation holes" do
     # There was no interpolation state at all: the first `"` inside `${…}`
     # closed the literal, so the hole's expression was lexed as code and the
