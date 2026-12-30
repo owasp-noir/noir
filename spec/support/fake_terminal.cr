@@ -4,19 +4,22 @@ require "../../src/tui/terminal"
 class FakeTerminal
   include Noir::TUI::Terminal
 
-  getter lines = [] of String
+  getter frames = [] of Array(String)
   getter? raw_active = false
   getter keys_read = 0
+  property size : Noir::TerminalSize
+  @keys : Array(Noir::TUI::Input)
 
-  def initialize(@keys : Array(Char), @fail = false)
+  def initialize(keys, @fail = false, @size = Noir::TerminalSize.new)
+    @keys = keys.map(&.as(Noir::TUI::Input))
   end
 
   def interactive? : Bool
     true
   end
 
-  def puts(line : String) : Nil
-    @lines << line
+  def draw(lines : Array(String)) : Nil
+    @frames << lines
   end
 
   def raw(& : -> Nil) : Nil
@@ -28,7 +31,7 @@ class FakeTerminal
     end
   end
 
-  def read_key : Char?
+  def read_key : Noir::TUI::Input?
     raise IO::Error.new("read failed") if @fail
     key = @keys.shift?
     @keys_read += 1 if key

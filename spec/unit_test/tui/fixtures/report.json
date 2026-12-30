@@ -1,0 +1,34 @@
+{
+  "endpoints": [
+    {
+      "method": "GET", "url": "/books", "protocol": "http", "kind": "", "internal": false,
+      "params": [{"name": "page", "param_type": "query", "value": "", "tags": []}],
+      "details": {"technology": "go_gin", "code_paths": [{"path": "books.go", "line": 12}]},
+      "tags": [{"name": "catalog", "description": "", "tagger": "example"}], "callees": []
+    },
+    {
+      "method": "POST", "url": "/books", "protocol": "http", "kind": "", "internal": false,
+      "params": [
+        {"name": "title", "param_type": "json", "value": "", "tags": [], "schema": {"data_type": "string"}, "required": true},
+        {"name": "cover", "param_type": "json", "value": "", "tags": [], "schema": {"data_type": "string", "enum": ["hard", "soft"]}, "required": false}
+      ],
+      "details": {
+        "technology": "go_gin", "technologies": ["go_gin", "oas3"],
+        "code_paths": [{"path": "books.go", "line": 18}, {"path": "openapi.yml"}]
+      },
+      "tags": [{"name": "catalog", "description": "", "tagger": "example"}], "callees": []
+    },
+    {
+      "method": "GET", "url": "/books/{id}", "protocol": "http", "kind": "", "internal": false,
+      "params": [], "details": {"technology": "oas3"}, "tags": [], "callees": []
+    },
+    {
+      "method": "POST", "url": "/authors", "protocol": "http", "kind": "", "internal": false,
+      "params": [], "details": {"technology": "oas3"}, "tags": [], "callees": []
+    },
+    {
+      "method": "GET", "url": "/도서관", "protocol": "http", "kind": "", "internal": false,
+      "params": [], "details": {}, "tags": [], "callees": []
+    }
+  ]
+}

@@ -8,7 +8,7 @@ private def open_report(content : String) : Array(String)
     terminal = FakeTerminal.new(['q'])
     Noir::CLI::TuiCommand.run(["--from", report.path], terminal)
     terminal.raw_active?.should be_false
-    terminal.lines
+    terminal.frames.first
   ensure
     report.delete
   end
@@ -19,11 +19,11 @@ describe Noir::CLI::TuiCommand do
 
   it "shows how many endpoints a saved json report holds" do
     open_report({"endpoints" => endpoints}.to_json)
-      .should eq(["2 endpoints loaded. Press q to quit."])
+      .first.should contain("1/2")
   end
 
   it "reads a jsonl report" do
     open_report(endpoints.map(&.to_json).join('\n'))
-      .should eq(["2 endpoints loaded. Press q to quit."])
+      .first.should contain("1/2")
   end
 end
