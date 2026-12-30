@@ -37,8 +37,7 @@ module Noir::TUI
       elsif key.is_a?(Char) && Filters::LABELS.has_key?(key)
         @filters.start(key)
       elsif key == 'r'
-        @filters.clear
-        refilter
+        refilter if @filters.clear
       else
         @selection = destination(key, @selection, @matches.size - 1)
       end

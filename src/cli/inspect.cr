@@ -812,6 +812,14 @@ module Noir::CLI::Inspect
     # Read once per query by `with_gateway_rules`: a rule covers routes other
     # than its own row, so one endpoint alone cannot say.
     gateway_rules : Array(GatewayRule)? = nil do
+    # Query flags and interactive filters share the same input rules.
+    # Keep literal spaces and commas inside a single route pattern.
+    def self.split_value(value : String?, *, single_pattern : Bool) : Array(String)
+      return [] of String if value.nil?
+      return value.blank? ? [] of String : [value] if single_pattern
+      value.split(',').map(&.strip).reject(&.empty?)
+    end
+
     # Structured route criteria. Callers supply OR lists, with one list
     # per repeated seen-in condition. URL and path are literal patterns.
     def self.routes(*, methods = [] of String, url : String? = nil, path : String? = nil,

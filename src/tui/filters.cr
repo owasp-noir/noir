@@ -7,7 +7,7 @@ module Noir::TUI
   class Filters
     LABELS = {'/' => "Route", 'm' => "Method", 't' => "Tech", '#' => "Tag"}
 
-    @values = {} of Char => String
+    @values = {} of Char => Array(String)
     @editing : Char?
     @draft = ""
 
@@ -17,7 +17,7 @@ module Noir::TUI
 
     def start(key : Char) : Nil
       @editing = key
-      @draft = @values[key]? || ""
+      @draft = list(key).join(", ")
     end
 
     # True if the list needs to be filtered again.
@@ -28,7 +28,8 @@ module Noir::TUI
         @editing = nil
       when '\r', '\n'
         @editing = nil
-        value = @draft.strip
+        value = Noir::CLI::Inspect::Filters.split_value(@draft, single_pattern: field == '/')
+        return false if value == list(field)
         if value.empty?
           @values.delete(field)
         else
@@ -45,13 +46,15 @@ module Noir::TUI
       false
     end
 
-    def clear : Nil
+    def clear : Bool
+      return false if @values.empty?
       @values.clear
+      true
     end
 
     def summary : String?
       return if @values.empty?
-      @values.join("  ") { |field, value| "#{LABELS[field]}=#{value}" }
+      @values.join("  ") { |field, value| "#{LABELS[field]}=#{value.join(", ")}" }
     end
 
     def prompt : String?
@@ -62,7 +65,7 @@ module Noir::TUI
     def matching_indices(endpoints : Array(Endpoint)) : Array(Int32)
       return (0...endpoints.size).to_a if @values.empty?
       filters = Noir::CLI::Inspect::Filters.routes(
-        methods: list('m'), url: @values['/']?, techs: list('t')
+        methods: list('m'), url: list('/').first?, techs: list('t')
       ).copy_with(tags: list('#'))
       matches = [] of Int32
       endpoints.each_with_index do |endpoint, index|
@@ -72,7 +75,7 @@ module Noir::TUI
     end
 
     private def list(key : Char) : Array(String)
-      @values[key]?.to_s.split(',').map(&.strip).reject!(&.empty?)
+      @values[key]? || [] of String
     end
   end
 end

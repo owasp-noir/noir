@@ -132,9 +132,7 @@ module Noir::CLI::QueryCommand
 
   # A comma list is OR, except for the one-pattern flags.
   private def self.split_value(flag : String, value : String?) : Array(String)
-    return [] of String if value.nil?
-    return value.blank? ? [] of String : [value] if SINGLE_PATTERN_FLAGS.includes?(flag)
-    value.split(',').map(&.strip).reject(&.empty?)
+    Inspect::Filters.split_value(value, single_pattern: SINGLE_PATTERN_FLAGS.includes?(flag))
   end
 
   # `--exclude protocol=cli` is the `--protocol cli` filter, kept apart so

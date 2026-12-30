@@ -81,6 +81,35 @@ describe "Noir::TUI filters" do
     frame[2].should start_with("> POST    /books")
   end
 
+  it "retains literal route spaces and removes blank routes" do
+    apply = "/ books \r"
+    terminal = FakeTerminal.new((apply + "/\u0015   \rq").chars)
+    browser.run(terminal)
+    terminal.frames[apply.size].first.should contain("0/5 matches")
+    terminal.frames[apply.size][1].should eq("Route= books ")
+    terminal.frames.last.should eq(terminal.frames.first)
+  end
+
+  it "discards empty alternatives and removes a list with only separators" do
+    apply = "m, get,, post ,\rt , ,\r#,,\r"
+    terminal = FakeTerminal.new((apply + "m\u0015 , ,\rq").chars)
+    browser.run(terminal)
+    terminal.frames[apply.size][1].should eq("Method=get, post")
+    terminal.frames.last.should eq(terminal.frames.first)
+  end
+
+  it "skips redundant searches on reset and unchanged edits" do
+    filters = Noir::TUI::Filters.new
+    filters.clear.should be_false
+    filters.start('m')
+    "get".each_char { |key| filters.edit(key) }
+    filters.edit('\r').should be_true
+    filters.start('m')
+    filters.edit(',')
+    filters.edit('\r').should be_false
+    filters.clear.should be_true
+  end
+
   it "edits a prior value, cancels without applying and clears one criterion" do
     keys = "/books\rmget\rm\u0015post\r".chars
     terminal = FakeTerminal.new(keys + ['/', 'q', Noir::TUI::Key::Escape, 'm', '\u0015', '\r', 'q'])
