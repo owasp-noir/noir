@@ -1,0 +1,12 @@
+# Apps whose place no `map` with a constant tells. The counts are exact: `/guide`,
+# `/login`, `/listed`, `/loop`, `/local`, `/built-login`, `/self-login` and
+# `/routed-login` are served below a path only, and stay unreported.
+fixture: fixtures/ruby/sinatra_extensions_unplaced/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - {url: "/own", method: "GET"}
+  # Of the app that is mapped, and of middleware of an app at `/`.
+  - {url: "/api/status", method: "GET"}
+  - {url: "/health", method: "GET"}
+  # Used at `/`, beside the variables.
+  - {url: "/first", method: "GET"}
