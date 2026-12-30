@@ -2,13 +2,17 @@ require "spec"
 require "../../../src/tui/terminal"
 
 describe Noir::TUI::StandardTerminal do
-  it "reads bytes that are not UTF-8 without raising" do
+  it "decodes UTF-8 and skips invalid bytes without swallowing the next command" do
     input, keyboard = IO.pipe
     begin
+      keyboard << "도📚"
       keyboard.write(Bytes[0xff, 0xc3, 'q'.ord])
       keyboard.close
       terminal = Noir::TUI::StandardTerminal.new(input)
-      Array.new(3) { terminal.read_key }.should eq(['\u00ff', '\u00c3', 'q'])
+      terminal.read_key.should eq('도')
+      terminal.read_key.should eq('📚')
+      2.times { terminal.read_key.should eq(Noir::TUI::Key::Unknown) }
+      terminal.read_key.should eq('q')
       terminal.read_key.should be_nil
     ensure
       input.close
