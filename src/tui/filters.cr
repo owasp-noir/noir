@@ -37,7 +37,9 @@ module Noir::TUI
         end
         return true
       when '\u007f', '\b'
-        @draft = @draft.rchop
+        if last = @draft.graphemes.last?
+          @draft = @draft.byte_slice(0, @draft.bytesize - last.bytesize)
+        end
       when '\u0015' # Ctrl-U
         @draft = ""
       when Char
@@ -54,7 +56,11 @@ module Noir::TUI
 
     def summary : String?
       return if @values.empty?
-      @values.join("  ") { |field, value| "#{LABELS[field]}=#{value.join(", ")}" }
+      descriptions.join("  ")
+    end
+
+    def descriptions : Array(String)
+      @values.map { |field, value| "#{LABELS[field]}=#{value.join(", ")}" }
     end
 
     def prompt : String?

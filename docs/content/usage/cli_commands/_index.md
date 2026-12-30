@@ -471,11 +471,27 @@ A completed report exits with 0 even when requests differ. Source path validatio
 `noir tui` opens a saved JSON or JSONL report in the terminal. It reads that file only and does not scan, so it works offline.
 
 ```bash
-noir scan ./app -f json -o report.json
+noir scan . -f json -o report.json
 noir tui --from report.json
 ```
 
-It shows the number of endpoints; press `q` to quit. It needs an interactive terminal, and exits with 2 when input or output is redirected or the report cannot be read.
+The list shows your position, the HTTP method, route and available technologies. For example, type `/`, enter `books` and press Enter. Then press `m`, type `POST` and press Enter to see POST routes containing `books`. The header shows how many endpoints match out of the full report.
+
+- **↑ / ↓ or `k` / `j`**  Move one row. In details or help, scroll one line.
+- **Page Up / Page Down or `b` / Space**  Move one page.
+- **Home / End or `g` / `G`**  Jump to the beginning or end.
+- **`/`, `m`, `t`, `#`**  Edit the route, method, technology or tag filter.
+- **Enter / Esc while editing**  Apply the change or cancel it. Backspace deletes one character. Ctrl-U clears the input.
+- **`r`**  Reset all filters, including when there are no matches.
+- **Enter in the list**  Open the selected endpoint. Esc or Backspace returns to the same list position.
+- **`?`**  Toggle keyboard help in the list or details. The top of the help page shows all active filters, even when the list is too narrow to display them.
+- **`q`**  Quit outside the editor. Ctrl-C and Ctrl-D work in any view.
+
+Filters use the same rules as `noir query`. A route is a substring or a glob such as `*/books/*`. Separate alternative methods, technologies or tags with commas. An endpoint must match every active filter. To remove one filter, clear its input and press Enter.
+
+Details show request field names, locations, types, enum choices and source paths with line numbers when available. A field marked `requiredness unknown` has no recorded requirement. An `optional` field is explicitly marked as such.
+
+Both stdin and stdout must be terminals. If either is redirected, Noir prints a diagnostic to stderr and exits with code 2. An unreadable or invalid report also exits with code 2. For scripts, use `noir query --from report.json`.
 
 ## List
 

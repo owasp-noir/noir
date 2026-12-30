@@ -195,3 +195,136 @@ describe "Noir::TUI endpoint details" do
     terminal.frames.last.should eq(terminal.frames[-2])
   end
 end
+
+# Change the size while the session is waiting for a key, before a resize event.
+private class ResizingTerminal < FakeTerminal
+  property sizes = [] of Noir::TerminalSize
+
+  def read_key : Noir::TUI::Input?
+    @size = @sizes.shift? || @size
+    super
+  end
+end
+
+describe "Noir::TUI layout" do
+  it "fits a narrow screen, keeps the selected row on resize and survives a tiny window" do
+    session = browser
+    session.handle('G')
+    wide = session.screen(Noir::TerminalSize.new)
+    narrow = session.screen(Noir::TerminalSize.new(12, 3))
+    narrow.size.should eq(3)
+    narrow[0].should eq("5/5")
+    narrow[1].should eq("> GET /도서")
+    session.screen(Noir::TerminalSize.new(1, 1)).should eq(["q"])
+    session.handle('k')
+    session.screen(Noir::TerminalSize.new(0, 0)).should be_empty
+    session.screen(Noir::TerminalSize.new).should eq(wide)
+  end
+
+  it "uses the new viewport for keys that arrive with a resize" do
+    normal = Noir::TerminalSize.new(36, 4)
+    tiny = Noir::TerminalSize.new(8, 2)
+    terminal = ResizingTerminal.new("/xqQy\u0003".chars, size: normal)
+    terminal.sizes = [normal, tiny, tiny, tiny, normal]
+    browser.run(terminal)
+    terminal.frames[2].first.should contain("Ctrl-C")
+    terminal.frames.last.last.should contain("Route> y_")
+
+    page = ResizingTerminal.new([Noir::TUI::Key::PageDown, 'q'])
+    page.sizes = [normal]
+    browser.run(page)
+    page.frames.last.first.should eq("3/5")
+  end
+
+  it "lists every active condition in help when the summary is clipped" do
+    terminal = FakeTerminal.new("/books\rmPOST\rtoas3\r#catalog\r??q".chars, size: Noir::TerminalSize.new(28, 6))
+    browser.run(terminal)
+    terminal.frames.last[1].should end_with("... ?")
+    help = terminal.frames[-2]
+    help.first.should start_with("Keyboard help")
+    help[1..4].should eq(["Route=books", "Method=POST", "Tech=oas3", "Tag=catalog"])
+    terminal.frames.last.should eq(terminal.frames[-3])
+  end
+
+  it "keeps the end of the details in view on width and height changes" do
+    session = browser
+    "j\r".each_char { |key| session.handle(key) }
+    session.screen(Noir::TerminalSize.new(60, 5))
+    session.handle('G')
+    session.screen(Noir::TerminalSize.new(60, 5)).should contain("  openapi.yml")
+    session.screen(Noir::TerminalSize.new(12, 5))[1..-2].join.should end_with("openapi.yml")
+    session.screen(Noir::TerminalSize.new(12, 4))[1..-2].join.should end_with("openapi.yml")
+  end
+
+  it "anchors the first visible content when earlier lines rewrap" do
+    page = Noir::TUI::Page.new("Title", ["a" * 45, "가나다라마바사아자차카타파하", "tail", "end"])
+    page.screen(24, 2)
+    page.offset = 3
+    page.screen(24, 2)[1].should eq("파하")
+    page.screen(12, 2)[1].should eq("파하")
+  end
+
+  it "remembers a logical position across consecutive resizes and a full-page view" do
+    page = Noir::TUI::Page.new("Title", ["a" * 60 + "seek" + "b" * 136])
+    page.screen(20, 2)
+    page.offset = 3
+    {20, 21, 22, 23, 120, 20}.each do |columns|
+      page.screen(columns, 2)[1..-2].join.should contain("seek")
+    end
+    page.offset = page.limit
+    page.screen(120, 2)
+    page.screen(20, 2)
+    page.offset.should eq(page.limit)
+  end
+
+  it "keeps the end of a long search visible while editing" do
+    session = browser
+    "/1234567890도서관".each_char { |key| session.handle(key) }
+    session.screen(Noir::TerminalSize.new(12, 3)).last.should eq("67890도서관_")
+  end
+
+  it "keeps the prompt suffix intact with emoji and combining marks" do
+    session = browser
+    "/⚡⚡⚡⚡⚡⚡".each_char { |key| session.handle(key) }
+    session.screen(Noir::TerminalSize.new(12, 3)).last.should eq("⚡⚡⚡⚡⚡_")
+    "\u0015👩‍💻1234567890".each_char { |key| session.handle(key) }
+    session.screen(Noir::TerminalSize.new(12, 3)).last.should eq("1234567890_")
+    "\u0015a\u03011234567890".each_char { |key| session.handle(key) }
+    session.screen(Noir::TerminalSize.new(12, 3)).last.should eq("a\u03011234567890_")
+  end
+
+  it "deletes a whole grapheme and retains the draft when resized" do
+    session = browser
+    "/books👩‍💻".each_char { |key| session.handle(key) }
+    session.screen(Noir::TerminalSize.new(10, 2))
+    session.handle('x')
+    session.screen(Noir::TerminalSize.new)
+    session.handle('\b')
+    session.handle('\r')
+    session.screen(Noir::TerminalSize.new).first.should contain("3/5 matches")
+  end
+
+  it "reflows details and closes help onto the same scrolled view" do
+    session = browser
+    session.handle('\r')
+    size = Noir::TerminalSize.new(18, 5)
+    session.screen(size)
+    session.handle('j')
+    detail = session.screen(size)
+    session.handle('?')
+    session.screen(size).first.should start_with("Keyboard help")
+    session.handle('G')
+    session.screen(size).join.should contain("Ctrl-C")
+    session.handle(Noir::TUI::Key::Escape)
+    session.screen(size).should eq(detail)
+    session.screen(Noir::TerminalSize.new).should contain("  books.go:12")
+  end
+
+  it "can interrupt help and restore the terminal" do
+    terminal = FakeTerminal.new(['?', '\u0003', 'j'])
+    browser.run(terminal)
+    terminal.frames.last.first.should start_with("Keyboard help")
+    terminal.keys_read.should eq(2)
+    terminal.raw_active?.should be_false
+  end
+end

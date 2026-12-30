@@ -130,6 +130,7 @@ describe "noir CLI surface (built binary)" do
         result.exit_code.should eq(2)
         result.stdout.should be_empty
         result.stderr.should contain("interactive terminal")
+        result.stderr.should_not contain("\e")
       ensure
         report.delete
       end

@@ -28,7 +28,8 @@ module Noir::CLI::TuiCommand
     endpoints = Inspect.load_report(path).first.endpoints
 
     unless terminal.interactive?
-      Noir::CLI.die("noir tui needs an interactive terminal. Use `noir query --from` in a script.", Inspect::EXIT_USAGE)
+      STDERR.puts "ERROR: noir tui needs an interactive terminal for input and output. Use `noir query --from` in a script."
+      exit Inspect::EXIT_USAGE
     end
     Noir::TUI::Session.new(endpoints).run(terminal)
   rescue ex : OptionParser::Exception
@@ -41,7 +42,16 @@ module Noir::CLI::TuiCommand
         noir tui --from PATH
 
       Open a saved `noir scan -f json` or `-f jsonl` report in the terminal.
-      Nothing is scanned. Press q to quit.
+      Nothing is scanned. Input and output must both be interactive.
+
+      #{Noir::CLI.section("KEYS:")}
+        Up/Down, j/k           Move one row
+        PgUp/PgDn, Home/End    Move by page or jump to the first or last row
+        /, m, t, #             Edit route, method, technology or tag
+        Enter, Esc, Ctrl-U     Apply an edit, cancel it or clear the input
+        r                      Reset all filters
+        Enter, Esc             Open endpoint details or go back
+        ?, q                   Show keyboard help or quit
 
       #{Noir::CLI.section("OPTIONS:")}
         --from PATH            The saved report to open (required)

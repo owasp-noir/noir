@@ -1,6 +1,26 @@
 require "spec"
 require "../../../src/tui/terminal"
 
+describe Noir::TUI::TimedConsoleInput do
+  it "reuses the pending console read after timeouts without dropping a key" do
+    input, keyboard = IO.pipe
+    begin
+      reader = Noir::TUI::TimedConsoleInput.new(input)
+      reader.read_timeout = 5.milliseconds
+      2.times { expect_raises(IO::TimeoutError) { reader.read_byte } }
+      keyboard << "ab"
+      keyboard.close
+      reader.read_timeout = 3.seconds
+      reader.read_byte.should eq('a'.ord)
+      reader.read_byte.should eq('b'.ord)
+      reader.read_byte.should be_nil
+    ensure
+      input.close
+      keyboard.close
+    end
+  end
+end
+
 describe Noir::TUI::StandardTerminal do
   it "decodes UTF-8 and skips invalid bytes without swallowing the next command" do
     input, keyboard = IO.pipe
@@ -38,3 +58,42 @@ describe Noir::TUI::StandardTerminal do
     end
   end
 end
+
+{% if flag?(:linux) %}
+  @[Link("util")]
+  lib TuiPty
+    fun openpty(master : Int32*, slave : Int32*, name : UInt8*, attrs : LibC::Termios*, size : Void*) : Int32
+  end
+
+  describe Noir::TUI::StandardTerminal do
+    it "restores a real terminal, cursor, screen and timeout when rendering raises" do
+      TuiPty.openpty(out master, out slave, nil, nil, nil).should eq(0)
+      keyboard = IO::FileDescriptor.new(master)
+      console = IO::FileDescriptor.new(slave)
+      begin
+        keyboard.read_timeout = 1.second
+        console.read_timeout = 3.seconds
+        terminal = Noir::TUI::StandardTerminal.new(console, console)
+        terminal.interactive?.should be_true
+        LibC.tcgetattr(slave, out before).should eq(0)
+        expect_raises(IO::Error, "render failed") do
+          terminal.raw do
+            LibC.tcgetattr(slave, out during).should eq(0)
+            during.c_lflag.should_not eq(before.c_lflag)
+            terminal.draw(["Noir"])
+            raise IO::Error.new("render failed")
+          end
+        end
+        LibC.tcgetattr(slave, out after).should eq(0)
+        after.c_lflag.should eq(before.c_lflag)
+        after.c_iflag.should eq(before.c_iflag)
+        after.c_oflag.should eq(before.c_oflag)
+        console.read_timeout.should eq(3.seconds)
+        keyboard.gets("\e[?1049l", chomp: false).should eq("\e[?1049h\e[?25l\e[H\e[2JNoir\e[?25h\e[?1049l")
+      ensure
+        keyboard.close
+        console.close
+      end
+    end
+  end
+{% end %}
