@@ -484,7 +484,7 @@ The list shows your position, the HTTP method, route and available technologies.
 - **Enter / Esc while editing**  Apply the change or cancel it. Backspace deletes one character. Ctrl-U clears the input.
 - **`r`**  Reset all filters, including when there are no matches.
 - **Enter in the list**  Open the selected endpoint. Esc or Backspace returns to the same list position.
-- **`?`**  Toggle keyboard help in the list or details.
+- **`?`**  Toggle keyboard help in the list or details. The top of the help page shows all active filters, even when the list is too narrow to display them.
 - **`q`**  Quit outside the editor. Ctrl-C and Ctrl-D work in any view.
 
 Filters use the same rules as `noir query`. A route is a substring or a glob such as `*/books/*`. Separate alternative methods, technologies or tags with commas. An endpoint must match every active filter. To remove one filter, clear its input and press Enter.

@@ -56,7 +56,11 @@ module Noir::TUI
 
     def summary : String?
       return if @values.empty?
-      @values.join("  ") { |field, value| "#{LABELS[field]}=#{value.join(", ")}" }
+      descriptions.join("  ")
+    end
+
+    def descriptions : Array(String)
+      @values.map { |field, value| "#{LABELS[field]}=#{value.join(", ")}" }
     end
 
     def prompt : String?

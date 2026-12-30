@@ -46,10 +46,17 @@ module Noir::TUI
 
     def run(terminal : Terminal) : Nil
       terminal.raw do
+        size = terminal.size
         loop do
-          terminal.draw(screen(terminal.size))
-          key = terminal.read_key
-          break unless key && handle(key)
+          terminal.draw(screen(size))
+          key = terminal.read_key || break
+          previous = size
+          size = terminal.size
+          next if key == Key::Resize
+          # A real key can arrive before the idle resize check. Recompute
+          # the editor guard and scroll limits before applying that key.
+          screen(size) if size != previous
+          break unless handle(key)
         end
       end
     end
@@ -62,7 +69,7 @@ module Noir::TUI
       elsif key == 'q' || key == 'Q'
         return false
       elsif key == '?'
-        @help = @help ? nil : Page.new("Keyboard help", HELP)
+        @help = @help ? nil : help_page
       elsif page = @help || @detail
         if key == Key::Escape || key == '\u007f' || key == '\b'
           if @help
@@ -77,6 +84,12 @@ module Noir::TUI
         handle_list(key)
       end
       true
+    end
+
+    private def help_page : Page
+      lines = @filters.descriptions
+      lines << "" unless lines.empty?
+      Page.new("Keyboard help", lines.concat(HELP))
     end
 
     private def handle_list(key : Input) : Nil
@@ -139,6 +152,9 @@ module Noir::TUI
       lines = [title]
       if summary
         if @page_size > 1
+          if Display.clip(summary, columns) != summary
+            summary = "#{Display.clip(summary, columns - 5)}... ?"
+          end
           lines << summary
           @page_size -= 1
         else
@@ -174,6 +190,7 @@ module Noir::TUI
       if prompt = @filters.prompt
         # Keep the insertion point visible for long searches.
         tail = Display.clip(prompt.reverse, columns).reverse
+        return tail if tail != prompt
         return "#{tail}  Enter apply  Esc cancel  Ctrl-U clear"
       end
       return "? help  q quit" if columns < 32
