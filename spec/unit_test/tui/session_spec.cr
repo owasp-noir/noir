@@ -195,3 +195,60 @@ describe "Noir::TUI endpoint details" do
     terminal.frames.last.should eq(terminal.frames[-2])
   end
 end
+
+describe "Noir::TUI layout" do
+  it "fits a narrow screen, keeps the selected row on resize and survives a tiny window" do
+    session = browser
+    session.handle('G')
+    wide = session.screen(Noir::TerminalSize.new)
+    narrow = session.screen(Noir::TerminalSize.new(12, 3))
+    narrow.size.should eq(3)
+    narrow[0].should eq("5/5")
+    narrow[1].should eq("> GET /도서")
+    session.screen(Noir::TerminalSize.new(1, 1)).should eq(["q"])
+    session.handle('k')
+    session.screen(Noir::TerminalSize.new(0, 0)).should be_empty
+    session.screen(Noir::TerminalSize.new).should eq(wide)
+  end
+
+  it "keeps the end of a long search visible while editing" do
+    session = browser
+    "/1234567890도서관".each_char { |key| session.handle(key) }
+    session.screen(Noir::TerminalSize.new(12, 3)).last.should eq("67890도서관_")
+  end
+
+  it "deletes a whole grapheme and retains the draft when resized" do
+    session = browser
+    "/books👩‍💻".each_char { |key| session.handle(key) }
+    session.screen(Noir::TerminalSize.new(10, 2))
+    session.handle('x')
+    session.screen(Noir::TerminalSize.new)
+    session.handle('\b')
+    session.handle('\r')
+    session.screen(Noir::TerminalSize.new).first.should contain("3/5 matches")
+  end
+
+  it "reflows details and closes help onto the same scrolled view" do
+    session = browser
+    session.handle('\r')
+    size = Noir::TerminalSize.new(18, 5)
+    session.screen(size)
+    session.handle('j')
+    detail = session.screen(size)
+    session.handle('?')
+    session.screen(size).first.should start_with("Keyboard help")
+    session.handle('G')
+    session.screen(size).join.should contain("Ctrl-C")
+    session.handle(Noir::TUI::Key::Escape)
+    session.screen(size).should eq(detail)
+    session.screen(Noir::TerminalSize.new).should contain("  books.go:12")
+  end
+
+  it "can interrupt help and restore the terminal" do
+    terminal = FakeTerminal.new(['?', '\u0003', 'j'])
+    browser.run(terminal)
+    terminal.frames.last.first.should start_with("Keyboard help")
+    terminal.keys_read.should eq(2)
+    terminal.raw_active?.should be_false
+  end
+end

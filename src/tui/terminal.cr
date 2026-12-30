@@ -10,6 +10,7 @@ module Noir::TUI
     End
     Escape
     Unknown
+    Resize
   end
 
   alias Input = Key | Char
@@ -27,6 +28,7 @@ module Noir::TUI
     include Terminal
 
     @pending : UInt8?
+    @last_size : Noir::TerminalSize?
 
     def initialize(@input : IO::FileDescriptor = STDIN, @output : IO::FileDescriptor = STDOUT)
     end
@@ -36,7 +38,7 @@ module Noir::TUI
     end
 
     def size : Noir::TerminalSize
-      Noir::TerminalSize.read(@output)
+      @last_size = Noir::TerminalSize.read(@output)
     end
 
     def draw(lines : Array(String)) : Nil
@@ -46,8 +48,12 @@ module Noir::TUI
     end
 
     def raw(& : -> Nil) : Nil
+      previous = @input.read_timeout
       restore_on_terminate
       begin
+        # A bounded wait lets an idle browser notice a resize without
+        # installing a process-wide window-change signal handler.
+        @input.read_timeout = 200.milliseconds
         @input.raw do
           @output << "\e[?1049h\e[?25l"
           yield
@@ -55,6 +61,7 @@ module Noir::TUI
           leave_screen
         end
       ensure
+        @input.read_timeout = previous
         Process.restore_interrupts!
       end
     end
@@ -83,6 +90,14 @@ module Noir::TUI
     end
 
     def read_key : Input?
+      loop do
+        return next_key
+      rescue IO::TimeoutError
+        return Key::Resize if @last_size != Noir::TerminalSize.read(@output)
+      end
+    end
+
+    private def next_key : Input?
       byte = @pending || @input.read_byte
       @pending = nil
       return unless byte
@@ -111,6 +126,8 @@ module Noir::TUI
       end
       text = String.new(bytes)
       text.valid_encoding? ? text[0] : Key::Unknown
+    rescue IO::TimeoutError
+      Key::Unknown
     end
 
     # Escape can be a key on its own. Wait briefly for a CSI or SS3

@@ -37,7 +37,9 @@ module Noir::TUI
         end
         return true
       when '\u007f', '\b'
-        @draft = @draft.rchop
+        if last = @draft.graphemes.last?
+          @draft = @draft.byte_slice(0, @draft.bytesize - last.bytesize)
+        end
       when '\u0015' # Ctrl-U
         @draft = ""
       when Char

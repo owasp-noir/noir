@@ -1,4 +1,4 @@
-require "../utils/control_chars"
+require "./display"
 
 # The list keeps its own selection and scroll offset while this page is open.
 class Noir::TUI::Page
@@ -15,18 +15,13 @@ class Noir::TUI::Page
       @width = columns
       @wrapped.clear
       @lines.each do |line|
-        text = ControlChars.escape(line)
-        if text.empty?
-          @wrapped << ""
-        else
-          text.each_char.each_slice(columns) { |chars| @wrapped << chars.join }
-        end
+        Noir::TUI::Display.wrap(line, columns) { |part| @wrapped << part }
       end
     end
     @limit = Math.max(0, @wrapped.size - page_size)
     @offset = Math.min(@limit, @offset)
     rows = ["#{@title}  #{@offset + 1}/#{@wrapped.size}"]
     rows.concat(@wrapped[@offset, page_size])
-    rows << "Esc back  j/k scroll  PgUp/PgDn page  q quit"
+    rows << "Esc back  q quit  ? help  j/k scroll  PgUp/PgDn page"
   end
 end
