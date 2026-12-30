@@ -33,12 +33,8 @@ module Analyzer::Crystal
       actions = include_callee ? collect_controller_actions(source, path) : Hash(String, Array(Noir::CrystalCalleeExtractor::Entry)).new
       last_endpoint = Endpoint.new("", "")
       scope_stack = [] of NamedTuple(prefix: String, finish: Int32)
-      param_lines = crystal_param_lines(lines)
 
-      lines.each_with_index do |raw_line, index|
-        line = Noir::CrystalCalleeExtractor.strip_comment(raw_line)
-        details = Details.new(PathInfo.new(path, source.rows[index]))
-
+      lines.each_with_index do |line, index|
         # Open a scope block, recording its closing statement.
         if line.includes?("scope") && (scope_match = line.match(SCOPE_OPEN_RE))
           scope_stack << {prefix: scope_match[2], finish: source.ends[index]? || lines.size}
@@ -55,14 +51,14 @@ module Analyzer::Crystal
         # Parse HTTP method calls
         endpoint = line_to_endpoint(line, current_scopes)
         unless endpoint.method.empty?
-          endpoint.details = details
+          endpoint.details = Details.new(PathInfo.new(path, source.rows[index]))
           attach_route_callees(endpoint, line, actions) if include_callee
           endpoints << endpoint
           last_endpoint = endpoint
         end
 
         # Parse parameters
-        param = line_to_param(param_lines[index])
+        param = line_to_param(line)
         unless param.name.empty?
           unless last_endpoint.method.empty?
             last_endpoint.push_param(param)
@@ -72,7 +68,7 @@ module Analyzer::Crystal
         # Parse WebSocket routes
         ws_endpoint = line_to_websocket(line, current_scopes)
         unless ws_endpoint.url.empty?
-          ws_endpoint.details = details
+          ws_endpoint.details = Details.new(PathInfo.new(path, source.rows[index]))
           attach_websocket_callees(ws_endpoint, line, actions) if include_callee
           endpoints << ws_endpoint
         end
@@ -247,7 +243,7 @@ module Analyzer::Crystal
 
       # Match HTTP method calls: get "/path", Controller
       content.scan(GRIP_ROUTE_RE) do |match|
-        next unless crystal_code_position?(content, match.begin(1))
+        next unless crystal_code_position?(content, match.byte_begin(1))
 
         path = normalize_crystal_interpolation(match[2])
         full_path = Noir::URLPath.join(scope_prefix, path)
@@ -265,7 +261,7 @@ module Analyzer::Crystal
       scope_prefix = scopes.reduce("") { |prefix, scope| Noir::URLPath.join(prefix, scope) }
 
       content.scan(WS_ROUTE_RE) do |match|
-        next unless crystal_code_position?(content, match.begin(0))
+        next unless crystal_code_position?(content, match.byte_begin(0))
 
         path = normalize_crystal_interpolation(match[1])
         full_path = Noir::URLPath.join(scope_prefix, path)

@@ -24,16 +24,16 @@ module Noir::CrystalCalleeExtractor
   def callees_for_body(body : String, file_path : String, start_line : Int32) : Array(Entry)
     entries = [] of Entry
 
-    body.lines.each_with_index do |line, index|
+    body.each_line.with_index do |line, index|
       scan_line(strip_comment(line), file_path, start_line + index, entries)
     end
 
-    entries.uniq
+    entries.uniq!
   end
 
   private def scan_line(line : String, file_path : String, line_number : Int32, entries : Array(Entry))
     line.scan(RECEIVER_CALL_REGEX) do |match|
-      next unless code_position?(line, match.begin(0))
+      next unless code_position?(line, match.byte_begin(0))
 
       name = match[1]
       next if skip_callee?(name)
@@ -42,7 +42,7 @@ module Noir::CrystalCalleeExtractor
     end
 
     line.scan(BARE_CALL_REGEX) do |match|
-      next unless code_position?(line, match.begin(0))
+      next unless code_position?(line, match.byte_begin(0))
 
       name = match[1]
       next if skip_callee?(name)

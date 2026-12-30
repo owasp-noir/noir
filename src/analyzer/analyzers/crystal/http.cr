@@ -34,7 +34,6 @@ module Analyzer::Crystal
 
       path_cases = [] of Tuple(Int32, Int32)
       lines = as_context_receiver(lines)
-      param_lines = crystal_param_lines(lines)
       lines.each_with_index do |stripped, index|
         while (active = path_cases.last?) && active[0] < index
           path_cases.pop
@@ -59,7 +58,7 @@ module Analyzer::Crystal
           last_endpoints = line_endpoints
         end
 
-        param = line_to_param(param_lines[index])
+        param = line_to_param(stripped)
         unless param.name.empty?
           last_endpoints.each(&.push_param(param))
         end
@@ -98,19 +97,19 @@ module Analyzer::Crystal
       return Param.new("", "", "") unless content.includes?("context.request.")
 
       if content.includes?("query_params") && (match = content.match(/context\.request\.query_params\[[^\]]*["']([^"'\]]+)["']/)) &&
-         crystal_code_position?(content, match.begin(0))
+         crystal_code_position?(content, match.byte_begin(0))
         return Param.new(match[1], "", "query")
       end
       if content.includes?("form_params") && (match = content.match(/context\.request\.form_params\[[^\]]*["']([^"'\]]+)["']/)) &&
-         crystal_code_position?(content, match.begin(0))
+         crystal_code_position?(content, match.byte_begin(0))
         return Param.new(match[1], "", "form")
       end
       if content.includes?("headers") && (match = content.match(/context\.request\.headers\[[^\]]*["']([^"'\]]+)["']/)) &&
-         crystal_code_position?(content, match.begin(0))
+         crystal_code_position?(content, match.byte_begin(0))
         return Param.new(match[1], "", "header")
       end
       if content.includes?("cookies") && (match = content.match(/context\.request\.cookies\[[^\]]*["']([^"'\]]+)["']/)) &&
-         crystal_code_position?(content, match.begin(0))
+         crystal_code_position?(content, match.byte_begin(0))
         return Param.new(match[1], "", "cookie")
       end
 
@@ -129,12 +128,12 @@ module Analyzer::Crystal
       if content.includes?("request.method") && content.includes?("request.path")
         # method + path combined on same line (supports the common "if method && path" pattern)
         content.scan(METHOD_THEN_PATH_RE) do |match|
-          next unless crystal_code_position?(content, match.begin(0))
+          next unless crystal_code_position?(content, match.byte_begin(0))
 
           return [Endpoint.new(normalize_crystal_interpolation(match[2]), match[1])]
         end
         content.scan(PATH_THEN_METHOD_RE) do |match|
-          next unless crystal_code_position?(content, match.begin(0))
+          next unless crystal_code_position?(content, match.byte_begin(0))
 
           return [Endpoint.new(normalize_crystal_interpolation(match[1]), match[2])]
         end
@@ -143,7 +142,7 @@ module Analyzer::Crystal
       # if/elsif explicit path match (common in handlers)
       if content.includes?("request.path")
         content.scan(PATH_COMPARE_RE) do |match|
-          next unless crystal_code_position?(content, match.begin(0))
+          next unless crystal_code_position?(content, match.byte_begin(0))
 
           p = match[1]
           if valid_crystal_route_path?(p)
@@ -157,7 +156,7 @@ module Analyzer::Crystal
       # (e.g. `case status; when "/foo" ...` or documentation strings that leak past heredoc mask).
       if in_path_case && content.includes?("when")
         content.scan(WHEN_RE) do |match|
-          next unless crystal_code_position?(content, match.begin(0))
+          next unless crystal_code_position?(content, match.byte_begin(0))
 
           return match[1].scan(WHEN_LITERAL_RE).compact_map do |literal|
             p = literal[1]? || literal[2]

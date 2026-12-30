@@ -66,7 +66,7 @@ module Analyzer::Crystal
           next unless source_detector.detect(path, content)
           root_url = "cli://#{cli_binary_name(path)}"
           has_web_entry = lines.any? do |line|
-            (match = line.match(WEB_RE)) && Noir::CrystalCalleeExtractor.code_position?(line, match.begin(0))
+            (match = line.match(WEB_RE)) && Noir::CrystalCalleeExtractor.code_position?(line, match.byte_begin(0))
           end
           emit_env = !has_web_entry
           scan(source, path, root_url, endpoints, emit_env)
@@ -146,30 +146,30 @@ module Analyzer::Crystal
           offset = chain.offset
         end
 
-        if (m = line.match(CLIM_SUB)) && Noir::CrystalCalleeExtractor.code_position?(line, m.begin(0))
+        if (m = line.match(CLIM_SUB)) && Noir::CrystalCalleeExtractor.code_position?(line, m.byte_begin(0))
           current_url = "#{root_url}/#{m[1]}"
           fetch_endpoint(endpoints, current_url, path, line_no)
         end
-        if (m = line.match(ADM_SUB)) && Noir::CrystalCalleeExtractor.code_position?(line, m.begin(0))
+        if (m = line.match(ADM_SUB)) && Noir::CrystalCalleeExtractor.code_position?(line, m.byte_begin(0))
           sub = "#{root_url}/#{m[1]}"
           fetch_endpoint(endpoints, sub, path, line_no)
         end
 
         if m = line.match(OPT_LONG) || line.match(OPT_SHORT)
-          if Noir::CrystalCalleeExtractor.code_position?(line, m.begin(0))
+          if Noir::CrystalCalleeExtractor.code_position?(line, m.byte_begin(0))
             push_params(endpoints, targets, path, line_no, m[1].lstrip('-'), "flag")
           end
         end
-        if (m = line.match(CLIM_OPTION)) && Noir::CrystalCalleeExtractor.code_position?(line, m.begin(0))
+        if (m = line.match(CLIM_OPTION)) && Noir::CrystalCalleeExtractor.code_position?(line, m.byte_begin(0))
           fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(m[1].lstrip('-'), "", "flag"))
         end
-        if (m = line.match(CLIM_ARGUMENT)) && Noir::CrystalCalleeExtractor.code_position?(line, m.begin(0))
+        if (m = line.match(CLIM_ARGUMENT)) && Noir::CrystalCalleeExtractor.code_position?(line, m.byte_begin(0))
           fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(m[1], "", "argument"))
         end
-        if (m = line.match(ADM_FLAG)) && Noir::CrystalCalleeExtractor.code_position?(line, m.begin(0))
+        if (m = line.match(ADM_FLAG)) && Noir::CrystalCalleeExtractor.code_position?(line, m.byte_begin(0))
           fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(m[1], "", "flag"))
         end
-        if (m = line.match(ADM_ARG)) && Noir::CrystalCalleeExtractor.code_position?(line, m.begin(0))
+        if (m = line.match(ADM_ARG)) && Noir::CrystalCalleeExtractor.code_position?(line, m.byte_begin(0))
           fetch_endpoint(endpoints, current_url, path, line_no).push_param(Param.new(m[1], "", "argument"))
         end
 
@@ -192,11 +192,11 @@ module Analyzer::Crystal
         end
         if emit_env
           line.scan(ENV_INDEX) do |em|
-            next unless Noir::CrystalCalleeExtractor.code_position?(line, em.begin(0))
+            next unless Noir::CrystalCalleeExtractor.code_position?(line, em.byte_begin(0))
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env"))
           end
           line.scan(ENV_FETCH) do |em|
-            next unless Noir::CrystalCalleeExtractor.code_position?(line, em.begin(0))
+            next unless Noir::CrystalCalleeExtractor.code_position?(line, em.byte_begin(0))
             fetch_endpoint(endpoints, root_url, path, line_no).push_param(Param.new(em[1], "", "env"))
           end
         end
@@ -206,7 +206,7 @@ module Analyzer::Crystal
 
     private def executable_argv?(line : String) : Bool
       line.scan(ARGV_CODE) do |match|
-        return true if Noir::CrystalCalleeExtractor.code_position?(line, match.begin(0))
+        return true if Noir::CrystalCalleeExtractor.code_position?(line, match.byte_begin(0))
       end
       false
     end

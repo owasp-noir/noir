@@ -125,3 +125,18 @@ describe Noir::CrystalCalleeExtractor do
     end
   end
 end
+
+describe Noir::CrystalCalleeExtractor do
+  it "uses byte offsets after UTF-8 text and inside nested interpolation" do
+    body = <<-'SOURCE'
+      "한글문자열"; Store.save(x)
+      "🎈🎈"; save(x)
+      "한글한글#{real(x)}fake()"
+      `echo #{show({x: "#{other()}"})} ignore()`
+      SOURCE
+    entries = Noir::CrystalCalleeExtractor.callees_for_body(body, "app.cr", 10)
+    entries.map { |name, _, line| {name, line} }.should eq([
+      {"Store.save", 10}, {"save", 11}, {"real", 12}, {"show", 13}, {"other", 13},
+    ])
+  end
+end
