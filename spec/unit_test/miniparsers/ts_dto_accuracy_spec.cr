@@ -541,4 +541,29 @@ describe "TypeScript DTO accuracy" do
       resolver.field_metadata("Input", "dto.ts").should be_empty
     end
   end
+
+  it "links imported DTOs, anonymous defaults, and schemas in a registered project" do
+    root = File.expand_path("spec/functional_test/fixtures/typescript/nestjs_dto_precision/src")
+    locator = CodeLocator.instance
+    locator.clear_all
+    Noir::JSHandlerResolver.reset
+    begin
+      %w[models.ts schema.ts items.controller.ts].each do |name|
+        file = File.join(root, name)
+        locator.register_file(file, File.read(file))
+      end
+      resolver = Noir::TsDtoResolver.new { |file| locator.read_source(file) || "" }
+      controller = File.join(root, "items.controller.ts")
+      resolver.fields("SearchQuery", controller).should eq(%w[state x-id tags])
+      resolver.fields("CreateInput", controller).should eq(%w[name active])
+      resolver.fields("CursorInput", controller).should eq(%w[cursor role])
+      metadata = resolver.field_metadata("SearchQuery", controller)
+      metadata["tags"][0].not_nil!.items.not_nil!.nullable.should be_true
+      metadata["x-id"][1].should be_false
+      resolver.field_metadata("CursorInput", controller)["role"][0].not_nil!.enum_values.should eq(%w[reader writer])
+    ensure
+      locator.clear_all
+      Noir::JSHandlerResolver.reset
+    end
+  end
 end

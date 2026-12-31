@@ -82,3 +82,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 73 | exclude inferred DTO callback properties | Generator values and constructor callback defaults are behavior rather than input data; 64 examples, 0 failures, 0 errors, 0 pending. |
 | 74 | resolve anonymous DTO class exports | Anonymous default classes and class-valued bindings retain data fields; 65 examples, 0 failures, 0 errors, 0 pending. |
 | 75 | keep merged DTO dictionaries opaque | An unresolved interface declaration cannot be replaced by a partial reopened shape; 66 examples, 0 failures, 0 errors, 0 pending. |
+| 76 | cover cross-file DTO precision in NestJS | Registered project imports retain defaults, projected schemas, and metadata; 67 examples, 0 failures, 0 errors, 0 pending. |
