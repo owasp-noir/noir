@@ -10,6 +10,7 @@ module Noir::RubyRequestExtractor
   RACK_HELPERS     = %w[param params headers cookies request]
   RACK_COLLECTIONS = COLLECTIONS.merge({"request.params" => "query", "request.cookies" => "cookie"})
   RACK_INPUT_ROOTS = (RACK_COLLECTIONS.keys.map(&.partition('.').first) + ["request", "HTTP_"]).uniq!
+  RACK_CONTEXT     = {RACK_COLLECTIONS, nil, "request", true}.hash.to_u64!
 
   RACK_BINDINGS = RACK_COLLECTIONS.merge({"request.env" => "rack_env", "request.body" => "raw_io"}).transform_keys { |name| "self.#{name}" }
 
@@ -23,33 +24,42 @@ module Noir::RubyRequestExtractor
   # Sinatra and Padrino expose instance methods even when a local
   # shadows the implicit receiver. Roda and WEBrick use block arguments.
   def extract_rack(source : String, shadowed : Array(String)? = nil) : Array(Parameter)
-    # Irrelevant handlers need no fingerprint, context hash or cache entry.
-    return [] of Parameter unless RACK_INPUT_ROOTS.any? { |root| source.includes?(root) }
-    extract_inputs(source, RACK_COLLECTIONS, shadowed, "request", true, RACK_HELPERS, true)
+    context = shadowed && !shadowed.empty? ? {RACK_CONTEXT, shadowed}.hash.to_u64! : RACK_CONTEXT
+    extract_inputs(source, RACK_COLLECTIONS, shadowed, "request", true, RACK_HELPERS, true, context)
   end
 
   def extract(source : String, collections : Hash(String, String) = COLLECTIONS, *, shadowed : Array(String)? = nil, body_request : String? = nil, helpers : Array(String)? = nil, body_stream : Bool = false) : Array(Parameter)
     extract_inputs(source, collections, shadowed, body_request, false, helpers, body_stream)
   end
 
-  private def extract_inputs(source : String, collections : Hash(String, String), shadowed : Array(String)?, body_request : String?, rack_helpers : Bool, helpers : Array(String)?, body_stream : Bool) : Array(Parameter)
-    context = {collections, shadowed, body_request, rack_helpers}.hash
-    context = {context, helpers}.hash if helpers && !rack_helpers
-    context = {context, body_stream}.hash if body_stream && !rack_helpers
-    key = {ExtractionResultCache.source_fingerprint(source), context.to_u64!}
+  private def extract_inputs(source : String, collections : Hash(String, String), shadowed : Array(String)?, body_request : String?, rack_helpers : Bool, helpers : Array(String)?, body_stream : Bool, cache_context : UInt64? = nil) : Array(Parameter)
+    context = if cache_context
+                cache_context
+              else
+                value = {collections, shadowed, body_request, rack_helpers}.hash
+                value = {value, helpers}.hash if helpers && !rack_helpers
+                value = {value, body_stream}.hash if body_stream && !rack_helpers
+                value.to_u64!
+              end
+    key = {ExtractionResultCache.source_fingerprint(source), context}
     if cached = @@mutex.synchronize { @@cache[key]? }
       return cached.dup
     end
 
-    candidate = collections.any? do |receiver, _|
-      root = receiver.includes?('.') ? receiver.partition('.').first : receiver
-      source.includes?(root)
-    end
-    candidate ||= body_request.try do |request|
-      root = request.includes?('.') ? request.partition('.').first : request
-      source.includes?(root)
-    end || false
-    if candidate || source.includes?("HTTP_")
+    candidate = if rack_helpers
+                  RACK_INPUT_ROOTS.any? { |root| source.includes?(root) }
+                else
+                  found = collections.any? do |receiver, _|
+                    root = receiver.includes?('.') ? receiver.partition('.').first : receiver
+                    source.includes?(root)
+                  end
+                  found ||= body_request.try do |request|
+                    root = request.includes?('.') ? request.partition('.').first : request
+                    source.includes?(root)
+                  end || false
+                  found || source.includes?("HTTP_")
+                end
+    if candidate
       bindings = rack_helpers ? RACK_BINDINGS.dup : collections.dup
       unless rack_helpers
         bindings["request.env"] ||= "rack_env"

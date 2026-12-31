@@ -3,6 +3,14 @@ require "../../../src/miniparsers/ruby_request_extractor"
 require "../../../src/miniparsers/hanami_action_extractor"
 
 describe "Ruby Rack candidate filtering" do
+  it "isolates cached results across handler shadows" do
+    source = "params[:page]; self.params[:explicit]"
+    Noir::RubyRequestExtractor.extract_rack(source).map(&.name).should eq(%w[page explicit])
+    Noir::RubyRequestExtractor.extract_rack(source, ["params"]).map(&.name).should eq(["explicit"])
+    Noir::RubyRequestExtractor.extract_rack(source, [] of String).map(&.name).should eq(%w[page explicit])
+    Noir::RubyRequestExtractor.extract_rack(source).map(&.name).should eq(%w[page explicit])
+  end
+
   it "returns independently owned results for unrelated handlers" do
     source = "logger.info('done'); service.call(:item)"
     first = Noir::RubyRequestExtractor.extract_rack(source)
