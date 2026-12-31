@@ -11,3 +11,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 2 | fix(javascript): decode escaped string delimiters | 2 static string examples passed |
 | 3 | fix(javascript): preserve identity escape values | 3 static string examples passed |
 | 4 | fix(javascript): decode common control escapes | 4 static string examples passed |
+| 5 | fix(javascript): decode remaining control escapes | 5 static string examples passed |

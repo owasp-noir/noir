@@ -36,8 +36,11 @@ module Noir
           when 'n'.ord then byte = 10_u8
           when 'r'.ord then byte = 13_u8
           when 't'.ord then byte = 9_u8
+          when 'b'.ord then byte = 8_u8
+          when 'f'.ord then byte = 12_u8
+          when 'v'.ord then byte = 11_u8
           else
-            return if byte.unsafe_chr.ascii_number? || byte.unsafe_chr.in?('x', 'u', 'b', 'f', 'v')
+            return if byte.unsafe_chr.ascii_number? || byte.unsafe_chr.in?('x', 'u')
           end
         end
         io.write_byte(byte)

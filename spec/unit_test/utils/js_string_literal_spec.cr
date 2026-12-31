@@ -2,6 +2,10 @@ require "spec"
 require "../../../src/utils/js_string_literal"
 
 describe Noir::JSStringLiteral do
+  it "preserves backspace form feed and vertical tab values" do
+    Noir::JSStringLiteral.decode(%q('a\bb\fc\vd')).should eq("a\bb\fc\vd")
+  end
+
   it "decodes newline carriage return and tab escapes as their runtime values" do
     Noir::JSStringLiteral.decode(%q('a\nb\rc\td')).should eq("a\nb\rc\td")
   end
