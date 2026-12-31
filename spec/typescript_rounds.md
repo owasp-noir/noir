@@ -1,0 +1,10 @@
+# TypeScript analyzer improvement rounds
+
+Base: `c0932b9b6e3e55d3e08ece9abee50c5b56829230` (main).
+
+Each numbered round has a separate commit and focused regression validation.
+The complete suite, CLI build, lint, and performance comparison run before the PR.
+
+| Round | Change | Validation |
+| --- | --- | --- |
+| 01 | normalize DTO grammar extensions | Uppercase TS/MTS/CTS casts retain DTO fields; 1 examples, 0 failures, 0 errors, 0 pending. |

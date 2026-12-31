@@ -42,7 +42,7 @@ module Noir
 
     def self.parse(source : String, path : String, literal_keys : Hash(String, String) = {} of String => String) : self
       table = new
-      typescript = path.ends_with?(".ts") || path.ends_with?(".cts") || path.ends_with?(".mts")
+      typescript = File.extname(path).downcase.in?(".ts", ".cts", ".mts")
       TreeSitter.parse(source, typescript ? LibTreeSitter.tree_sitter_typescript : LibTreeSitter.tree_sitter_tsx) do |root|
         Reader.new(source, table, literal_keys).read(root)
       end
