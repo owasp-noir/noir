@@ -33,3 +33,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 24 | fix(javascript): track computed method config overrides | 5 static config examples passed |
 | 25 | perf(javascript): filter object shapes before decoding values | Static config focused examples passed |
 | 26 | perf(javascript): defer config key membership allocation | Static config focused examples passed |
+| 27 | fix(javascript): decode framework strings consistently | Engine static string probe passed |

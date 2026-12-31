@@ -2,6 +2,7 @@ require "../../utils/char_offsets"
 require "../../models/analyzer"
 require "../../miniparsers/js_callee_extractor"
 require "../../miniparsers/js_handler_table"
+require "../../miniparsers/js_static_string"
 
 module Analyzer::Javascript
   abstract class JavascriptEngine < Analyzer
@@ -140,18 +141,7 @@ module Analyzer::Javascript
     # A quoted string or substitution-free template literal, unquoted;
     # nil for anything else.
     protected def decode_string(node : LibTreeSitter::TSNode, source : String) : String?
-      node = Noir::TreeSitter.unwrap_expression(node)
-      case Noir::TreeSitter.node_type(node)
-      when "string"
-        raw = Noir::TreeSitter.node_text(node, source).strip
-        return if raw.size < 2
-        raw[1..-2]
-      when "template_string"
-        raw = Noir::TreeSitter.node_text(node, source).strip
-        return if raw.size < 2
-        return if raw.includes?("${")
-        raw[1..-2]
-      end
+      Noir::JSStaticString.value(node, source)
     end
 
     # `MatchData#begin` is a CHAR index; the inherited helper is the one
