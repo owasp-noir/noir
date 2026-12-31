@@ -324,3 +324,12 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "rejects unscoped relative Grip paths while allowing scoped children" do
+    analyzer = Analyzer::Crystal::Grip.new(create_test_options)
+    analyzer.line_to_endpoint(%q(get "health", Users), [] of String).method.should be_empty
+    analyzer.line_to_websocket(%q(ws "chat", Chat), [] of String).method.should be_empty
+    analyzer.line_to_endpoint(%q(get "child", Users), ["/api"]).url.should eq "/api/child"
+  end
+end
