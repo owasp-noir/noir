@@ -1,0 +1,8 @@
+fixture: fixtures/javascript/astro_export_strings/
+counts: {techs: 1, endpoints: 1}
+options: {include_callee: true}
+endpoints:
+  - url: "/api/items"
+    method: "GET"
+    callees:
+      - {name: "load", line: 2}
