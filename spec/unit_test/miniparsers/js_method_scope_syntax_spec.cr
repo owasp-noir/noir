@@ -9,6 +9,11 @@ private def method_scope_keys(body : String)
 end
 
 describe "JavaScript method scope syntax" do
+  it "scopes reversed equality tests without depending on literal order" do
+    method_scope_keys("if ('POST' === req.method) { req.query.post; } else { req.query.get; }")
+      .should eq({"GET" => ["get"], "POST" => ["post"]})
+  end
+
   it "keeps scoping after known non-method request writes and stops for unknown keys" do
     check = "if (req.method === 'POST') { req.query.post; } else { req.query.get; }"
     method_scope_keys("req['body'] = local; #{check}")

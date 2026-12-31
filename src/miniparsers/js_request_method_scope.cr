@@ -168,8 +168,11 @@ module Noir
       return unless text(op).in?("===", "==")
       left = TS.field(node, "left") || return
       right = TS.field(node, "right") || return
-      return unless @method_refs.includes?(text(left))
-      JSStaticString.value(right, @source)
+      if @method_refs.includes?(text(left))
+        JSStaticString.value(right, @source)
+      elsif @method_refs.includes?(text(right))
+        JSStaticString.value(left, @source)
+      end
     end
 
     private def read_if(node : Node, method : String) : Nil
