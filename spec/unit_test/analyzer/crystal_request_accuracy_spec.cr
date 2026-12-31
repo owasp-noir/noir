@@ -742,3 +742,15 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "keeps route inputs when nested blocks close with consecutive end tokens" do
+    with_crystal_accuracy_project({
+      "app.cr" => %(get "/one" do |env|\n if true\n  env.params.query["real"]\n end end\nenv.params.query["ghost"]\nget "/two" do; end),
+    }) do |base|
+      endpoints = Analyzer::Crystal::Kemal.new(crystal_accuracy_options(base)).analyze
+      endpoints.find! { |endpoint| endpoint.url == "/one" }.params.map(&.name).should eq ["real"]
+      endpoints.find! { |endpoint| endpoint.url == "/two" }.params.should be_empty
+    end
+  end
+end

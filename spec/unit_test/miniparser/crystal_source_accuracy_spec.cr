@@ -62,3 +62,13 @@ describe "Crystal accuracy regressions" do
     index.lines.first.should eq "params.query[\"a,)\"]"
   end
 end
+
+describe Noir::CrystalSourceIndex do
+  it "closes consecutive end tokens on the same physical row" do
+    source = Noir::CrystalSourceIndex.new("get \"/one\" do\n if true\n  use_input\n end end\nhelper\n")
+    source.open_count.should eq 0
+    source.lines[source.ends[0]].should eq "end"
+    source.body(0).not_nil![0].should_not contain("helper")
+    source.rows.count(4).should eq 2
+  end
+end

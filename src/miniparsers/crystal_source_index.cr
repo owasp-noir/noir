@@ -166,7 +166,12 @@ module Noir
       return if text.empty?
       if text.starts_with?("end") && text.matches?(/\Aend\b(?![!?:])/)
         @stack.pop?.try { |opener| @ends[opener] = @lines.size }
-        append(text, row, @stack.size)
+        if text.bytesize > 3 && (remainder = text.byte_slice(3).lstrip).starts_with?("end") && remainder.matches?(/\Aend\b(?![!?:])/)
+          append("end", row, @stack.size)
+          statement(remainder, row)
+        else
+          append(text, row, @stack.size)
+        end
         return
       end
 
