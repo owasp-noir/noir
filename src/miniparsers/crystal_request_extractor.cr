@@ -12,10 +12,10 @@ module Noir::CrystalRequestExtractor
     result = [] of Access
     return result unless source.includes?('"') || source.includes?('\'') || source.includes?(':')
     matches = source.scan(READ).select { |match| accessors.has_key?(match[1]) }
-    executable = CrystalLexer.code_positions(source, matches.map(&.byte_begin(1)))
+    executable = matches.size > 1 ? CrystalLexer.code_positions(source, matches.map(&.byte_begin(1))) : nil
     matches.each_with_index do |match, index|
       next unless kind = accessors[match[1]]?
-      next unless executable[index]
+      next unless executable ? executable[index] : CrystalLexer.code_position?(source, match.byte_begin(1))
       name = match[2]? || match[3]? || match[4]
       next if name.includes?("\#{")
       name = name.gsub(/\\(["'\\])/, "\\1") if name.includes?('\\')

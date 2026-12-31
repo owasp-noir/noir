@@ -483,3 +483,11 @@ describe "Crystal accuracy regressions" do
     Noir::CrystalDefinitionIndex.new(source).entries.map(&.name).should eq ["show", "create"]
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "handles a single request read inside string interpolation" do
+    analyzer = Analyzer::Crystal::Kemal.new(create_test_options)
+    params = analyzer.line_to_params(%q(message = "#{env.params.query["q"]}"))
+    params.map(&.name).should eq ["q"]
+  end
+end

@@ -73,9 +73,9 @@ module Noir
     def self.literal_call(text : String, names : Array(String)) : Tuple(String, String)?
       return unless text.includes?('"') || text.includes?('\'')
       matches = text.scan(CALL).select { |match| names.includes?(match[1]) }
-      executable = CrystalLexer.code_positions(text, matches.map(&.byte_begin(1)))
+      executable = matches.size > 1 ? CrystalLexer.code_positions(text, matches.map(&.byte_begin(1))) : nil
       matches.each_with_index do |match, index|
-        next unless executable[index]
+        next unless executable ? executable[index] : CrystalLexer.code_position?(text, match.byte_begin(1))
         literal = match[2]? || match[3]
         literal = literal.gsub(/\\(["'\\])/, "\\1") if literal.includes?('\\')
         return {match[1], literal}
@@ -94,9 +94,9 @@ module Noir
     def self.receiver_literal_call(text : String, names : Array(String), receivers : Set(String)) : Tuple(String, String, String)?
       return if receivers.empty? || (!text.includes?('"') && !text.includes?('\''))
       matches = text.scan(RECEIVER_CALL).select { |match| receivers.includes?(match[1]) && names.includes?(match[2]) }
-      executable = CrystalLexer.code_positions(text, matches.map(&.byte_begin(1)))
+      executable = matches.size > 1 ? CrystalLexer.code_positions(text, matches.map(&.byte_begin(1))) : nil
       matches.each_with_index do |match, index|
-        next unless executable[index]
+        next unless executable ? executable[index] : CrystalLexer.code_position?(text, match.byte_begin(1))
         literal = match[3]? || match[4]
         literal = literal.gsub(/\\(["'\\])/, "\\1") if literal.includes?('\\')
         return {match[1], match[2], literal}
