@@ -286,3 +286,17 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "does not inherit a parent framework across a nested shard boundary" do
+    with_crystal_accuracy_project({
+      "shard.yml"        => "dependencies:\n  kemal:\n    github: kemalcr/kemal\n",
+      "app.cr"           => %(get "/parent" do; end),
+      "nested/shard.yml" => "dependencies:\n  grip:\n    github: grip-framework/grip\n",
+      "nested/app.cr"    => %(get "/nested-ghost" do; end),
+    }) do |base|
+      endpoints = Analyzer::Crystal::Kemal.new(crystal_accuracy_options(base)).analyze
+      endpoints.map(&.url).should eq ["/parent"]
+    end
+  end
+end

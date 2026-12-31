@@ -29,6 +29,7 @@ module Analyzer::Crystal
     end
 
     @shard_roots : Array(String)?
+    @crystal_manifest_roots = [] of String
 
     private def compute_shard_roots : Array(String)
       dependencies = shard_dependencies
@@ -36,6 +37,8 @@ module Analyzer::Crystal
 
       roots = [] of String
       get_files_by_basename("shard.yml").each do |file|
+        root = Noir::PathScope.normalize_root(File.dirname(file))
+        @crystal_manifest_roots << root unless @crystal_manifest_roots.includes?(root)
         begin
           manifest = YAML.parse(read_file_content(file)).as_h?
           next unless manifest
@@ -44,7 +47,6 @@ module Analyzer::Crystal
             entries && dependencies.any? { |name| entries.has_key?(YAML::Any.new(name)) }
           end
           next unless matched
-          root = Noir::PathScope.normalize_root(File.dirname(file))
           roots << root unless roots.includes?(root)
         rescue
           next
@@ -75,7 +77,18 @@ module Analyzer::Crystal
       return true if roots.empty?
 
       expanded = Noir::PathScope.expand(path)
-      roots.any? { |root| Noir::PathScope.under_normalized_root?(expanded, root) }
+      nearest = nearest_crystal_manifest_root(expanded)
+      nearest ? roots.includes?(nearest) : false
+    end
+
+    private def nearest_crystal_manifest_root(expanded : String) : String?
+      best = nil.as(String?)
+      @crystal_manifest_roots.each do |root|
+        if Noir::PathScope.under_normalized_root?(expanded, root) && (!best || root.bytesize > best.bytesize)
+          best = root
+        end
+      end
+      best
     end
 
     # `.cr` sources from the extension index; `lib/` exclusion (shards
