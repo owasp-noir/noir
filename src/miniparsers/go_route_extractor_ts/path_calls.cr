@@ -2,6 +2,55 @@
 module Noir::TreeSitterGoRouteExtractor
   alias PathAST = Noir::TreeSitter
 
+  record PathLibraries, aliases : Hash(String, String), hidden : Set(String), dots : Set(String), names : Set(String)
+  @@path_libraries = Hash(UInt64, PathLibraries).new
+  @@path_libraries_mutex = Mutex.new
+  Noir::ExtractionResultCache.register_clearer { @@path_libraries_mutex.synchronize { @@path_libraries.clear } }
+
+  private def path_libraries(function, source)
+    key = Noir::ExtractionResultCache.source_fingerprint(source)
+    Noir::ExtractionResultCache.fetch(@@path_libraries, key, @@path_libraries_mutex) do
+      root = tree_root(function)
+      aliases = Noir::GoCalleeExtractor.extract_import_aliases(root, source)
+      hidden = Set(String).new
+      dots = Set(String).new
+      names = Set(String).new
+      PathAST.each_named_child(root) do |decl|
+        case PathAST.node_type(decl)
+        when "import_declaration"
+          PathAST.walk(decl) do |spec|
+            next unless PathAST.node_type(spec) == "import_spec"
+            name = Noir::GoBinding.node_field(spec, "name", source)
+            path = PathAST.field(spec, "path").try { |node| decode_string_literal(node, source) }
+            next unless path
+            hidden << path.rpartition('/').last if name && name != path.rpartition('/').last
+            dots << path if name == "."
+          end
+        when "function_declaration", "type_declaration", "var_declaration", "const_declaration"
+          if PathAST.node_type(decl) == "function_declaration"
+            names << Noir::GoBinding.node_field(decl, "name", source)
+          else
+            PathAST.each_named_child(decl) do |spec|
+              PathAST.each_named_child(spec) do |id|
+                names << PathAST.node_text(id, source) if PathAST.node_type(id).in?("identifier", "type_identifier") && PathAST.field(spec, "type").try(&.id) != id.id
+              end
+            end
+          end
+        end
+      end
+      PathLibraries.new(aliases, hidden, dots, names)
+    end
+  end
+
+  private def path_operation?(package, name)
+    case package
+    when "fmt"     then name.in?("Sprint", "Sprintf")
+    when "path"    then name.in?("Join", "Clean")
+    when "strings" then name.in?("Join", "TrimPrefix", "TrimSuffix", "TrimSpace", "ToLower", "ToUpper")
+    else                false
+    end
+  end
+
   # Source fragments may omit imports. An explicit alias or a nearer local
   # always takes precedence over the conventional package spelling.
   private def path_library(function, source, name) : String?
@@ -10,23 +59,23 @@ module Noir::TreeSitterGoRouteExtractor
     else
       return
     end
+    libraries = path_libraries(function, source)
     receiver = PathAST.field(function, "operand")
     if receiver.nil?
-      return unless name == "Sprintf"
-      return if lexical_binding(function, name, source)
-      PathAST.each_named_child(tree_root(function)) do |decl|
-        return if PathAST.node_type(decl) == "function_declaration" && Noir::GoBinding.node_field(decl, "name", source) == name
-      end
-      return "fmt"
+      return if lexical_binding(function, name, source) || libraries.names.includes?(name)
+      candidates = libraries.dots.select { |package| path_operation?(package, name) }
+      return candidates.first if candidates.size == 1
+      return if candidates.size > 1
+      return "fmt" if name == "Sprintf" && !libraries.hidden.includes?("fmt")
+      return
     end
     return unless PathAST.node_type(receiver) == "identifier"
     qualifier = PathAST.node_text(receiver, source)
-    imports = Noir::GoCalleeExtractor.extract_import_aliases(tree_root(function), source) if source.includes?("import")
-    imported = imports.try(&.[qualifier]?)
-    return if !imported && imports.try(&.has_value?(qualifier))
+    imported = libraries.aliases[qualifier]?
+    return if !imported && libraries.hidden.includes?(qualifier)
     package = imported || qualifier
-    return unless {"path", "strings", "fmt"}.includes?(package)
-    return if lexical_binding(receiver, qualifier, source)
+    return unless path_operation?(package, name)
+    return if lexical_binding(receiver, qualifier, source) || libraries.names.includes?(qualifier)
     package
   end
 

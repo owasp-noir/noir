@@ -828,7 +828,7 @@ module Noir::GoCalleeExtractor
         import_path : String? = nil
         Noir::TreeSitter.each_named_child(node) do |child|
           case Noir::TreeSitter.node_type(child)
-          when "package_identifier"
+          when "package_identifier", "blank_identifier", "dot"
             alias_name = Noir::TreeSitter.node_text(child, source)
           when "interpreted_string_literal", "raw_string_literal"
             import_path = unquote_import_path(Noir::TreeSitter.node_text(child, source))
