@@ -10,6 +10,9 @@ module Noir
 
     TYPE_NAME = /\A[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\z/
 
+    CACHE_LIMIT = 512
+
+    @field_cache = {} of Symbol => Array(String)?
     @modules = {} of String => TsDtoModule
     @mutex = Mutex.new
 
@@ -18,6 +21,15 @@ module Noir
 
     def fields(type : String, path : String) : Array(String)?
       type = type.strip
+      key = {path, type}
+      found, cached = @mutex.synchronize { {@field_cache.has_key?(key), @field_cache[key]?} }
+      return cached.try(&.dup) if found
+      value = resolve_fields(type, path)
+      stored = @mutex.synchronize { ExtractionResultCache.store_capped(@field_cache, key, value, CACHE_LIMIT) }
+      stored.try(&.dup)
+    end
+
+    private def resolve_fields(type : String, path : String) : Array(String)?
       active = Set(Symbol).new
       memo = {} of Symbol => Array(String)
       return expand(path, type, active, memo) if type.matches?(TYPE_NAME)

@@ -300,4 +300,14 @@ describe "TypeScript DTO accuracy" do
     resolver.fields(type, "dto.ts").should eq(%w[x-id active])
     resolver.field_metadata(type, "dto.ts")["active"][1].should be_false
   end
+
+  it "shares repeated DTO expansion without sharing mutable result arrays" do
+    fields = (0...80).map { |i| "f#{i}: string;" }.join
+    source = "class Base { #{fields} }" + (0...20).map { |i| "class D#{i} extends #{i == 0 ? "Base" : "D#{i - 1}"} {}" }.join
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("D19", "dto.ts").not_nil!.clear
+    before = GC.stats.total_bytes
+    1000.times { resolver.fields("D19", "dto.ts").not_nil!.size.should eq(80) }
+    (GC.stats.total_bytes - before).should be < 2 * 1024 * 1024
+  end
 end
