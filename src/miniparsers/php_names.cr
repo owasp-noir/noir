@@ -63,8 +63,16 @@ module Noir::PhpNames
     end
     match = entry.match(/\A((?:[A-Za-z_\\]|[^\x00-\x7f])(?:[\w\\]|[^\x00-\x7f])*)(?:\s+as\s+((?:[A-Za-z_]|[^\x00-\x7f])(?:\w|[^\x00-\x7f])*))?\z/i) || return
     fqcn = prefix + match[1]
-    short = match[2]? || match[1].split('\\').last
+    short = match[2]? || short_name(match[1])
     imports[short] = fqcn unless short.empty?
+  end
+
+  private def short_name(name : String) : String
+    if separator = name.to_slice.rindex(92_u8)
+      name.byte_slice(separator + 1)
+    else
+      name
+    end
   end
 
   # `ref` as a fully-qualified class name, resolved through `imports` and
