@@ -120,7 +120,7 @@ module Noir
         @stack << @lines.size - 1
         stop = closer.try(&.byte_begin(0)) || text.bytesize
         tail = text.byte_slice(block.byte_end(0), stop - block.byte_end(0)).strip
-        append(tail, row, @stack.size) unless tail.empty?
+        statement(tail, row) unless tail.empty?
         if closer
           @ends[@stack.pop] = @lines.size
           append("end", row, depth)

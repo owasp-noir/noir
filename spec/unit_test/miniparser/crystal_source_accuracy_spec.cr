@@ -21,3 +21,12 @@ describe "Crystal accuracy regressions" do
     Noir::CrystalSourceIndex.literal_call(%q(get("/fixed") do), ["get"]).should eq({"get", "/fixed"})
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "indexes nested blocks in inline route tails" do
+    index = Noir::CrystalSourceIndex.new(%q(get "/x" do if allowed; read(); end; done(); end))
+    index.open_count.should eq 0
+    index.ends[0].should eq 5
+    index.body(0, true).not_nil![0].should contain("done()")
+  end
+end
