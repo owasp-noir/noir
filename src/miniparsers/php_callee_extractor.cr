@@ -1,6 +1,7 @@
 require "../models/endpoint"
 require "./callee_extractor_base"
 require "../minilexers/php_lexer"
+require "../utils/char_offsets"
 
 module Noir::PhpCalleeExtractor
   extend self
@@ -49,7 +50,15 @@ module Noir::PhpCalleeExtractor
       end
       i += 1
     end
-    masked.join.split(/\r\n|\r|\n/)
+    code = masked.join
+    if code.matches?(/\bfunction\b/i)
+      offsets = Noir::CharOffsets.new(code)
+      code.scan(/\bfunction\s*&?\s*([A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*)\s*\(/i) do |match|
+        masked.fill(' ', offsets.begin(match, 1), offsets.end(match, 1) - offsets.begin(match, 1))
+      end
+      code = masked.join
+    end
+    code.split(/\r\n|\r|\n/)
   end
 
   private def scan_line(line : String, file_path : String, line_number : Int32, entries : Array(Entry))
@@ -102,7 +111,6 @@ module Noir::PhpCalleeExtractor
     line.scan(BARE_CALL_REGEX) do |match|
       next if callable_reference?(line, match.byte_end(0))
       name = match[1]
-      next if declaration_name?(line, match.begin(1))
       next if skip_callee?(name)
 
       entries << {name, file_path, line_number}
@@ -120,12 +128,6 @@ module Noir::PhpCalleeExtractor
       pos += 1
     end
     bytes[pos]? == 41
-  end
-
-  private def declaration_name?(line : String, name_start : Int32?) : Bool
-    return false unless name_start
-
-    line[0...name_start].match(/\bfunction\s*&?\s*$/i) ? true : false
   end
 
   private def normalize_call(name : String) : String

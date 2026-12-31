@@ -164,3 +164,10 @@ describe "PHP callee accuracy regressions" do
     ])
   end
 end
+
+describe "PHP callee accuracy regressions" do
+  it "ignores named declarations split across lines while keeping invocations" do
+    source = "FUNCTION\n &\n helper($x) {}\nfunction\n 검색($x) {}\nhelper(1);\n검색(2);"
+    Noir::PhpCalleeExtractor.callees_for_body(source, "index.php", 1).map(&.[0]).should eq(["helper", "검색"])
+  end
+end
