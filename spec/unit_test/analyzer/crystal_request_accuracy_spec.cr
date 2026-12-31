@@ -453,3 +453,17 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "does not reuse a route constant after an unresolved reassignment" do
+    with_crystal_accuracy_file(<<-'SOURCE') do |path|
+    PATH = "/old"
+    PATH = prefix + suffix
+    get PATH do
+      "ok"
+    end
+    SOURCE
+      Analyzer::Crystal::Kemal.new(create_test_options).analyze_file(path).should be_empty
+    end
+  end
+end
