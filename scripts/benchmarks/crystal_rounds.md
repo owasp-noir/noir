@@ -11,3 +11,4 @@ Each round records a distinct change or regression investigation and its passing
 | 03 | Keep unterminated multiline literal contents out of route statements. | 16 examples, 0 failures, 0 errors |
 | 04 | Hide unfinished multiline percent strings instead of exposing their body as code. | 17 examples, 0 failures, 0 errors |
 | 05 | Do not terminate slash regexes at slashes inside character classes. | 18 examples, 0 failures, 0 errors |
+| 06 | Add a shared extractor that returns every literal request key in source order. | 1 examples, 0 failures, 0 errors |
