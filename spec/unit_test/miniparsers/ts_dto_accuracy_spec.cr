@@ -484,4 +484,11 @@ describe "TypeScript DTO accuracy" do
     resolver.fields("Present", "dto.ts").should eq(["id"])
     resolver.fields("Item | External | null", "dto.ts").should be_nil
   end
+
+  it "resolves finite key type aliases in named and inline projections" do
+    source = %q(interface Base { id: string; name: string; secret: string } type Input = Pick<Base, Keys>; type Keys = 'id' | Alias; type Alias = 'name';)
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Input", "dto.ts").should eq(%w[id name])
+    resolver.fields("Omit<Base, Keys>", "dto.ts").should eq(["secret"])
+  end
 end

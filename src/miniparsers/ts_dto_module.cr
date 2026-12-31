@@ -45,13 +45,15 @@ module Noir
     getter factories = {} of String => Shape
     getter wrappers = {} of String => Bool
     getter enums = {} of String => Array(ParamSchema::Scalar)
+    getter key_sets = {} of String => Array(String)
     getter literal_keys = {} of String => String
     getter type_names = Set(String).new
     getter stars = [] of String
 
-    def self.parse(source : String, path : String, literal_keys : Hash(String, String) = {} of String => String, *, type_names : Set(String) = Set(String).new) : self
+    def self.parse(source : String, path : String, literal_keys : Hash(String, String) = {} of String => String, *, type_names : Set(String) = Set(String).new, key_sets : Hash(String, Array(String)) = {} of String => Array(String)) : self
       table = new
       table.type_names.concat(type_names)
+      table.key_sets.merge!(key_sets)
       typescript = File.extname(path).downcase.in?(".ts", ".cts", ".mts")
       TreeSitter.parse(source, typescript ? LibTreeSitter.tree_sitter_typescript : LibTreeSitter.tree_sitter_tsx) do |root|
         Reader.new(source, table, literal_keys).read(root)
@@ -62,6 +64,7 @@ module Noir
     private class Reader
       @literal_keys : Hash(String, String)
       @values = {} of String => Node
+      @type_values = {} of String => Node
       @raw_shapes = {} of Pointer(Void) => Shape
       @active_raw_shapes = Set(Pointer(Void)).new
       @mask_flags = {} of Pointer(Void) => Hash(String, Bool)
@@ -146,13 +149,19 @@ module Noir
           end
         end
         @values.each { |name, value| expression(value).try { |shape| @table.declarations[name] = shape } }
+        @type_values.each { |name, value| type_keys(value, 0).try { |keys| @table.key_sets[name] = keys } }
       end
 
       private def index_type_names(root : Node) : Nil
         @table.type_names.concat(@table.imports.keys)
         TreeSitter.each_named_arg(root) do |statement|
           node = TreeSitter.field(statement, "declaration") || statement
-          field_text(node, "name").try { |name| @table.type_names << name }
+          field_text(node, "name").try do |name|
+            @table.type_names << name
+            if TreeSitter.node_type(node) == "type_alias_declaration" && (value = TreeSitter.field(node, "value"))
+              @type_values[name] = value
+            end
+          end
           if TreeSitter.node_type(node).in?("lexical_declaration", "variable_declaration")
             TreeSitter.each_named_arg(node) { |decl| field_text(decl, "name").try { |name| @table.type_names << name } }
           end
@@ -805,6 +814,14 @@ module Noir
       private def type_keys(node : Node, depth : Int32) : Array(String)?
         return if depth > 32
         case TreeSitter.node_type(node)
+        when "type_identifier"
+          name = text(node)
+          if keys = @table.key_sets[name]?
+            return keys
+          end
+          value = @type_values[name]? || return
+          keys = type_keys(value, depth + 1) || return
+          @table.key_sets[name] = keys
         when "literal_type"
           key = TreeSitter.first_named_arg(node).try { |value| property_name(value) } || return
           [key]

@@ -72,3 +72,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 63 | reject reassigned DTO wrapper parameters | Initializer assignments cannot prove transparent schema wrappers; 57 examples, 0 failures, 0 errors, 0 pending. |
 | 64 | reject asynchronous DTO factory guesses | Promises are not immediate schema values or constructable DTO classes; 58 examples, 0 failures, 0 errors, 0 pending. |
 | 65 | retain DTO shapes behind nullish types | A single known object alternative survives nullish and NonNullable wrappers; 59 examples, 0 failures, 0 errors, 0 pending. |
+| 66 | resolve DTO projection key type aliases | Forward finite key aliases apply to named and inline Pick/Omit utilities; 60 examples, 0 failures, 0 errors, 0 pending. |

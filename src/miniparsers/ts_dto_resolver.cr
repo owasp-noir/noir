@@ -79,7 +79,7 @@ module Noir
       found, cached = @mutex.synchronize { {@annotations.has_key?(key), @annotations[key]?} }
       return cached if found
       table = read_module(path)
-      shape = TsDtoModule.parse("type Request = #{type}", "annotation.ts", table.literal_keys, type_names: table.type_names).declarations["Request"]?
+      shape = TsDtoModule.parse("type Request = #{type}", "annotation.ts", table.literal_keys, type_names: table.type_names, key_sets: table.key_sets).declarations["Request"]?
       @mutex.synchronize { ExtractionResultCache.store_capped(@annotations, key, shape, CACHE_LIMIT) }
     end
 
