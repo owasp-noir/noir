@@ -1,0 +1,16 @@
+fixture: fixtures/ruby/sinatra_input_control/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: /search
+    method: GET
+    params:
+      - {name: page, type: query}
+      - {name: sort, type: query}
+      - {name: sid, type: cookie}
+      - {name: X-Trace, type: header}
+  - url: /payload
+    method: POST
+    params:
+      - {name: name, type: json}
+      - {name: token, type: json}
+      - {name: mode, type: query}
