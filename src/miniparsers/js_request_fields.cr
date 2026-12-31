@@ -53,12 +53,12 @@ module Noir
     @options : Regex::MatchOptions
 
     def initialize(@source : String)
+      @options = @source.valid_encoding? ? Regex::MatchOptions::NO_UTF_CHECK : Regex::MatchOptions::None
       # Both views must use the same offsets, including around non-ASCII
       # comments between a bracket and its literal key.
-      @source = JSLiteralScanner.blank_comments(@source) if @source.matches?(COMMENT_MARKER)
-      literals = @source.matches?(LITERAL_MARKER)
+      @source = JSLiteralScanner.blank_comments(@source) if @source.matches?(COMMENT_MARKER, options: @options)
+      literals = @source.matches?(LITERAL_MARKER, options: @options)
       @code = literals ? JSLiteralScanner.blank_literals(@source, preserve_template_expressions: true) : @source
-      @options = @source.valid_encoding? ? Regex::MatchOptions::NO_UTF_CHECK : Regex::MatchOptions::None
       signature if @code.includes?('{')
       scan_reads
     end

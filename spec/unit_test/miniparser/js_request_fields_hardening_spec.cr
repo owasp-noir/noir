@@ -6,6 +6,12 @@ private def hardened_js_reads(source : String)
 end
 
 describe "JavaScript request field syntax" do
+  it "preserves UTF-8 offsets through marker searches and comment masking" do
+    text = "한글" * 500
+    hardened_js_reads("/* #{text} */ req.query.이름; '#{text}'; req.headers['x-토큰'];")
+      .should eq([{"query", "이름"}, {"header", "x-토큰"}])
+  end
+
   it "keeps comment-like literals and comments from changing request evidence" do
     hardened_js_reads(%q(const url = 'https://host/req.query.fake'; /* req.body.noise */ req.query.real;))
       .should eq([{"query", "real"}])
