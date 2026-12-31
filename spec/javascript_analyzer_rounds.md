@@ -54,3 +54,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 45 | fix(javascript): accept nonbreaking request syntax spaces | Request field syntax focused examples passed |
 | 46 | fix(javascript): handle Unicode request syntax separators | Request field syntax focused examples passed |
 | 47 | perf(javascript): search request literal markers once | Request field syntax focused examples passed |
+| 48 | perf(javascript): search comment markers in one pass | Request field syntax focused examples passed |

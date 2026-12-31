@@ -30,6 +30,7 @@ module Noir
     TYPES           = {"body" => "json", "query" => "query", "headers" => "header", "cookies" => "cookie", "signedCookies" => "cookie", "params" => "path"}
     HONO_READERS    = {"json" => "json", "parseBody" => "form", "formData" => "FormData", "query" => "query", "queries" => "query", "header" => "header", "param" => "path"}
     VALIDATED_TYPES = {"json" => "json", "form" => "form", "query" => "query", "header" => "header", "cookie" => "cookie", "param" => "path"}
+    COMMENT_MARKER  = /\/[\/*]/
     LITERAL_MARKER  = /['"`\/]/
     TYPE_ARGS       = /\G\s*<[^()]*?>\s*(?=\()/
 
@@ -54,7 +55,7 @@ module Noir
     def initialize(@source : String)
       # Both views must use the same offsets, including around non-ASCII
       # comments between a bracket and its literal key.
-      @source = JSLiteralScanner.blank_comments(@source) if @source.includes?("/*") || @source.includes?("//")
+      @source = JSLiteralScanner.blank_comments(@source) if @source.matches?(COMMENT_MARKER)
       literals = @source.matches?(LITERAL_MARKER)
       @code = literals ? JSLiteralScanner.blank_literals(@source, preserve_template_expressions: true) : @source
       @options = @source.valid_encoding? ? Regex::MatchOptions::NO_UTF_CHECK : Regex::MatchOptions::None

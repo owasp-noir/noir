@@ -6,6 +6,13 @@ private def hardened_js_reads(source : String)
 end
 
 describe "JavaScript request field syntax" do
+  it "keeps comment-like literals and comments from changing request evidence" do
+    hardened_js_reads(%q(const url = 'https://host/req.query.fake'; /* req.body.noise */ req.query.real;))
+      .should eq([{"query", "real"}])
+    hardened_js_reads("req.query.first; // req.query.fake\nreq.query.last;")
+      .should eq([{"query", "first"}, {"query", "last"}])
+  end
+
   it "keeps marker-free and mixed literal handlers equivalent at large sizes" do
     noise = "work(value.field);" * 500
     hardened_js_reads("#{noise} req.query.real;").should eq([{"query", "real"}])
