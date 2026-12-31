@@ -27,7 +27,7 @@ The Marten workload has 20,000 literal routes and one shared handler, with `--in
 | CPU seconds (user + system) | 2.6077 | 2.5013 | -4.1% |
 | Peak RSS KiB | 139,604 | 134,948 | -3.3% |
 
-The median paired wall-time change is -0.6%. Scan timings varied from 1.88–3.82 s on baseline and 1.99–3.15 s on current. The initial five samples had a slower current median; all five remain in the combined 20-sample result. These overlapping ranges limit the strength of the small complete-scan timing gain.
+The median paired wall-time change is -0.6%. Scan timings varied from 1.88–3.82 s on baseline and 1.99–3.15 s on current. The initial five samples had a slower current median; all five remain in the combined 20-sample result. These overlapping ranges limit the strength of the small gain in complete scan timing.
 
 | Parser workload | Baseline ms | Current ms | Time change | Baseline bytes | Current bytes | Allocation change |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -48,6 +48,8 @@ The dense literal workload improves by about 19–52× while the simple literal 
 - Reviewed lexical masking, byte offsets, statement/block bounds, receiver matching, controller ownership, shard isolation, ambiguous names, handler verbs and mutable parameter tags. Review findings were fixed and covered by regression tests.
 
 The shared single-module suite compilation exhausted the compiler allocator on this 16 GiB host before running examples. It was allowed to fail naturally; the documented `NOIR_SPEC_JOBS=1 just test-compact` path is used for complete local coverage. The compact compiler uses the LLVM 19 shared library. The application and parser benchmarks use the stock LLVM 22 toolchain. Suite compilation is serialized and its compiler heap is capped at 14 GiB; these compiler settings are not applied to benchmark subprocesses. No test groups are omitted.
+
+Latest main `8d48eb561e03e4089454ddb1ccf8ff8e747ce6d1` was integrated after the isolated measurements and complete local suite. The Crystal sources are unchanged from the measured source commit. On the combined tree, the application build, format/lint, 139 focused examples, basic scan and heredoc callee CLI regression pass. The PR CI validates the complete combined tree with the stock compilers.
 
 ## Reproduce
 

@@ -1081,5 +1081,15 @@
       "minimum_seconds": 1.986566990000938,
       "maximum_seconds": 3.153358350000417
     }
+  },
+  "integration": {
+    "main": "8d48eb561e03e4089454ddb1ccf8ff8e747ce6d1",
+    "head": "1d2d63b3415289391bf5f8a781bc12a2ec14fe10",
+    "crystal_sources_unchanged": true,
+    "focused_examples": 139,
+    "lint": "passed",
+    "application_build": "passed",
+    "basic_scan_endpoints": 143,
+    "heredoc_callee_cli": "passed"
   }
 }
