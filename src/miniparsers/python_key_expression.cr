@@ -136,6 +136,7 @@ module Noir::PythonRequestKeys
       name = reference_name(node, source) || return
       Expression.new(ExpressionKind::Reference, name)
     when "string"
+      return unless supported_text_escapes?(node, source)
       if literal = TreeSitterPythonRouteExtractor.string_literal(node, source)
         Expression.new(ExpressionKind::Literal, literal)
       else
@@ -170,6 +171,27 @@ module Noir::PythonRequestKeys
     when "subscript"
       compile_selector(node, source, budget, depth)
     end
+  end
+
+  private def supported_text_escapes?(node : Node, source : String) : Bool
+    start = LibTreeSitter.ts_node_start_byte(node).to_i
+    size = LibTreeSitter.ts_node_end_byte(node).to_i - start
+    return true unless source.to_slice[start, size].includes?('\\'.ord.to_u8)
+    opener = TS.first_named_arg(node) || return false
+    head = TS.node_text(opener, source)
+    return true if head.includes?('r') || head.includes?('R')
+    TS.each_named_arg(node) do |part|
+      next unless TS.python_node_type(part) == "string_content"
+      TS.node_text(part, source).scan(TreeSitterPythonRouteExtractor::TEXT_ESCAPE) do |match|
+        escape = match[0]
+        return false if escape == "\\N"
+        next unless escape[1].in?('x', 'u', 'U')
+        code = escape[2..].to_i64?(16)
+        return false unless code && code <= Char::MAX_CODEPOINT
+        return false if (0xD800..0xDFFF).includes?(code)
+      end
+    end
+    true
   end
 
   private def compile_selector(node, source, budget, depth) : Expression?

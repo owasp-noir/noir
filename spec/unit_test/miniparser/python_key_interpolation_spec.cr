@@ -55,4 +55,19 @@ describe "Python concrete f-string keys" do
     interpolation_key(%q(f'\r{NAME}'), {"NAME" => "page"}).should eq("\rpage")
     interpolation_key(%q(f'\x7b\x7b{NAME}'), {"NAME" => "page"}).should eq("{{page")
   end
+
+  it "keeps unsupported Unicode escapes unresolved" do
+    values = {"NAME" => "page"}
+    interpolation_key(%q(f'\N{SNOWMAN}{NAME}'), values).should be_nil
+    interpolation_key(%q(f'\ud800{NAME}'), values).should be_nil
+    interpolation_key(%q(f'\U00110000{NAME}'), values).should be_nil
+    interpolation_key(%q(f'{"\N{SNOWMAN}"}{NAME}'), values).should be_nil
+  end
+
+  it "preserves escaped backslashes and supported text escapes" do
+    values = {"NAME" => "page"}
+    interpolation_key(%q(f'\\N{{SNOWMAN}}{NAME}'), values).should eq("\\N{SNOWMAN}page")
+    interpolation_key(%q(f'\u2603{NAME}'), values).should eq("☃page")
+    interpolation_key(%q(f'\q{NAME}'), values).should eq("\\qpage")
+  end
 end
