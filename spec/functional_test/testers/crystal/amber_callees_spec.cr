@@ -5,7 +5,7 @@ home = Endpoint.new("/", "GET").tap do |ep|
   ep.push_callee(Callee.new("json", line: 5))
 end
 
-users_create = Endpoint.new("/users", "POST").tap do |ep|
+users_create = Endpoint.new("/users", "POST", [Param.new("username", "", "json")]).tap do |ep|
   ep.push_callee(Callee.new("params.json", line: 9))
   ep.push_callee(Callee.new("UserService.create", line: 10))
   ep.push_callee(Callee.new("AuditTrail.record", line: 11))
@@ -18,7 +18,7 @@ post_show = Endpoint.new("/posts/:id", "GET", [
   ep.push_callee(Callee.new("render_post", line: 17))
 end
 
-upload = Endpoint.new("/upload", "POST").tap do |ep|
+upload = Endpoint.new("/upload", "POST", [Param.new("file", "", "form"), Param.new("content-type", "", "header")]).tap do |ep|
   ep.push_callee(Callee.new("params.body", line: 21))
   ep.push_callee(Callee.new("UploadService.store", line: 22))
   ep.push_callee(Callee.new("context.request.headers", line: 23))

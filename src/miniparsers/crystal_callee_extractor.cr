@@ -24,8 +24,8 @@ module Noir::CrystalCalleeExtractor
   def callees_for_body(body : String, file_path : String, start_line : Int32) : Array(Entry)
     entries = [] of Entry
 
-    body.each_line.with_index do |line, index|
-      scan_line(strip_comment(line), file_path, start_line + index, entries)
+    CrystalLexer.each_statement_line(body) do |line, row|
+      scan_line(strip_comment(line), file_path, start_line + row - 1, entries)
     end
 
     entries.uniq!

@@ -26,6 +26,7 @@ module Analyzer::Crystal
       include_callee = callees_needed?
       last_endpoint = Endpoint.new("", "")
       route_body_end = -1
+      active_route_finish = -1
 
       # Lucky's `param name : Type` macro declares a query parameter at the
       # class level, above the route block. Buffer declarations and flush
@@ -37,6 +38,7 @@ module Analyzer::Crystal
       current_class = ""
 
       lines.each_with_index do |line, index|
+        last_endpoint = Endpoint.new("", "") if index >= active_route_finish
         stripped = Noir::CrystalCalleeExtractor.strip_comment(line)
 
         if class_match = stripped.match(/^\s*(?:abstract\s+)?class\s+([A-Z]\w*(?:::[A-Z]\w*)*)/)
@@ -70,16 +72,14 @@ module Analyzer::Crystal
               attach_crystal_callees(endpoint, callees)
             end
           end
+          active_route_finish = source.ends[index]? || index + 1
           endpoints << endpoint
           last_endpoint = endpoint
           next if inferred
         end
 
-        param = line_to_param(line, index <= route_body_end ? last_endpoint.url : "")
-        unless param.name.empty?
-          unless last_endpoint.method.empty?
-            last_endpoint.push_param(param)
-          end
+        unless last_endpoint.method.empty?
+          line_to_params(line, index <= route_body_end ? last_endpoint.url : "").each { |param| last_endpoint.push_param(param) }
         end
       end
 
@@ -127,8 +127,7 @@ module Analyzer::Crystal
                else               "GET"
                end
 
-      namespace_pieces = pieces.reject { |p| p == action_name || p == resource }
-      namespace_pieces = namespace_pieces.reject { |p| p == parent } if nested
+      namespace_pieces = nested ? pieces[0...-3] : pieces[0...-2]
       parent_pieces = nested ? [parent, ":#{lucky_singularize(parent)}_id"] : [] of String
 
       resource_pieces = case action_name
@@ -145,11 +144,21 @@ module Analyzer::Crystal
 
     # Minimal inflector for the `:resource_id` path-param name. Lucky uses
     # Wordsmith; these rules cover the regular plurals real resources use.
+    LUCKY_SINGULARS = {
+      "people" => "person", "children" => "child", "men" => "man", "women" => "woman",
+      "mice" => "mouse", "teeth" => "tooth", "feet" => "foot", "geese" => "goose",
+      "series" => "series", "species" => "species", "news" => "news",
+    }
+
     private def lucky_singularize(word : String) : String
       return word if word.empty?
+      if singular = LUCKY_SINGULARS[word]?
+        return singular
+      end
       if word.ends_with?("ies")
         "#{word[0..-4]}y"
-      elsif word.ends_with?("ses") || word.ends_with?("xes") || word.ends_with?("zes") ||
+      elsif word.ends_with?("sses") || word.in?("statuses", "buses", "aliases", "gases") ||
+            word.ends_with?("xes") || word.ends_with?("zes") ||
             word.ends_with?("ches") || word.ends_with?("shes")
         word[0..-3]
       elsif word.ends_with?("s") && !word.ends_with?("ss")
@@ -159,65 +168,29 @@ module Analyzer::Crystal
       end
     end
 
-    # Lucky uniquely registers TRACE routes. Shared engine verbs cover the
-    # rest; this is stitched in via `match_crystal_simple_route(..., extra:)`.
-    TRACE_ROUTE_PATTERN = /(?:^|[^.\w])trace\s*(?:\(\s*)?['"](.+?)['"]/
-    LUCKY_EXTRA_ROUTES  = [{"TRACE", TRACE_ROUTE_PATTERN}] of Tuple(String, Regex)
+    # TRACE is an explicit Lucky extension to the shared verbs.
+    LUCKY_ROUTE_METHODS = SIMPLE_METHODS + %w[trace]
+
+    LUCKY_REQUEST_ACCESSORS = {
+      "params.from_query"     => "query",
+      "params.from_json"      => "json",
+      "params.from_form_data" => "form",
+      "params"                => "path",
+      "request.headers"       => "header",
+      "cookies"               => "cookie",
+    }
+
+    def line_to_params(content : String, route_path : String = "") : Array(Param)
+      crystal_request_params(content, LUCKY_REQUEST_ACCESSORS).map do |param|
+        if param.param_type == "path" && !route_path.split('/').includes?(":#{param.name}")
+          param.param_type = "query"
+        end
+        param
+      end
+    end
 
     def line_to_param(content : String, route_path : String = "") : Param
-      content = Noir::CrystalCalleeExtractor.strip_comment(content)
-
-      # Most source lines never touch params; bail before the includes?/split
-      # chain when none of the Lucky accessor prefixes appear.
-      return Param.new("", "", "") unless content.includes?("params.") ||
-                                          content.includes?("request.") ||
-                                          content.includes?("cookies")
-
-      markers = ["params.from_query[", "params.from_json[", "params.from_form_data[",
-                 "params.get(", "request.headers[", "cookies.get(", "cookies["]
-      return Param.new("", "", "") unless markers.any? { |marker| crystal_code_marker?(content, marker) }
-
-      if content.includes? "params.from_query[\""
-        param = content.split("params.from_query[\"")[1].split("\"]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "query")
-      end
-
-      if content.includes? "params.from_json[\""
-        param = content.split("params.from_json[\"")[1].split("\"]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "json")
-      end
-
-      if content.includes? "params.from_form_data[\""
-        param = content.split("params.from_form_data[\"")[1].split("\"]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "form")
-      end
-
-      if content.includes? "params.get("
-        receiver, _, args = content.partition("params.get(")
-        if !receiver.matches?(/[.\w]\z/) && (read = args.match(/\A\s*(?::(\w+)|"(\w+)")\s*\)/))
-          name = read[1]? || read[2]
-          return Param.new(name, "", "path") if route_path.split('/').includes?(":#{name}")
-        end
-        param = args.split(")")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param.gsub(":", ""), "", "query")
-      end
-
-      if content.includes? "request.headers["
-        param = content.split("request.headers[")[1].split("]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "header")
-      end
-
-      if content.includes? "cookies.get("
-        param = content.split("cookies.get(")[1].split(")")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "cookie")
-      end
-
-      if content.includes? "cookies["
-        param = content.split("cookies[")[1].split("]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "cookie")
-      end
-
-      Param.new("", "", "")
+      line_to_params(content, route_path).first? || Param.new("", "", "")
     end
 
     def line_to_endpoint(content : String) : Endpoint
@@ -225,7 +198,7 @@ module Analyzer::Crystal
       # unguarded .scan calls per source line.
       match_crystal_simple_route(
         Noir::CrystalCalleeExtractor.strip_comment(content),
-        extra: LUCKY_EXTRA_ROUTES
+        methods: LUCKY_ROUTE_METHODS
       )
     end
   end

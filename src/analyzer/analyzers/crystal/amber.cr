@@ -1,4 +1,5 @@
 require "../../engines/crystal_engine"
+require "../../../utils/url_path/route_patterns"
 
 module Analyzer::Crystal
   class Amber < CrystalEngine
@@ -72,15 +73,18 @@ module Analyzer::Crystal
       source = Noir::CrystalSourceIndex.new(content)
       lines = source.lines
 
+      inputs = crystal_controller_params(source, AMBER_CONTROLLER_ACCESSORS)
       include_callee = callees_needed?
       actions = include_callee ? collect_controller_actions(source, path) : Hash(String, Array(Noir::CrystalCalleeExtractor::Entry)).new
       last_endpoint = Endpoint.new("", "")
+      active_route_finish = -1
 
       # Stack of `{prefix, finish}` for open `routes "/scope"`/`namespace`
       # blocks. The path scope is the concatenation of every open prefix.
       scope_stack = [] of NamedTuple(prefix: String, finish: Int32)
 
       lines.each_with_index do |line, index|
+        last_endpoint = Endpoint.new("", "") if index >= active_route_finish
         stripped = Noir::CrystalCalleeExtractor.strip_comment(line)
 
         # Open a scope block (routes-with-scope or namespace).
@@ -102,7 +106,7 @@ module Analyzer::Crystal
 
         # `resources`/`resource` macros expand to several RESTful routes.
         if match = stripped.match(RESOURCES_PATTERN)
-          expand_resources(match[1], match[2], match[3], scope_prefix, path, source.rows[index] - 1, actions, include_callee).each do |ep|
+          expand_resources(match[1], match[2], match[3], scope_prefix, path, source.rows[index] - 1, actions, include_callee, inputs).each do |ep|
             endpoints << ep
             last_endpoint = ep
           end
@@ -115,15 +119,16 @@ module Analyzer::Crystal
           details = Details.new(PathInfo.new(path, source.rows[index]))
           endpoint.details = details
           attach_route_callees(endpoint, line, actions) if include_callee
+          if target = extract_route_target(line)
+            attach_controller_params(endpoint, inputs, target[0], target[1])
+          end
           endpoints << endpoint
           last_endpoint = endpoint
+          active_route_finish = source.ends[index]? || index + 1
         end
 
-        param = line_to_param(line)
-        unless param.name.empty?
-          unless last_endpoint.method.empty?
-            last_endpoint.push_param(param)
-          end
+        unless last_endpoint.method.empty?
+          line_to_params(line).each { |param| last_endpoint.push_param(param) }
         end
 
         if (static_match = stripped.match(SERVE_STATIC_DISABLED_RE)) &&
@@ -225,7 +230,8 @@ module Analyzer::Crystal
                                  path : String,
                                  index : Int32,
                                  actions : Hash(String, Array(Noir::CrystalCalleeExtractor::Entry)),
-                                 include_callee : Bool) : Array(Endpoint)
+                                 include_callee : Bool,
+                                 inputs : Hash(String, Array(Param))) : Array(Endpoint)
       result = [] of Endpoint
       # `resources "/posts"` and `resources "posts"` both map to `/posts`.
       base = resource.strip.strip("/")
@@ -239,6 +245,7 @@ module Analyzer::Crystal
         url = suffix.empty? ? base_path : Noir::URLPath.join(base_path, suffix)
         endpoint = Endpoint.new(url, method)
         endpoint.details = Details.new(PathInfo.new(path, index + 1))
+        attach_controller_params(endpoint, inputs, controller, action.to_s)
         if include_callee
           if callees = actions[controller_action_key(controller, action.to_s)]?
             attach_crystal_callees(endpoint, callees)
@@ -268,91 +275,37 @@ module Analyzer::Crystal
       "#{controller}##{action}"
     end
 
-    # Amber prefers `verb "/path", Controller, :action`. One combined
-    # PCRE2 scan replaces the previous 8 sequential controller-form
-    # scans; on miss, the shared simple-route helper covers the
-    # controller-less fallback (another single scan). Was 16 unguarded
-    # `.scan` calls per source line.
-    CONTROLLER_ROUTE_RE = /(?:^|[^.\w])(get|post|put|delete|patch|head|options|ws)\s*(?:\(\s*)?['"](.+?)['"]\s*,\s*\w+,\s*:\w+/
+    AMBER_REQUEST_ACCESSORS = {
+      "params"                  => "query",
+      "params.query"            => "query",
+      "params.json"             => "json",
+      "params.body"             => "form",
+      "request.headers"         => "header",
+      "request.cookies"         => "cookie",
+      "context.request.headers" => "header",
+      "context.request.cookies" => "cookie",
+    }
+
+    AMBER_CONTROLLER_ACCESSORS = AMBER_REQUEST_ACCESSORS.merge({"params" => "path"})
+
+    private def attach_controller_params(endpoint : Endpoint, inputs : Hash(String, Array(Param)), controller : String, action : String) : Nil
+      path_names = Noir::URLPath.names(endpoint.url, Noir::URLPath::COLON_WORD)
+      resolve_crystal_controller_params(inputs, controller, action).each do |param|
+        param.param_type = "query" if param.param_type == "path" && !path_names.includes?(param.name)
+        endpoint.push_param(detached_crystal_param(param))
+      end
+    end
+
+    def line_to_params(content : String) : Array(Param)
+      crystal_request_params(content, AMBER_REQUEST_ACCESSORS)
+    end
 
     def line_to_param(content : String) : Param
-      content = Noir::CrystalCalleeExtractor.strip_comment(content)
-
-      # Most source lines never touch params; bail before the includes?/split
-      # chain when none of the Amber accessor prefixes appear.
-      return Param.new("", "", "") unless content.includes?("params") ||
-                                          content.includes?("request.") ||
-                                          content.includes?("context.request")
-
-      markers = ["params[", "params.query[", "params.json[", "params.body[",
-                 "request.headers[", "request.cookies[", "context.request.headers["]
-      return Param.new("", "", "") unless markers.any? { |marker| crystal_code_marker?(content, marker) }
-
-      # Amber uses params object for accessing parameters
-      if content.includes? "params["
-        param = content.split("params[")[1].split("]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "query")
-      end
-
-      # Query parameters
-      if content.includes? "params.query["
-        param = content.split("params.query[")[1].split("]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "query")
-      end
-
-      # JSON parameters
-      if content.includes? "params.json["
-        param = content.split("params.json[")[1].split("]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "json")
-      end
-
-      # Form parameters
-      if content.includes? "params.body["
-        param = content.split("params.body[")[1].split("]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "form")
-      end
-
-      # Headers
-      if content.includes? "request.headers["
-        param = content.split("request.headers[")[1].split("]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "header")
-      end
-
-      # Cookies
-      if content.includes? "request.cookies["
-        param = content.split("request.cookies[")[1].split("]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "cookie")
-      end
-
-      # Context headers access
-      if content.includes? "context.request.headers["
-        param = content.split("context.request.headers[")[1].split("]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "header")
-      end
-
-      Param.new("", "", "")
+      line_to_params(content).first? || Param.new("", "", "")
     end
 
     def line_to_endpoint(content : String) : Endpoint
-      content = Noir::CrystalCalleeExtractor.strip_comment(content)
-      return Endpoint.new("", "") unless content.includes?('"') || content.includes?("'")
-
-      # Controller-action form first (Amber's primary DSL).
-      content.scan(CONTROLLER_ROUTE_RE) do |match|
-        next unless crystal_code_position?(content, match.byte_begin(1))
-
-        verb = match[1]
-        path = normalize_crystal_interpolation(match[2])
-        if verb == "ws"
-          endpoint = Endpoint.new(path, "GET")
-          endpoint.protocol = "ws"
-          return endpoint
-        end
-        return Endpoint.new(path, verb.upcase)
-      end
-
-      # Simple `verb "/path"` fallback (shared engine helper).
-      match_crystal_simple_route(content)
+      match_crystal_simple_route(Noir::CrystalCalleeExtractor.strip_comment(content))
     end
   end
 end

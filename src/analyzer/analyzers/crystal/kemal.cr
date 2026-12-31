@@ -33,7 +33,6 @@ module Analyzer::Crystal
     ROUTER_MOUNT_PATTERN = /(?:^|[^.\w@])(@{0,2}\w+)\.mount\s*\(?\s*(?:["']([^"']*)["']\s*,\s*)?(@{0,2}\w+)/
     # `router.get "/x"`: group 1 = receiver, 2 = verb, 3 = path. The receiver
     # is checked against the file's `Kemal::Router` names by the caller.
-    ROUTER_ROUTE_PATTERN = /(?:^|[^.\w@])(@{0,2}\w+)\.(get|post|put|delete|patch|head|options|ws|sse|query)\s*(?:\(\s*)?['"](.+?)['"]/
     # Compile-time macro var assignment, e.g. `{{namespace = Routes::API::V1}}`.
     # invidious sets it once, then registers 50+ routes as
     # `get "/…", {{namespace}}::Videos, :videos` — substituting it back lets
@@ -56,7 +55,7 @@ module Analyzer::Crystal
       parents = {} of String => Array(Tuple(String, String)),
       prefixes = {} of String => String
 
-    # Router constants' wiring per Kemal project (see `project_key_for`).
+    # Router constants' wiring per Kemal project (see `crystal_project_key_for`).
     # Only constants: a local or instance variable's name means nothing in
     # another file.
     @project_wiring = {} of String => Wiring
@@ -82,21 +81,12 @@ module Analyzer::Crystal
         next unless scan_accepts?(path)
         content = read_file_content(path) rescue next
         next unless content.includes?("mount") || content.includes?("Kemal::Router")
-        wiring = @project_wiring[project_key_for(path)] ||= Wiring.new
+        wiring = @project_wiring[crystal_project_key_for(path)] ||= Wiring.new
         statements = Noir::CrystalSourceIndex.new(content).lines
         statements.each do |line|
           read_router_wiring(line, wiring, constants_only: true)
         end
       end
-    end
-
-    # The Kemal project a file belongs to: its nearest enclosing kemal
-    # `shard.yml`, else its scan base. Two apps under one `-b` both name
-    # their router `API`; keying on the base let each read the other's mounts.
-    private def project_key_for(path : String) : String
-      expanded = Noir::PathScope.expand(path)
-      shard_roots.select { |root| Noir::PathScope.under_normalized_root?(expanded, root) }.max_by?(&.size) ||
-        configured_base_for(path)
     end
 
     private def read_router_wiring(line : String, wiring : Wiring, constants_only : Bool = false) : Nil
@@ -168,7 +158,7 @@ module Analyzer::Crystal
       # project's, so two files that each name a local router `api` keep
       # their own prefixes.
       wiring = Wiring.new
-      project_wiring = @project_wiring[project_key_for(path)]?
+      project_wiring = @project_wiring[crystal_project_key_for(path)]?
       macro_vars = {} of String => String
       # Router names bound so far. Constants come from the whole project;
       # locals and instance variables bind at their `Kemal::Router.new`
@@ -189,12 +179,14 @@ module Analyzer::Crystal
       # mounted at several paths, or a route inside a loop over literals.
       extra_routes = [] of Tuple(Int32, Endpoint, Int32)
       last_endpoint : Endpoint? = nil
+      route_finish = -1
       # The route block's argument, which its param reads go through.
       param_receiver = "env"
       loop_bindings = crystal_loop_bindings(source)
       path_constants = crystal_path_constants(lines)
 
       lines.each_with_index do |line, index|
+        last_endpoint = nil if index >= route_finish
         bind_router_name(line, routers)
         code_line = Noir::CrystalCalleeExtractor.strip_comment(line)
 
@@ -278,6 +270,7 @@ module Analyzer::Crystal
           attach_route_callees(endpoint, source, index, path, macro_vars) if include_callee
           endpoints << endpoint
           last_endpoint = endpoint
+          route_finish = source.ends[index]? || index + 1
           param_receiver = route_line.match(BLOCK_ARG_RE).try(&.[1]) || "env"
           routes[1..].each { |route| extra_routes << {endpoints.size - 1, route, source.rows[index]} }
         end
@@ -287,13 +280,8 @@ module Analyzer::Crystal
         last_endpoint = nil if line.matches?(DEF_LINE_RE)
 
         # Parse params
-        param = line_to_param(line, param_receiver)
-        unless param.name.empty?
-          if le = last_endpoint
-            unless le.method.empty?
-              le.push_param(param)
-            end
-          end
+        if le = last_endpoint
+          line_to_params(line, param_receiver).each { |param| le.push_param(param) } unless le.method.empty?
         end
       end
 
@@ -305,7 +293,7 @@ module Analyzer::Crystal
         copy.url = route.url
         copy.method = route.method
         copy.protocol = route.protocol
-        copy.params = original.params.dup
+        copy.params = original.params.map { |param| detached_crystal_param(param) }
         copy.callees = original.callees.dup
         copy.tags = original.tags.dup
         copy.details = Details.new(PathInfo.new(path, line))
@@ -345,59 +333,39 @@ module Analyzer::Crystal
       line.gsub(/\{\{\s*(\w+)\s*\}\}/) { |whole| macro_vars[$~[1]]? || whole }
     end
 
-    # Match the receiver and key together. Checking only that a marker
-    # occurs in code and splitting at its first occurrence can take a key
-    # from a documentation string earlier on the same line.
-    PARAM_INDEX_RE = /(?<![.\w@:])(\w+)\.(?:params\.(query|json|body)|request\.(headers|cookies))\[\s*(?:"([^"]+)"|'([^']+)')\s*\]/
-    PARAM_TYPES    = {"query" => "query", "json" => "json", "body" => "form", "headers" => "header", "cookies" => "cookie"}
-    COOKIE_RAW_RE  = /\bcookies\.get_raw\(\s*(?:"([^"]+)"|'([^']+)')\s*\)/
-    # `env.params.query.fetch_all("page")` / `env.params.body.fetch("name", "")`.
-    PARAM_FETCH_RE = /(?<![.\w@:])(\w+)\.params\.(query|json|body)\.fetch(?:_all)?\s*\(\s*["']([^"']+)["']/
-    DEF_LINE_RE    = /^\s*(?:(?:private|protected)\s+)?def\b/
+    DEF_LINE_RE = /^\s*(?:(?:private|protected)\s+)?def\b/
     # The block argument a route hands its handler: `do |ctx|`, `{ |ctx| … }`.
     # The last one: `ws "/s" do |socket, ctx|` passes the context second.
     BLOCK_ARG_RE = /(?:\bdo|\{)\s*\|[^|]*?(\w+)\s*\|/
 
     # `receiver` is the route block's argument name: Kemal passes the
     # context under whatever name the block gives it.
-    def line_to_param(content : String, receiver : String = "env") : Param
-      content = Noir::CrystalCalleeExtractor.strip_comment(content)
+    KEMAL_REQUEST_ACCESSORS = {
+      "env.params.query"    => "query",
+      "env.params.json"     => "json",
+      "env.params.body"     => "form",
+      "env.request.headers" => "header",
+      "env.request.cookies" => "cookie",
+      "cookies"             => "cookie",
+    }
 
-      if content.includes?(".params.") || content.includes?(".request.")
-        content.scan(PARAM_INDEX_RE) do |match|
-          next unless match[1] == receiver && crystal_code_position?(content, match.byte_begin(1))
-          return Param.new(match[4]? || match[5], "", PARAM_TYPES[match[2]? || match[3]])
-        end
-
-        if content.includes?(".fetch")
-          content.scan(PARAM_FETCH_RE) do |match|
-            next unless match[1] == receiver && crystal_code_position?(content, match.byte_begin(1))
-            return Param.new(match[3], "", PARAM_TYPES[match[2]])
-          end
-        end
-      end
-
-      if content.includes?("cookies.get_raw(")
-        content.scan(COOKIE_RAW_RE) do |match|
-          next unless crystal_code_position?(content, match.byte_begin(0))
-          return Param.new(match[1]? || match[2], "", "cookie")
-        end
-      end
-
-      Param.new("", "", "")
+    def line_to_params(content : String, receiver : String = "env") : Array(Param)
+      accessors = if receiver == "env"
+                    KEMAL_REQUEST_ACCESSORS
+                  else
+                    KEMAL_REQUEST_ACCESSORS.to_h do |name, kind|
+                      {name.starts_with?("env.") ? "#{receiver}#{name[3..]}" : name, kind}
+                    end
+                  end
+      crystal_request_params(content, accessors)
     end
 
-    # Kemal's `query` route DSL (RFC 10008, kemalcr/kemal#769) is
-    # Kemal-specific, unlike `get`/`post`/etc. which the shared engine's
-    # SIMPLE_ROUTE_RE already covers for every Crystal analyzer (Amber,
-    # Lucky). It's stitched in via `match_crystal_simple_route(..., extra:)`
-    # instead of touching that shared pattern, mirroring Lucky's TRACE
-    # extra route. The same `(?:^|[^.\w])` lead-in that keeps `before_get`
-    # / `after_get` from matching `get` also keeps `before_query` /
-    # `after_query` filters from matching here — they must not emit
-    # endpoints.
-    QUERY_ROUTE_PATTERN = /(?:^|[^.\w])query\s*(?:\(\s*)?['"](.+?)['"]/
-    KEMAL_EXTRA_ROUTES  = [{"QUERY", QUERY_ROUTE_PATTERN}] of Tuple(String, Regex)
+    def line_to_param(content : String, receiver : String = "env") : Param
+      line_to_params(content, receiver).first? || Param.new("", "", "")
+    end
+
+    # QUERY is an explicit Kemal extension to the shared verbs.
+    KEMAL_ROUTE_METHODS = SIMPLE_METHODS + %w[query]
 
     private def bind_router_name(line : String, routers : Set(String)) : Nil
       return unless line.includes?('=')
@@ -412,17 +380,14 @@ module Analyzer::Crystal
     # `router.get "/x"` where `router` is one of `routers`, trying every
     # `x.verb "..."` on the line. Returns the endpoint (empty when nothing
     # matches) and the receiver. Kemal registers `sse` as a GET route.
+    ROUTER_METHODS = SIMPLE_METHODS + %w[sse query]
+
     def router_line_to_endpoint(content : String, routers : Set(String)) : Tuple(Endpoint, String)
-      content = Noir::CrystalCalleeExtractor.strip_comment(content)
-      if content.includes?('.')
-        content.scan(ROUTER_ROUTE_PATTERN) do |match|
-          next unless crystal_code_position?(content, match.byte_begin(1))
-          next unless routers.includes?(match[1])
-          verb = match[2]
-          endpoint = Endpoint.new(normalize_crystal_interpolation(match[3]), verb.in?("ws", "sse") ? "GET" : verb.upcase)
-          endpoint.protocol = "ws" if verb == "ws"
-          return {endpoint, match[1]}
-        end
+      if call = Noir::CrystalSourceIndex.receiver_literal_call(content, ROUTER_METHODS, routers)
+        receiver, verb, literal = call
+        endpoint = Endpoint.new(normalize_crystal_interpolation(literal), verb.in?("ws", "sse") ? "GET" : verb.upcase)
+        endpoint.protocol = "ws" if verb == "ws"
+        return {endpoint, receiver}
       end
       {Endpoint.new("", ""), ""}
     end
@@ -449,7 +414,7 @@ module Analyzer::Crystal
       return Endpoint.new("", "") unless content.matches?(ROUTE_HANDLER_RE)
       # Shared engine helper: precompiled per-verb patterns + includes?
       # gates. Replaces 8 sequential unguarded .scan calls per source line.
-      match_crystal_simple_route(content, extra: KEMAL_EXTRA_ROUTES)
+      match_crystal_simple_route(content, methods: KEMAL_ROUTE_METHODS)
     end
   end
 end

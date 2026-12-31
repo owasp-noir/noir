@@ -6,6 +6,18 @@ class CrystalEngineSpecHarness < Analyzer::Crystal::CrystalEngine
     [] of Endpoint
   end
 
+  def test_controller_params(source : Noir::CrystalSourceIndex, accessors : Hash(String, String))
+    crystal_controller_params(source, accessors)
+  end
+
+  def test_resolve_controller_params(inputs : Hash(String, Array(Param)), controller : String, action : String)
+    resolve_crystal_controller_params(inputs, controller, action)
+  end
+
+  def test_request_params(content : String, accessors : Hash(String, String)) : Array(Param)
+    crystal_request_params(content, accessors)
+  end
+
   def test_normalize_crystal_interpolation(path : String) : String
     normalize_crystal_interpolation(path)
   end

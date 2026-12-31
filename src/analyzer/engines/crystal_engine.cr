@@ -3,6 +3,8 @@ require "../../models/skipped_files"
 require "./file_scan_engine"
 require "../../miniparsers/crystal_callee_extractor"
 require "../../miniparsers/crystal_source_index"
+require "../../miniparsers/crystal_request_extractor"
+require "../../miniparsers/crystal_definition_index"
 require "../../utils/top_level_split"
 
 module Analyzer::Crystal
@@ -27,39 +29,66 @@ module Analyzer::Crystal
     end
 
     @shard_roots : Array(String)?
+    @crystal_manifest_roots = [] of String
 
     private def compute_shard_roots : Array(String)
       dependencies = shard_dependencies
       return [] of String if dependencies.empty?
 
-      patterns = dependencies.map { |name| shard_dependency_re(name) }
       roots = [] of String
       get_files_by_basename("shard.yml").each do |file|
+        root = Noir::PathScope.normalize_root(File.dirname(file))
+        @crystal_manifest_roots << root unless @crystal_manifest_roots.includes?(root)
         begin
-          content = read_file_content(file)
+          manifest = YAML.parse(read_file_content(file)).as_h?
+          next unless manifest
+          matched = %w[dependencies development_dependencies].any? do |section|
+            entries = manifest[YAML::Any.new(section)]?.try(&.as_h?)
+            entries && dependencies.any? { |name| entries.has_key?(YAML::Any.new(name)) }
+          end
+          next unless matched
+          roots << root unless roots.includes?(root)
         rescue
           next
         end
-        next unless patterns.any? { |pattern| content.matches?(pattern) }
-        root = Noir::PathScope.normalize_root(File.dirname(file))
-        roots << root unless roots.includes?(root)
       end
       roots
     end
 
-    # A shard entry is a two-space-indented mapping key under `dependencies:`
-    # / `development_dependencies:`. Anchoring on the key keeps `kemal` from
-    # matching a `kemal_json_serializer` line, and keeps the shard's own
-    # `name: kemal` out of it.
-    private def shard_dependency_re(name : String) : Regex
-      Regex.new("^\\s{2}#{Regex.escape(name)}\\s*:\\s*$", Regex::Options::MULTILINE)
+    @crystal_project_keys = {} of String => String
+    @crystal_project_key_lock = Mutex.new
+
+    protected def crystal_project_key_for(path : String) : String
+      @crystal_project_key_lock.synchronize do
+        @crystal_project_keys[path] ||= begin
+          expanded = Noir::PathScope.expand(path)
+          best = nil.as(String?)
+          shard_roots.each do |root|
+            if Noir::PathScope.under_normalized_root?(expanded, root) && (!best || root.bytesize > best.bytesize)
+              best = root
+            end
+          end
+          best || configured_base_for(path)
+        end
+      end
     end
 
     private def path_under_shard_roots?(path : String, roots : Array(String)) : Bool
       return true if roots.empty?
 
       expanded = Noir::PathScope.expand(path)
-      roots.any? { |root| Noir::PathScope.under_normalized_root?(expanded, root) }
+      nearest = nearest_crystal_manifest_root(expanded)
+      nearest ? roots.includes?(nearest) : false
+    end
+
+    private def nearest_crystal_manifest_root(expanded : String) : String?
+      best = nil.as(String?)
+      @crystal_manifest_roots.each do |root|
+        if Noir::PathScope.under_normalized_root?(expanded, root) && (!best || root.bytesize > best.bytesize)
+          best = root
+        end
+      end
+      best
     end
 
     # `.cr` sources from the extension index; `lib/` exclusion (shards
@@ -91,6 +120,10 @@ module Analyzer::Crystal
     private def crystal_spec_path?(path : String) : Bool
       return true if File.basename(path).ends_with?("_spec.cr")
       expanded_path = Noir::PathScope.expand(path)
+      if owning_root = nearest_crystal_manifest_root(expanded_path)
+        relative = expanded_path.byte_slice(owning_root.bytesize).lchop('/')
+        return true if relative.starts_with?("spec/")
+      end
 
       base_paths.any? do |root|
         next false unless expanded_under_root?(expanded_path, root)
@@ -137,18 +170,18 @@ module Analyzer::Crystal
     # Simple absolute route constants are common in Kemal apps (`PATH =
     # "/users"; get PATH do … end`). Keep ambiguous reassignments out of the
     # map so a same-named constant from another class cannot redirect a route.
-    CRYSTAL_PATH_CONSTANT_RE  = /^\s*([A-Z][A-Z0-9_]*)\s*=\s*["']([^"']*)["']\s*$/
-    CRYSTAL_ROUTE_CONSTANT_RE = /(?:^|[^.\w])(get|post|put|patch|delete|options|head|ws|query|trace)\s+([A-Z][A-Z0-9_]*)\b/
+    CRYSTAL_ROUTE_CONSTANT_RE = /(?:^|[^.\w])(get|post|put|patch|delete|options|head|ws|query|trace)\s*(?:\(\s*)?([A-Z][A-Z0-9_]*)\b/
 
     protected def crystal_path_constants(lines : Array(String)) : Hash(String, String)
       constants = {} of String => String?
       lines.each do |line|
         content = line.lstrip
         next if content.empty? || !content[0].in?('A'..'Z') || !content.includes?('=')
-        next unless match = Noir::CrystalCalleeExtractor.strip_comment(line).match(CRYSTAL_PATH_CONSTANT_RE)
-
-        name, value = match[1], match[2]
-        constants[name] = constants.has_key?(name) ? nil : value
+        stripped = Noir::CrystalCalleeExtractor.strip_comment(line)
+        next unless match = stripped.match(CONSTANT_ASSIGN_RE)
+        name = match[1]
+        assignment = Noir::CrystalSourceIndex.literal_assignment(stripped)
+        constants[name] = constants.has_key?(name) ? nil : assignment.try(&.[1])
       end
       constants.compact_map { |name, value| value ? {name, value} : nil }.to_h
     end
@@ -160,7 +193,7 @@ module Analyzer::Crystal
       path = constants[match[2]]?
       return line unless path
 
-      "#{line[0...match.begin(2)]}\"#{path}\"#{line[match.end(2)..]}"
+      "#{line[0...match.begin(2)]}#{path.inspect}#{line[match.end(2)..]}"
     end
 
     # `<collection>.each do |a|` / `do |key, value|`, where the collection is
@@ -496,6 +529,40 @@ module Analyzer::Crystal
       end
     end
 
+    # Parameters are value types, but their tag arrays are mutable. A
+    # controller body or handler branch can feed several independent routes.
+    protected def detached_crystal_param(param : Param) : Param
+      param.tags = param.tags.dup
+      param
+    end
+
+    protected def crystal_controller_params(source : Noir::CrystalSourceIndex,
+                                            accessors : Hash(String, String)) : Hash(String, Array(Param))
+      result = {} of String => Array(Param)
+      Noir::CrystalDefinitionIndex.new(source).entries.each do |entry|
+        next unless body = source.body(entry.index)
+        result["#{entry.namespace}##{entry.name}"] = crystal_request_params(body[0], accessors)
+      end
+      result
+    end
+
+    protected def resolve_crystal_controller_params(inputs : Hash(String, Array(Param)),
+                                                    controller : String, action : String) : Array(Param)
+      key = "#{controller.lchop("::")}##{action}"
+      return inputs[key] if inputs.has_key?(key)
+      return [] of Param if controller.starts_with?("::")
+      matches = inputs.keys.select(&.ends_with?("::#{key}"))
+      matches.size == 1 ? inputs[matches.first] : [] of Param
+    end
+
+    protected def crystal_request_params(content : String, accessors : Hash(String, String)) : Array(Param)
+      params = [] of Param
+      Noir::CrystalRequestExtractor.each_access(content, accessors) do |name, kind|
+        params << Param.new(name, "", kind)
+      end
+      params
+    end
+
     SIMPLE_METHODS = %w[get post put delete patch head options ws]
 
     # Route-looking text inside a quoted string is documentation or data, not
@@ -522,10 +589,10 @@ module Analyzer::Crystal
     protected def match_crystal_simple_route(content : String,
                                              *,
                                              include_ws : Bool = true,
-                                             extra : Array(Tuple(String, Regex)) = [] of Tuple(String, Regex)) : Endpoint
+                                             methods : Array(String) = SIMPLE_METHODS) : Endpoint
       return Endpoint.new("", "") unless content.includes?('"') || content.includes?("'")
 
-      if call = Noir::CrystalSourceIndex.literal_call(content, SIMPLE_METHODS)
+      if call = Noir::CrystalSourceIndex.literal_call(content, methods)
         verb, literal = call
         path = normalize_crystal_interpolation(literal)
         if verb == "ws"
@@ -536,15 +603,6 @@ module Analyzer::Crystal
           end
         else
           return Endpoint.new(path, verb.upcase)
-        end
-      end
-
-      extra.each do |method, pattern|
-        next unless content.includes?(method.downcase)
-        content.scan(pattern) do |match|
-          next unless crystal_code_position?(content, match.byte_begin(0))
-
-          return Endpoint.new(normalize_crystal_interpolation(match[1]), method)
         end
       end
 

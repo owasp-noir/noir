@@ -6,16 +6,16 @@ module Analyzer::Crystal
 
     # Precompiled regexes (avoid repeated compilation of interpolated literals inside
     # the per-line hot path; mirrors the VERB_ROUTE_PATTERNS approach in grip.cr).
-    METHOD_THEN_PATH_RE = /context\.request\.method\s*(?:==|===)\s*["'](GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)["']\s*&&\s*.*context\.request\.path\s*(?:==|===)\s*["']([^"']+?)["']/
-    PATH_THEN_METHOD_RE = /context\.request\.path\s*(?:==|===)\s*["']([^"']+?)["']\s*&&\s*.*context\.request\.method\s*(?:==|===)\s*["'](GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)["']/
+    METHOD_THEN_PATH_RE = /(?<![\w.@:])context\.request\.method\s*(?:==|===)\s*["'](GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|TRACE|CONNECT|QUERY)["']\s*&&\s*.*(?<![\w.@:])context\.request\.path\s*(?:==|===)\s*["']([^"']+?)["']/
+    PATH_THEN_METHOD_RE = /(?<![\w.@:])context\.request\.path\s*(?:==|===)\s*["']([^"']+?)["']\s*&&\s*.*(?<![\w.@:])context\.request\.method\s*(?:==|===)\s*["'](GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|TRACE|CONNECT|QUERY)["']/
     # An exact compare only: `path.starts_with?("/api/")` guards a subtree
     # and `includes?` a substring, neither of which is a route.
-    PATH_COMPARE_RE = /context\.request\.path\s*(?:==|===)\s*["']([^"']+?)["']/
+    PATH_COMPARE_RE = /(?<![\w.@:])context\.request\.path\s*(?:==|===)\s*["']([^"']+?)["']/
     WHEN_RE         = /(?:^|[^.\w])when\s+((?:"[^"]*"|'[^']*')(?:\s*,\s*(?:"[^"]*"|'[^']*'))*)(?=\s*(?:,|;|then\b|$))/
     WHEN_LITERAL_RE = /"([^"]*)"|'([^']*)'/
     PATH_CASE_RE    = /(?:^\s*|[=(]\s*|\breturn\s+)(case)\b.*\brequest\.path\b/
     REQUEST_PATH_RE = /\brequest\.path\b/
-    PATH_BRANCH_RE  = /^\s*(?:when|else)\b/
+    PATH_BRANCH_RE  = /^\s*(?:when|else|elsif)\b/
     # The handler's argument goes by any name (`HTTP::Server.new do |ctx|`,
     # `def call(ctx)`, or `ctx = context` inside one). The patterns above
     # read it as `context`, so those names are rewritten to it first. Only a
@@ -24,6 +24,8 @@ module Analyzer::Crystal
     HANDLER_ARG_RE   = /HTTP::Server\.new\b[^|]*\|\s*(\w+)|\bdef\s+call\s*\(\s*(\w+)/
     HANDLER_ALIAS_RE = /^\s*(\w+)\s*=\s*(\w+)\s*$/
 
+    record HandlerScope, finish : Int32, depth : Int32, params : Array(Param), routes : Array(Int32)
+
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
 
@@ -31,20 +33,42 @@ module Analyzer::Crystal
       lines = source.lines
 
       last_endpoints = [] of Endpoint
+      active_route_finish = -1
+      active_route_depth = -1
+      block_ends = [] of Int32
+      handler_scopes = [] of HandlerScope
+      all_handler_scopes = [] of HandlerScope
 
       path_cases = [] of Tuple(Int32, Int32)
       lines = as_context_receiver(lines)
       lines.each_with_index do |stripped, index|
+        while block_ends.last?.try { |finish| finish <= index }
+          block_ends.pop
+        end
+        while handler_scopes.last?.try { |scope| scope.finish <= index }
+          handler_scopes.pop
+        end
+        if source.lines[index].matches?(HANDLER_ARG_RE) && (finish = source.ends[index]?)
+          scope = HandlerScope.new(finish, source.depths[index], [] of Param, [] of Int32)
+          handler_scopes << scope
+          all_handler_scopes << scope
+        end
+        if finish = source.ends[index]?
+          block_ends << finish
+        end
+        if index >= active_route_finish || (source.depths[index] == active_route_depth && stripped.matches?(PATH_BRANCH_RE))
+          last_endpoints.clear
+        end
         while (active = path_cases.last?) && active[0] < index
           path_cases.pop
-          last_endpoints.clear if last_endpoints.size > 1
+          last_endpoints.clear
         end
         if (case_match = stripped.match(PATH_CASE_RE)) &&
            crystal_code_position?(stripped, case_match.byte_begin(1)) &&
            (request_match = stripped.match(REQUEST_PATH_RE)) && crystal_code_position?(stripped, request_match.byte_begin(0))
           path_cases << {source.ends[index]? || index, source.depths[index]}
         end
-        in_path_case = path_cases.last?.try { |scope| scope[1] == source.depths[index] } || false
+        in_path_case = path_cases.last?.try { |path_scope| path_scope[1] == source.depths[index] } || false
         last_endpoints.clear if in_path_case && stripped.matches?(PATH_BRANCH_RE)
         line_endpoints = line_to_endpoints(stripped, in_path_case)
         line_endpoints.select! { |endpoint| valid_crystal_route_path?(endpoint.url) }
@@ -54,16 +78,28 @@ module Analyzer::Crystal
             endpoint.details = details
             endpoint
           end
+          if scope = handler_scopes.last?
+            line_endpoints.size.times { |n| scope.routes << endpoints.size + n }
+          end
           endpoints.concat(line_endpoints)
           last_endpoints = line_endpoints
+          active_route_finish = source.ends[index]? || block_ends.last? || index + 1
+          active_route_depth = source.depths[index]
         end
 
-        param = line_to_param(stripped)
-        unless param.name.empty?
-          last_endpoints.each(&.push_param(param))
+        line_to_params(stripped).each do |param|
+          last_endpoints.each(&.push_param(detached_crystal_param(param)))
+          if last_endpoints.empty? && (scope = handler_scopes.last?) && source.depths[index] == scope.depth + 1
+            scope.params << param
+          end
         end
       end
 
+      all_handler_scopes.each do |scope|
+        scope.routes.each do |route_index|
+          scope.params.each { |param| endpoints[route_index].push_param(detached_crystal_param(param)) }
+        end
+      end
       endpoints
     end
 
@@ -89,31 +125,19 @@ module Analyzer::Crystal
       lines.map { |line| line.includes?(".request.") ? line.gsub(receiver, "context.request.") : line }
     end
 
+    HTTP_REQUEST_ACCESSORS = {
+      "context.request.query_params" => "query",
+      "context.request.form_params"  => "form",
+      "context.request.headers"      => "header",
+      "context.request.cookies"      => "cookie",
+    }
+
+    def line_to_params(content : String) : Array(Param)
+      crystal_request_params(content, HTTP_REQUEST_ACCESSORS)
+    end
+
     def line_to_param(content : String) : Param
-      content = Noir::CrystalCalleeExtractor.strip_comment(content)
-
-      # HTTP::Server param accessors all live under `context.request.`;
-      # skip four PCRE2 scans when the prefix is absent.
-      return Param.new("", "", "") unless content.includes?("context.request.")
-
-      if content.includes?("query_params") && (match = content.match(/context\.request\.query_params\[[^\]]*["']([^"'\]]+)["']/)) &&
-         crystal_code_position?(content, match.byte_begin(0))
-        return Param.new(match[1], "", "query")
-      end
-      if content.includes?("form_params") && (match = content.match(/context\.request\.form_params\[[^\]]*["']([^"'\]]+)["']/)) &&
-         crystal_code_position?(content, match.byte_begin(0))
-        return Param.new(match[1], "", "form")
-      end
-      if content.includes?("headers") && (match = content.match(/context\.request\.headers\[[^\]]*["']([^"'\]]+)["']/)) &&
-         crystal_code_position?(content, match.byte_begin(0))
-        return Param.new(match[1], "", "header")
-      end
-      if content.includes?("cookies") && (match = content.match(/context\.request\.cookies\[[^\]]*["']([^"'\]]+)["']/)) &&
-         crystal_code_position?(content, match.byte_begin(0))
-        return Param.new(match[1], "", "cookie")
-      end
-
-      Param.new("", "", "")
+      line_to_params(content).first? || Param.new("", "", "")
     end
 
     # `in_path_case` is only used to gate the unconditional `when` matcher.
