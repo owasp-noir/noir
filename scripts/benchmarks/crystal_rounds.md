@@ -17,3 +17,4 @@ Each round records a distinct change or regression investigation and its passing
 | 09 | Require executable accessor positions so a documented key cannot replace a real key. | 4 examples, 0 failures, 0 errors |
 | 10 | Recognize fetch calls while keeping the default value out of the parameter name. | 5 examples, 0 failures, 0 errors |
 | 11 | Recognize multi-value fetch_all request reads. | 6 examples, 0 failures, 0 errors |
+| 12 | Support getter calls used by Lucky cookies and parameters. | 7 examples, 0 failures, 0 errors |

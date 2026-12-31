@@ -43,3 +43,10 @@ describe "Crystal accuracy regressions" do
     reads.map(&.name).should eq ["tag"]
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "extracts getter cookie keys" do
+    reads = Noir::CrystalRequestExtractor.extract(%q(cookies.get("session")), {"cookies" => "cookie"})
+    reads.map(&.name).should eq ["session"]
+  end
+end
