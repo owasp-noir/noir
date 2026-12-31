@@ -3,6 +3,12 @@ require "../../../src/miniparsers/js_http_route_extractor"
 require "file_utils"
 
 describe Noir::JSHttpRouteExtractor do
+  it "preserves Unicode whitespace after Fetch query string keys" do
+    endpoint = Endpoint.new("/items", "GET")
+    Noir::JSHttpRouteExtractor.extract_fetch_request_params("req.query['café'\u00a0];", endpoint)
+    endpoint.params.map(&.name).should eq(["café"])
+  end
+
   it "keeps Fetch query keys aligned with shared escaped request reads" do
     source = %q(req.query['\qterm']; req.query['na\u006de'];)
     endpoint = Endpoint.new("/items", "GET")

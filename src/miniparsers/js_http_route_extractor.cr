@@ -1187,10 +1187,11 @@ module Noir
 
       body.scan(/\b[A-Za-z_$]\w*\s*\.\s*query\s*\[\s*['"]([^'"]+)['"]\s*\]/) do |match|
         name, stop = JSRequestKey.read(body, match.byte_begin(1) - 1) || next
-        while body.byte_at?(stop).try(&.unsafe_chr.ascii_whitespace?)
-          stop += 1
+        cursor = Char::Reader.new(body, stop)
+        while cursor.has_next? && cursor.current_char.whitespace?
+          cursor.next_char
         end
-        next unless body.byte_at?(stop) == ']'.ord
+        next unless cursor.has_next? && cursor.current_char == ']'
         endpoint.push_param(Param.new(name, "", "query"))
       end
     end
