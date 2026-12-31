@@ -171,7 +171,7 @@ module Analyzer::Crystal
     # "/users"; get PATH do … end`). Keep ambiguous reassignments out of the
     # map so a same-named constant from another class cannot redirect a route.
     CRYSTAL_PATH_CONSTANT_RE  = /^\s*([A-Z][A-Z0-9_]*)\s*=\s*["']([^"']*)["']\s*$/
-    CRYSTAL_ROUTE_CONSTANT_RE = /(?:^|[^.\w])(get|post|put|patch|delete|options|head|ws|query|trace)\s+([A-Z][A-Z0-9_]*)\b/
+    CRYSTAL_ROUTE_CONSTANT_RE = /(?:^|[^.\w])(get|post|put|patch|delete|options|head|ws|query|trace)\s*(?:\(\s*)?([A-Z][A-Z0-9_]*)\b/
 
     protected def crystal_path_constants(lines : Array(String)) : Hash(String, String)
       constants = {} of String => String?
@@ -193,7 +193,7 @@ module Analyzer::Crystal
       path = constants[match[2]]?
       return line unless path
 
-      "#{line[0...match.begin(2)]}\"#{path}\"#{line[match.end(2)..]}"
+      "#{line[0...match.begin(2)]}#{path.inspect}#{line[match.end(2)..]}"
     end
 
     # `<collection>.each do |a|` / `do |key, value|`, where the collection is

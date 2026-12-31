@@ -439,3 +439,17 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "expands parenthesized constants with escaped literal punctuation" do
+    with_crystal_accuracy_file(<<-'SOURCE') do |path|
+    PATH = "/owner\"s"
+    get(PATH) do
+      "ok"
+    end
+    SOURCE
+      endpoints = Analyzer::Crystal::Kemal.new(create_test_options).analyze_file(path)
+      endpoints.map(&.url).should eq [%q(/owner"s)]
+    end
+  end
+end
