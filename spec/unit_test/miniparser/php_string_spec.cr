@@ -7,3 +7,11 @@ describe Noir::PhpString do
     parser.calls.first.args.map { |a| parser.literal(a.value) }.should eq(["/it's", "C:\\temp", "a\"b", "$cost"])
   end
 end
+
+describe Noir::PhpString do
+  it "decodes controls only in double-quoted strings" do
+    Noir::PhpString.decode(%q(\n\r\t\v\e\f), '"').should eq("\n\r\t\v\e\f")
+    Noir::PhpString.decode(%q(\n\r\t), '\'').should eq(%q(\n\r\t))
+    Noir::PhpString.decode(%q(\\n), '"').should eq(%q(\n))
+  end
+end

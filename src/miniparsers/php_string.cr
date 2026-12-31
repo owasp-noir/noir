@@ -15,6 +15,21 @@ module Noir::PhpString
             i += 2
             next
           end
+          if quote == '"'
+            control = case following
+                      when 110 then 10_u8
+                      when 114 then 13_u8
+                      when 116 then 9_u8
+                      when 118 then 11_u8
+                      when 101 then 27_u8
+                      when 102 then 12_u8
+                      end
+            if control
+              io.write_byte(control)
+              i += 2
+              next
+            end
+          end
           # Other double-quoted escape forms are handled here.
         end
         io.write_byte(byte)
