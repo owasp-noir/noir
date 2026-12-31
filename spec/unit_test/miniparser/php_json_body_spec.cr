@@ -279,3 +279,9 @@ describe "PHP JSON flow regressions" do
     php_body_keys(%q($본문 = json_decode(file_get_contents('php://input')); $fn = function () use ($본문) { echo $본문->captured; }; $arrow = fn ($본문) => $본문->shadowed; $good = fn () => $본문->implicit;)).should eq(%w[captured implicit])
   end
 end
+
+describe "PHP JSON flow regressions" do
+  it "folds complete constant JSON keys and refuses dynamic suffixes" do
+    php_body_keys(%q($data = json_decode(file_get_contents('php://input'), true); echo $data['first' . 'Name']; echo $data->{'user' . 'Id'}; echo $data['prefix' . $id];)).should eq(%w[firstName userId])
+  end
+end

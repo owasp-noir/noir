@@ -217,11 +217,17 @@ module Noir::PhpInput
   # (`$json->toArray()`) is not a key. Scan once for any variable access;
   # compiling and running a separate whole-source regex for each decoded
   # variable made large handlers scale with both file size and variable count.
-  JSON_ACCESS          = /(?:\[\s*(#{KEY})\s*\]|\??->\s*(?:([A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*)|\{\s*(#{KEY})\s*\})(?!\w|\s*\())#{READ}/.source
+  STATIC_KEY           = /(?:#{KEY})(?:\s*\.\s*(?:#{KEY}))*/.source
+  SINGLE_KEY_RE        = /\A(?:#{KEY})\z/
+  JSON_ACCESS          = /(?:\[\s*(#{STATIC_KEY})\s*\]|\??->\s*(?:([A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*)|\{\s*(#{STATIC_KEY})\s*\})(?!\w|\s*\())#{READ}/.source
   PHP_JSON_KEY_READ_RE = /(?<!\$)\$([\w\x{80}-\x{10ffff}]+)\s*#{JSON_ACCESS}/
 
   private def json_access_name(match : Regex::MatchData) : String?
-    match[3]? || literal_input_name(match[2]? || match[4])
+    return match[3] if match[3]?
+    token = match[2]? || match[4]
+    return literal_input_name(token) if token.matches?(SINGLE_KEY_RE)
+    parser = Noir::PhpBlockParser.new(token, php_mode: true)
+    parser.route_literal(0...token.size, interpolation: false)
   end
 
   protected def php_json_keys(code : String, json_vars : Array(String), lexer : Noir::PhpLexer, offset : Int32 = 0) : Array(String)
