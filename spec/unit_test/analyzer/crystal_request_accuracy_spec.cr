@@ -272,3 +272,17 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "recognizes inline shard dependencies without accepting unrelated YAML sections" do
+    with_crystal_accuracy_project({
+      "app/shard.yml"   => "dependencies: {kemal: {github: kemalcr/kemal}}\n",
+      "app/app.cr"      => %(get "/actual" do; end),
+      "decoy/shard.yml" => "targets:\n  kemal:\n    main: app.cr\n",
+      "decoy/app.cr"    => %(get "/ghost" do; end),
+    }) do |base|
+      endpoints = Analyzer::Crystal::Kemal.new(crystal_accuracy_options(base)).analyze
+      endpoints.map(&.url).should eq ["/actual"]
+    end
+  end
+end

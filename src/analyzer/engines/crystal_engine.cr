@@ -34,17 +34,21 @@ module Analyzer::Crystal
       dependencies = shard_dependencies
       return [] of String if dependencies.empty?
 
-      patterns = dependencies.map { |name| shard_dependency_re(name) }
       roots = [] of String
       get_files_by_basename("shard.yml").each do |file|
         begin
-          content = read_file_content(file)
+          manifest = YAML.parse(read_file_content(file)).as_h?
+          next unless manifest
+          matched = %w[dependencies development_dependencies].any? do |section|
+            entries = manifest[YAML::Any.new(section)]?.try(&.as_h?)
+            entries && dependencies.any? { |name| entries.has_key?(YAML::Any.new(name)) }
+          end
+          next unless matched
+          root = Noir::PathScope.normalize_root(File.dirname(file))
+          roots << root unless roots.includes?(root)
         rescue
           next
         end
-        next unless patterns.any? { |pattern| content.matches?(pattern) }
-        root = Noir::PathScope.normalize_root(File.dirname(file))
-        roots << root unless roots.includes?(root)
       end
       roots
     end
@@ -65,14 +69,6 @@ module Analyzer::Crystal
           best || configured_base_for(path)
         end
       end
-    end
-
-    # A shard entry is a two-space-indented mapping key under `dependencies:`
-    # / `development_dependencies:`. Anchoring on the key keeps `kemal` from
-    # matching a `kemal_json_serializer` line, and keeps the shard's own
-    # `name: kemal` out of it.
-    private def shard_dependency_re(name : String) : Regex
-      Regex.new("^\\s{2}#{Regex.escape(name)}\\s*:\\s*$", Regex::Options::MULTILINE)
     end
 
     private def path_under_shard_roots?(path : String, roots : Array(String)) : Bool

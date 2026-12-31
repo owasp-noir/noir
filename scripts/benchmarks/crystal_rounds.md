@@ -54,3 +54,4 @@ Each round records a distinct change or regression investigation and its passing
 | 46 | Scope map and handler names to the nearest framework shard; cache project keys without intermediate arrays. | 34 examples, 0 failures, 0 errors |
 | 47 | Avoid arbitrary suffix resolution and false leaf endpoints for ambiguous map references. | 35 examples, 0 failures, 0 errors |
 | 48 | Verify an absolute map name cannot silently bind to a nested namesake. | 36 examples, 0 failures, 0 errors |
+| 49 | Read YAML dependency maps, including inline syntax, without mistaking other sections for dependencies. | 37 examples, 0 failures, 0 errors |
