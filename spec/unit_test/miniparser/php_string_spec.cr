@@ -118,3 +118,11 @@ describe "PHP static value regressions" do
     parser.strings(parser.keyed_array("routes")).should eq(["/ok"])
   end
 end
+
+describe "PHP escaped binary endpoint text" do
+  it "skips non-UTF-8 literals while keeping valid encoded byte sequences" do
+    parser = Noir::PhpBlockParser.new(%q(f("/\xFF", "/\xC3\xA9")), php_mode: true)
+    parser.calls.first.args.map { |arg| parser.literal(arg.value) }.should eq([nil, "/é"])
+    Noir::PhpString.decode_utf8(%q(\777), '"').should be_nil
+  end
+end

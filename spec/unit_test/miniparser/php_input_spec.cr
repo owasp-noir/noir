@@ -170,3 +170,9 @@ describe "PHP filter fast-path identity" do
     PhpInputReader.new.keys(source).should eq([{"GET", "actual"}])
   end
 end
+
+describe "PHP binary request key safety" do
+  it "skips undecodable keys while retaining UTF-8 encoded names" do
+    PhpInputReader.new.keys(%q($_GET["\xFF"]; $_POST["\xC3\xA9"];)).should eq([{"POST", "é"}])
+  end
+end

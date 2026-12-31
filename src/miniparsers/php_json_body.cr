@@ -27,7 +27,7 @@ class Noir::PhpJsonBody
       quote = lexer.source_char(start)
       raw = lexer.source((start + 1)...(stop - 1))
       next false if quote == '"' && PhpString.interpolated?(raw)
-      decoded = PhpString.decode(raw, quote)
+      decoded = PhpString.decode_utf8(raw, quote)
       !!decoded && decoded.compare("php://input", case_insensitive: true) == 0
     end
   end

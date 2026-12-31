@@ -89,7 +89,7 @@ class Noir::PhpBlockParser
     return unless kind == :string && start == span.begin && stop == span.end
     quote = @lexer.source_char(start)
     return unless @lexer.source_char(stop - 1) == quote
-    PhpString.decode(text((start + 1)...(stop - 1)), quote)
+    PhpString.decode_utf8(text((start + 1)...(stop - 1)), quote)
   end
 
   def static_literal(span : Span?) : String?
