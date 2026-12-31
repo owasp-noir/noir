@@ -33,9 +33,9 @@ module Analyzer::Javascript
         next if js_test_file?(path)
 
         Noir::JSObjectConfigExtractor.extract(content, ["method", "handler"], path).compact_map do |route|
-          method = route.string("method").try(&.upcase)
+          method = route.resolved_string("method").try(&.upcase)
           next unless method && METHODS.includes?(method)
-          url = route.string("path") || route.string("pathPrefix").try { |prefix| "#{prefix}*" }
+          url = route.resolved_string("path") || route.resolved_string("pathPrefix").try { |prefix| "#{prefix}*" }
           next unless url && url.starts_with?('/')
           Endpoint.new(url, method, Details.new(PathInfo.new(path, route.line)))
         end

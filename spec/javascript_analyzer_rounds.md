@@ -65,3 +65,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 56 | fix(javascript): resolve keys on bracket request containers | Method scope focused examples passed |
 | 57 | fix(javascript): retain unresolved keys with mixed indexed uses | Method scope focused examples passed |
 | 58 | fix(javascript): expose resolved final config strings | Static config focused examples passed |
+| 59 | fix(javascript): reject overwritten Convex route values | Convex complete final route example passed |
