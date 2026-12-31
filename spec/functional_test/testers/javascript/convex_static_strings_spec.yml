@@ -1,0 +1,7 @@
+fixture: fixtures/javascript/convex_static_strings/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: "/api/🚀"
+    method: "GET"
+  - url: "/final"
+    method: "POST"

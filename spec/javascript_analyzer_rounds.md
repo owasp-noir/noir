@@ -72,3 +72,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 63 | fix(javascript): align decoded route callee keys | Route callee focused examples passed |
 | 64 | fix(javascript): preserve receiver boundaries across Unicode spaces | 25 request field syntax examples passed |
 | 65 | perf(javascript): skip literal-only request key parses | Method scope focused examples passed |
+| 66 | test(javascript): cover convex static strings | convex_static_strings functional checks passed |
