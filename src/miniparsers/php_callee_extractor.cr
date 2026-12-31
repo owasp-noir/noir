@@ -24,7 +24,7 @@ module Noir::PhpCalleeExtractor
   # `php_mode` is false, for a whole file that may open with markup.
   def callees_for_body(body : String, file_path : String, start_line : Int32, php_mode : Bool = true) : Array(Entry)
     entries = [] of Entry
-    code_lines(body, php_mode).each_with_index do |line, index|
+    code_lines(body, php_mode) do |line, index|
       scan_line(line, file_path, start_line + index, entries)
     end
     entries.uniq!
@@ -39,7 +39,7 @@ module Noir::PhpCalleeExtractor
   # The lines of `body` with strings, comments, heredocs and attributes
   # blanked, so a call written inside any of them (a multi-line SQL literal,
   # a heredoc template) is not a callee.
-  private def code_lines(body : String, php_mode : Bool) : Array(String)
+  private def code_lines(body : String, php_mode : Bool, & : String, Int32 ->) : Nil
     lexer = Noir::PhpLexer.new(body, php_mode: php_mode)
     masked = lexer.masked
     i = 0
@@ -58,7 +58,20 @@ module Noir::PhpCalleeExtractor
       end
       code = masked.join
     end
-    code.split(/\r\n|\r|\n/)
+    bytes = code.to_slice
+    first = 0
+    pos = 0
+    line = 0
+    while pos < bytes.size
+      if bytes[pos].in?(10, 13)
+        yield code.byte_slice(first, pos - first), line
+        pos += 1 if bytes[pos] == 13 && bytes[pos + 1]? == 10
+        first = pos + 1
+        line += 1
+      end
+      pos += 1
+    end
+    yield code.byte_slice(first, bytes.size - first), line
   end
 
   private def scan_line(line : String, file_path : String, line_number : Int32, entries : Array(Entry))
