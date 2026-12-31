@@ -153,12 +153,13 @@ module Noir::TsDecoratorExtractor
   private def self.decorator(node : LibTreeSitter::TSNode, source : String) : Decorator
     text = Noir::TreeSitter.node_text(node, source)
     row = Noir::TreeSitter.node_start_row(node)
-    expr = Noir::TreeSitter.first_named_arg(node)
+    expr = Noir::TreeSitter.first_named_arg(node).try { |value| Noir::TreeSitter.unwrap_expression(value) }
     if expr && Noir::TreeSitter.node_type(expr) == "call_expression" && (callee = Noir::TreeSitter.field(expr, "function"))
       args = [] of String
       Noir::TreeSitter.field(expr, "arguments").try do |list|
         Noir::TreeSitter.each_named_arg(list) { |arg| args << Noir::TreeSitter.node_text(arg, source) }
       end
+      callee = Noir::TreeSitter.unwrap_expression(callee)
       Decorator.new(Noir::TreeSitter.node_text(callee, source), text, args, true, row)
     else
       Decorator.new(expr.try { |e| Noir::TreeSitter.node_text(e, source) } || "", text, [] of String, false, row)

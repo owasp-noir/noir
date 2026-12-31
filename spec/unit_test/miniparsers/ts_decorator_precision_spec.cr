@@ -21,4 +21,12 @@ describe "TypeScript decorated controller precision" do
     source = "@Controller() class C { @Get('/hidden') #hidden() {} @Get('/live') private live() {} }"
     Noir::TsDecoratorExtractor.extract(source, "c.ts").first.methods.map(&.name).should eq(["live"])
   end
+
+  it "unwraps parenthesized decorator expressions" do
+    source = "@(Controller('/items')) class C { @(Get('/live')) live(@Query('q') q: string) {} }"
+    klass = Noir::TsDecoratorExtractor.extract(source, "c.ts").first
+    klass.decorators.first.name.should eq("Controller")
+    klass.methods.first.decorators.first.name.should eq("Get")
+    klass.methods.first.params.first.decorators.first.name.should eq("Query")
+  end
 end
