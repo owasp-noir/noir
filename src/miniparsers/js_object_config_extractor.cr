@@ -168,12 +168,11 @@ module Noir
           next
         end
         next unless Noir::TreeSitter.node_type(pair) == "pair"
-        if Noir::TreeSitter.field(pair, "key").try { |key| Noir::TreeSitter.node_type(key) == "computed_property_name" }
+        key, value = pair_key_value(pair, source)
+        unless key
           data.dynamic_key!
           next
         end
-        key, value = pair_key_value(pair, source)
-        next unless key
         data[key] = value ? decode_value(value, source, depth + 1) : nil
       end
 
@@ -191,6 +190,8 @@ module Noir
                  raw if raw.matches?(/\A(?:0|[1-9][0-9]*)\z/)
                when "string"
                  decode_string(key, source)
+               when "computed_property_name"
+                 Noir::TreeSitter.first_named_arg(key).try { |expression| JSStaticString.value(expression, source) }
                end
              end
       {name, Noir::TreeSitter.field(pair, "value")}

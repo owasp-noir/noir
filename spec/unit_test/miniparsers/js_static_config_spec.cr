@@ -6,6 +6,13 @@ private def static_js_config(source : String, keys = ["path"])
 end
 
 describe "JavaScript static configs" do
+  it "resolves static computed config keys while retaining unknown overrides" do
+    config = static_js_config(%q(const c = { [('pa\u0074h' as const)]: '/items', auth: false, [dynamic]: value };))
+    config.string("path").should eq("/items")
+    config.possibly_enabled?("auth").should be_true
+    static_js_config(%q(const c = { auth: false, [`auth`]: true, path: '/items' };)).bool("auth").should be_true
+  end
+
   it "recognizes canonical numeric config keys without borrowing their values" do
     config = static_js_config(%q(const c = { 0: 'zero', 12: 'twelve', path: '/items' };), ["0", "12", "path"])
     config.string("0").should eq("zero")
