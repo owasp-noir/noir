@@ -271,10 +271,8 @@ module Noir::PhpInput
 
     keys_by_variable = {} of String => Set(String)
     json_vars.each { |variable| keys_by_variable[variable] = Set(String).new }
-    offsets = Noir::CharOffsets.new(code) unless code.ascii_only?
-    code.scan(PHP_JSON_KEY_READ_RE) do |m|
+    input_matches(code, PHP_JSON_KEY_READ_RE, offset) do |m, pos, _|
       keys = keys_by_variable[m[1]]? || next
-      pos = offset + (offsets ? offsets.begin(m) : m.byte_begin(0))
       next unless lexer.masked[pos]? == '$'
       next if member_access?(lexer.masked, pos)
       name = json_access_name(m)
