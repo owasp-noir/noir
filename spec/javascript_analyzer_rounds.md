@@ -17,3 +17,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 8 | fix(javascript): decode fixed width Unicode literals | 8 static string examples passed |
 | 9 | fix(javascript): combine escaped Unicode surrogate pairs | 9 static string examples passed |
 | 10 | fix(javascript): validate braced Unicode scalar escapes | 10 static string examples passed |
+| 11 | fix(javascript): retain template literal line feeds | 11 static string examples passed |

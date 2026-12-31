@@ -10,7 +10,7 @@ module Noir
       pos = 1
       while pos < bytes.size - 1
         byte = bytes[pos]
-        return if byte == quote || byte.in?(10, 13)
+        return if byte == quote || (quote != '`'.ord && byte.in?(10, 13))
         return escaped(source, pos, quote) if byte == '\\'.ord
         return if quote == '`'.ord && byte == '$'.ord && bytes[pos + 1] == '{'.ord
         pos += 1
@@ -41,7 +41,7 @@ module Noir
       while pos < last
         byte = bytes[pos]
         pos += 1
-        return if byte == quote || byte.in?(10, 13)
+        return if byte == quote || (quote != '`'.ord && byte.in?(10, 13))
         return if quote == '`'.ord && byte == '$'.ord && bytes[pos] == '{'.ord
         if byte == '\\'.ord
           return if pos == last

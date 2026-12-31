@@ -2,6 +2,12 @@ require "spec"
 require "../../../src/utils/js_string_literal"
 
 describe Noir::JSStringLiteral do
+  it "retains raw line feeds only inside template literals" do
+    Noir::JSStringLiteral.decode("`/first\n/last`").should eq("/first\n/last")
+    Noir::JSStringLiteral.decode("'/first\n/last'").should be_nil
+    Noir::JSStringLiteral.decode("`a\\`b\nc`").should eq("a`b\nc")
+  end
+
   it "bounds braced Unicode scalar values while allowing leading zeroes" do
     Noir::JSStringLiteral.decode(%q('/\u{1f680}/\u{000000061}')).should eq("/🚀/a")
     [%q('\u{}'), %q('\u{110000}'), %q('\u{d800}'), %q('\u{ffffffff}'), %q('\u{61')].each do |source|
