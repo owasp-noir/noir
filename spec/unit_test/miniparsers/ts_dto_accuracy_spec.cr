@@ -386,4 +386,12 @@ describe "TypeScript DTO accuracy" do
     cycle = "const shape = { ...shape, own: s }; const Input = z.object(shape)"
     Noir::TsDtoResolver.new { |_| cycle }.fields("Input", "dto.ts").should be_nil
   end
+
+  it "reads Zod shape projections without spreading schema instances or arbitrary objects" do
+    source = "const Base = z.object({ id: s, secret: s }); const raw = Base.pick({ id: true }).shape; const Input = z.object({ ...raw, own: s });"
+    Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(%w[own id])
+    ["const cfg = { shape: { wrong: s } }; const Input = z.object(cfg.shape)", "const Base = z.object({ wrong: s }); const Input = z.object({ ...Base })"].each do |fake|
+      Noir::TsDtoResolver.new { |_| fake }.fields("Input", "dto.ts").should be_nil
+    end
+  end
 end

@@ -59,3 +59,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 50 | coalesce concurrent DTO module reads | Concurrent workers read each module once, including unreadable sources; 44 examples, 0 failures, 0 errors, 0 pending. |
 | 51 | resolve named raw DTO schema shapes | Forward const shape aliases resolve while mutable bindings stay opaque; 45 examples, 0 failures, 0 errors, 0 pending. |
 | 52 | expand bounded DTO object shape spreads | Repeated spread fanout is memoized and cyclic shapes stay opaque; 46 examples, 0 failures, 0 errors, 0 pending. |
+| 53 | resolve proven DTO schema shape projections | Projected field maps compose while schema instances and decoy shapes stay opaque; 47 examples, 0 failures, 0 errors, 0 pending. |

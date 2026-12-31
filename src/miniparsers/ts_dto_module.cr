@@ -62,6 +62,8 @@ module Noir
     private class Reader
       @literal_keys : Hash(String, String)
       @values = {} of String => Node
+      @raw_shapes = {} of Pointer(Void) => Shape
+      @active_raw_shapes = Set(Pointer(Void)).new
       @object_keys = {} of Pointer(Void) => Array(String)
       @active_objects = Set(Pointer(Void)).new
 
@@ -524,6 +526,54 @@ module Noir
         end
       end
 
+      private def raw_shape(node : Node, depth : Int32 = 0) : Shape?
+        return if depth > 32
+        node = TreeSitter.unwrap_expression(node)
+        case TreeSitter.node_type(node)
+        when "identifier"
+          @values[text(node)]?.try { |value| raw_shape(value, depth + 1) }
+        when "member_expression"
+          return unless field_text(node, "property") == "shape"
+          source = TreeSitter.field(node, "object") || return
+          return unless object_schema?(source)
+          expression(source, depth + 1)
+        when "object"
+          if cached = @raw_shapes[node.id]?
+            return cached
+          end
+          return unless @active_raw_shapes.add?(node.id)
+          begin
+            shape = Shape.new
+            TreeSitter.each_named_arg(node) do |pair|
+              if TreeSitter.node_type(pair) == "spread_element"
+                source = TreeSitter.first_named_arg(pair) || return
+                shape += raw_shape(source, depth + 1) || return
+              else
+                key = TreeSitter.field(pair, "key") || pair
+                shape += Shape.new([property_name(key) || return])
+              end
+            end
+            @raw_shapes[node.id] = shape
+          ensure
+            @active_raw_shapes.delete(node.id)
+          end
+        end
+      end
+
+      private def object_schema?(node : Node, depth : Int32 = 0) : Bool
+        return false if depth > 32
+        node = TreeSitter.unwrap_expression(node)
+        if TreeSitter.node_type(node) == "identifier"
+          return @values[text(node)]?.try { |value| object_schema?(value, depth + 1) } || false
+        end
+        return false unless TreeSitter.node_type(node) == "call_expression"
+        callee = TreeSitter.field(node, "function") || return false
+        receiver = TreeSitter.field(callee, "object") || return false
+        property = field_text(callee, "property") || return false
+        return text(receiver) == "z" if property.in?("object", "strictObject", "looseObject")
+        property.in?("extend", "safeExtend", "merge", "pick", "omit", "partial", "required", "strict", "passthrough", "strip", "readonly", "describe") && object_schema?(receiver, depth + 1)
+      end
+
       # A local validator wrapper is transparent only when its sole result
       # is its schema parameter (possibly refined). Arbitrary calls can
       # replace the entire shape.
@@ -568,7 +618,7 @@ module Noir
         node = TreeSitter.unwrap_expression(node)
         case TreeSitter.node_type(node)
         when "object"
-          object_keys(node).try { |keys| Shape.new(keys) }
+          raw_shape(node)
         when "identifier", "type_identifier", "nested_type_identifier", "member_expression"
           name = TsTypeSchema.reference_name(node, @source) || return
           Shape.new(bases: [Base.new(name)])
@@ -605,7 +655,7 @@ module Noir
             expression(arg, depth + 1)
           else
             raw_shape = !static_object(arg).nil?
-            shape = raw_shape ? object_keys(arg).try { |keys| Shape.new(keys) } : expression(arg, depth + 1)
+            shape = raw_shape ? raw_shape(arg) : expression(arg, depth + 1)
             shape.try { |input| input + Shape.new(wrappers: [Wrapper.new(name, raw_shape)]) }
           end
         end
@@ -685,7 +735,7 @@ module Noir
         case property
         when "object", "strictObject", "looseObject"
           return unless text(receiver) == "z" && arg
-          object_keys(arg).try { |keys| Shape.new(keys) }
+          raw_shape(arg)
         when "array"
           # A DTO array still has the object fields carried by each item.
           if text(receiver) == "z" && arg
@@ -696,7 +746,7 @@ module Noir
         when "class"
           # zod-class declares class members in the object passed to Z.class.
           return unless text(receiver) == "Z" && arg
-          object_keys(arg).try { |keys| Shape.new(keys) }
+          raw_shape(arg)
         when "extend", "pick", "omit"
           keys = arg.try { |obj| object_keys(obj) } || return
           base = expression(receiver, depth) || return
