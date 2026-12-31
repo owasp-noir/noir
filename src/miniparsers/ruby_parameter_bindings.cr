@@ -12,7 +12,7 @@ module Noir::RubyParameterBindings
   end
 
   private def collect(node : Node, source : String, names : Array(String))
-    case TS.ruby_node_type(node)
+    case TS.node_type(node)
     when "identifier"
       names << TS.node_text(node, source)
     when "block_parameters", "lambda_parameters", "method_parameters", "destructured_parameter"

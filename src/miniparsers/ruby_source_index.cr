@@ -129,7 +129,7 @@ module Noir
         at = 0
         TS.parse_ruby(source) do |root|
           TS.walk(root) do |node|
-            next unless TS.ruby_node_type(node) == "comment"
+            next unless TS.node_type(node) == "comment"
             first = LibTreeSitter.ts_node_start_byte(node).to_i
             next if first < at
             code << source.byte_slice(at, first - at) << ' '
@@ -141,7 +141,7 @@ module Noir
     end
 
     private def collect(node : LibTreeSitter::TSNode, source : String, ancestors : Array(Int32), scope : Int32?, in_method : Bool, conditional = false, hook : Int32? = nil)
-      kind = TS.ruby_node_type(node)
+      kind = TS.node_type(node)
       conditional ||= kind.in?(BRANCHES) || (kind == "binary" && AST.field_text(node, "operator", source).in?("&&", "||", "and", "or"))
       owner = scope ? @scopes[scope].name : ""
       if kind.in?("class", "module")
@@ -175,25 +175,25 @@ module Noir
         block = TS.field(node, "block")
         body = block.try { |part| TS.field(part, "body") }
         receiver = TS.field(node, "receiver")
-        collection = argument(receiver, source) if receiver && TS.ruby_node_type(receiver).in?("array", "string_array", "symbol_array", "hash")
+        collection = argument(receiver, source) if receiver && TS.node_type(receiver).in?("array", "string_array", "symbol_array", "hash")
         index = @calls.size
         @calls << Call.new(AST.field_text(node, "method", source), receiver.try { |part| RubySourceIndex.receiver_name(part, source) }.to_s, args,
           line(node), LibTreeSitter.ts_node_start_byte(node).to_i, LibTreeSitter.ts_node_end_byte(node).to_i,
           body.try { |part| TS.node_text(part, source) }, body.try { |part| line(part) } || line(node), ancestors.dup, owner, parameters(block, source), scope, in_method, !block.nil?, collection, conditional, hook)
         ancestors << index
       elsif kind == "assignment"
-        if (right = TS.field(node, "right")) && TS.ruby_node_type(right).in?("string", "simple_symbol", "array", "symbol_array", "string_array", "hash")
+        if (right = TS.field(node, "right")) && TS.node_type(right).in?("string", "simple_symbol", "array", "symbol_array", "string_array", "hash")
           @assignments[AST.field_text(node, "left", source)] = argument(right, source)
         end
       elsif kind == "element_reference"
         object = TS.field(node, "object")
         args = [] of Argument
         TS.each_named_child(node) do |child|
-          next if object.try(&.id) == child.id || TS.ruby_node_type(child) == "comment"
+          next if object.try(&.id) == child.id || TS.node_type(child) == "comment"
           args << argument(child, source)
         end
         parent = TS.parent(node)
-        unless parent && TS.ruby_node_type(parent) == "assignment" && TS.field(parent, "left").try(&.id) == node.id
+        unless parent && TS.node_type(parent) == "assignment" && TS.field(parent, "left").try(&.id) == node.id
           @reads << Read.new(object.try { |part| RubySourceIndex.receiver_name(part, source) }.to_s, args, line(node))
         end
       end
@@ -210,16 +210,16 @@ module Noir
       return unless scope && name.in?("registered", "included") && @types.none?(&.scope.==(scope))
       return if ancestors.any? { |id| @calls[id].scope == scope && @calls[id].has_block }
       owner = @scopes[scope].name
-      if TS.ruby_node_type(node) == "singleton_method"
+      if TS.node_type(node) == "singleton_method"
         return unless AST.field_text(node, "object", source).in?("self", owner, owner.split("::").last)
       else
-        opened = TS.parent(node).try { |body| TS.ruby_node_type(body) == "singleton_class" ? body : TS.parent(body) }
-        return unless opened && TS.ruby_node_type(opened) == "singleton_class" && AST.field_text(opened, "value", source) == "self"
+        opened = TS.parent(node).try { |body| TS.node_type(body) == "singleton_class" ? body : TS.parent(body) }
+        return unless opened && TS.node_type(opened) == "singleton_class" && AST.field_text(opened, "value", source) == "self"
         # A private `registered` is not called.
         return if name == "registered" && source.byte_slice(LibTreeSitter.ts_node_start_byte(opened)...LibTreeSitter.ts_node_start_byte(node)).matches?(/^\s*private\s*$/m)
       end
       first = TS.field(node, "parameters").try { |list| TS.first_named_arg(list) } || return
-      return unless TS.ruby_node_type(first) == "identifier"
+      return unless TS.node_type(first) == "identifier"
       @hooks << Hook.new(owner, name, TS.node_text(first, source))
       @hooks.size - 1
     end
@@ -237,12 +237,12 @@ module Noir
 
     # Normalize wrapped receiver chains without touching literal contents.
     def self.receiver_name(node : LibTreeSitter::TSNode, source : String, *, explicit_calls : Bool = false) : String
-      if TS.ruby_node_type(node) == "parenthesized_statements" && (inner = wrapped_expression(node))
-        if TS.ruby_node_type(inner).in?("identifier", "constant", "self", "scope_resolution", "call", "parenthesized_statements")
+      if TS.node_type(node) == "parenthesized_statements" && (inner = wrapped_expression(node))
+        if TS.node_type(inner).in?("identifier", "constant", "self", "scope_resolution", "call", "parenthesized_statements")
           return TS.descend { receiver_name(inner, source, explicit_calls: explicit_calls) } || TS.node_text(node, source)
         end
       end
-      if TS.ruby_node_type(node) == "call" && !TS.field(node, "block")
+      if TS.node_type(node) == "call" && !TS.field(node, "block")
         arguments = TS.field(node, "arguments")
         if arguments.nil? || TS.named_arg_count(arguments) == 0
           if receiver = TS.field(node, "receiver")
@@ -259,7 +259,7 @@ module Noir
       inner = nil.as(LibTreeSitter::TSNode?)
       count = 0
       TS.each_named_child(node) do |child|
-        next if TS.ruby_node_type(child) == "comment"
+        next if TS.node_type(child) == "comment"
         inner = child
         count += 1
       end
@@ -272,12 +272,12 @@ module Noir
     def self.write_only?(node : LibTreeSitter::TSNode) : Bool
       target = node
       parent = TS.parent(target)
-      while parent && TS.ruby_node_type(parent).in?("left_assignment_list", "rest_assignment")
+      while parent && TS.node_type(parent).in?("left_assignment_list", "rest_assignment")
         target = parent
         parent = TS.parent(target)
       end
       return false unless parent
-      field = case TS.ruby_node_type(parent)
+      field = case TS.node_type(parent)
               when "assignment" then "left"
               when "for"        then "pattern"
               else                   return false
@@ -286,22 +286,22 @@ module Noir
     end
 
     def self.literal(node : LibTreeSitter::TSNode, source : String) : String?
-      kind = TS.ruby_node_type(node)
+      kind = TS.node_type(node)
       case kind
       when "string", "delimited_symbol"
         RubyStringLiteral.static_value(node, source)
       when "chained_string"
         String.build do |io|
           TS.each_named_child(node) do |part|
-            next if TS.ruby_node_type(part) == "comment"
-            return unless TS.ruby_node_type(part) == "string"
+            next if TS.node_type(part) == "comment"
+            return unless TS.node_type(part) == "string"
             io << (RubyStringLiteral.static_value(part, source) || return)
           end
         end
       when "simple_symbol"
         TS.node_text(node, source).lchop(':')
       when "bare_symbol", "bare_string", "hash_key_symbol"
-        TS.each_named_child(node) { |child| return if TS.ruby_node_type(child) == "interpolation" }
+        TS.each_named_child(node) { |child| return if TS.node_type(child) == "interpolation" }
         TS.node_text(node, source)
       end
     end
@@ -311,7 +311,7 @@ module Noir
     end
 
     private def argument(node : LibTreeSitter::TSNode, source : String) : Argument
-      kind = TS.ruby_node_type(node)
+      kind = TS.node_type(node)
       text = TS.node_text(node, source)
       spans = RubyStringLiteral.interpolations(node) if kind.in?("string", "delimited_symbol")
       value = if kind.in?("string", "delimited_symbol")
@@ -327,13 +327,13 @@ module Noir
       elements = nil.as(Array(Argument)?)
       if kind.in?("array", "hash", "pair", "string_array", "symbol_array")
         elements = [] of Argument
-        TS.each_named_child(node) { |child| elements << argument(child, source) unless TS.ruby_node_type(child) == "comment" }
+        TS.each_named_child(node) { |child| elements << argument(child, source) unless TS.node_type(child) == "comment" }
       elsif kind == "regex"
         position = 0
         value = String.build do |io|
           TS.each_named_child(node) do |child|
             part = TS.node_text(child, source)
-            if TS.ruby_node_type(child) == "interpolation"
+            if TS.node_type(child) == "interpolation"
               (spans ||= [] of RubyStringLiteral::Interpolation) << RubyStringLiteral::Interpolation.new(position, position + part.bytesize)
             end
             io << part
@@ -349,7 +349,7 @@ module Noir
       visibility = "public"
       overrides = {} of String => String
       TS.each_named_child(body) do |item|
-        kind = TS.ruby_node_type(item)
+        kind = TS.node_type(item)
         if kind == "identifier" && TS.node_text(item, source).in?("private", "protected", "public")
           visibility = TS.node_text(item, source)
         elsif kind == "method"
@@ -362,7 +362,7 @@ module Noir
             visibility = name
           else
             args.each do |arg|
-              if TS.ruby_node_type(arg) == "method"
+              if TS.node_type(arg) == "method"
                 methods << method(arg, source, name)
               elsif method_name = RubySourceIndex.literal(arg, source)
                 overrides[method_name] = name
