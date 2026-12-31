@@ -34,7 +34,9 @@ module Noir::PythonRequestKeys
       params = [] of String
       children(parameters).each do |param|
         return unless TS.node_type(param) == "identifier"
-        params << TS.node_text(param, source)
+        name = TS.node_text(param, source)
+        return if params.includes?(name)
+        params << name
       end
       body = TS.field(function, "body") || return
       return unless TS.named_arg_count(body) == 1

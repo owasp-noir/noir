@@ -70,6 +70,18 @@ the analyzer does not execute scanned Python code.
 | 58 | Bound the completed interpolation. | Repeated-value output bound. |
 | 59 | Bound expression input before parsing. | Input-size control. |
 | 60 | Bound nested expression compilation and evaluation. | Depth-budget control. |
+| 61 | Resolve helpers with multiple namespace components. | Qualified-helper regression. |
+| 62 | Bind reordered helper keywords by name. | Keyword-order control. |
+| 63 | Reject duplicate helper formal parameters. | Invalid-signature regression. |
+| 64 | Reject positional arguments after keywords. | Invalid-call regression. |
+| 65 | Reject duplicate call keywords. | Duplicate-keyword control. |
+| 66 | Keep variadic helper signatures opaque. | Positional-rest and keyword-rest controls. |
+| 67 | Respect a helper parameter shadowing a global namespace. | Attribute-shadowing control. |
+| 68 | Keep descriptor-bearing type namespaces opaque. | Descriptor control. |
+| 69 | Resolve a selected literal before helper forwarding. | Selected-argument regression. |
+| 70 | Respect a local binding that hides a helper. | Local-shadowing control. |
+| 71 | Do not recursively invoke helper arguments. | Nested-helper control. |
+| 72 | Do not execute recursive helper returns. | Recursive-return control. |
 
 The first 26 examples pass. The full 72-example focused matrix has
 30 failures against the original parser, and 20 after these changes.
@@ -85,3 +97,6 @@ the last duplicate key, and avoids allocating pair arrays during evaluation.
 All 18 interpolation examples pass. Text escapes use the existing Python
 decoder; doubled braces are collapsed before decoding, and only concrete
 string expressions and the string-only !s conversion are accepted.
+
+The 12 helper validation examples pass. All 74 focused examples now pass;
+the original 72-example matrix had 30 failures on the unchanged base parser.
