@@ -2,6 +2,7 @@ require "../utils/url_path/params"
 require "../miniparsers/js_route_extractor"
 require "../utils/top_level_split"
 require "../utils/char_offsets"
+require "./js_request_key"
 
 module Noir
   # Extracts routes from direct Node.js core http/https createServer handlers.
@@ -1185,7 +1186,12 @@ module Noir
       end
 
       body.scan(/\b[A-Za-z_$]\w*\s*\.\s*query\s*\[\s*['"]([^'"]+)['"]\s*\]/) do |match|
-        endpoint.push_param(Param.new(match[1], "", "query")) if match.size > 1
+        name, stop = JSRequestKey.read(body, match.byte_begin(1) - 1) || next
+        while body.byte_at?(stop).try(&.unsafe_chr.ascii_whitespace?)
+          stop += 1
+        end
+        next unless body.byte_at?(stop) == ']'.ord
+        endpoint.push_param(Param.new(name, "", "query"))
       end
     end
 

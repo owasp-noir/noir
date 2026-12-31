@@ -3,6 +3,15 @@ require "../../../src/miniparsers/js_http_route_extractor"
 require "file_utils"
 
 describe Noir::JSHttpRouteExtractor do
+  it "keeps Fetch query keys aligned with shared escaped request reads" do
+    source = %q(req.query['\qterm']; req.query['na\u006de'];)
+    endpoint = Endpoint.new("/items", "GET")
+    Noir::JSRouteExtractor.extract_request_params(source, endpoint, {"query"})
+    Noir::JSHttpRouteExtractor.extract_fetch_request_params(source, endpoint)
+    endpoint.params.map { |param| {param.param_type, param.name} }.uniq!.sort!
+      .should eq([{"query", "name"}, {"query", "qterm"}])
+  end
+
   describe ".source_file?" do
     it "identifies JS/TS source files" do
       Noir::JSHttpRouteExtractor.source_file?("server.js").should be_true
