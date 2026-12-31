@@ -51,3 +51,11 @@ describe Noir::PhpString do
     parser.calls.first.args.map { |arg| parser.literal(arg.value) }.should eq(["/one", "/two", nil])
   end
 end
+
+describe "PHP static value regressions" do
+  it "rejects signed and padded Unicode escape values" do
+    [%q(\u{+61}), %q(\u{ 61}), %q(\u{61_})].each do |value|
+      Noir::PhpString.decode(value, '"').should be_nil
+    end
+  end
+end

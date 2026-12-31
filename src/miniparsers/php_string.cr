@@ -56,7 +56,8 @@ module Noir::PhpString
           end
           if quote == '"' && following == 117 && value.byte_at?(i + 2) == 123
             if stop = value.byte_index('}', i + 3)
-              if number = value.byte_slice(i + 3, stop - i - 3).to_i?(16)
+              digits = value.byte_slice(i + 3, stop - i - 3)
+              if digits.matches?(/\A[0-9a-fA-F]+\z/) && (number = digits.to_i?(16))
                 if 0 <= number <= 0x10ffff && !((0xd800..0xdfff).includes?(number))
                   io << number.chr
                   i = stop + 1
