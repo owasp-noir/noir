@@ -586,4 +586,16 @@ describe "TypeScript DTO accuracy" do
     tiny = "class Input { [1e-7]: string }"
     Noir::TsDtoResolver.new { |_| tiny }.fields("Input", "dto.ts").should be_nil
   end
+
+  it "projects wide typed DTO shapes without changing member order or the original" do
+    fields = (0...2400).map { |i| "field#{i}" }
+    members = fields.to_h { |name| {name, Noir::TsDtoModule::Member.new("string", nil, nil)} }
+    shape = Noir::TsDtoModule::Shape.new(fields, members: members)
+    selected = fields.each_with_index.compact_map { |name, i| name if i.even? }.to_a
+    projection = shape.select_keys(selected, true)
+    projection.fields.should eq(selected)
+    projection.members.keys.should eq(selected)
+    shape.members.size.should eq(2400)
+    projection.select_keys(selected.first(100), false).fields.should eq(selected[100..])
+  end
 end

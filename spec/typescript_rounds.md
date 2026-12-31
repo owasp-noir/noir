@@ -86,3 +86,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 77 | add reproducible analyzer microbenchmarks | Five JSON samples per case validate output counts before reporting costs; 67 examples, 0 failures, 0 errors, 0 pending. |
 | 78 | bound DTO namespace reference traversal | Deep generated namespace chains terminate without recursive stack growth; 68 examples, 0 failures, 0 errors, 0 pending. |
 | 79 | respect JavaScript numeric key precision | Unsafe integer keys stay opaque and numeric literals follow JavaScript rounding; 69 examples, 0 failures, 0 errors, 0 pending. |
+| 80 | index wide DTO metadata projections | Wide Pick/Omit metadata preserves ordering with indexed key membership; 70 examples, 0 failures, 0 errors, 0 pending. |

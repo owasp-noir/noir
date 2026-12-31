@@ -48,3 +48,13 @@ measure("repeated_contract_path_slots", 0) do
   20_000.times { route.add_fields(names, "query") }
   route.params.size
 end
+
+fields = (0...2400).map { |i| "field#{i}" }
+members = fields.to_h { |name| {name, Noir::TsDtoModule::Member.new("string", nil, nil)} }
+shape = Noir::TsDtoModule::Shape.new(fields, members: members)
+selected = fields.each_with_index.compact_map { |name, i| name if i.even? }.to_a
+measure("wide_dto_projection", 24_000) do
+  count = 0
+  20.times { count += shape.select_keys(selected, true).members.size }
+  count
+end

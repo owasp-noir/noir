@@ -33,7 +33,14 @@ module Noir
           end
         end
         selected = pick ? fields & keys : fields - keys
-        Shape.new(selected, filtered, wrappers, members.select { |name, _| selected.includes?(name) })
+        kept = {} of String => Member
+        unless members.empty?
+          selected_names = selected.to_set
+          members.each do |name, member|
+            kept[name] = member if selected_names.includes?(name)
+          end
+        end
+        Shape.new(selected, filtered, wrappers, kept)
       end
     end
 
