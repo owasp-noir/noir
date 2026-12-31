@@ -215,7 +215,7 @@ module Analyzer::Crystal
         endpoint = Endpoint.new(url, method.upcase)
         endpoint.details = Details.new(PathInfo.new(entry.file, entry.line))
         if action = @handler_actions[handler_action_key(base, handler, method)]?
-          action.params.each { |param| endpoint.push_param(param) }
+          action.params.each { |param| endpoint.push_param(detached_crystal_param(param)) }
           attach_crystal_callees(endpoint, action.callees) if include_callee?
         end
         @result << endpoint

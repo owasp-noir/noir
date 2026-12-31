@@ -49,7 +49,7 @@ module Analyzer::Crystal
           endpoint.details = Details.new(PathInfo.new(path, source.rows[index]))
           attach_route_callees(endpoint, line, actions) if include_callee
           if target = extract_route_target(line)
-            resolve_crystal_controller_params(inputs, target[0], target[1]).each { |param| endpoint.push_param(param) }
+            resolve_crystal_controller_params(inputs, target[0], target[1]).each { |param| endpoint.push_param(detached_crystal_param(param)) }
           end
           endpoints << endpoint
           last_endpoint = endpoint
@@ -67,7 +67,7 @@ module Analyzer::Crystal
           ws_endpoint.details = Details.new(PathInfo.new(path, source.rows[index]))
           attach_websocket_callees(ws_endpoint, line, actions) if include_callee
           if target = extract_websocket_target(line)
-            resolve_crystal_controller_params(inputs, target[0], target[1]).each { |param| ws_endpoint.push_param(param) }
+            resolve_crystal_controller_params(inputs, target[0], target[1]).each { |param| ws_endpoint.push_param(detached_crystal_param(param)) }
           end
           endpoints << ws_endpoint
           last_endpoint = ws_endpoint

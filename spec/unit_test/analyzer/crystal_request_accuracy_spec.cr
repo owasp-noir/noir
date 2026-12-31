@@ -680,3 +680,28 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "isolates parameter tags between routes sharing a controller or branch" do
+    with_crystal_accuracy_project({
+      "routes.cr" => %(Marten.routes.draw do\n path "/one", Users\n path "/two", Users\nend),
+      "users.cr"  => %(class Users < Marten::Handler\n def get\n request.query_params["q"]\n end\nend),
+    }) do |base|
+      endpoints = Analyzer::Crystal::Marten.new(crystal_accuracy_options(base)).analyze
+      endpoints.first.params.first.tags << Tag.new("first-route", "", "spec")
+      endpoints.last.params.first.tags.should be_empty
+    end
+    with_crystal_accuracy_file(<<-'SOURCE') do |path|
+    HTTP::Server.new do |context|
+      case context.request.path
+      when "/one", "/two"
+        context.request.query_params["q"]
+      end
+    end
+    SOURCE
+      endpoints = Analyzer::Crystal::Http.new(create_test_options).analyze_file(path)
+      endpoints.first.params.first.tags << Tag.new("first-route", "", "spec")
+      endpoints.last.params.first.tags.should be_empty
+    end
+  end
+end

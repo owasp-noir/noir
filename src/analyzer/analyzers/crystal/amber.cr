@@ -292,7 +292,7 @@ module Analyzer::Crystal
       path_names = Noir::URLPath.names(endpoint.url, Noir::URLPath::COLON_WORD)
       resolve_crystal_controller_params(inputs, controller, action).each do |param|
         param.param_type = "query" if param.param_type == "path" && !path_names.includes?(param.name)
-        endpoint.push_param(param)
+        endpoint.push_param(detached_crystal_param(param))
       end
     end
 

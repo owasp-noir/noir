@@ -529,6 +529,13 @@ module Analyzer::Crystal
       end
     end
 
+    # Parameters are value types, but their tag arrays are mutable. A
+    # controller body or handler branch can feed several independent routes.
+    protected def detached_crystal_param(param : Param) : Param
+      param.tags = param.tags.dup
+      param
+    end
+
     protected def crystal_controller_params(source : Noir::CrystalSourceIndex,
                                             accessors : Hash(String, String)) : Hash(String, Array(Param))
       result = {} of String => Array(Param)

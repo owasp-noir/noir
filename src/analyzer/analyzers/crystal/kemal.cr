@@ -293,7 +293,7 @@ module Analyzer::Crystal
         copy.url = route.url
         copy.method = route.method
         copy.protocol = route.protocol
-        copy.params = original.params.dup
+        copy.params = original.params.map { |param| detached_crystal_param(param) }
         copy.callees = original.callees.dup
         copy.tags = original.tags.dup
         copy.details = Details.new(PathInfo.new(path, line))
