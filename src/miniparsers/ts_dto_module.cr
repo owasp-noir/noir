@@ -617,6 +617,29 @@ module Noir
         property.in?("extend", "safeExtend", "merge", "pick", "omit", "partial", "required", "strict", "loose", "passthrough", "strip", "readonly", "describe", "meta", "catchall") && object_schema?(receiver, depth + 1)
       end
 
+      private def parameter_written?(body : Node, name : String) : Bool
+        before = Fiber.current.noir_ts_walk_cutoffs
+        written = false
+        TreeSitter.walk(body) do |node|
+          kind = TreeSitter.node_type(node)
+          left = if kind.in?("assignment_expression", "augmented_assignment_expression")
+                   TreeSitter.field(node, "left")
+                 elsif kind == "update_expression"
+                   TreeSitter.field(node, "argument")
+                 end
+          next unless left
+          left = TreeSitter.unwrap_expression(left)
+          if TreeSitter.node_type(left) == "identifier"
+            written = true if text(left) == name
+          elsif TreeSitter.node_type(left).in?("array_pattern", "object_pattern")
+            TreeSitter.walk(left) do |part|
+              written = true if TreeSitter.node_type(part).in?("identifier", "shorthand_property_identifier_pattern") && text(part) == name
+            end
+          end
+        end
+        written || Fiber.current.noir_ts_walk_cutoffs != before
+      end
+
       # A local validator wrapper is transparent only when its sole result
       # is its schema parameter (possibly refined). Arbitrary calls can
       # replace the entire shape.
@@ -629,6 +652,7 @@ module Noir
                end
         return unless name
         body = TreeSitter.field(fn, "body") || return
+        return if parameter_written?(body, name)
         result = body
         if TreeSitter.node_type(body) == "statement_block"
           found = nil.as(Node?)

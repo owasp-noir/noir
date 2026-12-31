@@ -462,4 +462,11 @@ describe "TypeScript DTO accuracy" do
     resolver.fields("Input", "dto.ts").should eq(["id"])
     resolver.fields("Paged", "dto.ts").should eq(["page"])
   end
+
+  it "does not prove wrappers whose parameter is reassigned in an initializer" do
+    source = "function replace(schema) { const ignored = (schema = runtime()); return schema; } const Input = replace(z.object({ wrong: s }));"
+    Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should be_nil
+    source = "function keep(schema) { const unrelated = settings.schema; return schema; } const Input = keep(z.object({ id: s }));"
+    Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(["id"])
+  end
 end
