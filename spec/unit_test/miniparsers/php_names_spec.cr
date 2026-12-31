@@ -46,3 +46,10 @@ describe "PHP name resolution regression" do
     imports.should eq({"First" => "App\\One", "Second" => "App\\Two"})
   end
 end
+
+describe "PHP name resolution regression" do
+  it "resolves aliases case-insensitively while preserving declared spelling" do
+    imports = {"UserController" => "App\\Http\\UserController"}
+    Noir::PhpNames.qualify("usercontroller\\Nested", imports, "Other").should eq("App\\Http\\UserController\\Nested")
+  end
+end

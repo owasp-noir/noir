@@ -40,7 +40,7 @@ module Noir::PhpNames
   def qualify(ref : String, imports : Hash(String, String), namespace : String?) : String
     return ref.lchop('\\') if ref.starts_with?('\\')
     head, _, rest = ref.partition('\\')
-    if mapped = imports[head]?
+    if mapped = imports[head]? || imports.find { |key, _| key.compare(head, case_insensitive: true) == 0 }.try(&.[1])
       mapped = mapped.lchop('\\')
       return rest.empty? ? mapped : "#{mapped}\\#{rest}"
     end
