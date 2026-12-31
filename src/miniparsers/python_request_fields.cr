@@ -67,6 +67,10 @@ module Noir::PythonRequestFields
     @first : State?
     @scope : Int32?
     @others : Hash(Int32?, State)?
+    getter? global_keys : Bool
+
+    def initialize(@global_keys = false)
+    end
 
     @[AlwaysInline]
     def []?(scope : Int32?) : State?
@@ -127,12 +131,12 @@ module Noir::PythonRequestFields
     result = [] of Tuple(String, String)
     check_body = attrs["json_body"]? == "json"
     return result if !exit_state && !header_properties && index.reads.empty? && !index.key_reads && getters.empty? && !check_body && !attribute_methods && !json_helpers && !forwarded && !helper_calls && !body_methods
-    states = States.new
     saved = nil.as(Hash(Int32, State)?)
     arms = nil.as(Array(State)?)
     # A slice of module events may contain no computed reads even when
     # other handlers in the file use them. Resolve globals only on demand.
     track_keys = helper_calls || (index.key_reads && (!events || events.any?(&.kind.key_read?)))
+    states = States.new(!!track_keys && (!!constants || !!key_functions))
     # A Flask path parameter can hide the request proxy. A helper may
     # still receive the proxy explicitly through its caller's bindings.
     if header_properties && !bindings && index.scope_declaration(root_scope).try(&.params.any?(&.name.==(accessor)))
@@ -430,7 +434,7 @@ module Noir::PythonRequestFields
             end
     root_parameter = declaration && declaration.scope.nil? && index.function_rows.has_key?(declaration.row) &&
                      declaration.params.any?(&.name.==(accessor))
-    if declaration && !index.class_rows.has_key?(declaration.row) && !(state.empty? && root_parameter)
+    if declaration && !index.class_rows.has_key?(declaration.row) && !(state.empty? && root_parameter && !states.global_keys?)
       index.local_names(declaration.row).try &.each { |name| state[name] = nil }
     end
     declaration.try &.params.each do |param|
@@ -493,7 +497,7 @@ module Noir::PythonRequestFields
       return PythonRequestKeys.global(constants, name)
     end
     binding = state[head]?
-    return binding.members[tail]? if binding.is_a?(Namespace)
+    return binding.members[tail]? if binding.is_a?(Namespace) && !tail.empty?
     return unless tail.empty?
     keys = binding.as?(Facts).try(&.keys)
     keys.first if keys && keys.size == 1

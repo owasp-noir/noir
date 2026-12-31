@@ -50,4 +50,20 @@ describe "Python computed key integration" do
     end
     16.times { channel.receive.should be_true }
   end
+
+  it "does not use a type namespace's empty attribute as a scalar key" do
+    ["obj", "obj + ''", "obj[0]", "f'{obj}'"].each do |key|
+      source = "obj = type('Keys', (), {'': 'wrong'}); request.args[#{key}]"
+      Noir::PythonRequestFields.extract(source, "request", {"args" => "query"}).should be_empty
+    end
+  end
+
+  it "hides global constants and helpers behind future local writes" do
+    index = Noir::PythonSourceIndex.parse("def handler(request):\n    request.args[NAME]\n    NAME = dynamic")
+    Noir::PythonRequestFields.extract(index, "request", {"args" => "query"}, constants: {"NAME" => "outer"}).should be_empty
+    index = Noir::PythonSourceIndex.parse("def handler(request):\n    return request.args[named()]\n    named = dynamic")
+    fn = Noir::PythonRequestKeys.helper("def named(): return 'wrong'", {} of String => String)
+    Noir::PythonRequestFields.extract(index, "request", {"args" => "query"},
+      key_functions: Noir::PythonRequestKeys::Functions.new { |_| fn }).should be_empty
+  end
 end
