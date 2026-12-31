@@ -73,7 +73,7 @@ class Noir::PhpJsonBody
           group_start = before
           stop = after + 1
         end
-      when "trim", "ltrim", "rtrim", "stream_get_contents"
+      when "trim", "ltrim", "rtrim", "stream_get_contents", "fread", "fgets"
         # Only follow calls that can return the input bytes.
       else
         next
@@ -231,17 +231,17 @@ class Noir::PhpJsonBody
       Value::Handle
     else
       argument = case name
-                 when "json_decode"         then "json"
-                 when "stream_get_contents" then "stream"
-                 else                            "string"
+                 when "json_decode"                           then "json"
+                 when "stream_get_contents", "fread", "fgets" then "stream"
+                 else                                              "string"
                  end
       arg = call.argument(0, argument) || return Value::Other
       input = resolve(arg, locals, pos, depth + 1)
       case name
-      when "json_decode"            then input.raw? ? Value::Decoded : Value::Other
-      when "stream_get_contents"    then input.handle? ? Value::Raw : Value::Other
-      when "trim", "ltrim", "rtrim" then input.raw? ? Value::Raw : Value::Other
-      else                               Value::Other
+      when "json_decode"                           then input.raw? ? Value::Decoded : Value::Other
+      when "stream_get_contents", "fread", "fgets" then input.handle? ? Value::Raw : Value::Other
+      when "trim", "ltrim", "rtrim"                then input.raw? ? Value::Raw : Value::Other
+      else                                              Value::Other
       end
     end
   end

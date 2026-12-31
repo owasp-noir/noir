@@ -267,3 +267,9 @@ describe "PHP JSON flow regressions" do
     php_body_keys(%q(json_decode(file_get_contents('php://input'))->local[] = 1; echo json_decode(file_get_contents('php://input'))->actual['id'];)).should eq(["actual"])
   end
 end
+
+describe "PHP JSON flow regressions" do
+  it "follows JSON read with fread and fgets from request handles" do
+    php_body_keys(%q($s = fopen('php://input', 'rb'); echo json_decode(fread($s, 4096))->chunk; echo json_decode(fgets(stream: $s))->line; echo json_decode(fread($other, 10))->wrong;)).should eq(%w[chunk line])
+  end
+end
