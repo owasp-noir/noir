@@ -39,26 +39,36 @@ module Noir
       last = bytes.size - 1
       io = String::Builder.new
       io.write(bytes[1...pos])
+      from = pos
       while pos < last
         byte = bytes[pos]
         pos += 1
         return if byte == quote || (quote != '`'.ord && byte.in?(10, 13))
         return if quote == '`'.ord && byte == '$'.ord && bytes[pos] == '{'.ord
         if byte == 13
+          io.write(bytes[from...pos - 1])
           pos += 1 if bytes[pos] == 10
-          byte = 10_u8
+          io.write_byte(10_u8)
+          from = pos
+          next
         end
         if byte == '\\'.ord
+          io.write(bytes[from...pos - 1])
           return if pos == last
           byte = bytes[pos]
           pos += 1
           if byte == 13
             pos += 1 if bytes[pos] == 10
+            from = pos
             next
           end
-          next if byte == 10
+          if byte == 10
+            from = pos
+            next
+          end
           if byte == 0xe2 && pos + 1 < last && bytes[pos] == 0x80 && bytes[pos + 1].in?(0xa8, 0xa9)
             pos += 2
+            from = pos
             next
           end
           case byte
@@ -79,6 +89,7 @@ module Noir
               return if pos == start || pos == last || (0xd800..0xdfff).includes?(value)
               io << value.chr
               pos += 1
+              from = pos
               next
             end
             value = hex(bytes, pos, 4, last) || return
@@ -93,11 +104,13 @@ module Noir
               return
             end
             io << value.chr
+            from = pos
             next
           when 'x'.ord
             value = hex(bytes, pos, 2, last) || return
             pos += 2
             io << value.chr
+            from = pos
             next
           when '0'.ord
             return if bytes[pos].unsafe_chr.ascii_number?
@@ -108,9 +121,11 @@ module Noir
           else
             return if byte.unsafe_chr.ascii_number? || byte.unsafe_chr.in?('x', 'u')
           end
+          io.write_byte(byte)
+          from = pos
         end
-        io.write_byte(byte)
       end
+      io.write(bytes[from...last])
       value = io.to_s
       value if value.valid_encoding?
     end

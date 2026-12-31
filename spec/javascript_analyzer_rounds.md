@@ -23,3 +23,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 14 | fix(javascript): remove Unicode line continuations | 14 static string examples passed |
 | 15 | fix(javascript): normalize template line endings | 15 static string examples passed |
 | 16 | fix(javascript): reject invalid UTF-8 literal values | 16 static string examples passed |
+| 17 | perf(javascript): copy escaped literal spans in batches | 17 static string examples passed |

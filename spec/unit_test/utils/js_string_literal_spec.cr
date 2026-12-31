@@ -2,6 +2,11 @@ require "spec"
 require "../../../src/utils/js_string_literal"
 
 describe Noir::JSStringLiteral do
+  it "copies long UTF-8 spans between escapes without changing delimiters" do
+    span = "항목" * 10_000
+    Noir::JSStringLiteral.decode("'#{span}\\x2f#{span}\\u0061'").should eq("#{span}/#{span}a")
+  end
+
   it "rejects invalid UTF-8 values on ordinary and escaped paths" do
     Noir::JSStringLiteral.decode(String.new(Bytes[39, 255, 39])).should be_nil
     Noir::JSStringLiteral.decode(String.new(Bytes[39, 92, 39, 255, 39])).should be_nil
