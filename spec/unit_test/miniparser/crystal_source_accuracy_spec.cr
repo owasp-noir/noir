@@ -30,3 +30,12 @@ describe "Crystal accuracy regressions" do
     index.body(0, true).not_nil![0].should contain("done()")
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "retains outer closers after nested inline blocks" do
+    index = Noir::CrystalSourceIndex.new(%q(get "/x" do items.each do |item| read(item) end end))
+    index.open_count.should eq 0
+    index.ends[0].should eq 4
+    index.ends[1].should eq 3
+  end
+end

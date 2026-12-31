@@ -32,3 +32,4 @@ Each round records a distinct change or regression investigation and its passing
 | 24 | Report the served quote/backslash characters rather than their source escapes. | 37 examples, 0 failures, 0 errors |
 | 25 | Do not turn an unresolved path expression into a false literal route. | 38 examples, 0 failures, 0 errors |
 | 26 | Parse inline block tails recursively so nested guards cannot close their route early. | 33 examples, 0 failures, 0 errors |
+| 27 | Resume parsing after an inline end token instead of dropping outer block closers. | 34 examples, 0 failures, 0 errors |

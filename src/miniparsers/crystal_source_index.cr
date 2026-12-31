@@ -123,7 +123,9 @@ module Noir
         statement(tail, row) unless tail.empty?
         if closer
           @ends[@stack.pop] = @lines.size
-          append("end", row, depth)
+          append("end", row, @stack.size)
+          remainder = text.byte_slice(closer.byte_end(0)).strip
+          statement(remainder, row) unless remainder.empty?
         end
       else
         append(text, row, depth)
