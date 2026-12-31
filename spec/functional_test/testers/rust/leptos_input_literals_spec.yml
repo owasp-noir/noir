@@ -1,0 +1,35 @@
+fixture: fixtures/rust/leptos_input_literals/
+counts: {techs: 1, endpoints: 8}
+endpoints:
+  - url: "/raw/lookup"
+    method: "POST"
+    params:
+      - {name: "term", type: "form"}
+  - url: "/escaped/list"
+    method: "POST"
+    params:
+      - {name: "term", type: "form"}
+  - url: "/comma,\"part\"/list"
+    method: "POST"
+    params:
+      - {name: "term", type: "form"}
+  - url: "/api/raw_attr"
+    method: "POST"
+    params:
+      - {name: "term", type: "form"}
+  - url: "/api/r#type"
+    method: "POST"
+    params:
+      - {name: "term", type: "form"}
+  - url: "/api/unicode"
+    method: "POST"
+    params:
+      - {name: "이름", type: "form"}
+  - url: "/api/codec"
+    method: "POST"
+    params:
+      - {name: "term", type: "form"}
+  - url: "/api/commented"
+    method: "POST"
+    params:
+      - {name: "term", type: "form"}

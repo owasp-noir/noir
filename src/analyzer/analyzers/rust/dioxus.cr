@@ -16,14 +16,13 @@ module Analyzer::Rust
     end
 
     VERBS           = Set{"get", "post", "put", "delete", "patch"}
-    VERB_ATTR_RE    = /#\s*\[\s*(?:\w+\s*::\s*)*(?:server|get|post|put|delete|patch)\b/
     PATH_CAPTURE_RE = %r{\{\*?(\w+)\}|(?:^|/)[:*](\w+)}
 
     # Rocket and actix spell their routes `#[get("/x")]` too, so a verb
     # attribute only counts in a file that names dioxus — a workspace whose
     # root manifest lists dioxus can still hold an actix crate.
     protected def file_has_routes?(source : String) : Bool
-      source.matches?(VERB_ATTR_RE) && (source.includes?("dioxus") || super)
+      route_attribute_candidate?(source) && (source.includes?("dioxus") || super)
     end
 
     protected def default_body_location : String
@@ -35,9 +34,8 @@ module Analyzer::Rust
       return super unless VERBS.includes?(name)
       return unless source.includes?("dioxus")
       literal = attribute_arguments(attr, source).first?.try(&.strip) || return
-      return unless literal.starts_with?('"')
-
-      path, _, query = unquote(literal).partition('?')
+      value = Noir::RustStringLiteral.read(literal, 0, literal.bytesize) || return
+      path, _, query = value.partition('?')
       bound = Set(String).new
       path.scan(PATH_CAPTURE_RE) { |m| bound << (m[1]? || m[2]) }
 

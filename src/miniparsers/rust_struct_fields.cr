@@ -7,10 +7,13 @@ require "./rust_attribute"
 # is read like serde's): a container `#[serde(rename_all = "…")]`
 # recases every field, a field's `#[serde(rename = "…")]` or Rocket
 # `#[field(name = "…")]` replaces its name, and `skip` / `skip_deserializing`
-# fields are left out. A `flatten` field's own name is never on the wire:
+# fields are left out. Serde aliases are additional input names. Transparent
+# structs and from/try_from conversions use their input type's fields.
+# A `flatten` field's own name is never on the wire:
 # its type's fields are, so its type text is kept in `Shape#flattened` for
-# the caller to resolve. Tuple and unit structs have no named fields and are
-# omitted, and so are structs of inline `mod`s: a bare name in a file means
+# the caller to resolve. Tuple and unit structs without an input conversion
+# have no named fields and are omitted, and so are structs of inline `mod`s:
+# a bare name in a file means
 # its top-level item, never `mod legacy { struct X }`.
 #
 # No file I/O: callers hand over source text.
@@ -18,7 +21,8 @@ module Noir::RustStructFields
   record Shape, fields : Array(String), flattened : Array(String)
 
   alias Node = LibTreeSitter::TSNode
-  record Options, name : String?, rename_all : String?, omitted : Bool, flattened : Bool
+  record Options, name : String?, rename_all : String?, omitted : Bool, flattened : Bool,
+    aliases : Array(String)?, transparent : Bool, input_type : String?
 
   # Conflicting cfg definitions must not supply another variant's fields.
   def self.parse(source : String) : Hash(String, Shape)
@@ -76,12 +80,20 @@ module Noir::RustStructFields
 
   private def self.fields_of(struct_node : LibTreeSitter::TSNode, container_attrs : Array(Node),
                              source : String) : Shape?
+    container = options(container_attrs, source)
+    # Serde deserializes the conversion type, then constructs this type.
+    # The implementation fields are never request keys in that representation.
+    if input_type = container.input_type
+      return Shape.new([] of String, [input_type])
+    end
     body = Noir::TreeSitter.field(struct_node, "body")
     return unless body && Noir::TreeSitter.node_type(body) == "field_declaration_list"
-    rename_all = options(container_attrs, source).rename_all
+    rename_all = container.rename_all
 
     fields = [] of String
     flattened = [] of String
+    transparent_types = nil.as(Array(String)?)
+    has_aliases = false
     attrs = [] of Node
     Noir::TreeSitter.each_named_child(body) do |child|
       case Noir::TreeSitter.node_type(child)
@@ -91,22 +103,38 @@ module Noir::RustStructFields
         field_options = options(attrs, source)
         if attrs.any? { |attr| RustCfg.test_only_attribute?(Noir::TreeSitter.node_text(attr, source)) }
           # The field does not exist in production builds.
+        elsif container.transparent
+          if !field_options.omitted && (type = Noir::TreeSitter.field(child, "type"))
+            (transparent_types ||= [] of String) << Noir::TreeSitter.node_text(type, source)
+          end
         elsif field_options.flattened
           if !field_options.omitted && (type = Noir::TreeSitter.field(child, "type"))
             flattened << Noir::TreeSitter.node_text(type, source)
           end
         elsif (name_node = Noir::TreeSitter.field(child, "name")) && !field_options.omitted
           fields << (field_options.name || recase(Noir::TreeSitter.node_text(name_node, source).lchop("r#"), rename_all))
+          if aliases = field_options.aliases
+            fields.concat(aliases)
+            has_aliases = true
+          end
         end
         attrs.clear
       end
     end
+    if container.transparent
+      return unless transparent_types && transparent_types.size == 1
+      return Shape.new([] of String, transparent_types)
+    end
+    fields.uniq! if has_aliases
     Shape.new(fields, flattened)
   end
 
   private def self.options(attrs : Array(Node), source : String) : Options
     name = rename_all = nil
     omitted = flattened = false
+    aliases = nil.as(Array(String)?)
+    transparent = false
+    input_type = nil
     attrs.each do |attr|
       attribute = RustAttribute.read(attr, source) || next
       tree = attribute.arguments || next
@@ -116,6 +144,14 @@ module Noir::RustStructFields
           when "skip", "skip_deserializing" then omitted ||= option.flag?
           when "flatten"                    then flattened ||= option.flag?
           when "rename"                     then name ||= deserialize_name(option, source)
+          when "alias"
+            if attribute.name == "serde" && (value = RustAttribute.string_value(option, source))
+              (aliases ||= [] of String) << value
+            end
+          when "transparent"
+            transparent ||= attribute.name == "serde" && option.flag?
+          when "from", "try_from"
+            input_type ||= RustAttribute.string_value(option, source) if attribute.name == "serde"
           when "rename_all"
             rename_all ||= deserialize_name(option, source)
             # deserr also accepts bare case-rule identifiers.
@@ -131,7 +167,7 @@ module Noir::RustStructFields
         end
       end
     end
-    Options.new(name, rename_all, omitted, flattened)
+    Options.new(name, rename_all, omitted, flattened, aliases, transparent, input_type)
   end
 
   private def self.deserialize_name(option : RustAttribute::Option, source : String) : String?

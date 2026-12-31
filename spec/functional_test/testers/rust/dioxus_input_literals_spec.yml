@@ -1,0 +1,34 @@
+fixture: fixtures/rust/dioxus_input_literals/
+counts: {techs: 1, endpoints: 8}
+endpoints:
+  - url: "/raw/{id}"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+      - {name: "id", type: "path"}
+  - url: "/escaped/{id}"
+    method: "POST"
+    params:
+      - {name: "q", type: "query"}
+      - {name: "body", type: "json"}
+      - {name: "id", type: "path"}
+  - url: "/comma,\"part\"/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/raw-attr"
+    method: "POST"
+    params:
+      - {name: "body", type: "json"}
+  - url: "/unicode"
+    method: "POST"
+    params:
+      - {name: "이름", type: "json"}
+  - url: "/api/r#match"
+    method: "POST"
+    params:
+      - {name: "body", type: "json"}
+  - url: "/continued/path"
+    method: "GET"
+  - url: "/commented"
+    method: "GET"

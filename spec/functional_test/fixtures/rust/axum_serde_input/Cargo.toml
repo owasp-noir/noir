@@ -1,0 +1,7 @@
+[package]
+name = "axum_serde_input"
+version = "0.1.0"
+
+[dependencies]
+axum = "0.8"
+serde = { version = "1", features = ["derive"] }

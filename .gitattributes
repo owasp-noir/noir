@@ -19,5 +19,9 @@ src/ext/**/*.h linguist-language=C
 # core.autocrlf=true: a CRLF build.sh makes `sh` fail at `set -eu` (no
 # Tree-sitter, no build), CRLF sources would bake `\r` into heredoc and
 # macro-embedded assets, and specs compare fixture bytes and line numbers.
-# Nothing in the repository is stored with CRLF, so this changes no file.
+# Explicit byte fixtures opt out below.
 * text=auto eol=lf
+
+# Preserve physical newline examples inside Python string-key fixtures.
+spec/functional_test/fixtures/python/flask_key_expressions/app.py -text whitespace=trailing-space,space-before-tab,cr-at-eol
+spec/functional_test/fixtures/python/aiohttp_key_expressions/app.py -text whitespace=trailing-space,space-before-tab,cr-at-eol
