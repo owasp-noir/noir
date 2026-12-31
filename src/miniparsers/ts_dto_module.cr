@@ -358,19 +358,43 @@ module Noir
           next if TreeSitter.node_type(key) == "private_property_identifier"
           name = property_name(key) || return
           shape.fields << name
-          decorators = [] of String
+          validators = {} of String => String?
           TreeSitter.each_named_arg(member) do |child|
-            decorators << text(child) if TreeSitter.node_type(child) == "decorator"
+            if TreeSitter.node_type(child) == "decorator" && (entry = validator(child))
+              validators[entry[0]] = entry[1]
+            end
           end
-          required = if child_token?(member, "?") || decorators.any?(&.matches?(/\A@IsOptional\s*\(/))
+          required = if child_token?(member, "?") || validators.has_key?("IsOptional")
                        false
-                     elsif decorators.any?(&.matches?(/\A@IsDefined\s*\(/))
+                     elsif validators.has_key?("IsDefined")
                        true
                      end
-          enum_name = decorators.compact_map { |decorator| decorator.match(/\A@IsEnum\s*\(\s*([\w$.]+)\s*[,)]/).try(&.[1]) }.first?
+          enum_name = validators["IsEnum"]?
           shape.members[name] = Member.new(type.try { |item| text(item) }, required, enum_name)
         end
         shape
+      end
+
+      private def validator(node : Node) : Tuple(String, String?)?
+        call = TreeSitter.first_named_arg(node).try { |expr| TreeSitter.unwrap_expression(expr) } || return
+        return unless TreeSitter.node_type(call) == "call_expression"
+        callee = TreeSitter.field(call, "function") || return
+        name = text(callee)
+        binding = @table.imports[name]?
+        if receiver = TreeSitter.field(callee, "object")
+          binding = @table.imports[text(receiver)]? || return
+          return unless binding.name == "*"
+          name = field_text(callee, "property") || return
+        elsif binding
+          name = binding.name
+        else
+          return if @table.type_names.includes?(name)
+        end
+        return if binding && binding.source != "class-validator"
+        return unless name.in?("IsOptional", "IsDefined", "IsEnum")
+        args = TreeSitter.field(call, "arguments")
+        value = args.try { |list| TreeSitter.first_named_arg(list) }
+        {name, value.try { |arg| text(arg).gsub(/\s*\.\s*/, ".") }}
       end
 
       private def callable_type?(node : Node, depth : Int32 = 0) : Bool

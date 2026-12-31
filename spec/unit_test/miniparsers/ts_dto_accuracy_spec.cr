@@ -265,4 +265,14 @@ describe "TypeScript DTO accuracy" do
     resolver.field_metadata("RequiredInput", "dto.ts").values.map(&.[1]).should eq([true, true])
     resolver.field_metadata("Base", "dto.ts")["id"][1].should be_nil
   end
+
+  it "resolves aliased and namespaced validation decorators" do
+    source = %q(import { IsOptional as Optional, IsEnum as Enum } from 'class-validator'; import * as v from 'class-validator'; enum Role { Reader = 'read' } class Input { @Optional() q: string; @v.IsDefined() active: boolean; @Enum(Role) role: string })
+    metadata = Noir::TsDtoResolver.new { |_| source }.field_metadata("Input", "dto.ts")
+    metadata["q"][1].should be_false
+    metadata["active"][1].should be_true
+    metadata["role"][0].not_nil!.enum_values.should eq(["read"])
+    foreign = %q(import { IsOptional } from './custom'; class Input { @IsOptional() id: string })
+    Noir::TsDtoResolver.new { |_| foreign }.field_metadata("Input", "dto.ts")["id"][1].should be_nil
+  end
 end
