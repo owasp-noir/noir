@@ -2,6 +2,11 @@ require "../../spec_helper"
 require "../../../src/miniparsers/js_callee_extractor"
 
 describe Noir::JSCalleeExtractor do
+  it "attaches route callees under the same decoded static path as the route lexer" do
+    source = %q(app.get('/\uD83D\uDE80', () => loadRocket());)
+    callees = Noir::JSCalleeExtractor.callees_for_routes(source, "rocket.ts")
+    callees[Noir::JSCalleeExtractor.route_key("GET", "/🚀", 1)].map(&.[0]).should eq(["loadRocket"])
+  end
   it "does not duplicate receiver calls for fluent method invocations" do
     source = <<-JS
       app.post('/users/:id', async (req, res) => {
