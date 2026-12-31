@@ -74,4 +74,36 @@ module Noir::RustAttribute
     return unless TreeSitter.node_type(value).in?("string_literal", "raw_string_literal")
     RustStringLiteral.from_node(value, source)
   end
+
+  # Split direct arguments at punctuation nodes. Raw strings and nested
+  # token trees are single nodes even when their text contains quotes or
+  # commas. Preserve token boundaries when removing comments.
+  def self.argument_texts(tree : Node, source : String) : Array(String)
+    arguments = [] of String
+    start = nil.as(Int32?)
+    finish = 0
+    angles = 0
+    each_token(tree) do |node, type|
+      case type
+      when "(", "[", "{", "line_comment", "block_comment"
+        next
+      when ",", ")", "]", "}"
+        if type == "," && angles > 0
+          finish = LibTreeSitter.ts_node_end_byte(node).to_i
+          next
+        end
+        if first = start
+          text = source.byte_slice(first, finish - first)
+          arguments << RustCodeView.byte_view(text, comments_only: true).strip
+        end
+        start = nil
+      else
+        angles += 1 if type == "<"
+        angles = {0, angles - (type == ">>" ? 2 : 1)}.max if type.in?(">", ">>")
+        start ||= LibTreeSitter.ts_node_start_byte(node).to_i
+        finish = LibTreeSitter.ts_node_end_byte(node).to_i
+      end
+    end
+    arguments
+  end
 end
