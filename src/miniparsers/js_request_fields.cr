@@ -363,6 +363,11 @@ module Noir
 
     private def numeric_key(pos)
       pos = skip_space(pos, @source)
+      depth = 0
+      while @source.byte_at?(pos) == '('.ord
+        depth += 1
+        pos = skip_space(pos + 1, @source)
+      end
       start = pos
       while @source.byte_at?(pos).try(&.unsafe_chr.ascii_number?)
         pos += 1
@@ -372,6 +377,11 @@ module Noir
       return if name.bytesize > 1 && name.starts_with?('0')
       value = name.to_u64? || return
       return if value > 9_007_199_254_740_991_u64
+      depth.times do
+        pos = key_suffix(pos, @source)
+        return unless @source.byte_at?(pos) == ')'.ord
+        pos = skip_space(pos + 1, @source)
+      end
       {name, key_suffix(pos, @source)}
     end
 

@@ -50,3 +50,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 41 | fix(javascript): reject numeric dotted request keys | Request field syntax focused examples passed |
 | 42 | fix(javascript): validate Unicode request property names | Request field syntax focused examples passed |
 | 43 | fix(javascript): read canonical numeric bracket keys | Request field syntax focused examples passed |
+| 44 | fix(javascript): unwrap grouped numeric request keys | Request field syntax focused examples passed |
