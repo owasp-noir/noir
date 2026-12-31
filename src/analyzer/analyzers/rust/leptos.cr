@@ -1,6 +1,6 @@
 require "../../engines/rust_engine"
 require "../../../ext/tree_sitter/tree_sitter"
-require "../../../utils/top_level_split"
+require "../../../miniparsers/rust_attribute"
 require "../../../utils/url_path"
 
 module Analyzer::Rust
@@ -23,16 +23,10 @@ module Analyzer::Rust
       ["leptos"]
     end
 
-    ARG_RULES = Noir::TopLevelSplit::Rules.new(
-      nest: Noir::TopLevelSplit::Nest::Paren | Noir::TopLevelSplit::Nest::Bracket |
-            Noir::TopLevelSplit::Nest::Brace | Noir::TopLevelSplit::Nest::Angle,
-      quotes: "\"")
-
-    SERVER_ATTR_RE = /#\s*\[\s*(?:\w+\s*::\s*)*server\b/
     # server_fn lowercases a legacy encoding before matching it (`"getjson"`).
-    CODEC_VERB_RE = /\b(get|delete|patch|put|websocket)/i
+    CODEC_VERB_RE = /\A(get|delete|patch|put|websocket)/i
     # Dioxus `name: Type` server-side extractors, not URL configuration.
-    EXTRACTOR_ARG_RE = /\A\w+\s*:(?!:)/
+    EXTRACTOR_ARG_RE = /\A(?:r#)?\w+\s*:(?!:)/
     POSITIONAL_KEYS  = {"name", "prefix", "encoding", "endpoint"}
 
     def analyze_file(path : String) : Array(Endpoint)
@@ -57,7 +51,7 @@ module Analyzer::Rust
     end
 
     protected def file_has_routes?(source : String) : Bool
-      source.matches?(SERVER_ATTR_RE)
+      source.includes?("server") && route_attribute_candidate?(source)
     end
 
     # Default `input` codec of a bare `#[server]`: Leptos posts a urlencoded
@@ -69,15 +63,17 @@ module Analyzer::Rust
     protected def route_endpoint(name : String, attr : LibTreeSitter::TSNode,
                                  function : LibTreeSitter::TSNode, source : String) : Endpoint?
       return unless name == "server"
+      # server_fn uses Ident::to_string for its default path, including r#.
       fn_name = Noir::TreeSitter.field(function, "name").try { |n| Noir::TreeSitter.node_text(n, source) } || return
 
-      keyed = server_args(attribute_arguments(attr, source))
+      keyed = server_args(attribute_arguments(attr, source)) || return
       prefix = keyed["prefix"]? || "/api"
       # An empty endpoint falls back to the generated one, as in server_fn.
       url = Noir::URLPath.join_rooted(prefix, keyed["endpoint"]?.presence || fn_name)
 
       codec = keyed["input"]? || keyed["encoding"]? || keyed["protocol"]?
-      verb = codec.try(&.match(CODEC_VERB_RE)).try(&.[1])
+      codec_name = codec.try { |value| value.partition('<')[0].rpartition("::")[2].strip }
+      verb = codec_name.try(&.match(CODEC_VERB_RE)).try(&.[1])
       # A websocket server fn upgrades a GET; its arguments are a message
       # stream, not request fields.
       if verb.try(&.downcase) == "websocket"
@@ -104,14 +100,28 @@ module Analyzer::Rust
     # `#[server(...)]` arguments as `key => value`, string values unquoted.
     # Positional arguments are mapped onto `name`, `prefix`, `encoding` and
     # `endpoint` in that order, which is the legacy macro's signature.
-    protected def server_args(arguments : Array(String)) : Hash(String, String)
+    protected def server_args(arguments : Array(String)) : Hash(String, String)?
       args = {} of String => String
       arguments.each_with_index do |arg, idx|
         next if arg.matches?(EXTRACTOR_ARG_RE)
-        if m = arg.match(/\A(\w+)\s*=\s*(.+)\z/m)
-          args[m[1]] = unquote(m[2])
-        elsif key = POSITIONAL_KEYS[idx]?
-          args[key] = unquote(arg)
+        if m = arg.match(/\A((?:r#)?\w+)\s*=\s*(.+)\z/m)
+          key, value = m[1].lchop("r#"), m[2].strip
+        elsif positional = POSITIONAL_KEYS[idx]?
+          key, value = positional, arg.strip
+        else
+          next
+        end
+        # Dynamic URL expressions are unresolved, not literal path text.
+        case key
+        when "prefix"
+          args[key] = Noir::RustStringLiteral.read(value, 0, value.bytesize) || return
+        when "endpoint"
+          return unless Noir::RustStringLiteral.read(value, 0, value.bytesize)
+          # Older server_fn versions stringify this token for the path.
+          # Keep that existing spelling rather than decoding it universally.
+          args[key] = value.starts_with?('"') ? value[1...-1] : value
+        else
+          args[key] = unquote(value)
         end
       end
       args
@@ -119,7 +129,7 @@ module Analyzer::Rust
 
     protected def unquote(value : String) : String
       value = value.strip
-      value.size >= 2 && value.starts_with?('"') && value.ends_with?('"') ? value[1...-1] : value
+      Noir::RustStringLiteral.read(value, 0, value.bytesize) || value
     end
 
     # Last path segment of the attribute (`server` for `#[leptos::server]`).
@@ -128,32 +138,22 @@ module Analyzer::Rust
       Noir::TreeSitter.each_named_child(attr) do |child|
         case Noir::TreeSitter.node_type(child)
         when "identifier", "scoped_identifier"
-          return Noir::TreeSitter.node_text(child, source).split("::").last.strip
+          text = Noir::RustCodeView.byte_view(Noir::TreeSitter.node_text(child, source), comments_only: true)
+          return text.split("::").last.strip.lchop("r#")
         end
       end
       nil
     end
 
     # The attribute's argument list split at top-level commas; empty for a
-    # bare `#[server]`. Comments are cut out by their node ranges — a regex
-    # would also cut the `//` in `"/a//b"`.
+    # bare `#[server]`. The shared token reader keeps commas in raw strings
+    # and nested trees, and masks comments without joining adjacent tokens.
     protected def attribute_arguments(attr_item : LibTreeSitter::TSNode, source : String) : Array(String)
       attr = find_named_child(attr_item, "attribute")
       arguments = attr && Noir::TreeSitter.field(attr, "arguments")
       return [] of String unless arguments
 
-      start = LibTreeSitter.ts_node_start_byte(arguments).to_i
-      text = String.build do |io|
-        pos = start + 1
-        Noir::TreeSitter.each_named_child(arguments) do |child|
-          next unless Noir::TreeSitter.node_type(child).ends_with?("comment")
-          from = LibTreeSitter.ts_node_start_byte(child).to_i
-          io << source.byte_slice(pos, from - pos)
-          pos = LibTreeSitter.ts_node_end_byte(child).to_i
-        end
-        io << source.byte_slice(pos, LibTreeSitter.ts_node_end_byte(arguments).to_i - 1 - pos)
-      end
-      Noir::TopLevelSplit.split(text, ',', ARG_RULES).reject(&.empty?)
+      Noir::RustAttribute.argument_texts(arguments, source)
     end
 
     # Names of the function's plain `name: Type` parameters. Destructuring
@@ -164,9 +164,10 @@ module Analyzer::Rust
       Noir::TreeSitter.each_named_child(parameters) do |param|
         next unless Noir::TreeSitter.node_type(param) == "parameter"
         pattern = Noir::TreeSitter.field(param, "pattern") || next
+        next unless Noir::TreeSitter.node_type(pattern) == "identifier"
         # `mut x` binds `x`; `r#type` is serialised as `type`; `_` is no field.
-        name = Noir::TreeSitter.node_text(pattern, source).sub(/\Amut\s+/, "").lchop("r#")
-        names << name if name != "_" && name.matches?(/\A[A-Za-z_]\w*\z/)
+        name = Noir::TreeSitter.node_text(pattern, source).lchop("r#")
+        names << name unless name == "_"
       end
       names
     end

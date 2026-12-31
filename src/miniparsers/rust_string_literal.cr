@@ -56,12 +56,13 @@ module Noir::RustStringLiteral
         when '\n'.ord, '\r'.ord
           return if escape == '\r'.ord && body[i]? != '\n'.ord
           while body[i]?.in?(' '.ord, '\t'.ord, '\n'.ord, '\r'.ord)
+            return if body[i] == '\r'.ord && body[i + 1]? != '\n'.ord
             i += 1
           end
         when 'x'.ord
           return if i + 2 > body.size
-          high = body[i].chr.to_i?(16) || return
-          low = body[i + 1].chr.to_i?(16) || return
+          high = hex_digit(body[i]) || return
+          low = hex_digit(body[i + 1]) || return
           return if high > 7
           output << (high * 16 + low).chr
           i += 2
@@ -76,7 +77,7 @@ module Noir::RustStringLiteral
             else
               digits += 1
               return if digits > 6
-              digit = body[i].chr.to_i?(16) || return
+              digit = hex_digit(body[i]) || return
               code = code * 16 + digit
             end
             i += 1
@@ -88,6 +89,15 @@ module Noir::RustStringLiteral
           return
         end
       end
+    end
+  end
+
+  # Decode hexadecimal digits directly in the byte scanner.
+  private def self.hex_digit(byte : UInt8) : Int32?
+    case byte
+    when '0'.ord..'9'.ord then byte.to_i - '0'.ord
+    when 'a'.ord..'f'.ord then byte.to_i - 'a'.ord + 10
+    when 'A'.ord..'F'.ord then byte.to_i - 'A'.ord + 10
     end
   end
 end

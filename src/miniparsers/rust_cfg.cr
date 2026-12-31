@@ -85,6 +85,7 @@ module Noir::RustCfg
   private TEST_MODULE = /\G(?:\#\s*\[[^\[\]]*+\]\s*)+mod\s+(?:r#)?\w+\s*[{;]/
 
   def self.without_test_modules(source : String) : String
+    return source unless source.includes?('#') && source.matches?(/cfg\s*[(\/]/)
     code = RustCodeView.byte_view(source)
     bytes = code.to_slice
     limit = bytes.size

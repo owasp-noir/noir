@@ -1,0 +1,7 @@
+[package]
+name = "leptos_input_literals"
+version = "0.1.0"
+
+[dependencies]
+leptos = "0.8.14"
+server_fn = "0.8"

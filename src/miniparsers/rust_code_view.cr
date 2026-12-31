@@ -2,16 +2,12 @@
 # that slice source by character; the byte view is for tree-sitter locations.
 module Noir::RustCodeView
   def self.mask_comments_and_strings(source : String) : String
+    first = first_masked_span(source.to_slice) || return source
     String.build(source.bytesize) do |output|
-      previous = 0
-      each_non_code_span(source.to_slice) do |start, finish|
-        output.write(source.to_slice[previous, start - previous])
-        reader = Char::Reader.new(source, start)
-        while reader.pos < finish
-          char = reader.current_char
-          output << (char.in?('\n', '\r') ? char : ' ')
-          reader.next_char
-        end
+      append_character_span(output, source, 0, first[0], first[1])
+      previous = first[1]
+      each_non_code_span(source.to_slice, previous) do |start, finish|
+        append_character_span(output, source, previous, start, finish)
         previous = finish
       end
       output.write(source.to_slice[previous, source.bytesize - previous])
@@ -22,16 +18,42 @@ module Noir::RustCodeView
   # Every original byte keeps its position, including CRLF and non-ASCII text.
   def self.byte_view(source : String, *, comments_only : Bool = false) : String
     return source if comments_only && !source.includes?("//") && !source.includes?("/*")
+    first = first_masked_span(source.to_slice, comments_only) || return source
     String.new(source.bytesize) do |buffer|
       bytes = Slice.new(buffer, source.bytesize)
       source.to_slice.copy_to(bytes)
-      each_non_code_span(source.to_slice) do |start, finish|
+      mask_byte_span(bytes, first[0], first[1])
+      each_non_code_span(source.to_slice, first[1]) do |start, finish|
         next if comments_only && bytes[start] != '/'.ord
-        (start...finish).each do |index|
-          bytes[index] = ' '.ord.to_u8 unless bytes[index].in?('\n'.ord, '\r'.ord)
-        end
+        mask_byte_span(bytes, start, finish)
       end
       {source.bytesize, 0}
+    end
+  end
+
+  # Delay the output allocation until a span actually needs masking. Resume
+  # scanning after it, so a large leading literal is not visited twice.
+  private def self.first_masked_span(bytes : Bytes, comments_only : Bool = false) : Tuple(Int32, Int32)?
+    each_non_code_span(bytes) do |start, finish|
+      return {start, finish} unless comments_only && bytes[start] != '/'.ord
+    end
+    nil
+  end
+
+  private def self.mask_byte_span(bytes : Bytes, start : Int32, finish : Int32)
+    (start...finish).each do |index|
+      bytes[index] = ' '.ord.to_u8 unless bytes[index].in?('\n'.ord, '\r'.ord)
+    end
+  end
+
+  private def self.append_character_span(output : String::Builder, source : String,
+                                         previous : Int32, start : Int32, finish : Int32)
+    output.write(source.to_slice[previous, start - previous])
+    reader = Char::Reader.new(source, start)
+    while reader.pos < finish
+      char = reader.current_char
+      output << (char.in?('\n', '\r') ? char : ' ')
+      reader.next_char
     end
   end
 
@@ -66,8 +88,7 @@ module Noir::RustCodeView
     string_end(bytes, opening[0], opening[1])
   end
 
-  private def self.each_non_code_span(bytes : Bytes, &)
-    i = 0
+  private def self.each_non_code_span(bytes : Bytes, i : Int32 = 0, &)
     while i < bytes.size
       # Most bytes are ordinary Rust code. Only these six can start a
       # comment, a character, or a prefixed or unprefixed string.
