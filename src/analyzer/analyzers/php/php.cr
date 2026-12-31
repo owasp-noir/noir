@@ -266,11 +266,11 @@ module Analyzer::Php
 
       inputs = Inputs.new
       has_superglobals = content.matches?(INPUT_NAME_RE)
-      has_json_body = content.matches?(Noir::PhpJsonBody::STREAM)
+      has_json_body = content.matches?(Noir::PhpJsonBody::CANDIDATE)
       if has_superglobals || has_json_body
         lexer = Noir::PhpLexer.new(content)
         code = lexer.spans.any? { |kind, _, _| kind == :comment } ? lexer.without_comments(keep_docblocks: false) : content
-        parser = Noir::PhpBlockParser.new(lexer) if has_json_body && Noir::PhpJsonBody.stream_literal?(lexer)
+        parser = Noir::PhpBlockParser.new(lexer) if has_json_body && (Noir::PhpJsonBody.stream_literal?(lexer) || content.includes?('.'))
         scan_superglobal_reads(code, inputs, lexer, parser: parser) if has_superglobals
 
         if parser

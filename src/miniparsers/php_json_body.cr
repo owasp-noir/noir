@@ -16,14 +16,19 @@ class Noir::PhpJsonBody
   private alias Call = Noir::PhpBlockParser::Call
   private alias History = Hash(Tuple(Int32, String), Array(Tuple(Int32, Value)))
 
-  STREAM = %r{php://input}i
+  STREAM    = %r{php://input}i
+  CANDIDATE = /php:\/\/input|\b(?:file_get_contents|fopen|readfile|file)\s*\(/i
 
   # Avoid constructing a block tree and collecting calls for comments,
   # examples inside larger strings and inline HTML.
   def self.stream_literal?(lexer : Noir::PhpLexer) : Bool
     lexer.spans.any? do |kind, start, stop|
-      kind == :string && stop - start == "php://input".size + 2 &&
-        lexer.source((start + 1)...(stop - 1)).matches?(STREAM)
+      next false unless kind == :string
+      quote = lexer.source_char(start)
+      raw = lexer.source((start + 1)...(stop - 1))
+      next false if quote == '"' && PhpString.interpolated?(raw)
+      decoded = PhpString.decode(raw, quote)
+      !!decoded && decoded.compare("php://input", case_insensitive: true) == 0
     end
   end
 

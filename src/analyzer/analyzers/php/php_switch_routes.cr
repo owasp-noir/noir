@@ -36,7 +36,7 @@ module Analyzer::Php
       return if switches.empty?
 
       code = extractor.code
-      stream = Noir::PhpJsonBody.new(extractor.parser) if code.matches?(Noir::PhpJsonBody::STREAM)
+      stream = Noir::PhpJsonBody.new(extractor.parser) if code.matches?(Noir::PhpJsonBody::CANDIDATE)
       # Reads outside the route switches run for every route.
       common = Inputs.new
       extractor.each_shared(switches) do |code_part, offset|

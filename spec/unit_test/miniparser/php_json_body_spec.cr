@@ -252,3 +252,12 @@ describe "PHP JSON flow regressions" do
     php_body_keys(%q($stream = fopen('php://input', 'r'); echo json_decode(stream_get_contents($stream))->before; fclose($stream); echo json_decode(stream_get_contents($stream))->after;)).should eq(["before"])
   end
 end
+
+describe "PHP JSON flow regressions" do
+  it "recognizes escaped input stream names at the analysis relevance gate" do
+    source = %q(<?php $data = json_decode(file_get_contents("php:\x2f\x2finput")); echo $data->id;)
+    source.matches?(Noir::PhpJsonBody::CANDIDATE).should be_true
+    Noir::PhpJsonBody.stream_literal?(Noir::PhpLexer.new(source)).should be_true
+    php_body_keys(source.lchop("<?php ")).should eq(["id"])
+  end
+end
