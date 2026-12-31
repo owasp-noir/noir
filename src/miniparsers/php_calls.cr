@@ -74,6 +74,9 @@ class Noir::PhpBlockParser
   # and '/prefix/' . '/suffix' do not resolve to a literal.
   def literal(span : Span?) : String?
     return unless span && span.end >= span.begin + 2
+    if @m[span.begin].downcase(:ascii) == 'b' && @lexer.source_char(span.begin + 1).in?('\'', '"')
+      span = (span.begin + 1)...span.end
+    end
     spans = @lexer.spans
     idx = spans.bsearch_index { |(_, start, _)| start >= span.begin } || return
     kind, start, stop = spans[idx]

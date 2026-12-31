@@ -44,3 +44,10 @@ describe Noir::PhpString do
     end
   end
 end
+
+describe Noir::PhpString do
+  it "accepts binary string prefixes and preserves exact expression bounds" do
+    parser = Noir::PhpBlockParser.new(%q(f(b'/one', B"/two", b'/a' . '/b')), php_mode: true)
+    parser.calls.first.args.map { |arg| parser.literal(arg.value) }.should eq(["/one", "/two", nil])
+  end
+end
