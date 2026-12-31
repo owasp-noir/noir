@@ -72,6 +72,7 @@ module Noir
     end
 
     private def members_for_shape(shape : TsDtoModule::Shape, file : String, active : Set(Symbol), memo : Hash(Symbol, Hash(String, MemberOrigin))) : Hash(String, MemberOrigin)?
+      return unless wrappers_resolved?(shape, file)
       result = {} of String => MemberOrigin
       shape.bases.each do |base|
         inherited = members_for_symbol(file, base.name, active, memo, base.factory)
@@ -143,11 +144,16 @@ module Noir
       end
     end
 
-    private def fields_for_shape(shape : TsDtoModule::Shape, file : String, active : Set(Symbol), memo : Hash(Symbol, Array(String))) : Array(String)?
+    private def wrappers_resolved?(shape : TsDtoModule::Shape, file : String) : Bool
       shape.wrappers.each do |wrapper|
-        target, fn = local_symbol(file, wrapper.name, Set(Symbol).new) || return
-        return unless read_module(target).wrappers[fn]? == wrapper.raw_shape
+        target, fn = local_symbol(file, wrapper.name, Set(Symbol).new) || return false
+        return false unless read_module(target).wrappers[fn]? == wrapper.raw_shape
       end
+      true
+    end
+
+    private def fields_for_shape(shape : TsDtoModule::Shape, file : String, active : Set(Symbol), memo : Hash(Symbol, Array(String))) : Array(String)?
+      return unless wrappers_resolved?(shape, file)
       fields = shape.fields.dup
       shape.bases.each do |base|
         inherited = expand(file, base.name, active, memo, base.factory)

@@ -285,4 +285,11 @@ describe "TypeScript DTO accuracy" do
     end
     schema.not_nil!.data_type.should eq("string")
   end
+
+  it "requires wrapper proof before inheriting DTO metadata" do
+    source = "class Base { id: string } function replace(schema) { return z.object({ other: s }) } function keep(schema) { return schema.describe('input') } class Wrong extends replace(Base) {} class Input extends keep(Base) {}"
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.field_metadata("Wrong", "dto.ts").should be_empty
+    resolver.field_metadata("Input", "dto.ts")["id"][0].not_nil!.data_type.should eq("string")
+  end
 end
