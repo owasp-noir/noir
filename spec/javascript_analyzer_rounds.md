@@ -89,3 +89,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 81 | test(javascript): cover restify request strings | restify_request_strings functional checks passed |
 | 82 | test(javascript): cover oak request strings | oak_request_strings functional checks passed |
 | 83 | test(javascript): cover hapi computed strings | hapi_computed_strings functional checks passed |
+| 84 | test(javascript): cover nextjs request key constants | nextjs_request_key_constants functional checks passed |
