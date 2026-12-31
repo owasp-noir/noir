@@ -83,3 +83,4 @@ Each round records a distinct change or regression investigation and its passing
 | 75 | Add independently derived controller input expectations to existing functional and callee fixtures. | 63 examples, 0 failures, 0 errors |
 | 76 | Assert fixture-declared Marten POST/PUT/DELETE handlers and common HTTP inputs; keep regex/fallback branch inputs out of named routes. | 64 examples, 0 failures, 0 errors |
 | 77 | Detach mutable parameter tags for handler reuse, aliases, resource expansions and copied router routes. | 65 examples, 0 failures, 0 errors |
+| 78 | Add identical-workload timing/allocation benchmarks and a generous guard against quadratic candidate scans. | 66 examples, 0 failures, 0 errors |

@@ -705,3 +705,16 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "keeps dense literal route candidate scans below quadratic growth" do
+    small = (1..300).map { |i| %(doc#{i} = %q{get "/ghost#{i}"}) }.join("; ") + %q(; get "/real")
+    large = (1..900).map { |i| %(doc#{i} = %q{get "/ghost#{i}"}) }.join("; ") + %q(; get "/real")
+    names = ["get"]
+    Noir::CrystalSourceIndex.literal_call(small, names)
+    Noir::CrystalSourceIndex.literal_call(large, names)
+    small_time = (1..3).map { measure_without_gc { 50.times { Noir::CrystalSourceIndex.literal_call(small, names) } } }.min
+    large_time = (1..3).map { measure_without_gc { 50.times { Noir::CrystalSourceIndex.literal_call(large, names) } } }.min
+    large_time.should be < small_time * 6.5
+  end
+end
