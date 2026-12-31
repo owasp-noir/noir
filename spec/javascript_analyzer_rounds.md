@@ -1,0 +1,10 @@
+# JavaScript analyzer improvement rounds
+
+Base: `c0932b9b6e3e55d3e08ece9abee50c5b56829230` (`origin/main`).
+
+Each numbered round records a separate, tested improvement and an English commit.
+Focused checks run during development; full build, suite and lint run before the PR.
+
+| Round | Improvement | Validation |
+| --- | --- | --- |
+| 1 | Add a strict shared static string decoder | Static string unit spec |
