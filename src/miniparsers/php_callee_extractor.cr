@@ -107,7 +107,7 @@ module Noir::PhpCalleeExtractor
   private def declaration_name?(line : String, name_start : Int32?) : Bool
     return false unless name_start
 
-    line[0...name_start].match(/\bfunction\s*&?\s*$/) ? true : false
+    line[0...name_start].match(/\bfunction\s*&?\s*$/i) ? true : false
   end
 
   private def normalize_call(name : String) : String

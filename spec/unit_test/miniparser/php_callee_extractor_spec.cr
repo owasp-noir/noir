@@ -127,3 +127,10 @@ describe Noir::PhpCalleeExtractor do
     ])
   end
 end
+
+describe "PHP callee accuracy regressions" do
+  it "excludes uppercase function and method declarations" do
+    source = "FUNCTION &helper($x) {}\nPUBLIC FUNCTION run() {}\nhelper(1);"
+    Noir::PhpCalleeExtractor.callees_for_body(source, "index.php", 1).map(&.[0]).should eq(["helper"])
+  end
+end
