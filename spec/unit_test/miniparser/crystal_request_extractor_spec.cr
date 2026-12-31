@@ -106,3 +106,12 @@ describe "Crystal accuracy regressions" do
     Noir::CrystalRequestExtractor.extract(%q(params.query["prefix" + name]), {"params.query" => "query"}).should be_empty
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "handles dense request reads without rescanning each prefix" do
+    source = (1..200).map { |i| %(params.query["q#{i}"]) }.join(" + ")
+    reads = Noir::CrystalRequestExtractor.extract(source, {"params.query" => "query"})
+    reads.size.should eq 200
+    reads.last.name.should eq "q200"
+  end
+end
