@@ -13,3 +13,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 04 | ignore controller constructor routes | Constructors are excluded from prototype handler discovery; 3 examples, 0 failures, 0 errors, 0 pending. |
 | 05 | exclude runtime private controller methods | Private slots are distinct from erased TypeScript accessibility; 4 examples, 0 failures, 0 errors, 0 pending. |
 | 06 | unwrap parenthesized decorator expressions | Parenthesized class and route decorator calls resolve; 5 examples, 0 failures, 0 errors, 0 pending. |
+| 07 | decode literal controller method names | Quoted and computed string handler names retain their runtime keys; 6 examples, 0 failures, 0 errors, 0 pending. |

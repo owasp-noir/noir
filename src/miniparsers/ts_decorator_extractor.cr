@@ -93,7 +93,7 @@ module Noir::TsDecoratorExtractor
 
   private def self.instance_method?(node : LibTreeSitter::TSNode, source : String) : Bool
     name = Noir::TreeSitter.field(node, "name") || return false
-    return false if Noir::TreeSitter.node_type(name) == "private_property_identifier" || Noir::TreeSitter.node_text(name, source) == "constructor"
+    return false if Noir::TreeSitter.node_type(name) == "private_property_identifier" || method_name(node, source) == "constructor"
     LibTreeSitter.ts_node_child_count(node).times.none? do |i|
       Noir::TreeSitter.node_type(LibTreeSitter.ts_node_child(node, i)).in?("static", "get", "set")
     end
@@ -111,8 +111,18 @@ module Noir::TsDecoratorExtractor
     nil
   end
 
+  private def self.method_name(node : LibTreeSitter::TSNode, source : String) : String
+    key = Noir::TreeSitter.field(node, "name") || return ""
+    if Noir::TreeSitter.node_type(key) == "computed_property_name"
+      value = Noir::TreeSitter.first_named_arg(key)
+      key = value if value && Noir::TreeSitter.node_type(value) == "string"
+    end
+    return Noir::TreeSitter.decode_string_literal(key, source) if Noir::TreeSitter.node_type(key) == "string"
+    Noir::TreeSitter.node_text(key, source)
+  end
+
   private def self.read_method(node : LibTreeSitter::TSNode, source : String, decorators : Array(Decorator)) : Method
-    name = Noir::TreeSitter.field(node, "name").try { |n| Noir::TreeSitter.node_text(n, source) } || ""
+    name = method_name(node, source)
     params = [] of Parameter
     Noir::TreeSitter.field(node, "parameters").try do |list|
       Noir::TreeSitter.each_named_child(list) do |param|

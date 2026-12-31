@@ -29,4 +29,9 @@ describe "TypeScript decorated controller precision" do
     klass.methods.first.decorators.first.name.should eq("Get")
     klass.methods.first.params.first.decorators.first.name.should eq("Query")
   end
+
+  it "decodes literal method keys for handler names" do
+    source = %q(@Controller() class C { @Get('/a') 'quoted'() {} @Get('/b') ['computed']() {} @Get('/c') ['constructor']() {} })
+    Noir::TsDecoratorExtractor.extract(source, "c.ts").first.methods.map(&.name).should eq(%w[quoted computed])
+  end
 end
