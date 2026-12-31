@@ -92,3 +92,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 84 | test(javascript): cover nextjs request key constants | nextjs_request_key_constants functional checks passed |
 | 85 | fix(javascript): preserve Unicode query key spacing | 24 HTTP and Fetch extractor examples passed |
 | 86 | fix(javascript): track request method aliases before scoping | 13 method scope examples passed |
+| 74 | test(javascript): cover vercel request strings | vercel_request_strings functional checks passed |
