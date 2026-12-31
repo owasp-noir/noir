@@ -30,3 +30,4 @@ Each round records a distinct change or regression investigation and its passing
 | 22 | Batch executable-position checks for dense request expressions, avoiding quadratic prefix scans. | 35 examples, 0 failures, 0 errors |
 | 23 | Resolve all route-looking candidate positions with one lexical pass. | 36 examples, 0 failures, 0 errors |
 | 24 | Report the served quote/backslash characters rather than their source escapes. | 37 examples, 0 failures, 0 errors |
+| 25 | Do not turn an unresolved path expression into a false literal route. | 38 examples, 0 failures, 0 errors |

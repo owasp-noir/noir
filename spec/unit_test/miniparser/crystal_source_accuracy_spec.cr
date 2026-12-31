@@ -13,3 +13,11 @@ describe "Crystal accuracy regressions" do
     Noir::CrystalSourceIndex.literal_call(%q(get "/owner\"s"), ["get"]).should eq({"get", %q(/owner"s)})
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "rejects unresolved concatenated route arguments" do
+    Noir::CrystalSourceIndex.literal_call(%q(get "/prefix" + suffix do), ["get"]).should be_nil
+    Noir::CrystalSourceIndex.literal_call(%q(get "/prefix".downcase do), ["get"]).should be_nil
+    Noir::CrystalSourceIndex.literal_call(%q(get("/fixed") do), ["get"]).should eq({"get", "/fixed"})
+  end
+end
