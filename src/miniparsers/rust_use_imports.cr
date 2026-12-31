@@ -62,9 +62,36 @@ module Noir::RustUseImports
     imports = Imports.new
     conflicting_consts = Set(String).new
     crate_is_test_only = false
+    type_aliases = nil.as(Hash(String, String)?)
+    conflicting_aliases = nil.as(Set(String)?)
+    test_only_alias = false
     Noir::TreeSitter.each_named_child(root) do |item|
-      next unless Noir::TreeSitter.rust_node_type(item) == "inner_attribute_item"
-      crate_is_test_only ||= RustCfg.test_only_attribute?(Noir::TreeSitter.node_text(item, source))
+      case Noir::TreeSitter.rust_node_type(item)
+      when "inner_attribute_item"
+        crate_is_test_only ||= RustCfg.test_only_attribute?(Noir::TreeSitter.node_text(item, source))
+      when "attribute_item"
+        test_only_alias ||= RustCfg.test_only_attribute?(Noir::TreeSitter.node_text(item, source))
+        next
+      when "line_comment", "block_comment"
+        next
+      when "type_item"
+        if !test_only_alias && (name = Noir::TreeSitter.field(item, "name")) && (target = Noir::TreeSitter.field(item, "type"))
+          key = Noir::TreeSitter.node_text(name, source).lchop("r#")
+          # Generic aliases need substitution; never treat one as a concrete
+          # string type merely because its uninstantiated body contains str.
+          text = Noir::TreeSitter.field(item, "type_parameters") ? "" : code_text(target, source)
+          aliases = type_aliases ||= {} of String => String
+          unless conflicting_aliases.try(&.includes?(key))
+            if (existing = aliases[key]?) && existing != text
+              aliases.delete(key)
+              (conflicting_aliases ||= Set(String).new) << key
+            else
+              aliases[key] = text
+            end
+          end
+        end
+      end
+      test_only_alias = false
     end
     return imports if crate_is_test_only
 
@@ -113,7 +140,7 @@ module Noir::RustUseImports
           RustStringLiteral.from_node(value, source).try { |path| imports.mod_paths[mod_name] = path }
         end
       when "const_item", "static_item"
-        add_const(item, source, imports, conflicting_consts)
+        add_const(item, source, imports, conflicting_consts, type_aliases)
       end
     end
     imports
@@ -121,11 +148,12 @@ module Noir::RustUseImports
 
   # A name defined twice (cfg twins) with different or unreadable values is
   # left out.
-  private def self.add_const(item : LibTreeSitter::TSNode, source : String, imports : Imports, conflicting : Set(String))
+  private def self.add_const(item : LibTreeSitter::TSNode, source : String, imports : Imports,
+                             conflicting : Set(String), type_aliases : Hash(String, String)?)
     name = Noir::TreeSitter.field(item, "name") || return
     key = Noir::TreeSitter.node_text(name, source).lchop("r#")
     return if conflicting.includes?(key)
-    entry = const_value(item, source)
+    entry = const_value(item, source, type_aliases)
     if entry.nil? || ((existing = imports.consts[key]?) && existing != entry)
       imports.consts.delete(key)
       conflicting << key
@@ -134,12 +162,12 @@ module Noir::RustUseImports
     imports.consts[key] = entry
   end
 
-  private def self.const_value(item : LibTreeSitter::TSNode, source : String) : ConstValue?
+  private def self.const_value(item : LibTreeSitter::TSNode, source : String, type_aliases : Hash(String, String)?) : ConstValue?
     type = Noir::TreeSitter.field(item, "type") || return
     value = Noir::TreeSitter.field(item, "value") || return
     mutable = false
     Noir::TreeSitter.each_named_child(item) { |child| mutable ||= Noir::TreeSitter.rust_node_type(child) == "mutable_specifier" }
-    return if mutable || !code_text(type, source).matches?(STR_TYPE_RE)
+    return if mutable || !string_type?(code_text(type, source), type_aliases)
     16.times do
       break unless Noir::TreeSitter.rust_node_type(value) == "parenthesized_expression"
       value = Noir::TreeSitter.first_named_arg(value) || return
@@ -150,6 +178,15 @@ module Noir::RustUseImports
     when "identifier", "scoped_identifier"
       ConstValue.new(code_text(value, source), true)
     end
+  end
+
+  private def self.string_type?(text : String, aliases : Hash(String, String)?) : Bool
+    16.times do
+      return true if text.matches?(STR_TYPE_RE)
+      return false unless aliases
+      text = aliases[text.lchop("self::").lchop("r#")]? || return false
+    end
+    false
   end
 
   private def self.collect(node : LibTreeSitter::TSNode, prefix : String, pub : Bool,
