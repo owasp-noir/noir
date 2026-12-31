@@ -6,7 +6,7 @@ class App < Roda
     r.get 'copy' do
       incoming = r.dup
       fields = false ? {} : incoming.params.to_h
-      fields.values_at('page', 'sort')
+      fields.values_at(*['page', 'sort'])
       unless true
         incoming.cookies['ghost']
       end
@@ -14,7 +14,7 @@ class App < Roda
 
     r.post 'payload' do
       fields = JSON.parse(r.body.gets).dup
-      fields['name']
+      fields[*['name']]
       begin
         query = r.params
       end while false

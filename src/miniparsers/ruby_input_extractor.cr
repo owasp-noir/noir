@@ -108,22 +108,21 @@ module Noir
         unless RubySourceIndex.write_only?(node)
           if object = TS.field(node, "object")
             # The usual object[key] needs no cursor or argument recount.
-            if LibTreeSitter.ts_node_named_child_count(node) == 2
+            if LibTreeSitter.ts_node_named_child_count(node) == 2 &&
+               TS.ruby_node_type(LibTreeSitter.ts_node_named_child(node, 1)) != "splat_argument"
               key = LibTreeSitter.ts_node_named_child(node, 1)
               add(key, binding(object, source), source, @reads)
               TS.each_named_child(node) { |child| visit(child, source) }
               return
             end
-            key = nil.as(Node?)
-            count = 0
-            dynamic = false
+            arguments = AccessorArguments.new
             TS.each_named_arg(node) do |child|
               next if child.id == object.id
-              key ||= child
-              count += 1
-              dynamic ||= TS.ruby_node_type(child) == "splat_argument"
+              arguments.add(child)
             end
-            add(key, binding(object, source), source, @reads) if key && (count == 1 || dynamic)
+            if arguments.valid?("[]") && (key = arguments.nodes.first?)
+              add(key, binding(object, source), source, @reads)
+            end
           end
         end
       when "call"
@@ -734,6 +733,16 @@ module Noir
 
     def self.each_accessor_key(node : Node, method : String, & : Node ->)
       arguments = TS.field(node, "arguments") || return
+      if splatted?(arguments)
+        expanded = AccessorArguments.new
+        TS.each_named_arg(arguments) { |key| expanded.add(key) }
+        return unless PLURAL_ACCESSORS.includes?(method) || expanded.valid?(method)
+        expanded.nodes.each do |key|
+          yield key
+          break unless PLURAL_ACCESSORS.includes?(method)
+        end
+        return
+      end
       unless PLURAL_ACCESSORS.includes?(method)
         count = LibTreeSitter.ts_node_named_child_count(arguments).to_i
         valid = method == "fetch" ? count.in?(1, 2) : method == "dig" ? count > 0 : count == 1
@@ -751,6 +760,71 @@ module Noir
       TS.each_named_arg(arguments) do |key|
         yield key
         break unless PLURAL_ACCESSORS.includes?(method)
+      end
+    end
+
+    private def self.splatted?(arguments : Node) : Bool
+      if LibTreeSitter.ts_node_named_child_count(arguments) == 1
+        return TS.ruby_node_type(LibTreeSitter.ts_node_named_child(arguments, 0)) == "splat_argument"
+      end
+      found = false
+      TS.each_named_arg(arguments) do |key|
+        found = true if TS.ruby_node_type(key) == "splat_argument"
+        break if found
+      end
+      found
+    end
+
+    # Borrowed nodes live only for this accessor inside its parse block.
+    # Unknown splats occupy an uncertain position; regular nested arrays
+    # remain single keys. Expansion never evaluates Ruby expressions.
+    private class AccessorArguments
+      MAX_KEYS  =  256
+      MAX_STEPS = 1024
+      getter nodes = [] of Node
+      @known = 0
+      @dynamic = false
+      @truncated = false
+      @remaining = MAX_STEPS
+
+      def add(node : Node) : Nil
+        if @nodes.size >= MAX_KEYS || @remaining <= 0
+          @truncated = true
+          return
+        end
+        @remaining -= 1
+        kind = TS.ruby_node_type(node)
+        if kind == "splat_argument" && (value = TS.first_named_arg(node)) && (array = literal_array(value))
+          TS.each_named_arg(array) do |part|
+            visited = TS.descend do
+              add(part)
+              true
+            end
+            @truncated = true unless visited
+            break if @truncated
+          end
+        else
+          @nodes << node
+          if kind == "splat_argument"
+            @dynamic = true
+          else
+            @known += 1
+          end
+        end
+      end
+
+      def valid?(method : String) : Bool
+        return false if @truncated
+        maximum = method == "fetch" ? 2 : method == "dig" ? Int32::MAX : 1
+        @known <= maximum && (@dynamic || @known > 0)
+      end
+
+      private def literal_array(node : Node) : Node?
+        kind = TS.ruby_node_type(node)
+        return node if kind == "array"
+        return unless kind == "parenthesized_statements"
+        inner = RubySourceIndex.wrapped_expression(node) || return
+        TS.descend { literal_array(inner) }
       end
     end
   end

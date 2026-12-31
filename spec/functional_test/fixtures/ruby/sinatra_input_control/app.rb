@@ -4,8 +4,10 @@ require 'json'
 get '/search' do
   params['ghost'] if false
   fields = true ? params.to_h : cookies.to_h
-  fields.fetch('page', '1')
-  fields.assoc('sort')
+  fields.fetch(*['page', '1'])
+  fields.assoc(*['sort'])
+  fields.values_at(*['q', *['tag']])
+  fields.fetch('ghost', *['fallback', 'extra'])
   cookies.delete('sid')
   request.env.dup['HTTP_X_TRACE']
   while false
