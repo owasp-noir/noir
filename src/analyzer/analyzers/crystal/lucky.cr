@@ -26,6 +26,7 @@ module Analyzer::Crystal
       include_callee = callees_needed?
       last_endpoint = Endpoint.new("", "")
       route_body_end = -1
+      active_route_finish = -1
 
       # Lucky's `param name : Type` macro declares a query parameter at the
       # class level, above the route block. Buffer declarations and flush
@@ -37,6 +38,7 @@ module Analyzer::Crystal
       current_class = ""
 
       lines.each_with_index do |line, index|
+        last_endpoint = Endpoint.new("", "") if index >= active_route_finish
         stripped = Noir::CrystalCalleeExtractor.strip_comment(line)
 
         if class_match = stripped.match(/^\s*(?:abstract\s+)?class\s+([A-Z]\w*(?:::[A-Z]\w*)*)/)
@@ -70,6 +72,7 @@ module Analyzer::Crystal
               attach_crystal_callees(endpoint, callees)
             end
           end
+          active_route_finish = source.ends[index]? || index + 1
           endpoints << endpoint
           last_endpoint = endpoint
           next if inferred

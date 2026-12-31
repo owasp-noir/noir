@@ -150,3 +150,21 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "keeps Lucky helper reads out of the preceding action" do
+    with_crystal_accuracy_file(<<-'SOURCE') do |path|
+    class Users::Index
+      get "/users" do
+        params.from_query["page"]
+      end
+      def helper
+        params.from_query["outside"]
+      end
+    end
+    SOURCE
+      endpoints = Analyzer::Crystal::Lucky.new(create_test_options).analyze_file(path)
+      endpoints.first.params.map(&.name).should eq ["page"]
+    end
+  end
+end
