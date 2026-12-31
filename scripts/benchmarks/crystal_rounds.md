@@ -46,3 +46,4 @@ Each round records a distinct change or regression investigation and its passing
 | 38 | Index request inputs by qualified controller and action, rejecting ambiguous suffix matches. | 26 examples, 0 failures, 0 errors |
 | 39 | Resolve Amber route/resource inputs from their exact controller action bodies. | 27 examples, 0 failures, 0 errors |
 | 40 | Attach default and explicitly named Grip action inputs, including websocket handlers. | 28 examples, 0 failures, 0 errors |
+| 41 | Close active Kemal parameter attribution at the route block boundary. | 29 examples, 0 failures, 0 errors |

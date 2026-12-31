@@ -133,3 +133,20 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "does not leak Kemal reads beyond the route block" do
+    with_crystal_accuracy_file(<<-'SOURCE') do |path|
+    get "/users" do |env|
+      env.params.query["page"]
+    end
+    env.params.query["outside"]
+    def helper(env)
+      env.params.query["helper"]
+    end
+    SOURCE
+      endpoints = Analyzer::Crystal::Kemal.new(create_test_options).analyze_file(path)
+      endpoints.first.params.map(&.name).should eq ["page"]
+    end
+  end
+end

@@ -189,12 +189,14 @@ module Analyzer::Crystal
       # mounted at several paths, or a route inside a loop over literals.
       extra_routes = [] of Tuple(Int32, Endpoint, Int32)
       last_endpoint : Endpoint? = nil
+      route_finish = -1
       # The route block's argument, which its param reads go through.
       param_receiver = "env"
       loop_bindings = crystal_loop_bindings(source)
       path_constants = crystal_path_constants(lines)
 
       lines.each_with_index do |line, index|
+        last_endpoint = nil if index >= route_finish
         bind_router_name(line, routers)
         code_line = Noir::CrystalCalleeExtractor.strip_comment(line)
 
@@ -278,6 +280,7 @@ module Analyzer::Crystal
           attach_route_callees(endpoint, source, index, path, macro_vars) if include_callee
           endpoints << endpoint
           last_endpoint = endpoint
+          route_finish = source.ends[index]? || index + 1
           param_receiver = route_line.match(BLOCK_ARG_RE).try(&.[1]) || "env"
           routes[1..].each { |route| extra_routes << {endpoints.size - 1, route, source.rows[index]} }
         end
