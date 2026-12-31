@@ -344,4 +344,13 @@ describe "TypeScript DTO accuracy" do
     (GC.stats.total_bytes - before).should be < 2 * 1024 * 1024
     resolver.field_metadata("Deep", "dto.ts")["i"][0].not_nil!.data_type.should eq("string")
   end
+
+  it "shares resolved metadata origins across deep repeated lookups" do
+    source = "class Base { id: string; active?: boolean }" + (0...20).map { |i| "class D#{i} extends #{i == 0 ? "Base" : "D#{i - 1}"} {}" }.join
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.field_metadata("D19", "dto.ts")
+    before = GC.stats.total_bytes
+    1000.times { resolver.field_metadata("D19", "dto.ts")["active"][1].should be_false }
+    (GC.stats.total_bytes - before).should be < 2 * 1024 * 1024
+  end
 end

@@ -7,11 +7,13 @@ module Noir
   # across scan workers, while recursion guards belong to one lookup.
   class TsDtoResolver
     alias Symbol = Tuple(String, String)
+    alias MemberOrigin = Tuple(TsDtoModule::Member, String)
 
     TYPE_NAME = /\A[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\z/
 
     CACHE_LIMIT = 512
 
+    @member_cache = {} of Symbol => Hash(String, MemberOrigin)?
     @schemas = {} of Symbol => ParamSchema?
     @annotations = {} of Symbol => TsDtoModule::Shape?
     @field_cache = {} of Symbol => Array(String)?
@@ -44,24 +46,31 @@ module Noir
       nil
     end
 
-    alias MemberOrigin = Tuple(TsDtoModule::Member, String)
-
     # Preserve each member's declaring module when following inherited types.
     def field_metadata(type : String, path : String) : Hash(String, {ParamSchema?, Bool?})
       result = {} of String => {ParamSchema?, Bool?}
       type = type.strip
-      active = Set(Symbol).new
-      memo = {} of Symbol => Hash(String, MemberOrigin)
-      members = if type.matches?(TYPE_NAME)
-                  members_for_symbol(path, type, active, memo)
-                elsif shape = annotation_shape(type, path)
-                  members_for_shape(shape, path, active, memo)
-                end
+      key = {path, type}
+      found, members = @mutex.synchronize { {@member_cache.has_key?(key), @member_cache[key]?} }
+      unless found
+        resolved = resolve_members(type, path)
+        members = @mutex.synchronize { ExtractionResultCache.store_capped(@member_cache, key, resolved, CACHE_LIMIT) }
+      end
       return result unless members
       members.each do |name, (member, file)|
         result[name] = {member_schema(member.enum_name || member.type, file).try(&.detached_copy), member.required}
       end
       result
+    end
+
+    private def resolve_members(type : String, path : String) : Hash(String, MemberOrigin)?
+      active = Set(Symbol).new
+      memo = {} of Symbol => Hash(String, MemberOrigin)
+      if type.matches?(TYPE_NAME)
+        members_for_symbol(path, type, active, memo)
+      elsif shape = annotation_shape(type, path)
+        members_for_shape(shape, path, active, memo)
+      end
     end
 
     private def annotation_shape(type : String, path : String) : TsDtoModule::Shape?
