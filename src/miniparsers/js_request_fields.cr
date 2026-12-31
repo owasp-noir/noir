@@ -439,6 +439,8 @@ module Noir
         return {name, stop + 1}
       end
       start = pos
+      first = bytes[start]? || return
+      return unless identifier_start?(first)
       return if expected && bytes[start]? != expected.byte_at(0)
       pos = identifier_end(start)
       return if start == pos

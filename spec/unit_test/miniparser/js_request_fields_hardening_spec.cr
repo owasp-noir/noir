@@ -6,6 +6,11 @@ private def hardened_js_reads(source : String)
 end
 
 describe "JavaScript request field syntax" do
+  it "requires a valid identifier start after dotted request properties" do
+    hardened_js_reads("req.query.123; req.query.real; req.body.$title;")
+      .should eq([{"query", "real"}, {"json", "$title"}])
+  end
+
   it "handles deep delete wrappers and nested delete expressions without repeated rescans" do
     wrappers = "(" * 2000
     closes = ")" * 2000
