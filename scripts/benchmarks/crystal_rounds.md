@@ -33,3 +33,4 @@ Each round records a distinct change or regression investigation and its passing
 | 25 | Do not turn an unresolved path expression into a false literal route. | 38 examples, 0 failures, 0 errors |
 | 26 | Parse inline block tails recursively so nested guards cannot close their route early. | 33 examples, 0 failures, 0 errors |
 | 27 | Resume parsing after an inline end token instead of dropping outer block closers. | 34 examples, 0 failures, 0 errors |
+| 28 | Bound malformed statement folding so it cannot swallow the rest of a source file. | 35 examples, 0 failures, 0 errors |

@@ -39,3 +39,11 @@ describe "Crystal accuracy regressions" do
     index.ends[1].should eq 3
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "recovers later routes after an oversized unclosed expression" do
+    text = "broken(\n" + "value\n" * 260 + %q(get "/after" do; show(); end)
+    index = Noir::CrystalSourceIndex.new(text)
+    index.lines.any? { |line| line.starts_with?(%q(get "/after")) }.should be_true
+  end
+end

@@ -13,11 +13,13 @@ module Noir
     @stack = [] of Int32
     @blocks = Set(Int32).new
 
-    OPEN      = /(?:\A|=\s*|\breturn\s+|\(\s*)(?:(?:private|protected|abstract)\s+)?(?:def|class|struct|module|enum|macro|lib|annotation|case|select|begin|if|unless|while|until|for)\b(?![!?:])/
-    BRANCH    = /\A(?:when|in|else|elsif|rescue|ensure)\b(?![!?:])/
-    DO        = /(?<![\w.:@])do\b(?![!?:])(?:\s*\|[^|]*\|)?/
-    END_TOKEN = /(?<![\w.:@])end\b(?![!?:])/
-    CALL      = /(?<![.@\w:])([a-z_]\w*[!?]?)\s*(?:\(\s*)?(?:"((?:[^"\\]++|\\.)*)"|'((?:[^'\\]++|\\.)*)')(?=\s*(?:[,;){}]|do\b|$))/
+    OPEN                = /(?:\A|=\s*|\breturn\s+|\(\s*)(?:(?:private|protected|abstract)\s+)?(?:def|class|struct|module|enum|macro|lib|annotation|case|select|begin|if|unless|while|until|for)\b(?![!?:])/
+    BRANCH              = /\A(?:when|in|else|elsif|rescue|ensure)\b(?![!?:])/
+    DO                  = /(?<![\w.:@])do\b(?![!?:])(?:\s*\|[^|]*\|)?/
+    END_TOKEN           = /(?<![\w.:@])end\b(?![!?:])/
+    MAX_STATEMENT_LINES = 256
+
+    CALL = /(?<![.@\w:])([a-z_]\w*[!?]?)\s*(?:\(\s*)?(?:"((?:[^"\\]++|\\.)*)"|'((?:[^'\\]++|\\.)*)')(?=\s*(?:[,;){}]|do\b|$))/
 
     def initialize(source : String)
       pending = [] of String
@@ -51,7 +53,10 @@ module Noir
         pending << tail
         # A case used as a call argument has its own statement block.
         depth = 0 if depth > 0 && tail.includes?("case") && code_match(tail, /\(\s*case\b(?![!?:])/)
-        next if depth > 0 || tail.ends_with?(',') || tail.ends_with?("&&")
+        if pending.size < MAX_STATEMENT_LINES
+          next if depth > 0 || tail.ends_with?(',') || tail.ends_with?("&&")
+        end
+        depth = 0
         statement(joined(pending), first)
         pending.clear
         first = 0
