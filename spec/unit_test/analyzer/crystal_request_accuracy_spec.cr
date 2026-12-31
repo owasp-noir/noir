@@ -168,3 +168,40 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+require "../../../src/analyzer/analyzers/crystal/marten"
+
+def with_crystal_accuracy_project(files : Hash(String, String), & : String ->)
+  locator = CodeLocator.instance
+  locator.clear_all
+  directory = File.join(Dir.current, "tmp", "crystal_project_#{Random.rand(UInt64)}")
+  files.each do |name, content|
+    file = File.join(directory, name)
+    Dir.mkdir_p(File.dirname(file))
+    File.write(file, content)
+    locator.register_path(file)
+  end
+  yield directory
+ensure
+  locator.try(&.clear_all)
+  FileUtils.rm_rf(directory) if directory
+end
+
+def crystal_accuracy_options(base : String)
+  options = create_test_options
+  options["base"] = YAML::Any.new([YAML::Any.new(base)])
+  options
+end
+
+describe "Crystal accuracy regressions" do
+  it "collects Marten handler inputs during the ordered route pass" do
+    with_crystal_accuracy_project({
+      "shard.yml" => "dependencies:\n  marten:\n    github: martenframework/marten\n",
+      "routes.cr" => %(Marten.routes.draw do\n path "/users", Users\nend),
+      "users.cr"  => %(class Users < Marten::Handler\n def get\n request.query_params["page"] + request.headers["X-Key"]\n end\nend),
+    }) do |base|
+      endpoints = Analyzer::Crystal::Marten.new(crystal_accuracy_options(base)).analyze
+      endpoints.first.params.map(&.name).should eq ["page", "X-Key"]
+    end
+  end
+end
