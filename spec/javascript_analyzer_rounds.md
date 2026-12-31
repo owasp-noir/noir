@@ -2,7 +2,7 @@
 
 Initial baseline: `c0932b9b6e3e55d3e08ece9abee50c5b56829230` (`origin/main` at branch creation).
 
-Rebased onto `a8acf2691c1dcf5d89d298e586c68a94ee80090f` before the PR. The standalone benchmark kernels and their dependencies are unchanged by the upstream language/framework updates.
+Rebased onto `6d93228d58b796eec1f9c19d6cdf4cb9059ce442` during PR validation, including main's bounded-memory spec and Docker build profiles. The standalone benchmark kernels and their dependencies are unchanged by the upstream language/framework updates.
 
 Each numbered round records a separate, tested improvement and an English commit.
 Focused checks run during development; full build, suite and lint run before the PR.
@@ -99,6 +99,7 @@ Focused checks run during development; full build, suite and lint run before the
 | 88 | perf(javascript): use cheap request marker checks | 87 request field and key examples passed |
 | 89 | perf(javascript): reduce config prefilter work | 53 config extractor examples and targeted lint passed |
 | 90 | perf(javascript): add reproducible analyzer comparisons | 18 paired workloads, 31 samples per process, 11 exact accuracy cases passed |
+| 91 | docs(javascript): record analyzer review and validation | Self-review, full local coverage and final focused/performance checks recorded |
 
 ## Accuracy comparison
 
@@ -121,7 +122,7 @@ The unchanged `scripts/javascript_accuracy_probe.cr` was compiled at the base an
 
 ## Performance comparison
 
-Measured on the same Linux environment (4 CPU quota, 16 GiB memory limit), Crystal 1.22.0, release builds with `--release --no-debug --link-flags=-Wl,--no-export-dynamic`. Both revisions use identical benchmark sources. The baseline is the `origin/main` revision above; the candidate includes the final production changes through `a242eb2b4`.
+Measured on the same Linux environment (4 CPU quota, 16 GiB memory limit), Crystal 1.22.0, release builds with `--release --no-debug --link-flags=-Wl,--no-export-dynamic`. Both revisions use identical benchmark sources. The baseline is the initial `origin/main` revision above; the candidate includes the final production changes through `ac2e34470`.
 
 After compilation and regression tests finished, four process pairs alternated base/candidate order. Each process warmed its workloads and collected 31 samples with garbage collection enabled. Benchmark processes were pinned to the same available logical CPU with `GC_MARKERS=1`. Time values are the median of four process medians; parentheses show their minimum and maximum. Use these ranges to assess local timing variation. Allocation values are the median of four process summaries (sample medians for config/request/scope, sample means for lexer). Output routes, fields and token counts match across revisions and runs. Negative deltas mean a reduction.
 
@@ -164,3 +165,21 @@ scripts/javascript_lexer_benchmark.cr
 ```
 
 Large unrelated-config workloads reduced median time by 42.7–45.0% and managed allocation by 89.0–89.1%. The ordinary route workload used 17.2% fewer managed bytes. Request-field allocations stayed approximately flat. Several request and escaped-lexer workloads had higher timing medians; these costs and their measured ranges are retained in the table.
+
+## Code review
+
+Self-review compared the complete production diff with the base revision. It covered full-literal decoding and malformed input, byte offsets and callee keys, static versus dynamic config values, property overwrite order, request receiver boundaries, and method scoping under direct request aliases and mutations.
+
+Existing Express RegExp coverage now explicitly expects the real unnamed capture read through `req.params[0]`.
+
+Review findings were addressed with regression coverage: decoded route paths keep their callee association; Unicode whitespace does not turn a nested object into a request receiver; the Fetch query fallback uses the shared wire-key decoder; and writes through local request aliases preserve reachable method branches. Existing `ConfigObject#string` evidence access remains available, with `resolved_string` used when routing needs a final value.
+
+The shared static decoder leaves dynamic templates, legacy octal escapes and isolated Unicode surrogate code units unresolved. The selected accuracy cases and kernel benchmarks do not establish corpus-wide accuracy or whole-project throughput.
+
+## Validation
+
+- `just build` completed, followed by exact CLI checks for 18 new JS/TS fixtures (27 endpoints, parameter sets and requested callee locations) and the Crystal smoke scan (136 endpoints, no errors). These CLI checks preceded the final marker/prefilter refinements and the upstream rebase.
+- Full local compact coverage on the initial main baseline: runner 48,373 examples; components 2,572 examples; core 13,707 examples. All groups passed. The first core run had two timing-only failures in unchanged JAX-RS/Ruby tagger tests; isolated retries and a complete core rerun passed with the same GC settings. No unrelated thresholds or implementations were changed.
+- After the final marker/prefilter refinements: 87 request-field/key examples and 53 config-extractor examples passed; the 11-case accuracy probe remained exact and all benchmark result checks matched.
+- After the final rebase, 184 focused TypeScript contract/decorator/DTO and JavaScript config/request examples passed. Final local `just check`: 2,700 files, zero issues. `git diff --check` passed.
+- Integration validation of the final rebased commit is provided by the PR checks, including both supported Crystal versions and native Windows where applicable.
