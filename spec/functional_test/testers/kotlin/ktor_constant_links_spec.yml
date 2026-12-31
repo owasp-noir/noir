@@ -1,0 +1,5 @@
+fixture: fixtures/kotlin/ktor_constant_links/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - {url: "/api/items", method: "GET"}
+  - {url: "/base/items", method: "POST"}

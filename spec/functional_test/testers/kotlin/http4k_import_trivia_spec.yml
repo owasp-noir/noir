@@ -1,0 +1,8 @@
+fixture: fixtures/kotlin/http4k_import_trivia/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "/items"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+      - {name: "X-Key", type: "header"}

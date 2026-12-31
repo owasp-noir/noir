@@ -1,0 +1,7 @@
+fixture: fixtures/kotlin/spring_annotation_trivia/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - {url: "/api/items/live", method: "GET"}
+  - {url: "/api/a", method: "POST"}
+  - {url: "/api/b", method: "POST"}
+  - {url: "/api/🚀", method: "GET"}
