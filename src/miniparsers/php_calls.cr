@@ -98,7 +98,7 @@ class Noir::PhpBlockParser
       return unless kind == :string && start == pos && stop <= span.end
       return literal(span) if start == span.begin && stop == span.end
       value = literal(start...stop) || return
-      return if @lexer.source_char(start) == '"' && value.matches?(/\$(?:\w|\{)/)
+      return if @lexer.source_char(start) == '"' && PhpString.interpolated?(text(start...stop))
       parts << value
       pos = skip_blank(stop, span.end)
       break if pos == span.end

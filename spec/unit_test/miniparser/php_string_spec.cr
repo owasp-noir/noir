@@ -69,3 +69,10 @@ describe "PHP static value regressions" do
     Noir::PhpString.interpolated?(%q($1 $/ $)).should be_false
   end
 end
+
+describe "PHP static value regressions" do
+  it "accepts static escaped dollars but rejects interpolated concatenation parts" do
+    parser = Noir::PhpBlockParser.new(%q(f("/\$name" . '/x', "/$name" . '/x')), php_mode: true)
+    parser.calls.first.args.map { |arg| parser.route_literal(arg.value) }.should eq(["/$name/x", nil])
+  end
+end
