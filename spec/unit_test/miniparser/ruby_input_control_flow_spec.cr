@@ -30,6 +30,9 @@ describe "Ruby input control flow" do
     {"uses a conjunction left value before the right changes it", "flag = params; fields = flag && (flag = nil; cookies); fields[:sid]", "cookie:sid"},
     {"declares helper locals in a skipped loop", "while false; request = other; end; request.params[:ghost]; self.params[:page]", "query:page"},
     {"defaults a nil value returned by a missing else", "fields = if false; params; end; fields ||= cookies; fields[:sid]", "cookie:sid"},
+    {"captures a returned helper before a skipped else declares it", "fields = if true; params; else; params = other; end; fields[:page]; params[:ghost]", "query:page"},
+    {"uses evaluated logical operands in a condition", "if (flag = params) && (flag = nil; cookies); params[:page]; else; headers['Ghost']; end", "query:page"},
+    {"captures a logical left value before a skipped right declaration", "fields = params || (params = other); fields[:page]; params[:ghost]", "query:page"},
   ]
 
   cases.each do |name, source, expected|

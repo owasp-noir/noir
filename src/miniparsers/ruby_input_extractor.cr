@@ -28,6 +28,7 @@ module Noir
     @helpers : Array(String)?
     @value_depth = 0
     @choices : Hash(UInt64, Bool?)?
+    @returns : Hash(UInt64, Bindings)?
 
     def initialize(@bindings : Bindings, @body : Bool = false, @separate_calls : Bool = false, @helpers : Array(String)? = nil)
       @bindings.each { |receiver, type| register_descendants(receiver) if input_type?(type) }
@@ -89,17 +90,7 @@ module Noir
       when "binary"
         op = AST.field_text(node, "operator", source)
         if op.in?("&&", "||", "and", "or")
-          left = TS.field(node, "left")
-          descend(left, source)
-          value = left.try { |part| truth(part, source) }
-          remember_choice(node, value)
-          right = TS.field(node, "right")
-          run_when = op.in?("&&", "and")
-          if !value.nil? && value != run_when
-            declare_locals(right, source)
-          else
-            logical(value, run_when) { descend(right, source) }
-          end
+          binary(node, source, op)
           return
         end
       when "assignment", "operator_assignment"
@@ -128,6 +119,39 @@ module Noir
 
     private def descend(node : Node?, source : String) : Nil
       TS.descend { visit(node, source) } if node
+    end
+
+    private def evaluate(node : Node?, source : String) : Nil
+      return unless node
+      @value_depth += 1
+      begin
+        descend(node, source)
+      ensure
+        @value_depth -= 1
+      end
+    end
+
+    private def binary(node : Node, source : String, op : String) : Nil
+      left = TS.field(node, "left")
+      descend(left, source)
+      value = left.try { |part| truth(part, source) }
+      remember_choice(node, value)
+      left_value = returned_value(left, source) if @value_depth > 0
+      right = TS.field(node, "right")
+      run_when = op.in?("&&", "and")
+      if !value.nil? && value != run_when
+        remember_return(node, left_value) if left_value
+        declare_locals(right, source)
+      else
+        right_value = nil.as(Bindings?)
+        logical(value, run_when) do
+          descend(right, source)
+          right_value = returned_value(right, source) if @value_depth > 0
+        end
+        if left_value && right_value
+          remember_return(node, value.nil? ? common_assignments(left_value, right_value) : right_value)
+        end
+      end
     end
 
     # Save only the first old value of each changed name. Read-only paths
@@ -214,7 +238,7 @@ module Noir
 
     private def conditional(node : Node, source : String) : Nil
       condition = TS.field(node, "condition")
-      descend(condition, source)
+      evaluate(condition, source)
       value = condition.try { |part| truth(part, source) }
       remember_choice(node, value)
       value = !value if !value.nil? && TS.ruby_node_type(node).in?("unless", "unless_modifier")
@@ -223,15 +247,26 @@ module Noir
       unless value.nil?
         if value
           descend(yes, source)
+          remember_return(node, returned_value(yes, source)) if @value_depth > 0
           declare_locals(no, source)
         else
           declare_locals(yes, source)
           descend(no, source)
+          remember_return(node, returned_value(no, source)) if @value_depth > 0
         end
         return
       end
-      consequence = branch { descend(yes, source) }
-      alternative = branch { descend(no, source) }
+      yes_value = nil.as(Bindings?)
+      no_value = nil.as(Bindings?)
+      consequence = branch do
+        descend(yes, source)
+        yes_value = returned_value(yes, source) if @value_depth > 0
+      end
+      alternative = branch do
+        descend(no, source)
+        no_value = returned_value(no, source) if @value_depth > 0
+      end
+      remember_return(node, common_assignments(yes_value, no_value)) if yes_value && no_value
       apply(join(consequence, alternative))
     end
 
@@ -242,7 +277,7 @@ module Noir
       post = kind.in?("while_modifier", "until_modifier") && body.try { |part| TS.ruby_node_type(part) == "begin" }
       descend(body, source) if post
       condition = TS.field(node, "condition")
-      descend(condition, source)
+      evaluate(condition, source)
       value = condition.try { |part| truth(part, source) }
       run_when = kind.in?("while", "while_modifier")
       if !value.nil? && value != run_when
@@ -290,6 +325,14 @@ module Noir
         return choices.fetch(node.id.address) { condition.try { |part| truth(part, source) } }
       end
       condition.try { |part| truth(part, source) }
+    end
+
+    private def returned_value(node : Node?, source : String) : Bindings
+      node ? assigned_value(node, "", source) : {"" => FALSEY}
+    end
+
+    private def remember_return(node : Node, value : Bindings) : Nil
+      (@returns ||= Hash(UInt64, Bindings).new)[node.id.address] = value
     end
 
     private def alternatives(node : Node, source : String) : Nil
@@ -354,14 +397,25 @@ module Noir
 
     private def truth(name : String) : Bool?
       type = @bindings[name]?
-      return false if type == FALSEY
-      return true if type == TRUTHY
-      # JSON can decode to false or nil. Request collections are truthy.
-      return true if input_type?(type) && type != "json"
+      value = state_truth(type)
+      return value unless value.nil?
       true if @descendants[name]?.try(&.any? { |receiver| input_type?(@bindings[receiver]?) })
     end
 
+    private def state_truth(type : String?) : Bool?
+      return false if type == FALSEY
+      return true if type == TRUTHY
+      # JSON can decode to false or nil. Request collections are truthy.
+      true if input_type?(type) && type != "json"
+    end
+
     private def truth(node : Node, source : String) : Bool?
+      if result = @returns.try(&.[node.id.address]?)
+        value = state_truth(result[""]?)
+        return value unless value.nil?
+        return true if result.any? { |path, type| path.starts_with?('.') && input_type?(type) }
+        return
+      end
       case TS.ruby_node_type(node)
       when "nil", "false"                                                         then false
       when "true", "integer", "float", "string", "simple_symbol", "array", "hash" then true
@@ -460,12 +514,7 @@ module Noir
         end
         return
       end
-      @value_depth += 1
-      begin
-        descend(right, source)
-      ensure
-        @value_depth -= 1
-      end
+      evaluate(right, source)
       if kind.in?("array", "hash", "string")
         invalidate(name)
         put(name, TRUTHY) if @track_truth || @helpers.try(&.includes?(name))
@@ -499,6 +548,9 @@ module Noir
     end
 
     private def assigned(node : Node, name : String, source : String) : Bindings
+      if result = @returns.try(&.[node.id.address]?)
+        return result.transform_keys { |path| name + path }
+      end
       kind = TS.ruby_node_type(node)
       if kind.in?("parenthesized_statements", "begin", "then", "else", "body_statement") && (inner = expression_value(node))
         return TS.descend { assigned(inner, name, source) } || Bindings.new
@@ -509,10 +561,10 @@ module Noir
         value = !value if kind == "unless" && !value.nil?
         yes = TS.field(node, "consequence")
         no = TS.field(node, "alternative")
-        yes_value = -> { assigned_value(yes, name, source) }
-        no_value = -> { no ? assigned_value(no, name, source) : {name => FALSEY} }
-        return value ? yes_value.call : no_value.call unless value.nil?
-        return common_assignments(yes_value.call, no_value.call)
+        return assigned_value(yes, name, source) if value == true
+        no_value = no ? assigned_value(no, name, source) : {name => FALSEY}
+        return no_value if value == false
+        return common_assignments(assigned_value(yes, name, source), no_value)
       elsif kind == "binary" && (op = AST.field_text(node, "operator", source)).in?("&&", "||", "and", "or")
         left = TS.field(node, "left")
         right = TS.field(node, "right")
