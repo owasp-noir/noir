@@ -192,12 +192,19 @@ module Noir
     # under a condition (`if (! class_exists(X::class)) { class X ... }`).
     def declarations : Array(Node)
       found = [] of Node
-      stack = @root.children.reverse
-      while node = stack.pop?
-        if node.kind.class?
-          found << node
-        elsif !node.code_unit?
-          node.reverse_each_child { |child| stack << child }
+      stack = [] of Node
+      @root.children.each do |root|
+        if root.kind.class?
+          found << root
+          next
+        end
+        root.reverse_each_child { |child| stack << child } unless root.code_unit?
+        while node = stack.pop?
+          if node.kind.class?
+            found << node
+          elsif !node.code_unit?
+            node.reverse_each_child { |child| stack << child }
+          end
         end
       end
       found
