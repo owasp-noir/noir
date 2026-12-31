@@ -216,3 +216,9 @@ describe "PHP input expression regressions" do
     php_body_keys(%q($data = json_decode(file_get_contents('php://input')); echo $data->검색; echo $data?->상태;)).should eq(["검색", "상태"])
   end
 end
+
+describe "PHP input expression regressions" do
+  it "tracks decoded body aliases with Unicode variable names" do
+    php_body_keys(%q($본문 = json_decode(file_get_contents('php://input')); $복사 = $본문; echo $복사->id;)).should eq(["id"])
+  end
+end

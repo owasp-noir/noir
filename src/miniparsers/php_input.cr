@@ -218,7 +218,7 @@ module Noir::PhpInput
   # compiling and running a separate whole-source regex for each decoded
   # variable made large handlers scale with both file size and variable count.
   JSON_ACCESS          = /(?:\[\s*(#{KEY})\s*\]|\??->\s*(?:([A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*)|\{\s*(#{KEY})\s*\})(?!\w|\s*\())#{READ}/.source
-  PHP_JSON_KEY_READ_RE = /(?<!\$)\$(\w+)\s*#{JSON_ACCESS}/
+  PHP_JSON_KEY_READ_RE = /(?<!\$)\$([\w\x{80}-\x{10ffff}]+)\s*#{JSON_ACCESS}/
 
   private def json_access_name(match : Regex::MatchData) : String?
     match[3]? || literal_input_name(match[2]? || match[4])

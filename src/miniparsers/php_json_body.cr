@@ -29,7 +29,7 @@ class Noir::PhpJsonBody
 
   # The first four captures match PhpInput's JSON access pattern. A closing
   # parenthesis instead of a variable can be an inline json_decode(...)[key].
-  EVENT = /(?:(?<!\$)\$(\w+)|\))\s*(?:#{JSON_ACCESS}|(=(?![=>])\s*))|(?<!\$)\b(?i:(unset|array_key_exists|key_exists|property_exists))\s*\(/
+  EVENT = /(?:(?<!\$)\$([\w\x{80}-\x{10ffff}]+)|\))\s*(?:#{JSON_ACCESS}|(=(?![=>])\s*))|(?<!\$)\b(?i:(unset|array_key_exists|key_exists|property_exists))\s*\(/
 
   getter positions = [] of Int32
   @calls = {} of Int32 => Call
