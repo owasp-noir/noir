@@ -6,6 +6,22 @@ private def js_key_reads(source : String)
 end
 
 describe "JavaScript request keys" do
+  it "removes Unicode continuations in keys without merging adjacent reads" do
+    ["\u2028", "\u2029"].each do |ending|
+      js_key_reads("req.query['first\\#{ending}name']; req.headers['x-id'];")
+        .should eq([{"query", "firstname"}, {"header", "x-id"}])
+    end
+  end
+
+  it "keeps identity escapes distinct from reserved numeric and control escapes" do
+    js_key_reads(%q(req.query['\q']; req.headers['x-\z']; req.body['\8']; req.body['\v'];))
+      .should eq([{"query", "q"}, {"header", "x-z"}])
+  end
+
+  it "shares static literal decoding while retaining request key control restrictions" do
+    js_key_reads(%q(req.query['\qterm']; req.body['\n']; req.headers['x-\uD83D\uDE80'];))
+      .should eq([{"query", "qterm"}, {"header", "x-🚀"}])
+  end
   it "requires exact literal validation targets" do
     js_key_reads(<<-JS).should eq([{"query", "term"}, {"cookie", "sid"}, {"form", "file"}])
       c.req.valid('query').term; c.req.valid("cookie").sid;

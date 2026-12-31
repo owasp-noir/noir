@@ -1,4 +1,5 @@
 require "../ext/tree_sitter/tree_sitter"
+require "./js_static_string"
 
 module Noir
   # Extracts declarative object-literal configs out of JS/TS sources.
@@ -30,7 +31,8 @@ module Noir
     alias ConfigValue = String | Float64 | Bool | Array(ConfigValue) | Hash(String, ConfigValue)?
 
     # Guards against pathological nesting in generated configs.
-    MAX_VALUE_DEPTH = 12
+    MAX_VALUE_DEPTH    =  12
+    SMALL_OBJECT_BYTES = 256
 
     # A spread or computed key may override any earlier property. Keep the
     # explicit values for consumers that use them as evidence, and track
@@ -67,6 +69,13 @@ module Noir
       def string(key : String) : String?
         value = @data[key]?
         value.is_a?(String) ? value : nil
+      end
+
+      # Routing needs a complete final value. A later spread or unknown key
+      # can replace an earlier literal even though it remains useful evidence.
+      def resolved_string(key : String) : String?
+        return if @data.is_a?(ObjectLiteral) && @data.as(ObjectLiteral).uncertain?(key)
+        string(key)
       end
 
       def bool(key : String) : Bool?
@@ -119,7 +128,7 @@ module Noir
       return found if source.empty? || required_keys.empty?
 
       Noir::TreeSitter.parse_js_family(source, path) do |root|
-        walk(root, source, required_keys, found, 0)
+        walk(root, source, required_keys.uniq, found, 0)
       end
       found
     end
@@ -128,7 +137,7 @@ module Noir
                      required_keys : Array(String), found : Array(ConfigObject), depth : Int32)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
 
-      if Noir::TreeSitter.node_type(node) == "object"
+      if Noir::TreeSitter.node_type(node) == "object" && required_object_candidate?(node, source, required_keys)
         data = decode_object(node, source, 0)
         if required_keys.all? { |key| data.has_key?(key) }
           found << ConfigObject.new(data, Noir::TreeSitter.node_start_row(node) + 1)
@@ -142,6 +151,40 @@ module Noir
       Noir::TreeSitter.each_named_child(node) do |child|
         walk(child, source, required_keys, found, depth + 1)
       end
+    end
+
+    private def required_object_candidate?(node : LibTreeSitter::TSNode, source : String, required_keys : Array(String)) : Bool
+      remaining = required_keys.size
+      matched = nil.as(Set(String)?)
+      Noir::TreeSitter.each_named_child(node) do |entry|
+        key = case Noir::TreeSitter.node_type(entry)
+              when "pair"
+                pair_key(entry, source)
+              when "shorthand_property_identifier"
+                Noir::TreeSitter.node_text(entry, source)
+              when "method_definition"
+                name = Noir::TreeSitter.field(entry, "name")
+                if name
+                  if Noir::TreeSitter.node_type(name) == "computed_property_name"
+                    Noir::TreeSitter.first_named_arg(name).try { |expression| JSStaticString.value(expression, source) }
+                  elsif Noir::TreeSitter.node_type(name) == "string"
+                    decode_string(name, source)
+                  else
+                    Noir::TreeSitter.node_text(name, source)
+                  end
+                end
+              end
+        if key && required_keys.includes?(key)
+          # Decode small candidates once instead of scanning every key twice.
+          # The caller still checks the complete decoded shape before yielding.
+          size = LibTreeSitter.ts_node_end_byte(node) - LibTreeSitter.ts_node_start_byte(node)
+          return true if size <= SMALL_OBJECT_BYTES
+          seen = matched ||= Set(String).new
+          remaining -= 1 if seen.add?(key)
+          return true if remaining == 0
+        end
+      end
+      false
     end
 
     private def decode_object(node : LibTreeSitter::TSNode, source : String, depth : Int32) : Hash(String, ConfigValue)
@@ -161,50 +204,49 @@ module Noir
         # `"GET /hi"(req, res) { … }`: method shorthand, value unknown.
         if Noir::TreeSitter.node_type(pair) == "method_definition"
           if name = Noir::TreeSitter.field(pair, "name")
-            key = Noir::TreeSitter.node_type(name) == "string" ? decode_string(name, source) : Noir::TreeSitter.node_text(name, source)
-            data[key] = nil unless key.empty?
+            if Noir::TreeSitter.node_type(name) == "computed_property_name"
+              key = Noir::TreeSitter.first_named_arg(name).try { |expression| JSStaticString.value(expression, source) }
+              if key
+                data[key] = nil
+              else
+                data.dynamic_key!
+              end
+            else
+              key = Noir::TreeSitter.node_type(name) == "string" ? decode_string(name, source) : Noir::TreeSitter.node_text(name, source)
+              data[key] = nil if key
+            end
           end
           next
         end
         next unless Noir::TreeSitter.node_type(pair) == "pair"
-        if Noir::TreeSitter.field(pair, "key").try { |key| Noir::TreeSitter.node_type(key) == "computed_property_name" }
+        key = pair_key(pair, source)
+        unless key
           data.dynamic_key!
           next
         end
-        key, value = pair_key_value(pair, source)
-        next if key.empty?
+        value = Noir::TreeSitter.field(pair, "value")
         data[key] = value ? decode_value(value, source, depth + 1) : nil
       end
 
       data
     end
 
-    private def pair_key_value(pair : LibTreeSitter::TSNode, source : String) : Tuple(String, LibTreeSitter::TSNode?)
-      key = ""
-      value : LibTreeSitter::TSNode? = nil
-
-      # Comments are named extras: `path: /* x */ "/p"` would take the
-      # comment for the value.
-      Noir::TreeSitter.each_named_arg(pair) do |child|
-        case Noir::TreeSitter.node_type(child)
-        when "property_identifier", "identifier"
-          if key.empty?
-            key = Noir::TreeSitter.node_text(child, source)
-          else
-            value = child if value.nil?
-          end
-        when "string"
-          if key.empty?
-            key = decode_string(child, source)
-          else
-            value = child if value.nil?
-          end
-        else
-          value = child if value.nil?
-        end
-      end
-
-      {key, value}
+    private def pair_key(pair : LibTreeSitter::TSNode, source : String) : String?
+      key = Noir::TreeSitter.field(pair, "key")
+      name = if key
+               case Noir::TreeSitter.node_type(key)
+               when "property_identifier", "identifier"
+                 Noir::TreeSitter.node_text(key, source)
+               when "number"
+                 raw = Noir::TreeSitter.node_text(key, source)
+                 raw if raw.matches?(/\A(?:0|[1-9][0-9]*)\z/)
+               when "string"
+                 decode_string(key, source)
+               when "computed_property_name"
+                 Noir::TreeSitter.first_named_arg(key).try { |expression| JSStaticString.value(expression, source) }
+               end
+             end
+      name
     end
 
     private def decode_value(node : LibTreeSitter::TSNode, source : String, depth : Int32) : ConfigValue
@@ -236,25 +278,8 @@ module Noir
       # through to nil. The key is still recorded, so `has_key?` sees it.
     end
 
-    # tree-sitter-javascript exposes string contents as `string_fragment`
-    # children; joining them keeps simple literals exact without choking
-    # on escapes or interpolation.
-    private def decode_string(node : LibTreeSitter::TSNode, source : String) : String
-      buf = String.build do |io|
-        Noir::TreeSitter.each_named_child(node) do |child|
-          type = Noir::TreeSitter.node_type(child)
-          io << Noir::TreeSitter.node_text(child, source) if type == "string_fragment" || type == "template_string_fragment"
-          io << Noir::TreeSitter.unescape(Noir::TreeSitter.node_text(child, source)) if type == "escape_sequence"
-        end
-      end
-      return buf unless buf.empty?
-
-      raw = Noir::TreeSitter.node_text(node, source)
-      if raw.size >= 2 && (raw[0] == '\'' || raw[0] == '"' || raw[0] == '`') && raw[0] == raw[-1]
-        raw[1..-2]
-      else
-        raw
-      end
+    private def decode_string(node : LibTreeSitter::TSNode, source : String) : String?
+      JSStaticString.value(node, source)
     end
   end
 end

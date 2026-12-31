@@ -1,0 +1,5 @@
+fixture: fixtures/javascript/fastify_contract_strings/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "/items"
+    method: "GET"

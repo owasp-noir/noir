@@ -1,6 +1,7 @@
 require "../ext/tree_sitter/tree_sitter"
 require "./extraction_result_cache"
 require "./js_callee_extractor"
+require "./js_static_string"
 
 module Noir
   # The handler functions of one JS/TS module, read off the syntax tree:
@@ -587,14 +588,7 @@ module Noir
       end
 
       private def string_value(node : Node) : String?
-        node = Noir::TreeSitter.unwrap_expression(node)
-        case type(node)
-        when "string"
-          Noir::TreeSitter.decode_string_literal(node, @source)
-        when "template_string"
-          raw = text(node)
-          raw.includes?("${") ? nil : raw[1...-1]
-        end
+        JSStaticString.value(node, @source)
       end
 
       # Methods a handler body checks on the request: `req.method === "POST"`
@@ -637,9 +631,9 @@ module Noir
             left = Noir::TreeSitter.field(node, "left").try { |n| Noir::TreeSitter.unwrap_expression(n) }
             right = Noir::TreeSitter.field(node, "right").try { |n| Noir::TreeSitter.unwrap_expression(n) }
             next unless left && right
-            if method_ref?(left, aliases) && type(right) == "string"
+            if method_ref?(left, aliases) && type(right).in?("string", "template_string")
               compares << string_value(right).to_s
-            elsif method_ref?(right, aliases) && type(left) == "string"
+            elsif method_ref?(right, aliases) && type(left).in?("string", "template_string")
               compares << string_value(left).to_s
             end
           when "call_expression"
@@ -651,14 +645,14 @@ module Noir
             next unless property && text(property) == "includes" && object && args && type(object) == "array"
             arg = Noir::TreeSitter.first_named_arg(args).try { |n| Noir::TreeSitter.unwrap_expression(n) }
             next unless arg && method_ref?(arg, aliases)
-            Noir::TreeSitter.each_named_arg(object) { |element| includes << string_value(element).to_s if type(element) == "string" }
+            Noir::TreeSitter.each_named_arg(object) { |element| includes << string_value(element).to_s if type(element).in?("string", "template_string") }
           when "switch_statement"
             value = Noir::TreeSitter.field(node, "value").try { |n| Noir::TreeSitter.unwrap_expression(n) }
             next unless value && method_ref?(value, aliases)
             Noir::TreeSitter.walk(node) do |inner|
               next unless type(inner) == "switch_case"
               label = Noir::TreeSitter.field(inner, "value").try { |n| Noir::TreeSitter.unwrap_expression(n) }
-              switches << string_value(label).to_s if label && type(label) == "string"
+              switches << string_value(label).to_s if label && type(label).in?("string", "template_string")
             end
           end
         end

@@ -1,4 +1,5 @@
 require "../utils/js_literal_scanner"
+require "../utils/js_string_literal"
 
 module Noir
   # JSToken represents a simple token in JavaScript code.
@@ -213,6 +214,7 @@ module Noir
         end
       end
       advance
+      needs_decode = false
       string_value = String.build do |io|
         while @current_char != quote_char && @current_char != '\0' && @current_char != '\n' && @current_char != '\r'
           if @current_char == '\\'
@@ -224,6 +226,8 @@ module Noir
               advance if @current_char == '\r' && peek == '\n'
               advance
               next
+            else
+              needs_decode = true
             end
           end
           io << @current_char
@@ -231,6 +235,15 @@ module Noir
         end
       end
       advance if @current_char == quote_char
+      if needs_decode
+        raw = token_text(start)
+        if decoded = JSStringLiteral.decode(raw)
+          string_value = decoded
+        else
+          add_token(:unknown, raw, start)
+          return
+        end
+      end
       add_token(:string, string_value, start)
     end
 
@@ -297,6 +310,15 @@ module Noir
       # The scanner already visited the body. Slice it once instead of
       # emitting it character by character in a second full pass.
       template_value = token_text(start + 1, body_end)
+      if template_value.includes?('\\') || template_value.includes?('\r')
+        if decoded = JSStringLiteral.decode(token_text(start, stop))
+          @position = stop
+          @current_char = @position < @size ? char_at(@position) : '\0'
+          kind = decoded.includes?("${") ? :string : :template_literal
+          add_token(kind, decoded, start)
+          return
+        end
+      end
       template_value = template_value.gsub(/\\([`\\])/, "\\1") if template_value.includes?('\\')
       @position = stop
       @current_char = @position < @size ? char_at(@position) : '\0'

@@ -1,4 +1,5 @@
 require "../ext/tree_sitter/tree_sitter"
+require "./js_static_string"
 
 module Noir
   # Tree-sitter node helpers shared by the JS/TS framework extractors
@@ -29,6 +30,15 @@ module Noir
     # `string_fragment` named children — template literals included —
     # with each escape as an `escape_sequence` sibling.
     private def decode_string(node : LibTreeSitter::TSNode, source : String) : String
+      kind = Noir::TreeSitter.node_type(node)
+      return Noir::TreeSitter.node_text(node, source) unless kind.in?("string", "template_string")
+      literal = JSStaticString.value(node, source)
+      return literal if literal
+      return "" if kind == "string"
+      dynamic = false
+      Noir::TreeSitter.each_named_child(node) { |child| dynamic = true if Noir::TreeSitter.node_type(child) == "template_substitution" }
+      return "" unless dynamic
+
       buf = String.build do |io|
         Noir::TreeSitter.each_named_child(node) do |child|
           case Noir::TreeSitter.node_type(child)

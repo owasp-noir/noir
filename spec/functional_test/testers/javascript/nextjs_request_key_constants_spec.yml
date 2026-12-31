@@ -1,0 +1,23 @@
+fixture: fixtures/javascript/nextjs_request_key_constants/
+counts: {techs: 1, endpoints: 5}
+endpoints:
+  - url: "/api/keys"
+    method: "GET"
+    params:
+      - {name: "x-id", type: "header"}
+  - url: "/api/keys"
+    method: "POST"
+    params:
+      - {name: "x-id", type: "header"}
+  - url: "/api/keys"
+    method: "PUT"
+    params:
+      - {name: "x-id", type: "header"}
+  - url: "/api/keys"
+    method: "DELETE"
+    params:
+      - {name: "x-id", type: "header"}
+  - url: "/api/keys"
+    method: "PATCH"
+    params:
+      - {name: "x-id", type: "header"}

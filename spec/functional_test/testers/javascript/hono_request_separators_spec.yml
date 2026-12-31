@@ -1,0 +1,7 @@
+fixture: fixtures/javascript/hono_request_separators/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "/search"
+    method: "GET"
+    params:
+      - {name: "term", type: "query"}

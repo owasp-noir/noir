@@ -1,0 +1,7 @@
+fixture: fixtures/javascript/fastify_static_strings/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "/items"
+    method: "POST"
+    params:
+      - {name: "qtitle", type: "json"}

@@ -40,7 +40,7 @@ module Noir
     SIGNED_COOKIE    = /\G\s*(?:\?\.\s*)?\(\s*[\w$]+\s*,\s*(?:[\w$]+(?:\s*\.\s*[\w$]+)*|'[^'\\]*'|"[^"\\]*")\s*([,)])/
     TYPED_ASSIGN     = /\G:[^=;]+=/
     CONTINUATION     = /\G\s*(?:[.\[(]|\?\.)/
-    IDENTIFIER       = /[\p{L}\p{Nl}_$][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}$\x{200c}\x{200d}]*/
+    IDENTIFIER       = /(?!\x{2e2f})[\p{L}\p{Nl}_$\x{1885}\x{1886}\x{2118}\x{212e}\x{309b}\x{309c}](?:(?!\x{2e2f})[\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}$\x{b7}\x{387}\x{1369}-\x{1371}\x{19da}\x{200c}\x{200d}\x{30fb}\x{ff65}])*/
     WHOLE_IDENTIFIER = /\A#{IDENTIFIER}\z/
     BINDING          = /\A\s*(#{IDENTIFIER}|\d+)\s*(?=[:=]|\z)/
     RENAMED          = /\G:\s*(\{|#{IDENTIFIER})/
@@ -51,12 +51,12 @@ module Noir
     @options : Regex::MatchOptions
 
     def initialize(@source : String)
+      @options = @source.valid_encoding? ? Regex::MatchOptions::NO_UTF_CHECK : Regex::MatchOptions::None
       # Both views must use the same offsets, including around non-ASCII
       # comments between a bracket and its literal key.
       @source = JSLiteralScanner.blank_comments(@source) if @source.includes?("/*") || @source.includes?("//")
       literals = @source.includes?('\'') || @source.includes?('"') || @source.includes?('`') || @source.includes?('/')
       @code = literals ? JSLiteralScanner.blank_literals(@source, preserve_template_expressions: true) : @source
-      @options = @source.valid_encoding? ? Regex::MatchOptions::NO_UTF_CHECK : Regex::MatchOptions::None
       signature if @code.includes?('{')
       scan_reads
     end
@@ -69,9 +69,27 @@ module Noir
       byte.unsafe_chr.ascii_alphanumeric? || byte.unsafe_chr.in?('_', '$') || byte >= 128
     end
 
+    private def unicode_space_width(bytes, pos)
+      case bytes[pos]?
+      when 0xc2
+        2 if bytes[pos + 1]? == 0xa0
+      when 0xe1
+        3 if bytes[pos + 1]? == 0x9a && bytes[pos + 2]? == 0x80
+      when 0xe2
+        second = bytes[pos + 1]?
+        third = bytes[pos + 2]?
+        3 if (second == 0x80 && third && ((0x80..0x8a).includes?(third) || third.in?(0xa8, 0xa9, 0xaf))) || (second == 0x81 && third == 0x9f)
+      when 0xe3
+        3 if bytes[pos + 1]? == 0x80 && bytes[pos + 2]? == 0x80
+      when 0xef
+        3 if bytes[pos + 1]? == 0xbb && bytes[pos + 2]? == 0xbf
+      end || 0
+    end
+
     private def identifier_end(pos)
       bytes = @code.to_slice
       while pos < bytes.size && identifier_byte?(bytes[pos])
+        break if bytes[pos] >= 128 && unicode_space_width(bytes, pos) > 0
         pos += 1
       end
       pos
@@ -79,8 +97,14 @@ module Noir
 
     private def skip_space(pos, source = @code)
       bytes = source.to_slice
-      while pos < bytes.size && bytes[pos].unsafe_chr.ascii_whitespace?
-        pos += 1
+      while pos < bytes.size
+        if bytes[pos].unsafe_chr.ascii_whitespace?
+          pos += 1
+        elsif bytes[pos] >= 128 && (width = unicode_space_width(bytes, pos)) > 0
+          pos += width
+        else
+          break
+        end
       end
       pos
     end
@@ -94,15 +118,16 @@ module Noir
       # count, keeping one argument on the ordinary member-read call path.
       deletion = 0
       while pos < bytes.size
-        while pos < bytes.size && !identifier_byte?(bytes[pos])
+        while pos < bytes.size && (!identifier_byte?(bytes[pos]) || (bytes[pos] >= 128 && unicode_space_width(bytes, pos) > 0))
           if deletion > 0
             if bytes[pos] == '('.ord
               deletion += 1
-            elsif !bytes[pos].unsafe_chr.ascii_whitespace?
+            elsif !bytes[pos].unsafe_chr.ascii_whitespace? && unicode_space_width(bytes, pos) == 0
               deletion = 0
             end
           end
-          pos += 1
+          width = bytes[pos] >= 128 ? unicode_space_width(bytes, pos) : 0
+          pos += width > 0 ? width : 1
         end
         break if pos == bytes.size
         start = pos
@@ -163,14 +188,32 @@ module Noir
       @code.byte_at?(pos) == '='.ord && !@code.byte_at?(pos + 1).in?('='.ord, '>'.ord)
     end
 
-    private def dotted?(start)
-      while start > 0
-        start -= 1
-        byte = @code.byte_at(start)
-        next if byte.unsafe_chr.ascii_whitespace?
-        return byte == '.'.ord && !(start >= 2 && @code.byte_at(start - 1) == '.'.ord && @code.byte_at(start - 2) == '.'.ord)
+    private def trim_space_before(pos)
+      bytes = @code.to_slice
+      while pos > 0
+        byte = bytes[pos - 1]
+        if byte.unsafe_chr.ascii_whitespace?
+          pos -= 1
+        elsif byte >= 128
+          first = pos - 1
+          while first > 0 && (bytes[first] & 0xc0) == 0x80
+            first -= 1
+          end
+          width = unicode_space_width(bytes, first)
+          break unless width > 0 && first + width == pos
+          pos = first
+        else
+          break
+        end
       end
-      false
+      pos
+    end
+
+    private def dotted?(start)
+      start = trim_space_before(start)
+      return false if start == 0
+      index = start - 1
+      @code.byte_at(index) == '.'.ord && !(index >= 2 && @code.byte_at(index - 1) == '.'.ord && @code.byte_at(index - 2) == '.'.ord)
     end
 
     private def signature
@@ -361,6 +404,30 @@ module Noir
       {name, key_suffix(stop, source)}
     end
 
+    private def numeric_key(pos)
+      pos = skip_space(pos, @source)
+      depth = 0
+      while @source.byte_at?(pos) == '('.ord
+        depth += 1
+        pos = skip_space(pos + 1, @source)
+      end
+      start = pos
+      while @source.byte_at?(pos).try(&.unsafe_chr.ascii_number?)
+        pos += 1
+      end
+      return if start == pos
+      name = @source.byte_slice(start, pos - start)
+      return if name.bytesize > 1 && name.starts_with?('0')
+      value = name.to_u64? || return
+      return if value > 9_007_199_254_740_991_u64
+      depth.times do
+        pos = key_suffix(pos, @source)
+        return unless @source.byte_at?(pos) == ')'.ord
+        pos = skip_space(pos + 1, @source)
+      end
+      {name, key_suffix(pos, @source)}
+    end
+
     private def validated_reader(pos)
       args = opening(pos, '(') || return
       name, stop = literal_key(args) || return
@@ -433,12 +500,14 @@ module Noir
         return
       end
       if bytes[pos]? == '['.ord
-        name, stop = literal_key(pos + 1, reuse: reuse || expected) || return
+        name, stop = literal_key(pos + 1, reuse: reuse || expected) || numeric_key(pos + 1) || return
         return unless @source.byte_at?(stop) == ']'.ord
         return if expected && name != expected
         return {name, stop + 1}
       end
       start = pos
+      first = bytes[start]? || return
+      return unless identifier_start?(first)
       return if expected && bytes[start]? != expected.byte_at(0)
       pos = identifier_end(start)
       return if start == pos
@@ -449,17 +518,25 @@ module Noir
       # Reuse the common group strings across repeated request reads.
       if group
         case bytes[start...pos]
-        when "get".to_slice     then return {"get", pos}
-        when "header".to_slice  then return {"header", pos}
-        when "query".to_slice   then return {"query", pos}
-        when "body".to_slice    then return {"body", pos}
-        when "headers".to_slice then return {"headers", pos}
-        when "cookies".to_slice then return {"cookies", pos}
-        when "params".to_slice  then return {"params", pos}
+        when "get".to_slice           then return {"get", pos}
+        when "header".to_slice        then return {"header", pos}
+        when "query".to_slice         then return {"query", pos}
+        when "body".to_slice          then return {"body", pos}
+        when "headers".to_slice       then return {"headers", pos}
+        when "cookies".to_slice       then return {"cookies", pos}
+        when "signedCookies".to_slice then return {"signedCookies", pos}
+        when "raw".to_slice           then return {"raw", pos}
+        when "request".to_slice       then return {"request", pos}
+        when "queries".to_slice       then return {"queries", pos}
+        when "param".to_slice         then return {"param", pos}
+        when "valid".to_slice         then return {"valid", pos}
+        when "params".to_slice        then return {"params", pos}
         end
       end
       return {reuse, pos} if reuse && bytes[start...pos] == reuse.to_slice
-      {@code.byte_slice(start, pos - start), pos}
+      name = @code.byte_slice(start, pos - start)
+      return if !name.ascii_only? && !name.matches?(WHOLE_IDENTIFIER)
+      {name, pos}
     end
 
     private def alias_name(word, aliases)
@@ -501,7 +578,7 @@ module Noir
       # Hono contexts can have any name. Use the same static-property reader
       # for dotted, bracket and optional access, rather than a second grammar.
       if prop == "req"
-        method, pos = property_at(pos) || return
+        method, pos = property_at(pos, group: true) || return
         case method
         when "query", "queries" then accessor("query", pos, whole: true, deletion: deletion)
         when "header"           then accessor("header", pos, whole: true, deletion: deletion)
@@ -544,15 +621,10 @@ module Noir
     private def container_member(type, pos, deletion, start)
       pos = skip_space(pos)
       while @code.byte_at?(pos) == ')'.ord
-        while start > 0 && @code.byte_at(start - 1).unsafe_chr.ascii_whitespace?
-          start -= 1
-        end
+        start = trim_space_before(start)
         break unless start > 0 && @code.byte_at(start - 1) == '('.ord
         start -= 1
-        before = start
-        while before > 0 && @code.byte_at(before - 1).unsafe_chr.ascii_whitespace?
-          before -= 1
-        end
+        before = trim_space_before(start)
         if before > 0
           prev = @code.byte_at(before - 1)
           break if prev.unsafe_chr.in?(']', ')', '.')

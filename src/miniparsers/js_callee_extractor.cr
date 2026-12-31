@@ -1,4 +1,5 @@
 require "../ext/tree_sitter/tree_sitter"
+require "./js_static_string"
 require "./callee_extractor_base"
 require "./extraction_result_cache"
 
@@ -797,6 +798,9 @@ module Noir::JSCalleeExtractor
   end
 
   private def decode_string(node : LibTreeSitter::TSNode, source : String) : String
+    if literal = JSStaticString.value(node, source)
+      return literal
+    end
     fragments = [] of String
     Noir::TreeSitter.each_named_child(node) do |child|
       type = Noir::TreeSitter.node_type(child)

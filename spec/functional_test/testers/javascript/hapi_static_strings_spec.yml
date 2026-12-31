@@ -1,0 +1,10 @@
+fixture: fixtures/javascript/hapi_static_strings/
+counts: {techs: 1, endpoints: 1}
+options: {include_callee: true}
+endpoints:
+  - url: "/api/🚀"
+    method: "GET"
+    params:
+      - {name: "qterm", type: "query"}
+    callees:
+      - {name: "load", line: 3}

@@ -6,6 +6,83 @@ private def hardened_js_reads(source : String)
 end
 
 describe "JavaScript request field syntax" do
+  it "keeps Unicode spaces from turning nested receivers into roots or hiding grouped reads" do
+    hardened_js_reads("cache.\u00a0req.query.fake; cache.\u3000ctx.query.fake; req.query.real;")
+      .should eq([{"query", "real"}])
+    hardened_js_reads("(\u00a0req.query\u00a0).term; transform(\u00a0req.query).fake;")
+      .should eq([{"query", "term"}])
+  end
+
+  it "accepts ECMAScript exceptional identifier characters and excludes pattern syntax" do
+    hardened_js_reads("req.query.℘; req.query.℮; req.query.a·b; req.query.ⸯbad;")
+      .should eq([{"query", "℘"}, {"query", "℮"}, {"query", "a·b"}])
+  end
+
+  it "retains ordered Hono reader fields while sharing reader property names" do
+    hardened_js_reads("c.req.query('q'); c.req.queries('tags'); c.req.header('x-id'); c.req.param('id'); c.req.valid('json').title;")
+      .should eq([{"query", "q"}, {"query", "tags"}, {"header", "x-id"}, {"path", "id"}, {"json", "title"}])
+  end
+
+  it "shares repeated signed cookie and raw header groups without changing kinds" do
+    hardened_js_reads("req.signedCookies.sid; req.signedCookies.sid; req.raw.headers['x-id']; ctx.request.query.page;")
+      .should eq([{"cookie", "sid"}, {"header", "x-id"}, {"query", "page"}])
+  end
+
+  it "preserves UTF-8 offsets through marker searches and comment masking" do
+    text = "한글" * 500
+    hardened_js_reads("/* #{text} */ req.query.이름; '#{text}'; req.headers['x-토큰'];")
+      .should eq([{"query", "이름"}, {"header", "x-토큰"}])
+  end
+
+  it "keeps comment-like literals and comments from changing request evidence" do
+    hardened_js_reads(%q(const url = 'https://host/req.query.fake'; /* req.body.noise */ req.query.real;))
+      .should eq([{"query", "real"}])
+    hardened_js_reads("req.query.first; // req.query.fake\nreq.query.last;")
+      .should eq([{"query", "first"}, {"query", "last"}])
+  end
+
+  it "keeps marker-free and mixed literal handlers equivalent at large sizes" do
+    noise = "work(value.field);" * 500
+    hardened_js_reads("#{noise} req.query.real;").should eq([{"query", "real"}])
+    hardened_js_reads("'req.query.fake'; /req.query.noise/; `text ${req.query.live}`; req.query.real;")
+      .should eq([{"query", "live"}, {"query", "real"}])
+  end
+
+  it "handles every ECMAScript Unicode separator around reads and deletes" do
+    spaces = ["\u1680", "\u2000", "\u200a", "\u2028", "\u2029", "\u202f", "\u205f", "\u3000"]
+    spaces.each do |space|
+      hardened_js_reads("delete#{space}req.query.removed; req#{space}.query#{space}.real;")
+        .should eq([{"query", "real"}])
+    end
+  end
+
+  it "accepts nonbreaking spaces and byte order marks between request syntax tokens" do
+    ["\u00a0", "\ufeff"].each do |space|
+      hardened_js_reads("req#{space}.#{space}query#{space}.#{space}term; req.headers[#{space}'x-id'#{space}];")
+        .should eq([{"query", "term"}, {"header", "x-id"}])
+    end
+  end
+
+  it "unwraps grouped numeric keys and const assertions without evaluating expressions" do
+    hardened_js_reads("req.query[((0))]; req.body[(12 as const)]; req.query[(1, 2)]; req.query[(1) + 2];")
+      .should eq([{"query", "0"}, {"json", "12"}])
+  end
+
+  it "reads canonical safe integer bracket keys without guessing numeric expressions" do
+    hardened_js_reads("req.query[0]; req.body[12]; req.query[9007199254740993]; req.query[1 + 1]; req.query[01]; req.query[1.5];")
+      .should eq([{"query", "0"}, {"json", "12"}])
+  end
+
+  it "validates Unicode property identifiers without accepting emoji or combining starts" do
+    hardened_js_reads("req.query.이름; req.query.prénom; req.query.🚀; req.query.́bad;")
+      .should eq([{"query", "이름"}, {"query", "prénom"}])
+  end
+
+  it "requires a valid identifier start after dotted request properties" do
+    hardened_js_reads("req.query.123; req.query.real; req.body.$title;")
+      .should eq([{"query", "real"}, {"json", "$title"}])
+  end
+
   it "handles deep delete wrappers and nested delete expressions without repeated rescans" do
     wrappers = "(" * 2000
     closes = ")" * 2000
