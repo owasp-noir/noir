@@ -111,3 +111,10 @@ describe "PHP static value regressions" do
     parser.calls.map { |call| parser.key_after(call.stop) }.should eq([nil, "page"])
   end
 end
+
+describe "PHP static value regressions" do
+  it "finds escaped array section names without matching dynamic keys" do
+    parser = Noir::PhpBlockParser.new(%q(["$routes" => ['/bad'], "rou\x74es" => ['/ok']]), php_mode: true)
+    parser.strings(parser.keyed_array("routes")).should eq(["/ok"])
+  end
+end

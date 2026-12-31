@@ -145,8 +145,7 @@ class Noir::PhpBlockParser
   # string tokens, so text inside comments and quoted examples is inert.
   def keyed_array(key : String) : Span?
     @lexer.spans.each do |kind, start, stop|
-      next unless kind == :string && stop - start == key.size + 2
-      next unless text((start + 1)...(stop - 1)) == key
+      next unless kind == :string && static_literal(start...stop) == key
       arrow = skip_blank(stop, @size)
       next unless @m[arrow]? == '=' && @m[arrow + 1]? == '>'
       first = skip_blank(arrow + 2, @size)
