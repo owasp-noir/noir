@@ -96,3 +96,9 @@ describe "PHP import grammar regressions" do
     Noir::PhpNames.imports("<?php USE Vendor\\\\Controller;").keys.should eq(["Controller"])
   end
 end
+
+describe "PHP import grammar regressions" do
+  it "accepts namespace-relative keyword casing" do
+    Noir::PhpNames.qualify("NAMESPACE\\Controller", {} of String => String, "App").should eq("App\\Controller")
+  end
+end

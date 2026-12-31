@@ -70,7 +70,7 @@ module Noir::PhpNames
   # the file's `namespace` the way PHP resolves a class reference.
   def qualify(ref : String, imports : Hash(String, String), namespace : String?) : String
     return ref.lchop('\\') if ref.starts_with?('\\')
-    if ref.starts_with?("namespace\\")
+    if ref.byte_slice(0, 10).compare("namespace\\", case_insensitive: true) == 0
       local = ref.byte_slice(10)
       return namespace && !namespace.empty? ? "#{namespace}\\#{local}" : local
     end
