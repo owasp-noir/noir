@@ -313,3 +313,14 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "reuses Marten traversal state without losing sibling mounts" do
+    with_crystal_accuracy_project({
+      "routes.cr" => %(AUTH = Marten::Routing::Map.draw do\n path "/login", Users\nend\nMarten.routes.draw do\n path "/one", AUTH\n path "/two", AUTH\nend),
+    }) do |base|
+      endpoints = Analyzer::Crystal::Marten.new(crystal_accuracy_options(base)).analyze
+      endpoints.map(&.url).should eq ["/one/login", "/two/login"]
+    end
+  end
+end

@@ -173,15 +173,17 @@ module Analyzer::Crystal
                          named_maps : Hash(Tuple(String, String), MartenRouteMap),
                          visiting : Set(String)) : Nil
       return if visiting.includes?(map.fqn)
-      visiting = visiting.dup
       visiting << map.fqn
-
-      map.entries.each do |entry|
-        if target = resolve_map(entry.target, named_maps, map.project)
-          walk_map(target, Noir::URLPath.join(prefix, entry.path), named_maps, visiting)
-        else
-          emit_leaf(entry, prefix) unless ambiguous_map_reference?(entry.target, named_maps, map.project)
+      begin
+        map.entries.each do |entry|
+          if target = resolve_map(entry.target, named_maps, map.project)
+            walk_map(target, Noir::URLPath.join(prefix, entry.path), named_maps, visiting)
+          else
+            emit_leaf(entry, prefix) unless ambiguous_map_reference?(entry.target, named_maps, map.project)
+          end
         end
+      ensure
+        visiting.delete(map.fqn)
       end
     end
 
