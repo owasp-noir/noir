@@ -49,7 +49,21 @@ class Noir::PhpJsonBody
         @positions << start
       when "json_decode"
         input = call.argument(0, "json") || next
-        @decodes[call.stop] = input
+        group_start = @parser.function_start(call) || call.start
+        stop = call.stop
+        loop do
+          @decodes[stop] = input
+          before = group_start - 1
+          while before >= 0 && @masked[before].ascii_whitespace?
+            before -= 1
+          end
+          after = skip_input_space(@masked, stop)
+          break unless before >= 0 && @masked[before] == '(' && @parser.close_of(before) == after
+          outer = @parser.calls.bsearch { |candidate| candidate.open >= before }
+          break if outer && outer.open == before
+          group_start = before
+          stop = after + 1
+        end
       when "trim", "ltrim", "rtrim", "stream_get_contents"
         # Only follow calls that can return the input bytes.
       else

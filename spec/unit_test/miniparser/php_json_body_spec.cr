@@ -222,3 +222,9 @@ describe "PHP input expression regressions" do
     php_body_keys(%q($본문 = json_decode(file_get_contents('php://input')); $복사 = $본문; echo $복사->id;)).should eq(["id"])
   end
 end
+
+describe "PHP JSON flow regressions" do
+  it "reads keys from grouped inline decode expressions" do
+    php_body_keys(%q(echo ((json_decode(file_get_contents('php://input'))))->id; echo other(json_decode(file_get_contents('php://input')))->wrong;)).should eq(["id"])
+  end
+end
