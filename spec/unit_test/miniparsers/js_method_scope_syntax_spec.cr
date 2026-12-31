@@ -9,6 +9,11 @@ private def method_scope_keys(body : String)
 end
 
 describe "JavaScript method scope syntax" do
+  it "keeps method scoping after writes to unrelated object methods" do
+    method_scope_keys("other.method = 'GET'; if (req.method === 'POST') { req.query.post; } else { req.query.get; }")
+      .should eq({"GET" => ["get"], "POST" => ["post"]})
+  end
+
   it "decodes static template and escaped method tests and switch labels" do
     method_scope_keys(%q(if (req.method === `P\x4fST`) { req.query.post; } else { req.query.get; }))
       .should eq({"GET" => ["get"], "POST" => ["post"]})

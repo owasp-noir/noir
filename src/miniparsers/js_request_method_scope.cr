@@ -133,7 +133,8 @@ module Noir
         when "identifier"
           reassigned = true if text(target) == request
         when "member_expression"
-          reassigned = true if TS.field(target, "property").try { |key| text(key) == "method" }
+          object = TS.field(target, "object")
+          reassigned = true if object && text(object) == request && TS.field(target, "property").try { |key| text(key) == "method" }
         when "subscript_expression"
           reassigned = true if TS.field(target, "object").try { |obj| text(obj) == request }
         when "object_pattern", "array_pattern"

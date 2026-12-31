@@ -40,3 +40,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 31 | fix(javascript): decode resolved contract template fragments | 2 contract string examples passed |
 | 32 | fix(javascript): decode file handler config strings | Handler config and method string example passed |
 | 33 | fix(javascript): decode request method scope literals | Method scope focused examples passed |
+| 34 | fix(javascript): isolate unrelated method assignments | Method scope focused examples passed |
