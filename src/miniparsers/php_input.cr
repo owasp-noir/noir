@@ -116,7 +116,8 @@ module Noir::PhpInput
         end
       end
       token = lexer.span_at(first)
-      next unless token && token[0] == :string && masked[skip_input_space(masked, token[2])]? == '.'
+      compound = token && token[0] == :string && masked[skip_input_space(masked, token[2])]? == '.'
+      next unless compound || masked[first]? == '('
       tree = parser ||= Noir::PhpBlockParser.new(lexer)
       close = tree.close_of(stop - 1) || next
       name = input_literal(tree, first...close) || next

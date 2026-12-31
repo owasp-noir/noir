@@ -157,3 +157,9 @@ describe "PHP input expression regressions" do
     PhpInputReader.new.keys(%q(echo $_GET['user' . '_id']; $_POST['made' . '_up'] = 1; unset($_GET['tmp' . '_id']);)).should eq([{"GET", "user_id"}])
   end
 end
+
+describe "PHP input expression regressions" do
+  it "reads grouped keys while retaining independent dynamic index reads" do
+    PhpInputReader.new.keys(%q(echo $_GET[('page')]; $_POST[('write')] = 1; echo $_GET[($dynamic)];)).should eq([{"GET", "page"}])
+  end
+end
