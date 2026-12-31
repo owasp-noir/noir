@@ -77,3 +77,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 68 | test(javascript): cover elysia static strings | elysia_static_strings functional checks passed |
 | 69 | test(javascript): cover fastify static strings | fastify_static_strings functional checks passed |
 | 70 | test(javascript): cover fastify contract strings | fastify_contract_strings functional checks passed |
+| 71 | test(javascript): cover nextjs method strings | nextjs_method_strings functional checks passed |

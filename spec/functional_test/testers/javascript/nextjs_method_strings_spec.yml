@@ -1,0 +1,17 @@
+fixture: fixtures/javascript/nextjs_method_strings/
+counts: {techs: 1, endpoints: 5}
+endpoints:
+  - url: "/api/scoped"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}
+  - url: "/api/scoped"
+    method: "POST"
+    params:
+      - {name: "title", type: "body"}
+  - url: "/api/scoped"
+    method: "PUT"
+  - url: "/api/scoped"
+    method: "DELETE"
+  - url: "/api/scoped"
+    method: "PATCH"
