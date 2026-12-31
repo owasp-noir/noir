@@ -6,6 +6,13 @@ private def hardened_js_reads(source : String)
 end
 
 describe "JavaScript request field syntax" do
+  it "keeps Unicode spaces from turning nested receivers into roots or hiding grouped reads" do
+    hardened_js_reads("cache.\u00a0req.query.fake; cache.\u3000ctx.query.fake; req.query.real;")
+      .should eq([{"query", "real"}])
+    hardened_js_reads("(\u00a0req.query\u00a0).term; transform(\u00a0req.query).fake;")
+      .should eq([{"query", "term"}])
+  end
+
   it "accepts ECMAScript exceptional identifier characters and excludes pattern syntax" do
     hardened_js_reads("req.query.℘; req.query.℮; req.query.a·b; req.query.ⸯbad;")
       .should eq([{"query", "℘"}, {"query", "℮"}, {"query", "a·b"}])

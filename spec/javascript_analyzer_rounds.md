@@ -70,3 +70,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 61 | fix(javascript): decode escaped quoted route tokens | Lexer or route callee focused examples passed |
 | 62 | fix(javascript): decode static template route tokens | Lexer or route callee focused examples passed |
 | 63 | fix(javascript): align decoded route callee keys | Route callee focused examples passed |
+| 64 | fix(javascript): preserve receiver boundaries across Unicode spaces | 25 request field syntax examples passed |

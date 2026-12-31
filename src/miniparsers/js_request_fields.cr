@@ -190,14 +190,32 @@ module Noir
       @code.byte_at?(pos) == '='.ord && !@code.byte_at?(pos + 1).in?('='.ord, '>'.ord)
     end
 
-    private def dotted?(start)
-      while start > 0
-        start -= 1
-        byte = @code.byte_at(start)
-        next if byte.unsafe_chr.ascii_whitespace?
-        return byte == '.'.ord && !(start >= 2 && @code.byte_at(start - 1) == '.'.ord && @code.byte_at(start - 2) == '.'.ord)
+    private def trim_space_before(pos)
+      bytes = @code.to_slice
+      while pos > 0
+        byte = bytes[pos - 1]
+        if byte.unsafe_chr.ascii_whitespace?
+          pos -= 1
+        elsif byte >= 128
+          first = pos - 1
+          while first > 0 && (bytes[first] & 0xc0) == 0x80
+            first -= 1
+          end
+          width = unicode_space_width(bytes, first)
+          break unless width > 0 && first + width == pos
+          pos = first
+        else
+          break
+        end
       end
-      false
+      pos
+    end
+
+    private def dotted?(start)
+      start = trim_space_before(start)
+      return false if start == 0
+      index = start - 1
+      @code.byte_at(index) == '.'.ord && !(index >= 2 && @code.byte_at(index - 1) == '.'.ord && @code.byte_at(index - 2) == '.'.ord)
     end
 
     private def signature
@@ -605,15 +623,10 @@ module Noir
     private def container_member(type, pos, deletion, start)
       pos = skip_space(pos)
       while @code.byte_at?(pos) == ')'.ord
-        while start > 0 && @code.byte_at(start - 1).unsafe_chr.ascii_whitespace?
-          start -= 1
-        end
+        start = trim_space_before(start)
         break unless start > 0 && @code.byte_at(start - 1) == '('.ord
         start -= 1
-        before = start
-        while before > 0 && @code.byte_at(before - 1).unsafe_chr.ascii_whitespace?
-          before -= 1
-        end
+        before = trim_space_before(start)
         if before > 0
           prev = @code.byte_at(before - 1)
           break if prev.unsafe_chr.in?(']', ')', '.')
