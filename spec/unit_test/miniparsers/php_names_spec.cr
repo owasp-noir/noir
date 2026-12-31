@@ -39,3 +39,10 @@ describe "PHP name resolution regression" do
     imports.keys.sort.should eq(%w[Four One Three Two])
   end
 end
+
+describe "PHP name resolution regression" do
+  it "accepts uppercase use and as keywords in ordinary and grouped imports" do
+    imports = Noir::PhpNames.imports(%q(<?php USE App\One AS First; USE App\{Two AS Second};))
+    imports.should eq({"First" => "App\\One", "Second" => "App\\Two"})
+  end
+end
