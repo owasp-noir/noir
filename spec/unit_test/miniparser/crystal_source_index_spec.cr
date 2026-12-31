@@ -177,7 +177,7 @@ describe Noir::CrystalSourceIndex do
   end
 
   it "respects escaped quotes and excludes instance variables in bare calls" do
-    Noir::CrystalSourceIndex.literal_call(%q(get "/a\"b"), ["get"]).should eq({"get", %q(/a\"b)})
+    Noir::CrystalSourceIndex.literal_call(%q(get "/a\"b"), ["get"]).should eq({"get", %q(/a"b)})
     Noir::CrystalSourceIndex.literal_call(%q(@get "/fake"), ["get"]).should be_nil
   end
 end

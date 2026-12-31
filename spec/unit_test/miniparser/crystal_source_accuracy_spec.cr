@@ -7,3 +7,9 @@ describe "Crystal accuracy regressions" do
     Noir::CrystalSourceIndex.literal_call(source, ["get"]).should eq({"get", "/real"})
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "decodes escaped quote punctuation in route paths" do
+    Noir::CrystalSourceIndex.literal_call(%q(get "/owner\"s"), ["get"]).should eq({"get", %q(/owner"s)})
+  end
+end

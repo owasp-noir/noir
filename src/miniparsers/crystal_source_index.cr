@@ -69,7 +69,9 @@ module Noir
       executable = CrystalLexer.code_positions(text, matches.map(&.byte_begin(1)))
       matches.each_with_index do |match, index|
         next unless executable[index]
-        return {match[1], match[2]? || match[3]}
+        literal = match[2]? || match[3]
+        literal = literal.gsub(/\\(["'\\])/, "\\1") if literal.includes?('\\')
+        return {match[1], literal}
       end
       nil
     end
