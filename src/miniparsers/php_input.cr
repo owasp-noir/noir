@@ -20,6 +20,31 @@ module Noir::PhpInput
   FILTER_TYPE         = /\\?INPUT_(GET|POST|SERVER|COOKIE)/.source
   ARRAY_TYPE_RE       = /\A#{FILTER_TYPE}\z/
 
+  FAST_FILTER_RE = /\G(?i:filter_input|filter_has_var)\s*\(\s*(?:
+    (?:(?:input_)?type\s*:\s*)?#{FILTER_TYPE}\s*,\s*(?:var_name\s*:\s*)?(#{KEY})
+    | var_name\s*:\s*(#{KEY})\s*,\s*(?:input_)?type\s*:\s*#{FILTER_TYPE}
+  )\s*(?=[,)])/x
+
+  private def input_function?(masked : Array(Char), pos : Int32) : Bool
+    return false if pos > 0 && masked[pos - 1] == '$'
+    if pos > 0 && masked[pos - 1] == '\\'
+      pos -= 1
+      if pos > 0
+        prev = masked[pos - 1]
+        return false if prev == '\\' || prev == '_' || prev.ascii_alphanumeric? || prev.ord >= 128
+      end
+    end
+    while pos > 0 && masked[pos - 1].ascii_whitespace?
+      pos -= 1
+    end
+    if pos >= 3 && masked[pos - 3].downcase(:ascii) == 'n' &&
+       masked[pos - 2].downcase(:ascii) == 'e' && masked[pos - 1].downcase(:ascii) == 'w'
+      prev = masked[pos - 4]? if pos > 3
+      return false unless prev && (prev == '_' || prev.ascii_alphanumeric? || prev.ord >= 128)
+    end
+    true
+  end
+
   # A dynamic property or static field can have a superglobal's spelling.
   private def member_access?(masked : Array(Char), pos : Int32) : Bool
     while pos > 0 && masked[pos - 1].ascii_whitespace?
@@ -135,9 +160,17 @@ module Noir::PhpInput
       end
     end
     return unless has_calls && code.matches?(FILTER_NAME_RE)
-    input_matches(code, FILTER_NAME_RE, offset) do |_, start, _|
+    input_matches(code, FILTER_NAME_RE, offset) do |match, start, _|
       next unless lexer.in_code?(start)
       next if member_access?(masked, start)
+      next unless input_function?(masked, start)
+      # The surrounding scan has already validated this UTF-8 subject.
+      if fast = FAST_FILTER_RE.match_at_byte_index(code, match.byte_begin(0), options: Regex::MatchOptions::NO_UTF_CHECK)
+        if name = literal_input_name(fast[2]? || fast[3])
+          yield fast[1]? || fast[4], name
+        end
+        next
+      end
       tree = parser ||= Noir::PhpBlockParser.new(lexer)
       call = tree.calls.bsearch { |candidate| candidate.start >= start }
       next unless call && call.start == start && tree.function_start(call)

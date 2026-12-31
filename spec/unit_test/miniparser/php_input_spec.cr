@@ -163,3 +163,10 @@ describe "PHP input expression regressions" do
     PhpInputReader.new.keys(%q(echo $_GET[('page')]; $_POST[('write')] = 1; echo $_GET[($dynamic)];)).should eq([{"GET", "page"}])
   end
 end
+
+describe "PHP filter fast-path identity" do
+  it "keeps global builtin reads separate from constructors and lookalikes" do
+    source = %q(new filter_input(INPUT_GET, 'constructor'); Demo\filter_input(INPUT_GET, 'custom'); $filter_input(INPUT_GET, 'variable'); \filter_input(INPUT_GET, 'actual');)
+    PhpInputReader.new.keys(source).should eq([{"GET", "actual"}])
+  end
+end
