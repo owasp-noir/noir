@@ -103,33 +103,36 @@ module Noir::PhpInput
     end
     # Keep the common single-token read on the regex fast path. Only a
     # compound literal key needs balanced expression boundaries.
-    input_matches(code, COMPLEX_INPUT_RE, offset) do |match, start, stop|
-      next unless masked[start]? == '$' && !member_access?(masked, start)
-      first = stop
-      while first < masked.size
-        if lexer.source_char(first).ascii_whitespace?
-          first += 1
-        elsif (token = lexer.span_at(first)) && token[0] == :comment
-          first = token[2]
-        else
-          break
+    if has_calls || code.includes?('.')
+      input_matches(code, COMPLEX_INPUT_RE, offset) do |match, start, stop|
+        next unless masked[start]? == '$'
+        next if member_access?(masked, start)
+        first = stop
+        while first < masked.size
+          if lexer.source_char(first).ascii_whitespace?
+            first += 1
+          elsif (token = lexer.span_at(first)) && token[0] == :comment
+            first = token[2]
+          else
+            break
+          end
         end
+        token = lexer.span_at(first)
+        compound = token && token[0] == :string && masked[skip_input_space(masked, token[2])]? == '.'
+        next unless compound || masked[first]? == '('
+        tree = parser ||= Noir::PhpBlockParser.new(lexer)
+        close = tree.close_of(stop - 1) || next
+        name = input_literal(tree, first...close) || next
+        finish = close + 1
+        after = skip_input_space(masked, finish)
+        if masked[after]? == '['
+          finish = subscript_read_end(tree, after) || next
+        else
+          next if masked[after]? == '=' && !masked[after + 1]?.in?('=', '>')
+        end
+        next if deleted.try(&.[start]?) == finish
+        yield match[1]? || match[2], name
       end
-      token = lexer.span_at(first)
-      compound = token && token[0] == :string && masked[skip_input_space(masked, token[2])]? == '.'
-      next unless compound || masked[first]? == '('
-      tree = parser ||= Noir::PhpBlockParser.new(lexer)
-      close = tree.close_of(stop - 1) || next
-      name = input_literal(tree, first...close) || next
-      finish = close + 1
-      after = skip_input_space(masked, finish)
-      if masked[after]? == '['
-        finish = subscript_read_end(tree, after) || next
-      else
-        next if masked[after]? == '=' && !masked[after + 1]?.in?('=', '>')
-      end
-      next if deleted.try(&.[start]?) == finish
-      yield match[1]? || match[2], name
     end
     return unless has_calls && code.matches?(FILTER_NAME_RE)
     input_matches(code, FILTER_NAME_RE, offset) do |_, start, _|
