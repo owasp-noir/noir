@@ -77,7 +77,7 @@ module Noir::FastifyContractExtractor
           when "string_fragment", "escape_sequence"
             part << text(child)
           when "template_substitution"
-            io << (JSStringLiteral.decode("`#{part.to_s}`") || return)
+            io << (JSStringLiteral.decode("`" + part.to_s + "`") || return)
             part = String::Builder.new
             expr = TreeSitter.first_named_arg(child) || return
             io << (static_string(expr, depth + 1) || return)
@@ -85,7 +85,7 @@ module Noir::FastifyContractExtractor
             return
           end
         end
-        io << (JSStringLiteral.decode("`#{part.to_s}`") || return)
+        io << (JSStringLiteral.decode("`" + part.to_s + "`") || return)
       end
     end
 
