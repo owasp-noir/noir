@@ -401,17 +401,14 @@ module Analyzer::Crystal
     # `router.get "/x"` where `router` is one of `routers`, trying every
     # `x.verb "..."` on the line. Returns the endpoint (empty when nothing
     # matches) and the receiver. Kemal registers `sse` as a GET route.
+    ROUTER_METHODS = SIMPLE_METHODS + %w[sse query]
+
     def router_line_to_endpoint(content : String, routers : Set(String)) : Tuple(Endpoint, String)
-      content = Noir::CrystalCalleeExtractor.strip_comment(content)
-      if content.includes?('.')
-        content.scan(ROUTER_ROUTE_PATTERN) do |match|
-          next unless crystal_code_position?(content, match.byte_begin(1))
-          next unless routers.includes?(match[1])
-          verb = match[2]
-          endpoint = Endpoint.new(normalize_crystal_interpolation(match[3]), verb.in?("ws", "sse") ? "GET" : verb.upcase)
-          endpoint.protocol = "ws" if verb == "ws"
-          return {endpoint, match[1]}
-        end
+      if call = Noir::CrystalSourceIndex.receiver_literal_call(content, ROUTER_METHODS, routers)
+        receiver, verb, literal = call
+        endpoint = Endpoint.new(normalize_crystal_interpolation(literal), verb.in?("ws", "sse") ? "GET" : verb.upcase)
+        endpoint.protocol = "ws" if verb == "ws"
+        return {endpoint, receiver}
       end
       {Endpoint.new("", ""), ""}
     end

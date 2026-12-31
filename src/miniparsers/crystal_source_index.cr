@@ -19,7 +19,8 @@ module Noir
     END_TOKEN           = /(?<![\w.:@])end\b(?![!?:])/
     MAX_STATEMENT_LINES = 256
 
-    CALL = /(?<![.@\w:])([a-z_]\w*[!?]?)\s*(?:\(\s*)?(?:"((?:[^"\\]++|\\.)*)"|'((?:[^'\\]++|\\.)*)')(?=\s*(?:[,;){}]|do\b|$))/
+    CALL          = /(?<![.@\w:])([a-z_]\w*[!?]?)\s*(?:\(\s*)?(?:"((?:[^"\\]++|\\.)*)"|'((?:[^'\\]++|\\.)*)')(?=\s*(?:[,;){}]|do\b|$))/
+    RECEIVER_CALL = /(?<![.\w@:$])(@{0,2}[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)\.([a-z_]\w*[!?]?)\s*(?:\(\s*)?(?:"((?:[^"\\]++|\\.)*)"|'((?:[^'\\]++|\\.)*)')(?=\s*(?:[,;){}]|do\b|$))/
 
     def initialize(source : String)
       pending = [] of String
@@ -77,6 +78,19 @@ module Noir
         literal = match[2]? || match[3]
         literal = literal.gsub(/\\(["'\\])/, "\\1") if literal.includes?('\\')
         return {match[1], literal}
+      end
+      nil
+    end
+
+    def self.receiver_literal_call(text : String, names : Array(String), receivers : Set(String)) : Tuple(String, String, String)?
+      return if receivers.empty? || (!text.includes?('"') && !text.includes?('\''))
+      matches = text.scan(RECEIVER_CALL).select { |match| receivers.includes?(match[1]) && names.includes?(match[2]) }
+      executable = CrystalLexer.code_positions(text, matches.map(&.byte_begin(1)))
+      matches.each_with_index do |match, index|
+        next unless executable[index]
+        literal = match[3]? || match[4]
+        literal = literal.gsub(/\\(["'\\])/, "\\1") if literal.includes?('\\')
+        return {match[1], match[2], literal}
       end
       nil
     end

@@ -333,3 +333,12 @@ describe "Crystal accuracy regressions" do
     analyzer.line_to_endpoint(%q(get "child", Users), ["/api"]).url.should eq "/api/child"
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "preserves apostrophes in Kemal router paths and ignores unknown receivers" do
+    analyzer = Analyzer::Crystal::Kemal.new(create_test_options)
+    endpoint, receiver = analyzer.router_line_to_endpoint(%q(client.get "/fake"; api.get "/owner's" do), Set{"api"})
+    endpoint.url.should eq "/owner's"
+    receiver.should eq "api"
+  end
+end
