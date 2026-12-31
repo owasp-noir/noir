@@ -210,3 +210,9 @@ describe Noir::PhpJsonBody do
     Noir::PhpJsonBody.stream_literal?(lexer).should be_false
   end
 end
+
+describe "PHP input expression regressions" do
+  it "recognizes literal Unicode properties on decoded JSON" do
+    php_body_keys(%q($data = json_decode(file_get_contents('php://input')); echo $data->검색; echo $data?->상태;)).should eq(["검색", "상태"])
+  end
+end

@@ -217,7 +217,7 @@ module Noir::PhpInput
   # (`$json->toArray()`) is not a key. Scan once for any variable access;
   # compiling and running a separate whole-source regex for each decoded
   # variable made large handlers scale with both file size and variable count.
-  JSON_ACCESS          = /(?:\[\s*(#{KEY})\s*\]|\??->\s*(?:([A-Za-z_]\w*)|\{\s*(#{KEY})\s*\})(?!\w|\s*\())#{READ}/.source
+  JSON_ACCESS          = /(?:\[\s*(#{KEY})\s*\]|\??->\s*(?:([A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*)|\{\s*(#{KEY})\s*\})(?!\w|\s*\())#{READ}/.source
   PHP_JSON_KEY_READ_RE = /(?<!\$)\$(\w+)\s*#{JSON_ACCESS}/
 
   private def json_access_name(match : Regex::MatchData) : String?
