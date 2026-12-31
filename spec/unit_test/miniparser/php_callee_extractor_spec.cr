@@ -171,3 +171,15 @@ describe "PHP callee accuracy regressions" do
     Noir::PhpCalleeExtractor.callees_for_body(source, "index.php", 1).map(&.[0]).should eq(["helper", "검색"])
   end
 end
+
+describe "PHP callee multiline boundaries" do
+  it "ignores first-class references whose argument list crosses lines" do
+    source = "helper(\n ...\n);\n$obj->method(\r ...\r);\nHandler::action(\n...\n);\nhelper(...$args);"
+    Noir::PhpCalleeExtractor.callees_for_body(source, "index.php", 1).map(&.[0]).should eq(["helper"])
+  end
+
+  it "preserves bare CR locations inside masked attributes" do
+    source = "#[Attr(\r'x'\r)]\rfunction f() {\r work();\r}"
+    Noir::PhpCalleeExtractor.callees_for_body(source, "index.php", 1).map { |name, _, line| {name, line} }.should eq([{"work", 5}])
+  end
+end

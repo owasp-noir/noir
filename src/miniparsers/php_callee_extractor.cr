@@ -24,8 +24,8 @@ module Noir::PhpCalleeExtractor
   # `php_mode` is false, for a whole file that may open with markup.
   def callees_for_body(body : String, file_path : String, start_line : Int32, php_mode : Bool = true) : Array(Entry)
     entries = [] of Entry
-    code_lines(body, php_mode) do |line, index|
-      scan_line(line, file_path, start_line + index, entries)
+    code_lines(body, php_mode) do |line, index, code, offset|
+      scan_line(line, file_path, start_line + index, entries, code, offset)
     end
     entries.uniq!
   end
@@ -39,13 +39,13 @@ module Noir::PhpCalleeExtractor
   # The lines of `body` with strings, comments, heredocs and attributes
   # blanked, so a call written inside any of them (a multi-line SQL literal,
   # a heredoc template) is not a callee.
-  private def code_lines(body : String, php_mode : Bool, & : String, Int32 ->) : Nil
+  private def code_lines(body : String, php_mode : Bool, & : String, Int32, String, Int32 ->) : Nil
     lexer = Noir::PhpLexer.new(body, php_mode: php_mode)
     masked = lexer.masked
     i = 0
     while i + 1 < masked.size
       if masked[i] == '#' && masked[i + 1] == '[' && (close = lexer.matching_delimiter(i + 1))
-        (i..close).each { |k| masked[k] = ' ' unless masked[k] == '\n' }
+        (i..close).each { |k| masked[k] = ' ' unless masked[k].in?('\n', '\r') }
         i = close
       end
       i += 1
@@ -64,24 +64,24 @@ module Noir::PhpCalleeExtractor
     line = 0
     while pos < bytes.size
       if bytes[pos].in?(10, 13)
-        yield code.byte_slice(first, pos - first), line
+        yield code.byte_slice(first, pos - first), line, code, first
         pos += 1 if bytes[pos] == 13 && bytes[pos + 1]? == 10
         first = pos + 1
         line += 1
       end
       pos += 1
     end
-    yield code.byte_slice(first, bytes.size - first), line
+    yield code.byte_slice(first, bytes.size - first), line, code, first
   end
 
-  private def scan_line(line : String, file_path : String, line_number : Int32, entries : Array(Entry))
+  private def scan_line(line : String, file_path : String, line_number : Int32, entries : Array(Entry), code : String, offset : Int32)
     # All four call patterns require `(` after the callee name. Pure
     # assignment / property lines cannot produce a callee.
     return unless line.includes?('(')
 
     if line.includes?("::") || line.includes?("->")
       line.scan(CLASS_PROPERTY_CALL_REGEX) do |match|
-        next if callable_reference?(line, match.byte_end(0))
+        next if callable_reference?(code, offset + match.byte_end(0))
         name = normalize_call(match[1])
         next if skip_callee?(name)
 
@@ -90,7 +90,7 @@ module Noir::PhpCalleeExtractor
 
       if line.includes?("->")
         line.scan(OBJECT_CALL_REGEX) do |match|
-          next if callable_reference?(line, match.byte_end(0))
+          next if callable_reference?(code, offset + match.byte_end(0))
           name = normalize_call(match[1])
           next if skip_callee?(name)
 
@@ -100,7 +100,7 @@ module Noir::PhpCalleeExtractor
 
       if line.includes?("::")
         line.scan(STATIC_CALL_REGEX) do |match|
-          next if callable_reference?(line, match.byte_end(0))
+          next if callable_reference?(code, offset + match.byte_end(0))
           name = normalize_call(match[1])
           next if skip_callee?(name)
 
@@ -110,7 +110,7 @@ module Noir::PhpCalleeExtractor
 
       if line.includes?("->")
         line.scan(/(?:\A\s*|\)\s*)->\s*([A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*)\s*\(/) do |match|
-          next if callable_reference?(line, match.byte_end(0))
+          next if callable_reference?(code, offset + match.byte_end(0))
           method = match[1]
           chained = "->#{method}"
           next if skip_callee?(method)
@@ -122,7 +122,7 @@ module Noir::PhpCalleeExtractor
     end
 
     line.scan(BARE_CALL_REGEX) do |match|
-      next if callable_reference?(line, match.byte_end(0))
+      next if callable_reference?(code, offset + match.byte_end(0))
       name = match[1]
       next if skip_callee?(name)
 
