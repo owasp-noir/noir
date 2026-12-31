@@ -127,3 +127,59 @@ describe Noir::PhpCalleeExtractor do
     ])
   end
 end
+
+describe "PHP callee accuracy regressions" do
+  it "excludes uppercase function and method declarations" do
+    source = "FUNCTION &helper($x) {}\nPUBLIC FUNCTION run() {}\nhelper(1);"
+    Noir::PhpCalleeExtractor.callees_for_body(source, "index.php", 1).map(&.[0]).should eq(["helper"])
+  end
+end
+
+describe "PHP callee accuracy regressions" do
+  it "keeps nullsafe object and static-property method calls" do
+    source = "$request?->query('q');\nContainer::$request?->header('X-Id');"
+    Noir::PhpCalleeExtractor.callees_for_body(source, "index.php", 3).map(&.[0]).should eq(["$request?->query", "Container::$request?->header"])
+  end
+end
+
+describe "PHP callee accuracy regressions" do
+  it "does not shorten Unicode function, class and method names" do
+    source = "검색Handler();\n서비스::실행();\n$요청->조회();"
+    Noir::PhpCalleeExtractor.callees_for_body(source, "index.php", 1).map(&.[0]).should eq(["검색Handler", "서비스::실행", "$요청->조회"])
+  end
+end
+
+describe "PHP callee accuracy regressions" do
+  it "distinguishes callable references from unpacked invocations" do
+    source = "helper(...);\n$service->run(/* args */ ... );\nHandler::show(...);\nhelper(...$args);"
+    Noir::PhpCalleeExtractor.callees_for_body(source, "index.php", 1).map(&.[0]).should eq(["helper"])
+  end
+end
+
+describe "PHP callee accuracy regressions" do
+  it "counts CRLF and bare CR line boundaries once" do
+    source = "one();\rtwo();\r\nthree();\nfour();"
+    Noir::PhpCalleeExtractor.callees_for_body(source, "index.php", 10).map { |name, _, line| {name, line} }.should eq([
+      {"one", 10}, {"two", 11}, {"three", 12}, {"four", 13},
+    ])
+  end
+end
+
+describe "PHP callee accuracy regressions" do
+  it "ignores named declarations split across lines while keeping invocations" do
+    source = "FUNCTION\n &\n helper($x) {}\nfunction\n 검색($x) {}\nhelper(1);\n검색(2);"
+    Noir::PhpCalleeExtractor.callees_for_body(source, "index.php", 1).map(&.[0]).should eq(["helper", "검색"])
+  end
+end
+
+describe "PHP callee multiline boundaries" do
+  it "ignores first-class references whose argument list crosses lines" do
+    source = "helper(\n ...\n);\n$obj->method(\r ...\r);\nHandler::action(\n...\n);\nhelper(...$args);"
+    Noir::PhpCalleeExtractor.callees_for_body(source, "index.php", 1).map(&.[0]).should eq(["helper"])
+  end
+
+  it "preserves bare CR locations inside masked attributes" do
+    source = "#[Attr(\r'x'\r)]\rfunction f() {\r work();\r}"
+    Noir::PhpCalleeExtractor.callees_for_body(source, "index.php", 1).map { |name, _, line| {name, line} }.should eq([{"work", 5}])
+  end
+end

@@ -33,6 +33,7 @@ module Noir
     # ASCII strings support constant-time character indexing without a
     # second array. Keep original characters only for multibyte sources.
     @original : String | Array(Char)
+    getter? ascii : Bool
 
     # `source` is a whole `.php` file by default, so lexing starts in HTML
     # mode: nothing is code until the first `<?php` / `<?=`. Pass
@@ -43,7 +44,8 @@ module Noir
       @source = source
       # For ASCII the character count is known and every byte is a code
       # point. Fill the buffer directly instead of appending one by one.
-      @masked = if source.ascii_only?
+      @ascii = source.ascii_only?
+      @masked = if @ascii
                   bytes = source.to_slice
                   Array(Char).new(bytes.size) { |i| bytes[i].unsafe_chr }
                 else

@@ -522,6 +522,11 @@ jobs:
         # of `--export-dynamic` / `--no-export-dynamic`, so appending it here
         # cancels the one Crystal adds. Nothing dlopens this binary.
         run: |
+          # Use the existing low-memory profile for the older compiler after
+          # repeated full-suite codegen stalls on hosted runners.
+          if [[ "${{ matrix.crystal-version }}" == "1.21.0" ]]; then
+            export GC_FREE_SPACE_DIVISOR=32 GC_MARKERS=2
+          fi
           mkdir -p bin
           crystal build spec/suite.cr -o bin/noir_spec --stats --no-debug --single-module \
             --link-flags="-Wl,--no-export-dynamic"
