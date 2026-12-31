@@ -10,9 +10,12 @@ module Analyzer::Javascript
     # package name or call parentheses.
     ELYSIA_MARKERS_RE = /\b(?:from\s+['"]elysia['"]|require\s*\(\s*['"]elysia['"]\s*\))/
 
+    SPECIFIER_RE = /\b(?:from|import|require)\b\s*\(?\s*['"]([^'"\n]+)['"]/
+
     def analyze
       include_callee = callees_needed?
-      per_file = ordered_scan_files(get_files_by_extensions(DEFAULT_EXTENSIONS)) do |path|
+      files = get_files_by_extensions(DEFAULT_EXTENSIONS)
+      per_file = ordered_scan_files(files) do |path|
         content = read_file_content(path)
         next unless content.matches?(ELYSIA_MARKERS_RE)
         # `new Elysia().get(...).handle(new Request(...))` in a test is
@@ -20,12 +23,27 @@ module Analyzer::Javascript
         # server that also imports react or axios.
         next if Noir::JSRouteExtractor.test_file?(path, content)
 
-        Noir::TreeSitterElysiaExtractor.extract_routes(content, include_callee, path).map do |route|
-          build_endpoint(route, path, include_callee)
-        end
+        Noir::TreeSitterElysiaExtractor.scan(content, include_callee, path)
       end
 
-      per_file.each { |endpoints| @result.concat(endpoints) }
+      # A file that mounts one of these needn't import elysia itself.
+      names = per_file.flat_map { |file| Path[file.path].parts.last(2).map(&.partition('.')[0]) }.to_set
+      callers = per_file.empty? ? per_file : ordered_scan_files(files - per_file.map(&.path)) do |path|
+        content = read_file_content(path)
+        next if content.scan(SPECIFIER_RE).none? { |found| found[1].split('/').last(2).any? { |part| names.includes?(part.partition('.')[0]) } }
+        next if content.matches?(ELYSIA_MARKERS_RE) || Noir::JSRouteExtractor.test_file?(path, content)
+        Noir::TreeSitterElysiaExtractor.scan(content, false, path)
+      end
+
+      # A constants or barrel file imports no elysia, so it was skipped above.
+      modules = (per_file + callers).to_h { |file| {Noir::PathScope.expand(file.path), file.as(Noir::TreeSitterElysiaExtractor::Source?)} }
+      linker = Noir::TreeSitterElysiaExtractor::Linker.new(per_file + callers) do |from, specifier|
+        path = Noir::JSHandlerResolver.resolve_specifier(from, specifier)
+        path && modules.put_if_absent(Noir::PathScope.expand(path)) do
+          Noir::TreeSitterElysiaExtractor.scan(read_file_content(path), false, path) rescue nil
+        end
+      end
+      per_file.zip(linker.routes) { |file, routes| routes.each { |route| @result << build_endpoint(route, file.path, include_callee) } }
       @result
     end
 

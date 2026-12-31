@@ -13,15 +13,7 @@ module Analyzer::Crystal
       ["grip"]
     end
 
-    # One combined PCRE2 scan replaces the previous 7 sequential per-verb
-    # matchers. Grip requires whitespace after the verb (`get "/x"`, not
-    # `get("/x")`) — the `\s+` keeps that shape, so `input "/x"` still
-    # cannot be read as `put "/x"`.
-    GRIP_ROUTE_RE = /(?:^|[^.\w])(get|post|put|patch|delete|options|head)\s+['"](.+?)['"]/
-
     SCOPE_OPEN_RE = /^(\s*)scope\s+['"](.+?)['"].*\bdo\b/
-    SCOPE_END_RE  = /^(\s*)end\b/
-    WS_ROUTE_RE   = /(?:^|[^.\w])ws\s+['"](.+?)['"]/
 
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint
@@ -29,12 +21,15 @@ module Analyzer::Crystal
       source = Noir::CrystalSourceIndex.new(read_file_content(path))
       lines = source.lines
 
+      inputs = crystal_controller_params(source, GRIP_REQUEST_ACCESSORS)
       include_callee = callees_needed?
       actions = include_callee ? collect_controller_actions(source, path) : Hash(String, Array(Noir::CrystalCalleeExtractor::Entry)).new
       last_endpoint = Endpoint.new("", "")
+      active_route_finish = -1
       scope_stack = [] of NamedTuple(prefix: String, finish: Int32)
 
       lines.each_with_index do |line, index|
+        last_endpoint = Endpoint.new("", "") if index >= active_route_finish
         # Open a scope block, recording its closing statement.
         if line.includes?("scope") && (scope_match = line.match(SCOPE_OPEN_RE))
           scope_stack << {prefix: scope_match[2], finish: source.ends[index]? || lines.size}
@@ -53,16 +48,17 @@ module Analyzer::Crystal
         unless endpoint.method.empty?
           endpoint.details = Details.new(PathInfo.new(path, source.rows[index]))
           attach_route_callees(endpoint, line, actions) if include_callee
+          if target = extract_route_target(line)
+            resolve_crystal_controller_params(inputs, target[0], target[1]).each { |param| endpoint.push_param(detached_crystal_param(param)) }
+          end
           endpoints << endpoint
           last_endpoint = endpoint
+          active_route_finish = source.ends[index]? || index + 1
         end
 
         # Parse parameters
-        param = line_to_param(line)
-        unless param.name.empty?
-          unless last_endpoint.method.empty?
-            last_endpoint.push_param(param)
-          end
+        unless last_endpoint.method.empty?
+          line_to_params(line).each { |param| last_endpoint.push_param(param) }
         end
 
         # Parse WebSocket routes
@@ -70,7 +66,12 @@ module Analyzer::Crystal
         unless ws_endpoint.url.empty?
           ws_endpoint.details = Details.new(PathInfo.new(path, source.rows[index]))
           attach_websocket_callees(ws_endpoint, line, actions) if include_callee
+          if target = extract_websocket_target(line)
+            resolve_crystal_controller_params(inputs, target[0], target[1]).each { |param| ws_endpoint.push_param(detached_crystal_param(param)) }
+          end
           endpoints << ws_endpoint
+          last_endpoint = ws_endpoint
+          active_route_finish = source.ends[index]? || index + 1
         end
       end
 
@@ -184,95 +185,45 @@ module Analyzer::Crystal
       "#{controller}##{action}"
     end
 
-    def line_to_param(content : String) : Param
-      # Grip context parameter parsing. Most lines never touch
-      # `context.fetch_*`; bail before the six includes? probes.
-      return Param.new("", "", "") unless content.includes?("context.fetch_")
+    GRIP_REQUEST_ACCESSORS = {
+      "context.fetch_path_params"  => "path",
+      "context.fetch_query_params" => "query",
+      "context.fetch_form_params"  => "form",
+      "context.fetch_json_params"  => "json",
+      "context.fetch_headers"      => "header",
+      "context.fetch_cookies"      => "cookie",
+    }
 
-      if crystal_code_marker?(content, "context.fetch_path_params[")
-        # Extract parameter name from context.fetch_path_params["param_name"]
-        if match = content.match(/context\.fetch_path_params\["(.+?)"\]/)
-          param_name = match[1]
-          return Param.new(param_name, "", "path")
-        end
-      end
-
-      if crystal_code_marker?(content, "context.fetch_query_params[")
-        if match = content.match(/context\.fetch_query_params\["(.+?)"\]/)
-          param_name = match[1]
-          return Param.new(param_name, "", "query")
-        end
-      end
-
-      if crystal_code_marker?(content, "context.fetch_form_params[")
-        if match = content.match(/context\.fetch_form_params\["(.+?)"\]/)
-          param_name = match[1]
-          return Param.new(param_name, "", "form")
-        end
-      end
-
-      if crystal_code_marker?(content, "context.fetch_json_params[")
-        if match = content.match(/context\.fetch_json_params\["(.+?)"\]/)
-          param_name = match[1]
-          return Param.new(param_name, "", "json")
-        end
-      end
-
-      if crystal_code_marker?(content, "context.fetch_headers[")
-        if match = content.match(/context\.fetch_headers\["(.+?)"\]/)
-          param_name = match[1]
-          return Param.new(param_name, "", "header")
-        end
-      end
-
-      if crystal_code_marker?(content, "context.fetch_cookies[")
-        if match = content.match(/context\.fetch_cookies\["(.+?)"\]/)
-          param_name = match[1]
-          return Param.new(param_name, "", "cookie")
-        end
-      end
-
-      Param.new("", "", "")
+    def line_to_params(content : String) : Array(Param)
+      crystal_request_params(content, GRIP_REQUEST_ACCESSORS)
     end
 
+    def line_to_param(content : String) : Param
+      line_to_params(content).first? || Param.new("", "", "")
+    end
+
+    GRIP_HTTP_METHODS = SIMPLE_METHODS.reject { |method| method == "ws" }
+    GRIP_WS_METHODS   = ["ws"]
+
     def line_to_endpoint(content : String, scopes : Array(String)) : Endpoint
-      # Quote gate first — no string literal means no route path.
-      return Endpoint.new("", "") unless content.includes?('"') || content.includes?("'")
-
-      scope_prefix = scopes.reduce("") { |prefix, scope| Noir::URLPath.join(prefix, scope) }
-
-      # Match HTTP method calls: get "/path", Controller
-      content.scan(GRIP_ROUTE_RE) do |match|
-        next unless crystal_code_position?(content, match.byte_begin(1))
-
-        path = normalize_crystal_interpolation(match[2])
-        full_path = Noir::URLPath.join(scope_prefix, path)
-        next unless valid_crystal_route_path?(full_path)
-
-        return Endpoint.new(full_path, match[1].upcase)
-      end
-
-      Endpoint.new("", "")
+      call = Noir::CrystalSourceIndex.literal_call(content, GRIP_HTTP_METHODS)
+      return Endpoint.new("", "") unless call
+      verb, literal = call
+      path = normalize_crystal_interpolation(literal)
+      return Endpoint.new("", "") if scopes.empty? && !valid_crystal_route_path?(path)
+      prefix = scopes.reduce("") { |acc, scope| Noir::URLPath.join(acc, scope) }
+      Endpoint.new(Noir::URLPath.join(prefix, path), verb.upcase)
     end
 
     def line_to_websocket(content : String, scopes : Array(String)) : Endpoint
-      return Endpoint.new("", "") unless content.includes?("ws") && (content.includes?('"') || content.includes?("'"))
-
-      scope_prefix = scopes.reduce("") { |prefix, scope| Noir::URLPath.join(prefix, scope) }
-
-      content.scan(WS_ROUTE_RE) do |match|
-        next unless crystal_code_position?(content, match.byte_begin(0))
-
-        path = normalize_crystal_interpolation(match[1])
-        full_path = Noir::URLPath.join(scope_prefix, path)
-        next unless valid_crystal_route_path?(full_path)
-
-        endpoint = Endpoint.new(full_path, "GET")
-        endpoint.protocol = "ws"
-        return endpoint
-      end
-
-      Endpoint.new("", "")
+      call = Noir::CrystalSourceIndex.literal_call(content, GRIP_WS_METHODS)
+      return Endpoint.new("", "") unless call
+      path = normalize_crystal_interpolation(call[1])
+      return Endpoint.new("", "") if scopes.empty? && !valid_crystal_route_path?(path)
+      prefix = scopes.reduce("") { |acc, scope| Noir::URLPath.join(acc, scope) }
+      endpoint = Endpoint.new(Noir::URLPath.join(prefix, path), "GET")
+      endpoint.protocol = "ws"
+      endpoint
     end
   end
 end

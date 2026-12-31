@@ -1,0 +1,23 @@
+fixture: fixtures/rust/axum_serde_input/
+counts: {techs: 1, endpoints: 4}
+endpoints:
+  - url: "/alias"
+    method: "GET"
+    params:
+      - {name: "term", type: "query"}
+      - {name: "q", type: "query"}
+  - url: "/transparent"
+    method: "GET"
+    params:
+      - {name: "term", type: "query"}
+      - {name: "q", type: "query"}
+  - url: "/converted"
+    method: "GET"
+    params:
+      - {name: "term", type: "query"}
+      - {name: "q", type: "query"}
+  - url: "/checked"
+    method: "GET"
+    params:
+      - {name: "term", type: "query"}
+      - {name: "q", type: "query"}

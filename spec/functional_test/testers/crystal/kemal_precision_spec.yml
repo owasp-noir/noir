@@ -1,0 +1,17 @@
+fixture: fixtures/crystal/kemal_precision/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: "/owner's"
+    method: "GET"
+    params:
+      - {name: "q", type: "query"}
+      - {name: "page", type: "query"}
+  - url: "/dense"
+    method: "GET"
+    params:
+      - {name: "name", type: "json"}
+      - {name: "X-Key", type: "header"}
+  - url: "/router's"
+    method: "GET"
+    params:
+      - {name: "sid", type: "cookie"}

@@ -14,7 +14,24 @@ module Analyzer::Crystal
     end
 
     alias HandlerActionKey = Tuple(String, String, String)
-    @handler_callees = Hash(HandlerActionKey, Array(Noir::CrystalCalleeExtractor::Entry)).new
+    record HandlerAction, params : Array(Param), callees : Array(Noir::CrystalCalleeExtractor::Entry)
+    @handler_actions = Hash(HandlerActionKey, HandlerAction).new
+    @handler_methods = {} of Tuple(String, String) => Array(String)
+    @handler_name_cache = {} of Tuple(String, String) => String
+    @map_resolutions = {} of Tuple(String, String) => MapResolution
+
+    HTTP_HANDLER_METHODS = {
+      "get" => "GET", "post" => "POST", "put" => "PUT", "patch" => "PATCH",
+      "delete" => "DELETE", "head" => "HEAD", "options" => "OPTIONS",
+    }
+    DEFAULT_HANDLER_METHODS  = ["get"]
+    MARTEN_REQUEST_ACCESSORS = {
+      "params"               => "path",
+      "request.query_params" => "query",
+      "request.data"         => "form",
+      "request.headers"      => "header",
+      "request.cookies"      => "cookie",
+    }
 
     # One `path "…", Target[, name: …]` line inside a routing map. `target`
     # is either a handler const (leaf route) or another map const (mount).
@@ -23,13 +40,18 @@ module Analyzer::Crystal
     # A `Marten::Routing::Map.draw do … end` block: the application's main
     # map (`Marten.routes.draw`, fqn `__main__`) or a named sub-map
     # (`Auth::ROUTES = Marten::Routing::Map.draw`, fqn `Auth::ROUTES`).
-    record MartenRouteMap, fqn : String, entries : Array(MartenMapEntry)
+    record MartenRouteMap, fqn : String, project : String, entries : Array(MartenMapEntry)
+
+    record MapResolution, map : MartenRouteMap?, ambiguous : Bool
 
     MAIN_MAP_FQN = "__main__"
 
     def analyze
       collect_public_dir_endpoints
-      @handler_callees = include_callee? ? collect_handler_callees : Hash(HandlerActionKey, Array(Noir::CrystalCalleeExtractor::Entry)).new
+      @handler_actions.clear
+      @handler_methods.clear
+      @handler_name_cache.clear
+      @map_resolutions.clear
 
       # Marten splits routing across files: a main `Marten.routes.draw`
       # mounts per-app sub-maps (`path "/auth", Auth::ROUTES`) whose own
@@ -38,21 +60,28 @@ module Analyzer::Crystal
       # routes (`/auth` + `/signin` => `/auth/signin`) instead of emitting
       # the sub-routes bare and the mount line as a junk endpoint.
       main_maps = [] of MartenRouteMap
-      named_maps = Hash(String, MartenRouteMap).new
+      named_maps = Hash(Tuple(String, String), MartenRouteMap).new
 
       # Merged in file order, not worker-completion order: two apps that
       # declare the same map name leave the later file's map in place, so the
       # order decides which wins (see `ordered_file_scan`).
       per_file = ordered_file_scan do |path|
         local_main = [] of MartenRouteMap
-        local_named = Hash(String, MartenRouteMap).new
-        parse_route_maps_in_file(read_source_lines(path), path, local_main, local_named)
-        next if local_main.empty? && local_named.empty?
-        {local_main, local_named}
+        local_named = Hash(Tuple(String, String), MartenRouteMap).new
+        source = read_source_lines(path)
+        parse_route_maps_in_file(source, path, local_main, local_named)
+        local_actions = collect_handler_actions(source, path)
+        next if local_main.empty? && local_named.empty? && local_actions.empty?
+        {local_main, local_named, local_actions}
       end
-      per_file.each do |local_main, local_named|
+      per_file.each do |local_main, local_named, local_actions|
         main_maps.concat(local_main)
         local_named.each { |fqn, map| named_maps[fqn] = map }
+        local_actions.each do |key, action|
+          @handler_actions[key] = action
+          methods = (@handler_methods[{key[0], key[1]}] ||= [] of String)
+          methods << key[2] unless methods.includes?(key[2])
+        end
       end
 
       emit_maps(main_maps, named_maps)
@@ -68,7 +97,7 @@ module Analyzer::Crystal
     private def parse_route_maps_in_file(source : Noir::CrystalSourceIndex,
                                          path : String,
                                          main_maps : Array(MartenRouteMap),
-                                         named_maps : Hash(String, MartenRouteMap)) : Nil
+                                         named_maps : Hash(Tuple(String, String), MartenRouteMap)) : Nil
       lines = source.lines
       module_stack = [] of NamedTuple(name: String, indent: Int32)
       index = 0
@@ -94,7 +123,7 @@ module Analyzer::Crystal
 
         if content.matches?(/^Marten\.routes\.draw\b/)
           entries, index = parse_draw_block(source, index, path)
-          main_maps << MartenRouteMap.new(MAIN_MAP_FQN, entries)
+          main_maps << MartenRouteMap.new(MAIN_MAP_FQN, crystal_project_key_for(path), entries)
           next
         end
 
@@ -102,7 +131,7 @@ module Analyzer::Crystal
           scope = module_stack.map(&.[:name]).join("::")
           fqn = scope.empty? ? const[1] : "#{scope}::#{const[1]}"
           entries, index = parse_draw_block(source, index, path)
-          named_maps[fqn] = MartenRouteMap.new(fqn, entries)
+          named_maps[{crystal_project_key_for(path), fqn}] = MartenRouteMap.new(fqn, crystal_project_key_for(path), entries)
           next
         end
 
@@ -132,12 +161,12 @@ module Analyzer::Crystal
     # onto sub-map routes. A sub-map referenced by no map (orphan) is still
     # emitted bare so its routes are never lost.
     private def emit_maps(main_maps : Array(MartenRouteMap),
-                          named_maps : Hash(String, MartenRouteMap)) : Nil
-      referenced = Set(String).new
+                          named_maps : Hash(Tuple(String, String), MartenRouteMap)) : Nil
+      referenced = Set(Tuple(String, String)).new
       (main_maps + named_maps.values).each do |map|
         map.entries.each do |entry|
-          if target = resolve_map(entry.target, named_maps)
-            referenced << target.fqn
+          if target = resolve_map(entry.target, named_maps, map.project)
+            referenced << {target.project, target.fqn}
           end
         end
       end
@@ -151,42 +180,74 @@ module Analyzer::Crystal
 
     private def walk_map(map : MartenRouteMap,
                          prefix : String,
-                         named_maps : Hash(String, MartenRouteMap),
+                         named_maps : Hash(Tuple(String, String), MartenRouteMap),
                          visiting : Set(String)) : Nil
       return if visiting.includes?(map.fqn)
-      visiting = visiting.dup
       visiting << map.fqn
+      begin
+        map.entries.each do |entry|
+          if target = resolve_map(entry.target, named_maps, map.project)
+            walk_map(target, Noir::URLPath.join(prefix, entry.path), named_maps, visiting)
+          else
+            emit_leaf(entry, prefix) unless ambiguous_map_reference?(entry.target, named_maps, map.project)
+          end
+        end
+      ensure
+        visiting.delete(map.fqn)
+      end
+    end
 
-      map.entries.each do |entry|
-        if target = resolve_map(entry.target, named_maps)
-          walk_map(target, Noir::URLPath.join(prefix, entry.path), named_maps, visiting)
+    private def map_resolution(target : String, named_maps : Hash(Tuple(String, String), MartenRouteMap), project : String) : MapResolution
+      key = {project, target}
+      @map_resolutions[key] ||= begin
+        normalized = normalize_absolute_crystal_const(target)
+        if exact = named_maps[{project, normalized}]?
+          MapResolution.new(exact, false)
+        elsif target.starts_with?("::")
+          MapResolution.new(nil, false)
         else
-          emit_leaf(entry, prefix)
+          matches = named_maps.values.select { |map| map.project == project && map.fqn.ends_with?("::#{normalized}") }
+          MapResolution.new(matches.size == 1 ? matches.first : nil, matches.size > 1)
         end
       end
     end
 
-    private def resolve_map(target : String,
-                            named_maps : Hash(String, MartenRouteMap)) : MartenRouteMap?
-      normalized = normalize_absolute_crystal_const(target)
-      named_maps[normalized]? || named_maps.values.find(&.fqn.ends_with?("::#{normalized}"))
+    private def resolve_map(target : String, named_maps : Hash(Tuple(String, String), MartenRouteMap), project : String) : MartenRouteMap?
+      map_resolution(target, named_maps, project).map
+    end
+
+    private def ambiguous_map_reference?(target : String, named_maps : Hash(Tuple(String, String), MartenRouteMap), project : String) : Bool
+      map_resolution(target, named_maps, project).ambiguous
     end
 
     private def emit_leaf(entry : MartenMapEntry, prefix : String) : Nil
       url = Noir::URLPath.join(prefix, entry.path)
       return unless valid_crystal_route_path?(url)
 
-      endpoint = Endpoint.new(url, "GET")
-      endpoint.details = Details.new(PathInfo.new(entry.file, entry.line))
+      base = crystal_project_key_for(entry.file)
+      handler = resolve_handler_name(base, entry.target)
+      methods = @handler_methods[{base, handler}]? || DEFAULT_HANDLER_METHODS
+      methods.each do |method|
+        endpoint = Endpoint.new(url, HTTP_HANDLER_METHODS[method])
+        endpoint.details = Details.new(PathInfo.new(entry.file, entry.line))
+        if action = @handler_actions[handler_action_key(base, handler, method)]?
+          action.params.each { |param| endpoint.push_param(detached_crystal_param(param)) }
+          attach_crystal_callees(endpoint, action.callees) if include_callee?
+        end
+        @result << endpoint
+      end
+    end
 
-      if include_callee?
-        handler = normalize_absolute_crystal_const(entry.target)
-        if callees = @handler_callees[handler_action_key(configured_base_for(entry.file), handler, "get")]?
-          attach_crystal_callees(endpoint, callees)
+    private def resolve_handler_name(base : String, target : String) : String
+      @handler_name_cache[{base, target}] ||= begin
+        normalized = normalize_absolute_crystal_const(target)
+        if @handler_methods.has_key?({base, normalized}) || target.starts_with?("::")
+          normalized
+        else
+          matches = @handler_methods.keys.select { |key| key[0] == base && key[1].ends_with?("::#{normalized}") }
+          matches.size == 1 ? matches.first[1] : normalized
         end
       end
-
-      @result << endpoint
     end
 
     private def include_callee? : Bool
@@ -197,85 +258,17 @@ module Analyzer::Crystal
       Noir::CrystalSourceIndex.new(read_file_content(path))
     end
 
-    private def collect_handler_callees : Hash(HandlerActionKey, Array(Noir::CrystalCalleeExtractor::Entry))
-      actions = Hash(HandlerActionKey, Array(Noir::CrystalCalleeExtractor::Entry)).new
-
-      get_files_by_extension(".cr").each do |path|
-        next unless File.exists?(path)
-        next if crystal_dependency_path?(path)
-
-        collect_handler_callees_from_lines(read_source_lines(path), path, actions)
-      rescue e
-        logger.debug "Error collecting Marten handler callees from #{path}: #{e}"
+    private def collect_handler_actions(source : Noir::CrystalSourceIndex, path : String) : Hash(HandlerActionKey, HandlerAction)
+      actions = Hash(HandlerActionKey, HandlerAction).new
+      Noir::CrystalDefinitionIndex.new(source).entries.each do |entry|
+        next if entry.kind != "class" || entry.class_method
+        next unless HTTP_HANDLER_METHODS.has_key?(entry.name)
+        next unless body = source.body(entry.index)
+        params = crystal_request_params(body[0], MARTEN_REQUEST_ACCESSORS)
+        callees = include_callee? ? Noir::CrystalCalleeExtractor.callees_for_body(body[0], path, body[1]) : [] of Noir::CrystalCalleeExtractor::Entry
+        actions[handler_action_key(crystal_project_key_for(path), entry.namespace, entry.name)] = HandlerAction.new(params, callees)
       end
-
       actions
-    end
-
-    private def collect_handler_callees_from_lines(source : Noir::CrystalSourceIndex,
-                                                   path : String,
-                                                   actions : Hash(HandlerActionKey, Array(Noir::CrystalCalleeExtractor::Entry)))
-      lines = source.lines
-      scope_stack = [] of Tuple(String, String)
-      base = configured_base_for(path)
-
-      lines.each_with_index do |line, index|
-        stripped = Noir::CrystalCalleeExtractor.strip_comment(line).strip
-
-        if stripped == "end" || stripped.starts_with?("end ")
-          scope_stack.pop? unless scope_stack.empty?
-          next
-        end
-
-        if module_match = stripped.match(/^module\s+((?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)\b/)
-          scope_stack << {"module", qualified_crystal_const(module_match[1], scope_stack)} unless stripped.match(/\bend\b/)
-          next
-        end
-
-        if class_match = stripped.match(/^class\s+((?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)\b/)
-          scope_stack << {"class", qualified_crystal_const(class_match[1], scope_stack)} unless stripped.match(/\bend\b/)
-          next
-        end
-
-        if (current_class = current_direct_crystal_class(scope_stack)) &&
-           (def_match = stripped.match(/^(?:(?:private|protected)\s+)?def\s+(get)\b/))
-          method_body = source.body(index)
-          if method_body
-            body, body_start_line = method_body
-            callees = Noir::CrystalCalleeExtractor.callees_for_body(body, path, body_start_line)
-            actions[handler_action_key(base, current_class, def_match[1])] = callees
-          end
-          scope_stack << {"block", ""} unless stripped.match(/\bend\b/)
-          next
-        end
-
-        if source.ends.has_key?(index)
-          scope_stack << {"block", ""}
-        end
-      end
-    end
-
-    private def qualified_crystal_const(name : String, scope_stack : Array(Tuple(String, String))) : String
-      return normalize_absolute_crystal_const(name) if name.starts_with?("::")
-
-      prefix = current_crystal_const_scope(scope_stack)
-      prefix.empty? ? name : "#{prefix}::#{name}"
-    end
-
-    private def current_crystal_const_scope(scope_stack : Array(Tuple(String, String))) : String
-      scope_stack.reverse_each do |kind, name|
-        return name if kind == "module" || kind == "class"
-      end
-
-      ""
-    end
-
-    private def current_direct_crystal_class(scope_stack : Array(Tuple(String, String))) : String?
-      scope_stack.reverse_each do |kind, name|
-        return name if kind == "class"
-      end
-
-      nil
     end
 
     private def normalize_absolute_crystal_const(name : String) : String

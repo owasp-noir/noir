@@ -140,3 +140,33 @@ describe Noir::CrystalCalleeExtractor do
     ])
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "keeps heredoc and multiline documentation out of raw callee bodies" do
+    body = <<-SOURCE
+      note = <<-TEXT
+        Ghost.call()
+      TEXT
+      real_call()
+      SOURCE
+    entries = Noir::CrystalCalleeExtractor.callees_for_body(body, "app.cr", 10)
+    entries.map { |name, _, line| {name, line} }.should eq [{"real_call", 13}]
+  end
+end
+
+require "../../../src/miniparsers/crystal_source_index"
+
+describe Noir::CrystalCalleeExtractor do
+  it "retains real callees when an indexed heredoc body is parsed again" do
+    source = Noir::CrystalSourceIndex.new("def action\n docs = <<-TEXT\n Ghost.call()\n TEXT\n RealService.fetch\nend")
+    body, row = source.body(0).not_nil!
+    entries = Noir::CrystalCalleeExtractor.callees_for_body(body, "app.cr", row)
+    entries.should eq [{"RealService.fetch", "app.cr", 5}]
+  end
+
+  it "preserves executable arguments after multiple heredoc opening tokens" do
+    body = "render(<<-FIRST, <<-'SECOND', Store.save(x))\n ghost_one()\nFIRST\n ghost_two()\nSECOND\nreal_call()"
+    entries = Noir::CrystalCalleeExtractor.callees_for_body(body, "app.cr", 1)
+    entries.map { |name, _, line| {name, line} }.should eq [{"Store.save", 1}, {"render", 1}, {"real_call", 6}]
+  end
+end

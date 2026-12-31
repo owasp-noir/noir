@@ -140,6 +140,16 @@ module Noir
       c >= 0 ? c : nil
     end
 
+    private getter openings : Hash(Int32, Int32) do
+      result = {} of Int32 => Int32
+      @close.each_with_index { |close, open| result[close] = open if close >= 0 }
+      result
+    end
+
+    def open_of(close : Int32) : Int32?
+      openings[close]?
+    end
+
     # The nodes enclosing `pos`, outermost first (the root excluded).
     def path(pos : Int32) : Array(Node)
       out = [] of Node
@@ -182,12 +192,19 @@ module Noir
     # under a condition (`if (! class_exists(X::class)) { class X ... }`).
     def declarations : Array(Node)
       found = [] of Node
-      stack = @root.children.reverse
-      while node = stack.pop?
-        if node.kind.class?
-          found << node
-        elsif !node.code_unit?
-          node.reverse_each_child { |child| stack << child }
+      stack = [] of Node
+      @root.children.each do |root|
+        if root.kind.class?
+          found << root
+          next
+        end
+        root.reverse_each_child { |child| stack << child } unless root.code_unit?
+        while node = stack.pop?
+          if node.kind.class?
+            found << node
+          elsif !node.code_unit?
+            node.reverse_each_child { |child| stack << child }
+          end
         end
       end
       found

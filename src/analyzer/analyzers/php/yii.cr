@@ -385,11 +385,16 @@ module Analyzer::Php
       parser = Noir::PhpBlockParser.new(context, php_mode: true)
       parser.calls.compact_map do |call|
         next unless call.operator == "->" && call.name.in?("get", "post")
-        kind = case call.receiver
-               when "$request", "request" then call.name == "post" ? "form" : "query"
-               when "headers"             then "header"
-               when "cookies"             then "cookie"
-               else                            next
+        receiver = call.receiver.sub(/\A\\?yii::/i, "Yii::")
+        kind = case receiver
+               when "$request", "request", "Yii::$app->request", "$this->request"
+                 call.name == "post" ? "form" : "query"
+               when "headers", "Yii::$app->request->headers", "$request->headers", "$this->request->headers"
+                 "header"
+               when "cookies", "Yii::$app->request->cookies", "$request->cookies", "$this->request->cookies"
+                 "cookie"
+               else
+                 next
                end
         key = parser.literal(call.argument(0, "name")) || next
         Param.new(key, "", kind)

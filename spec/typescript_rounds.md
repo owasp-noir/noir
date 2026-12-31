@@ -91,3 +91,4 @@ attempts, and performance measurements. Final-head full CI is required before me
 | 81 | flatten variadic DTO tuple item schemas | Unlabeled array and tuple rest elements retain scalar kinds; fixture uses verified Zod APIs; 71 examples, 0 failures, 0 errors, 0 pending. |
 | 82 | add an independent parser test target | The parser suite runs without application setup through just test-typescript; 581 examples, 0 failures, 0 errors, 0 pending. |
 | 83 | record analyzer validation results | Paired six-case benchmarks, scoped fixture comparison, source review, and final parser suite; 581 examples, 0 failures, 0 errors, 0 pending. |
+| 84 | constrain spec compiler memory | Latest main integrated; compiler-only YAML changes, 10 CI scheduling/cache tests, 581 parser examples, and full formatting/lint passed; completed local full suite and idle benchmarks recorded. |

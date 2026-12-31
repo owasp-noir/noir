@@ -210,3 +210,78 @@ describe Noir::PhpJsonBody do
     Noir::PhpJsonBody.stream_literal?(lexer).should be_false
   end
 end
+
+describe "PHP input expression regressions" do
+  it "recognizes literal Unicode properties on decoded JSON" do
+    php_body_keys(%q($data = json_decode(file_get_contents('php://input')); echo $data->검색; echo $data?->상태;)).should eq(["검색", "상태"])
+  end
+end
+
+describe "PHP input expression regressions" do
+  it "tracks decoded body aliases with Unicode variable names" do
+    php_body_keys(%q($본문 = json_decode(file_get_contents('php://input')); $복사 = $본문; echo $복사->id;)).should eq(["id"])
+  end
+end
+
+describe "PHP JSON flow regressions" do
+  it "reads keys from grouped inline decode expressions" do
+    php_body_keys(%q(echo ((json_decode(file_get_contents('php://input'))))->id; echo other(json_decode(file_get_contents('php://input')))->wrong;)).should eq(["id"])
+  end
+end
+
+describe "PHP JSON flow regressions" do
+  it "reads grouped decoded roots without confusing unrelated function results" do
+    php_body_keys(%q($data = json_decode(file_get_contents('php://input')); echo ( $data )->name; echo (($data))['id']; echo other($data)->wrong;)).should eq(%w[name id])
+  end
+end
+
+describe "PHP JSON flow regressions" do
+  it "recognizes a complete static stream name and rejects dynamic suffixes" do
+    php_body_keys(%q($raw = file_get_contents('php:' . '//input'); echo json_decode($raw)->id; echo json_decode(file_get_contents('php://input' . $suffix))->wrong;)).should eq(["id"])
+  end
+end
+
+describe "PHP JSON flow regressions" do
+  it "does not propagate request streams opened for writing" do
+    php_body_keys(%q($bad = fopen('php://input', 'wb'); echo json_decode(stream_get_contents($bad))->wrong; $good = fopen('php://input', 'rb'); echo json_decode(stream_get_contents($good))->id;)).should eq(["id"])
+  end
+end
+
+describe "PHP JSON flow regressions" do
+  it "does not keep reading a closed request handle" do
+    php_body_keys(%q($stream = fopen('php://input', 'r'); echo json_decode(stream_get_contents($stream))->before; fclose($stream); echo json_decode(stream_get_contents($stream))->after;)).should eq(["before"])
+  end
+end
+
+describe "PHP JSON flow regressions" do
+  it "recognizes escaped input stream names at the analysis relevance gate" do
+    source = %q(<?php $data = json_decode(file_get_contents("php:\x2f\x2finput")); echo $data->id;)
+    source.matches?(Noir::PhpJsonBody::CANDIDATE).should be_true
+    Noir::PhpJsonBody.stream_literal?(Noir::PhpLexer.new(source)).should be_true
+    php_body_keys(source.lchop("<?php ")).should eq(["id"])
+  end
+end
+
+describe "PHP JSON flow regressions" do
+  it "does not read a key used only to create a nested inline field" do
+    php_body_keys(%q(json_decode(file_get_contents('php://input'))->local[] = 1; echo json_decode(file_get_contents('php://input'))->actual['id'];)).should eq(["actual"])
+  end
+end
+
+describe "PHP JSON flow regressions" do
+  it "follows JSON read with fread and fgets from request handles" do
+    php_body_keys(%q($s = fopen('php://input', 'rb'); echo json_decode(fread($s, 4096))->chunk; echo json_decode(fgets(stream: $s))->line; echo json_decode(fread($other, 10))->wrong;)).should eq(%w[chunk line])
+  end
+end
+
+describe "PHP JSON flow regressions" do
+  it "captures Unicode body variables and respects Unicode parameters" do
+    php_body_keys(%q($본문 = json_decode(file_get_contents('php://input')); $fn = function () use ($본문) { echo $본문->captured; }; $arrow = fn ($본문) => $본문->shadowed; $good = fn () => $본문->implicit;)).should eq(%w[captured implicit])
+  end
+end
+
+describe "PHP JSON flow regressions" do
+  it "folds complete constant JSON keys and refuses dynamic suffixes" do
+    php_body_keys(%q($data = json_decode(file_get_contents('php://input'), true); echo $data['first' . 'Name']; echo $data->{'user' . 'Id'}; echo $data['prefix' . $id];)).should eq(%w[firstName userId])
+  end
+end

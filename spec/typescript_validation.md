@@ -15,9 +15,9 @@ wrappers remain opaque instead of contributing guessed fields.
 
 The added `nestjs_dto_precision` fixture has three expected routes and seven
 expected named input parameters. Scanning the same fixture at the base revision
-and at round 79 produced:
+and at the final analyzer source produced:
 
-| Fixture result | Base | Round 79 |
+| Fixture result | Base | Final source |
 | --- | ---: | ---: |
 | Expected routes found | 3 / 3 | 3 / 3 |
 | Extra static-method route | 1 | 0 |
@@ -46,15 +46,20 @@ reader; no framework adapter gained file walking or source reads.
 | --- | --- |
 | Base full suite | 16,670 unit and 47,793 functional examples; zero failures or errors |
 | Final `just test-typescript` | 581 examples; zero failures, errors, or pending examples |
+| `just test-low-memory` at round 83 | CLI: 108; runner: 50,434; core: 14,016 examples; all passed |
 | Final `just check` | Formatting and Ameba passed |
-| CLI build and fixture comparison | Passed at round 79; later source changes require fresh CI coverage |
-| Final local full-suite attempt | Compiler remained in code generation; tests had not started at report time |
+| Fresh CLI build and scans at round 83 | Exact three-route/seven-parameter TypeScript inventory and a nonempty Crystal smoke scan |
+| Crystal 1.22 CI on round 83 | 64,557 examples each in default and randomized order; all passed |
+| Windows CI on round 83 | 16,746 unit examples (12 platform skips) and 47,808 functional examples; zero failures or errors |
 
-The large local suite compilation was started before the last source changes,
-so its output cannot validate the final tree. The repository's no-cancellation
-instruction was respected. Final-head full CI, including fresh CLI compilation
-and the functional fixture, must pass before merge; its result is tracked on
-the pull request rather than inferred from the base run or a stale binary.
+Round 84 integrates `main` at `a8acf2691` and applies the constrained compiler
+profile (2 GiB initial heap, divisor 32, two markers) to the shared CI build.
+The TypeScript parser source is unchanged by this integration.
+
+The local full run uses the repository's supported memory-constrained partitions.
+CI retains the shared suite for checks across groups and example orders. The
+final-head result, including Crystal 1.21 and fresh CLI compilation, is tracked on
+the pull request and must pass before merge.
 
 ## Reproducible performance comparison
 
@@ -68,22 +73,22 @@ There were three alternating baseline/current pairs on the same pinned CPU.
 Each process warmed up every case once, then measured five samples with an
 explicit GC before each sample. The table reports the median of 15 samples per
 case and revision, with `GC_MARKERS=2` and `GC_FREE_SPACE_DIVISOR=32`.
-A concurrent local full-suite compiler was active during these measurements;
-wall times are provisional microbenchmark observations. Allocations are Crystal
-GC total allocated bytes, not peak RSS or retained memory.
+No local compiler or test worker was running during the final measurements.
+Allocations are Crystal GC total allocated bytes, not peak RSS or retained memory.
 
 | Case and checked count per sample | Base ms | Final ms | Base allocated bytes | Final allocated bytes |
 | --- | ---: | ---: | ---: | ---: |
-| 1,000 cached DTO field lookups; 100,000 fields | 787.090 | 1.002 | 164,549,104 | 1,056,032 |
-| 1,000 DTO metadata lookups; 80,000 members | 66.974 | 74.709 | 17,264,368 | 17,200,096 |
-| 400 decorated controllers | 16.483 | 15.787 | 1,293,184 | 1,530,784 |
-| 1,000 routes sharing a contract schema | 23.112 | 17.353 | 1,120,128 | 1,132,592 |
-| 20,000 contract path-slot checks; zero query fields | 33.802 | 2.158 | 8,319,936 | 0 |
-| 20 projections of 2,400-field DTO; 24,000 members | 598.981 | 42.619 | 5,285,968 | 7,407,440 |
+| 1,000 cached DTO field lookups; 100,000 fields | 758.080 | 0.923 | 164,546,016 | 1,056,032 |
+| 1,000 DTO metadata lookups; 80,000 members | 57.619 | 73.079 | 17,263,952 | 17,200,608 |
+| 400 decorated controllers | 13.375 | 15.079 | 1,293,184 | 1,530,800 |
+| 1,000 routes sharing a contract schema | 18.604 | 20.230 | 1,120,304 | 1,132,608 |
+| 20,000 contract path-slot checks; zero query fields | 20.693 | 2.028 | 8,319,776 | 0 |
+| 20 projections of 2,400-field DTO; 24,000 members | 580.423 | 50.110 | 5,285,920 | 7,407,440 |
 
 Repeated DTO field expansion allocated 99.36% fewer bytes. Reused path-slot
 checks eliminated measured steady-state allocations. Wide projections traded
-40.13% more allocation for indexed membership and lower time. Decorator parsing
-allocated 18.37% more, shared-contract parsing allocated 1.11% more, and metadata
-lookups took 11.55% longer in this run. These costs are retained explicitly;
-the results do not establish an overall scan speedup or a peak-memory reduction.
+40.14% more allocation for indexed membership and lower time. Decorator parsing
+allocated 18.37% more and took 12.74% longer; shared-contract parsing allocated
+1.10% more and took 8.74% longer; metadata lookups took 26.83% longer while
+allocating 0.37% less. These costs are retained explicitly. The results do not
+establish an overall scan speedup or a peak-memory reduction.

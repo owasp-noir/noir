@@ -504,8 +504,11 @@ jobs:
         id: spec-build
         # A single LLVM module keeps peak memory down. Keep the CLI
         # and helpers on incremental compilation.
+        # Match the constrained compiler profile used by test-low-memory.
         env:
-          GC_FREE_SPACE_DIVISOR: "8"
+          GC_INITIAL_HEAP_SIZE: "2G"
+          GC_FREE_SPACE_DIVISOR: "32"
+          GC_MARKERS: "2"
         if: steps.spec-cache.outputs.cache-hit != 'true'
         # `--no-export-dynamic` is load-bearing, not tidiness. Crystal passes
         # `-rdynamic` so backtraces can symbolize, which exports every Crystal

@@ -7,8 +7,14 @@ endpoints:
     method: "GET"
     params:
       - {name: "id", type: "path"}
+      - {name: "name", type: "query"}
+      - {name: "Authorization", type: "header"}
+      - {name: "session_id", type: "cookie"}
   - url: "/api/v1/items"
     method: "POST"
+    params:
+      - {name: "title", type: "form"}
+      - {name: "content", type: "json"}
   - url: "/api/v1/users/:user_id"
     method: "GET"
     params:

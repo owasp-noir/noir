@@ -23,6 +23,7 @@ endpoints:
     params:
       - {name: "name1", type: "cookie"}
       - {name: "name2", type: "cookie"}
+      - {name: "name3", type: "cookie"}
   # `action do` routes inferred from the action class name (Lucky's
   # resourceful routing).
   - url: "/posts"

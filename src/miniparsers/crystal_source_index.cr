@@ -13,11 +13,15 @@ module Noir
     @stack = [] of Int32
     @blocks = Set(Int32).new
 
-    OPEN      = /(?:\A|=\s*|\breturn\s+|\(\s*)(?:(?:private|protected|abstract)\s+)?(?:def|class|struct|module|enum|macro|lib|annotation|case|select|begin|if|unless|while|until|for)\b(?![!?:])/
-    BRANCH    = /\A(?:when|in|else|elsif|rescue|ensure)\b(?![!?:])/
-    DO        = /(?<![\w.:@])do\b(?![!?:])(?:\s*\|[^|]*\|)?/
-    END_TOKEN = /(?<![\w.:@])end\b(?![!?:])/
-    CALL      = /(?<![.@\w:])([a-z_]\w*[!?]?)\s*(?:\(\s*)?(?:"((?:[^"\\]++|\\.)*)"|'((?:[^'\\]++|\\.)*)')/
+    OPEN                = /(?:\A|=\s*|\breturn\s+|\(\s*)(?:(?:private|protected|abstract)\s+)?(?:def|class|struct|module|enum|macro|lib|annotation|case|select|begin|if|unless|while|until|for)\b(?![!?:])/
+    BRANCH              = /\A(?:when|in|else|elsif|rescue|ensure)\b(?![!?:])/
+    DO                  = /(?<![\w.:@])do\b(?![!?:])(?:\s*\|[^|]*\|)?/
+    END_TOKEN           = /(?<![\w.:@])end\b(?![!?:])/
+    MAX_STATEMENT_LINES = 256
+
+    CALL               = /(?<![.@\w:])([a-z_]\w*[!?]?)\s*(?:\(\s*)?(?:"((?:[^"\\]++|\\.)*)"|'((?:[^'\\]++|\\.)*)')(?=\s*(?:[,;){}]|do\b|$))/
+    RECEIVER_CALL      = /(?<![.\w@:$])(@{0,2}[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)\.([a-z_]\w*[!?]?)\s*(?:\(\s*)?(?:"((?:[^"\\]++|\\.)*)"|'((?:[^'\\]++|\\.)*)')(?=\s*(?:[,;){}]|do\b|$))/
+    LITERAL_ASSIGNMENT = /\A\s*([A-Z][A-Z0-9_]*)\s*=\s*(?:"((?:[^"\\]++|\\.)*)"|'((?:[^'\\]++|\\.)*)')\s*\z/
 
     def initialize(source : String)
       pending = [] of String
@@ -51,7 +55,10 @@ module Noir
         pending << tail
         # A case used as a call argument has its own statement block.
         depth = 0 if depth > 0 && tail.includes?("case") && code_match(tail, /\(\s*case\b(?![!?:])/)
-        next if depth > 0 || tail.ends_with?(',') || tail.ends_with?("&&")
+        if pending.size < MAX_STATEMENT_LINES
+          next if depth > 0 || tail.ends_with?(',') || tail.ends_with?("&&") || tail.ends_with?("||")
+        end
+        depth = 0
         statement(joined(pending), first)
         pending.clear
         first = 0
@@ -65,9 +72,54 @@ module Noir
 
     def self.literal_call(text : String, names : Array(String)) : Tuple(String, String)?
       return unless text.includes?('"') || text.includes?('\'')
+      cursor = nil.as(CrystalLexer::CodeCursor?)
+      inspected = false
       text.scan(CALL) do |match|
-        next unless names.includes?(match[1]) && CrystalLexer.code_position?(text, match.byte_begin(1))
-        return {match[1], match[2]? || match[3]}
+        offset = match.byte_begin(1)
+        executable = if inspected
+                       (cursor ||= CrystalLexer::CodeCursor.new(text)).code?(offset)
+                     else
+                       inspected = true
+                       CrystalLexer.code_position?(text, offset)
+                     end
+        next unless executable
+        verb = match[1]
+        next unless names.includes?(verb)
+        literal = match[2]? || match[3]
+        literal = literal.gsub(/\\(["'\\])/, "\\1") if literal.includes?('\\')
+        return {verb, literal}
+      end
+      nil
+    end
+
+    def self.literal_assignment(text : String) : Tuple(String, String)?
+      return unless match = text.match(LITERAL_ASSIGNMENT)
+      literal = match[2]? || match[3]
+      return if literal.includes?("\#{")
+      literal = literal.gsub(/\\(["'\\])/, "\\1") if literal.includes?('\\')
+      {match[1], literal}
+    end
+
+    def self.receiver_literal_call(text : String, names : Array(String), receivers : Set(String)) : Tuple(String, String, String)?
+      return if receivers.empty? || (!text.includes?('"') && !text.includes?('\''))
+      cursor = nil.as(CrystalLexer::CodeCursor?)
+      inspected = false
+      text.scan(RECEIVER_CALL) do |match|
+        offset = match.byte_begin(1)
+        executable = if inspected
+                       (cursor ||= CrystalLexer::CodeCursor.new(text)).code?(offset)
+                     else
+                       inspected = true
+                       CrystalLexer.code_position?(text, offset)
+                     end
+        next unless executable
+        receiver = match[1]
+        next unless receivers.includes?(receiver)
+        verb = match[2]
+        next unless names.includes?(verb)
+        literal = match[3]? || match[4]
+        literal = literal.gsub(/\\(["'\\])/, "\\1") if literal.includes?('\\')
+        return {receiver, verb, literal}
       end
       nil
     end
@@ -76,7 +128,26 @@ module Noir
     # comma on a wrapped subscript does not become part of the key.
     private def joined(parts : Array(String)) : String
       return parts.first if parts.size == 1
-      CallFold.fold(parts, keep_continuations: false) { |line| line }.reject(&.empty?).join(' ')
+      text = CallFold.fold(parts, keep_continuations: false, drop_commas: false) { |line| line }.reject(&.empty?).join(' ')
+      return text unless text.includes?(',')
+      commas = [] of Int32
+      CrystalLexer.walk_code(text, text.bytesize) do |offset, byte|
+        next unless byte == ','.ord
+        following = offset + 1
+        while (char = text.byte_at?(following)) && char.unsafe_chr.ascii_whitespace?
+          following += 1
+        end
+        commas << offset if text.byte_at?(following).in?(')'.ord, ']'.ord)
+      end
+      return text if commas.empty?
+      String.build do |io|
+        start = 0
+        commas.each do |offset|
+          io << text.byte_slice(start, offset - start)
+          start = offset + 1
+        end
+        io << text.byte_slice(start)
+      end
     end
 
     # Stop at the first executable match. A quoted example can precede
@@ -95,7 +166,12 @@ module Noir
       return if text.empty?
       if text.starts_with?("end") && text.matches?(/\Aend\b(?![!?:])/)
         @stack.pop?.try { |opener| @ends[opener] = @lines.size }
-        append(text, row, @stack.size)
+        if text.bytesize > 3 && (remainder = text.byte_slice(3).lstrip).starts_with?("end") && remainder.matches?(/\Aend\b(?![!?:])/)
+          append("end", row, @stack.size)
+          statement(remainder, row)
+        else
+          append(text, row, @stack.size)
+        end
         return
       end
 
@@ -116,10 +192,12 @@ module Noir
         @stack << @lines.size - 1
         stop = closer.try(&.byte_begin(0)) || text.bytesize
         tail = text.byte_slice(block.byte_end(0), stop - block.byte_end(0)).strip
-        append(tail, row, @stack.size) unless tail.empty?
+        statement(tail, row) unless tail.empty?
         if closer
           @ends[@stack.pop] = @lines.size
-          append("end", row, depth)
+          append("end", row, @stack.size)
+          remainder = text.byte_slice(closer.byte_end(0)).strip
+          statement(remainder, row) unless remainder.empty?
         end
       else
         append(text, row, depth)

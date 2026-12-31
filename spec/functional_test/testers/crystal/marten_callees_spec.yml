@@ -1,5 +1,5 @@
 fixture: fixtures/crystal/marten_callees/
-counts: {techs: 1, endpoints: 6}
+counts: {techs: 1, endpoints: 7}
 options:
   include_callee: true
   only_techs: "crystal_marten"
@@ -42,3 +42,8 @@ endpoints:
       - {name: "MacroService.call", line: 4}
       - {name: "MacroPresenter.render", line: 5}
       - {name: "respond", line: 5}
+  - url: "/api/users"
+    method: "POST"
+    callees:
+      - {name: "UserCreator.create", line: 9}
+      - {name: "respond", line: 10}

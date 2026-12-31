@@ -16,20 +16,27 @@ class Noir::PhpJsonBody
   private alias Call = Noir::PhpBlockParser::Call
   private alias History = Hash(Tuple(Int32, String), Array(Tuple(Int32, Value)))
 
-  STREAM = %r{php://input}i
+  STREAM    = %r{php://input}i
+  CANDIDATE = /php:\/\/input|\b(?:file_get_contents|fopen|readfile|file)\s*\(/i
 
   # Avoid constructing a block tree and collecting calls for comments,
   # examples inside larger strings and inline HTML.
   def self.stream_literal?(lexer : Noir::PhpLexer) : Bool
     lexer.spans.any? do |kind, start, stop|
-      kind == :string && stop - start == "php://input".size + 2 &&
-        lexer.source((start + 1)...(stop - 1)).matches?(STREAM)
+      next false unless kind == :string
+      quote = lexer.source_char(start)
+      raw = lexer.source((start + 1)...(stop - 1))
+      next false if quote == '"' && PhpString.interpolated?(raw)
+      decoded = PhpString.decode_utf8(raw, quote, source_ascii: lexer.ascii?)
+      !!decoded && decoded.compare("php://input", case_insensitive: true) == 0
     end
   end
 
   # The first four captures match PhpInput's JSON access pattern. A closing
   # parenthesis instead of a variable can be an inline json_decode(...)[key].
-  EVENT = /(?:(?<!\$)\$(\w+)|\))\s*(?:#{JSON_ACCESS}|(=(?![=>])\s*))|(?<!\$)\b(?i:(unset|array_key_exists|key_exists|property_exists))\s*\(/
+  EVENT = /(?:(?<!\$)\$([\w\x{80}-\x{10ffff}]+)|\))\s*(?:#{JSON_ACCESS}|(=(?![=>])\s*))|(?<!\$)\b(?i:(unset|fclose|array_key_exists|key_exists|property_exists))\s*\(/
+
+  EVENT_ASCII = Regex.new(EVENT.source.gsub("\\x{80}-\\x{10ffff}", ""))
 
   getter positions = [] of Int32
   @calls = {} of Int32 => Call
@@ -44,13 +51,31 @@ class Noir::PhpJsonBody
       start = @parser.function_start(call) || next
       case call.name.downcase
       when "file_get_contents", "fopen", "readfile", "file"
-        filename = @parser.literal(call.argument(0, "filename")) || next
+        filename = @parser.route_literal(call.argument(0, "filename"), interpolation: false) || next
         next unless filename.compare("php://input", case_insensitive: true) == 0
+        if call.name.compare("fopen", case_insensitive: true) == 0
+          mode = @parser.static_literal(call.argument(1, "mode"))
+          next if mode && !mode.starts_with?('r')
+        end
         @positions << start
       when "json_decode"
         input = call.argument(0, "json") || next
-        @decodes[call.stop] = input
-      when "trim", "ltrim", "rtrim", "stream_get_contents"
+        group_start = @parser.function_start(call) || call.start
+        stop = call.stop
+        loop do
+          @decodes[stop] = input
+          before = group_start - 1
+          while before >= 0 && @masked[before].ascii_whitespace?
+            before -= 1
+          end
+          after = skip_input_space(@masked, stop)
+          break unless before >= 0 && @masked[before] == '(' && @parser.close_of(before) == after
+          outer = @parser.calls.bsearch { |candidate| candidate.open >= before }
+          break if outer && outer.open == before
+          group_start = before
+          stop = after + 1
+        end
+      when "trim", "ltrim", "rtrim", "stream_get_contents", "fread", "fgets"
         # Only follow calls that can return the input bytes.
       else
         next
@@ -71,7 +96,7 @@ class Noir::PhpJsonBody
     locals = shared ? @shared : History.new
     names = Set(String).new
     deleted = nil
-    input_matches(code, EVENT, offset) do |match, pos, stop|
+    input_matches(code, EVENT, offset, EVENT_ASCII) do |match, pos, stop|
       next if @masked[pos].whitespace?
       next if member_access?(@masked, pos)
       if function = match[6]?
@@ -85,6 +110,13 @@ class Noir::PhpJsonBody
               targets << target.begin
             end
           end
+        elsif function.compare("fclose", case_insensitive: true) == 0
+          call = @parser.calls.bsearch { |candidate| candidate.start >= pos }
+          if call && call.start == pos && @parser.function_start(call) && (arg = call.argument(0, "stream"))
+            if variable = @parser.simple_variable(@parser.ungroup(arg))
+              assign(variable, call.stop...call.stop, locals, pos)
+            end
+          end
         elsif name = checked_key(pos, locals)
           names << name
         end
@@ -96,12 +128,19 @@ class Noir::PhpJsonBody
         if variable = match[1]?
           next unless lookup(variable, locals, pos).decoded?
           next if deleted.try(&.includes?(pos))
-          after = skip_input_space(@masked, stop)
-          next if @masked[after]? == '[' && !subscript_read_end(@parser, after)
         else
-          input = @decodes[pos + 1]? || next
-          next unless resolve(input, locals, pos).raw?
+          if input = @decodes[pos + 1]?
+            next unless resolve(input, locals, pos).raw?
+          elsif open = @parser.open_of(pos)
+            outer = @parser.calls.bsearch { |candidate| candidate.open >= open }
+            next if outer && outer.open == open
+            next unless resolve((open + 1)...pos, locals, pos).decoded?
+          else
+            next
+          end
         end
+        after = skip_input_space(@masked, stop)
+        next if @masked[after]? == '[' && !subscript_read_end(@parser, after)
         if name = json_access_name(match)
           names << name
         end
@@ -161,7 +200,11 @@ class Noir::PhpJsonBody
 
   private def mentions?(span : Span?, name : String) : Bool
     return false unless span
-    names = @captures[span.begin] ||= @masked[span].join.scan(/\$(\w+)/).map(&.[1]).to_set
+    names = @captures[span.begin] ||= begin
+      captured = Set(String).new
+      @parser.each_declared_variable(span) { |variable| captured << variable }
+      captured
+    end
     names.includes?(name)
   end
 
@@ -178,7 +221,7 @@ class Noir::PhpJsonBody
 
   private def resolve(span : Span, locals : History, pos : Int32, depth : Int32 = 0) : Value
     return Value::Other if depth > 16
-    span = @parser.ungroup(span)
+    span = @parser.ungroup(@parser.trimmed(span))
     return Value::Other if span.empty?
     if @masked[span.begin] == '$'
       variable = @parser.simple_variable(span) || return Value::Other
@@ -194,17 +237,17 @@ class Noir::PhpJsonBody
       Value::Handle
     else
       argument = case name
-                 when "json_decode"         then "json"
-                 when "stream_get_contents" then "stream"
-                 else                            "string"
+                 when "json_decode"                           then "json"
+                 when "stream_get_contents", "fread", "fgets" then "stream"
+                 else                                              "string"
                  end
       arg = call.argument(0, argument) || return Value::Other
       input = resolve(arg, locals, pos, depth + 1)
       case name
-      when "json_decode"            then input.raw? ? Value::Decoded : Value::Other
-      when "stream_get_contents"    then input.handle? ? Value::Raw : Value::Other
-      when "trim", "ltrim", "rtrim" then input.raw? ? Value::Raw : Value::Other
-      else                               Value::Other
+      when "json_decode"                           then input.raw? ? Value::Decoded : Value::Other
+      when "stream_get_contents", "fread", "fgets" then input.handle? ? Value::Raw : Value::Other
+      when "trim", "ltrim", "rtrim"                then input.raw? ? Value::Raw : Value::Other
+      else                                              Value::Other
       end
     end
   end

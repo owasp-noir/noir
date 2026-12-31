@@ -1,15 +1,22 @@
 require "./php_block_parser"
+require "./php_string"
 
 # Calls use the same character offsets and delimiter table as declarations,
 # arrays and closures. No dependency on an analyzer or the filesystem.
 class Noir::PhpBlockParser
   alias Span = Range(Int32, Int32)
-  record Argument, name : String?, value : Span
+  record Argument, name : String?, value : Span, unpacked : Bool = false
   record Call, receiver : String, operator : String, name : String, start : Int32,
     open : Int32, stop : Int32, args : Array(Argument) do
     def argument(position : Int32, *names : String) : Span?
-      args.find { |arg| names.includes?(arg.name) }.try(&.value) ||
-        args[position]?.try { |arg| arg.value unless arg.name }
+      if named = args.find { |arg| names.includes?(arg.name) }
+        return named.value
+      end
+      args.each_with_index do |arg, index|
+        break if index > position
+        return if arg.unpacked
+      end
+      args[position]?.try { |arg| arg.value unless arg.name }
     end
   end
 
@@ -73,50 +80,82 @@ class Noir::PhpBlockParser
   # and '/prefix/' . '/suffix' do not resolve to a literal.
   def literal(span : Span?) : String?
     return unless span && span.end >= span.begin + 2
+    if @m[span.begin].downcase(:ascii) == 'b' && @lexer.source_char(span.begin + 1).in?('\'', '"')
+      span = (span.begin + 1)...span.end
+    end
     spans = @lexer.spans
     idx = spans.bsearch_index { |(_, start, _)| start >= span.begin } || return
     kind, start, stop = spans[idx]
     return unless kind == :string && start == span.begin && stop == span.end
     quote = @lexer.source_char(start)
     return unless @lexer.source_char(stop - 1) == quote
-    text((start + 1)...(stop - 1))
+    PhpString.decode_utf8(text((start + 1)...(stop - 1)), quote, source_ascii: @lexer.ascii?)
+  end
+
+  def static_literal(span : Span?) : String?
+    return unless span && span.end >= span.begin + 2
+    first = span.begin
+    first += 1 if @m[first]?.try(&.downcase(:ascii)) == 'b'
+    return if @lexer.source_char(first) == '"' && PhpString.interpolated?(text(span))
+    literal(span)
   end
 
   # Only route arguments accept concatenations. Consume the entire expression
   # so a dynamic suffix cannot turn a path into a shorter, static endpoint.
-  def route_literal(span : Span?) : String?
+  def route_literal(span : Span?, *, interpolation : Bool = true) : String?
     return unless span
+    while @m[span.begin]? == '(' && close_of(span.begin) == span.end - 1
+      stop = trim_blank(span.begin + 1, span.end - 1)
+      span = skip_blank(span.begin + 1, stop)...stop
+    end
     pos = span.begin
-    parts = String::Builder.new
+    parts = nil.as(String::Builder?)
     loop do
-      index = @lexer.spans.bsearch_index { |(_, start, _)| start >= pos } || return
+      token = pos
+      token += 1 if @m[token]?.try(&.downcase(:ascii)) == 'b' && @lexer.source_char(token + 1).in?('\'', '"')
+      index = @lexer.spans.bsearch_index { |(_, start, _)| start >= token } || return
       kind, start, stop = @lexer.spans[index]
-      return unless kind == :string && start == pos && stop <= span.end
-      return literal(span) if start == span.begin && stop == span.end
-      value = literal(start...stop) || return
-      return if @lexer.source_char(start) == '"' && value.matches?(/\$(?:\w|\{)/)
-      parts << value
+      return unless kind == :string && start == token && stop <= span.end
+      dynamic = @lexer.source_char(start) == '"' && PhpString.interpolated?(text(start...stop))
+      return if dynamic && !interpolation
+      return literal(span) if pos == span.begin && stop == span.end
+      value = literal(pos...stop) || return
+      return if dynamic
+      (parts ||= String::Builder.new) << value
       pos = skip_blank(stop, span.end)
       break if pos == span.end
       return unless @m[pos] == '.'
       pos = skip_blank(pos + 1, span.end)
     end
-    parts.to_s
+    parts.try(&.to_s)
+  end
+
+  # Grouping preserves a value; casts can change it.
+  private def grouped(span : Span) : Span
+    while @m[span.begin]? == '(' && close_of(span.begin) == span.end - 1
+      stop = trim_blank(span.begin + 1, span.end - 1)
+      span = skip_blank(span.begin + 1, stop)...stop
+    end
+    span
   end
 
   def array_body(span : Span) : Span?
+    span = grouped(span)
     pos = span.begin
-    pos = skip_blank(pos + 5, span.end) if kw?(pos, "array")
-    if @m[pos]?.in?('[', '(') && close_of(pos) == span.end - 1
+    legacy = kw?(pos, "array")
+    pos = skip_blank(pos + 5, span.end) if legacy
+    if @m[pos]? == (legacy ? '(' : '[') && close_of(pos) == span.end - 1
       (pos + 1)...(span.end - 1)
     end
   end
 
   def entries(span : Span?) : Array(ArrayEntry)
     if span
+      span = grouped(span)
       pos = span.begin
-      pos = skip_blank(pos + 5, span.end) if kw?(pos, "array")
-      if @m[pos]?.in?('[', '(') && close_of(pos) == span.end - 1
+      legacy = kw?(pos, "array")
+      pos = skip_blank(pos + 5, span.end) if legacy
+      if @m[pos]? == (legacy ? '(' : '[') && close_of(pos) == span.end - 1
         return array_entries(pos) || [] of ArrayEntry
       end
     end
@@ -127,8 +166,7 @@ class Noir::PhpBlockParser
   # string tokens, so text inside comments and quoted examples is inert.
   def keyed_array(key : String) : Span?
     @lexer.spans.each do |kind, start, stop|
-      next unless kind == :string && stop - start == key.size + 2
-      next unless text((start + 1)...(stop - 1)) == key
+      next unless kind == :string && static_literal(start...stop) == key
       arrow = skip_blank(stop, @size)
       next unless @m[arrow]? == '=' && @m[arrow + 1]? == '>'
       first = skip_blank(arrow + 2, @size)
@@ -142,18 +180,26 @@ class Noir::PhpBlockParser
   def fields(span : Span?) : Hash(String, String)
     result = {} of String => String
     entries(span).each do |entry|
-      key = literal(entry.key) || next
-      value = literal(entry.value) || next
-      result[key] ||= value
+      key = static_literal(entry.key)
+      unless key
+        # An unknown named key or spread may overwrite any earlier field.
+        result.clear if entry.key || text(entry.value).starts_with?("...")
+        next
+      end
+      if value = static_literal(entry.value)
+        result[key] = value
+      else
+        result.delete(key)
+      end
     end
     result
   end
 
   def strings(span : Span?) : Array(String)
-    if value = literal(span)
+    if value = static_literal(span)
       [value]
     else
-      entries(span).compact_map { |item| literal(item.value) }
+      entries(span).compact_map { |item| static_literal(item.value) }
     end
   end
 
@@ -161,18 +207,24 @@ class Noir::PhpBlockParser
     return unless span
     pos = callable_start(span.begin, span.end) || return
     node = code_unit_at(pos) || return
-    node if node.start == pos && (node.kind.closure? || node.kind.arrow_fn?)
+    node if node.start == pos && (node.kind.closure? || node.kind.arrow_fn?) &&
+            trim_blank(pos, node.stop) == span.end
   end
 
   # A possible built-in is a bare function or an explicitly global one.
   # collect_calls starts on the identifier, after any namespace separator.
   def function_start(call : Call) : Int32?
     return unless call.operator.empty?
+    return if call.args.size == 1 && text(call.args.first.value) == "..."
     pos = call.start
     return if pos > 0 && @m[pos - 1] == '$'
-    return pos unless pos > 0 && @m[pos - 1] == '\\'
-    return if pos > 1 && (ident_char?(@m[pos - 2]) || @m[pos - 2] == '\\')
-    pos - 1
+    if pos > 0 && @m[pos - 1] == '\\'
+      return if pos > 1 && (ident_char?(@m[pos - 2]) || @m[pos - 2] == '\\')
+      pos -= 1
+    end
+    before = trim_blank(0, pos)
+    return if before >= 3 && kw?(before - 3, "new")
+    pos
   end
 
   # A simple variable on the left of an assignment to this call.
@@ -226,6 +278,11 @@ class Noir::PhpBlockParser
     text(start...span.end) if word_end(start) == span.end
   end
 
+  def trimmed(span : Span) : Span
+    stop = trim_blank(span.begin, span.end)
+    skip_blank(span.begin, stop)...stop
+  end
+
   # Strip grouping and casts that preserve first-level field names.
   def ungroup(span : Span) : Span
     start, stop = span.begin, span.end
@@ -246,7 +303,12 @@ class Noir::PhpBlockParser
   def key_after(stop : Int32) : String?
     pos = skip_blank(stop, @size)
     return unless @m[pos]? == '[' && (close = close_of(pos))
-    literal(skip_blank(pos + 1, close)...trim_blank(pos + 1, close))
+    after = skip_blank(close + 1, @size)
+    while @m[after]? == '[' && (nested = close_of(after))
+      after = skip_blank(nested + 1, @size)
+    end
+    return if @m[after]? == '=' && !@m[after + 1]?.in?('=', '>')
+    static_literal(skip_blank(pos + 1, close)...trim_blank(pos + 1, close))
   end
 
   private def member_operator(stop : Int32) : String?
@@ -289,10 +351,25 @@ class Noir::PhpBlockParser
           start -= 1
         end
         start -= 1 if start > 0 && @m[start - 1] == '$'
-        if start >= 7 && @m[start - 1] == '>' && text((start - 7)...start) == "$this->"
-          start -= 7
+        loop do
+          before_receiver = trim_blank(0, start)
+          previous_op = member_operator(before_receiver) || break
+          last = trim_blank(0, before_receiver - previous_op.bytesize)
+          first = last
+          while first > 0 && (ident_char?(@m[first - 1]) || @m[first - 1] == '\\')
+            first -= 1
+          end
+          first -= 1 if first > 0 && @m[first - 1] == '$'
+          break if first == last
+          start = first
         end
-        receiver = text(start...receiver_end)
+        receiver = if (start...receiver_end).any? { |pos| @m[pos].ascii_whitespace? }
+                     String.build(receiver_end - start) do |io|
+                       (start...receiver_end).each { |pos| io << @m[pos] unless @m[pos].ascii_whitespace? }
+                     end
+                   else
+                     text(start...receiver_end)
+                   end
       else
         next if keyword_boundary?(start) && NON_CALLS.includes?(name.downcase)
         # A declaration may return by reference: function &name(...).
@@ -311,7 +388,8 @@ class Noir::PhpBlockParser
             first = skip_blank(colon + 1, last)
           end
         end
-        args << Argument.new(key, first...last)
+        unpacked = @m[first]? == '.' && @m[first + 1]? == '.' && @m[first + 2]? == '.'
+        args << Argument.new(key, first...last, unpacked)
       end
       result << Call.new(receiver, operator, name, start, open, close + 1, args)
     end

@@ -40,7 +40,7 @@ server = HTTP::Server.new do |context|
     context.response.print "created #{name}"
   end
 
-  # param accesses after the last route (attach via last_endpoint heuristic)
+  # Unconditional input reads apply to every route in this handler.
   page = context.request.query_params["page"]?
   token = context.request.headers["X-API-KEY"]?
   sess = context.request.cookies["session"]?

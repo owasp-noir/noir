@@ -158,3 +158,106 @@ describe "PHP attribute arguments" do
     positional.should eq([%q("/path")])
   end
 end
+
+describe "PHP call boundary regressions" do
+  it "rejects builtin-shaped constructors while keeping global function calls" do
+    parser = Noir::PhpBlockParser.new(%q(new file_get_contents('php://input'); new \json_decode($x); \file_get_contents('php://input');), php_mode: true)
+    parser.calls.map { |call| !!parser.function_start(call) }.should eq([false, false, true])
+  end
+end
+
+describe "PHP call boundary regressions" do
+  it "does not treat first-class callable syntax as a builtin invocation" do
+    parser = Noir::PhpBlockParser.new(%q($reader = file_get_contents(...); file_get_contents(...$args);), php_mode: true)
+    parser.calls.map { |call| !!parser.function_start(call) }.should eq([false, true])
+  end
+end
+
+describe "PHP call boundary regressions" do
+  it "keeps explicit named values after unpacking and refuses guessed positions" do
+    parser = Noir::PhpBlockParser.new(%q(f(...$args, pattern: '/fixed')), php_mode: true)
+    call = parser.calls.first
+    call.argument(0, "key").should be_nil
+    call.argument(1, "other").should be_nil
+    parser.literal(call.argument(0, "pattern")).should eq("/fixed")
+  end
+end
+
+describe "PHP call boundary regressions" do
+  it "does not use a closure that is only the prefix of another expression" do
+    parser = Noir::PhpBlockParser.new(%q(f(function () {} . '/suffix', function () {} /* end */)), php_mode: true)
+    call = parser.calls.first
+    parser.closure(call.args.first.value).should be_nil
+    parser.closure(call.args.last.value).should_not be_nil
+  end
+end
+
+describe "PHP call boundary regressions" do
+  it "does not read ordinary grouping as an array" do
+    parser = Noir::PhpBlockParser.new(%q(f((resolve()), array('yes'), ['ok'])), php_mode: true)
+    call = parser.calls.first
+    parser.array_body(call.args.first.value).should be_nil
+    parser.entries(call.args.first.value).should be_empty
+    parser.strings(call.args[1].value).should eq(["yes"])
+    parser.strings(call.args[2].value).should eq(["ok"])
+  end
+end
+
+describe "PHP call boundary regressions" do
+  it "reads arrays inside grouping without accepting array casts" do
+    parser = Noir::PhpBlockParser.new(%q(f((['GET']), ((array('POST'))), (array) $dynamic)), php_mode: true)
+    parser.calls.first.args.map { |arg| parser.strings(arg.value) }.should eq([["GET"], ["POST"], [] of String])
+  end
+end
+
+describe "PHP call boundary regressions" do
+  it "keeps PHP's last value for duplicate literal array keys" do
+    parser = Noir::PhpBlockParser.new(%q(['url' => '/old', 'url' => '/new']), php_mode: true)
+    parser.fields(0...parser.lexer.masked.size).should eq({"url" => "/new"})
+  end
+end
+
+describe "PHP call boundary regressions" do
+  it "drops a literal value overwritten by a dynamic expression" do
+    parser = Noir::PhpBlockParser.new(%q(['url' => '/stale', 'url' => $dynamic, 'verb' => 'POST']), php_mode: true)
+    parser.fields(0...parser.lexer.masked.size).should eq({"verb" => "POST"})
+  end
+end
+
+describe "PHP call boundary regressions" do
+  it "keeps only fields established after an unknown key or spread" do
+    parser = Noir::PhpBlockParser.new(%q(f(['url' => '/stale', ...$options, 'verb' => 'GET'], ['url' => '/old', $key => '/unknown', 'url' => '/sure'])), php_mode: true)
+    call = parser.calls.first
+    parser.fields(call.args[0].value).should eq({"verb" => "GET"})
+    parser.fields(call.args[1].value).should eq({"url" => "/sure"})
+  end
+end
+
+describe "PHP call boundary regressions" do
+  it "does not mistake a static or nested property for a local router" do
+    parser = Noir::PhpBlockParser.new(%q(Config::$app->get('/x'); $container->app->post('/y'); $this->request->get('q');), php_mode: true)
+    parser.calls.map(&.receiver).should eq(["Config::$app", "$container->app", "$this->request"])
+  end
+end
+
+describe "PHP input expression regressions" do
+  it "does not raise for a missing value at the end of a configuration array" do
+    parser = Noir::PhpBlockParser.new(%q(['url' => ]), php_mode: true)
+    parser.fields(0...parser.lexer.masked.size).should be_empty
+    parser.static_literal(parser.lexer.masked.size...parser.lexer.masked.size).should be_nil
+  end
+end
+
+describe "PHP complete receiver trivia" do
+  it "canonicalizes comments and spacing within property receivers" do
+    parser = Noir::PhpBlockParser.new(%q(\Yii /* framework */ :: $app -> request /* accessor */ -> get('page')), php_mode: true)
+    parser.calls.first.receiver.should eq("\\Yii::$app->request")
+  end
+end
+
+describe "PHP call-result subscript reads" do
+  it "ignores writes while keeping updates, comparisons and object dereferences" do
+    parser = Noir::PhpBlockParser.new(%q(f()['local'] = 1; g()['counter'] += 1; h()['parent']['child'] = 1; j()['object']->value = 1; k()['id'] === 1;), php_mode: true)
+    parser.calls.map { |call| parser.key_after(call.stop) }.should eq([nil, "counter", nil, "object", "id"])
+  end
+end

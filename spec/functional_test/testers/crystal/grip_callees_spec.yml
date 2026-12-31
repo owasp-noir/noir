@@ -21,6 +21,8 @@ endpoints:
       - {name: "context.json", line: 15}
   - url: "/api/items"
     method: "POST"
+    params:
+      - {name: "content", type: "json"}
     callees:
       - {name: "PayloadBuilder.from", line: 19}
       - {name: "context.fetch_json_params", line: 19}
