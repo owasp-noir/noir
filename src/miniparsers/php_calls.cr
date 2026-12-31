@@ -5,12 +5,18 @@ require "./php_string"
 # arrays and closures. No dependency on an analyzer or the filesystem.
 class Noir::PhpBlockParser
   alias Span = Range(Int32, Int32)
-  record Argument, name : String?, value : Span
+  record Argument, name : String?, value : Span, unpacked : Bool = false
   record Call, receiver : String, operator : String, name : String, start : Int32,
     open : Int32, stop : Int32, args : Array(Argument) do
     def argument(position : Int32, *names : String) : Span?
-      args.find { |arg| names.includes?(arg.name) }.try(&.value) ||
-        args[position]?.try { |arg| arg.value unless arg.name }
+      if named = args.find { |arg| names.includes?(arg.name) }
+        return named.value
+      end
+      args.each_with_index do |arg, index|
+        break if index > position
+        return if arg.unpacked
+      end
+      args[position]?.try { |arg| arg.value unless arg.name }
     end
   end
 
@@ -333,7 +339,8 @@ class Noir::PhpBlockParser
             first = skip_blank(colon + 1, last)
           end
         end
-        args << Argument.new(key, first...last)
+        unpacked = @m[first]? == '.' && @m[first + 1]? == '.' && @m[first + 2]? == '.'
+        args << Argument.new(key, first...last, unpacked)
       end
       result << Call.new(receiver, operator, name, start, open, close + 1, args)
     end

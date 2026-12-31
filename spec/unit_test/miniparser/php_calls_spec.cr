@@ -172,3 +172,13 @@ describe "PHP call boundary regressions" do
     parser.calls.map { |call| !!parser.function_start(call) }.should eq([false, true])
   end
 end
+
+describe "PHP call boundary regressions" do
+  it "keeps explicit named values after unpacking and refuses guessed positions" do
+    parser = Noir::PhpBlockParser.new(%q(f(...$args, pattern: '/fixed')), php_mode: true)
+    call = parser.calls.first
+    call.argument(0, "key").should be_nil
+    call.argument(1, "other").should be_nil
+    parser.literal(call.argument(0, "pattern")).should eq("/fixed")
+  end
+end
