@@ -9,6 +9,14 @@ private def method_scope_keys(body : String)
 end
 
 describe "JavaScript method scope syntax" do
+  it "keeps request method overrides conservative through grouped targets" do
+    check = "if (req.method === 'POST') { req.query.post; } else { req.query.get; }"
+    method_scope_keys("(req).method = 'GET'; #{check}")
+      .should eq({"GET" => ["post", "get"], "POST" => ["post", "get"]})
+    method_scope_keys("(req)['method'] = 'GET'; #{check}")
+      .should eq({"GET" => ["post", "get"], "POST" => ["post", "get"]})
+  end
+
   it "skips unreachable conjunction operands and branches for other methods" do
     method_scope_keys("if (req.method === 'POST' && req.query.enabled) { req.query.post; } else { req.query.other; }")
       .should eq({"GET" => ["other"], "POST" => ["enabled", "post", "other"]})

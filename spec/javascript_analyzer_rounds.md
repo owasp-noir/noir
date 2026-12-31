@@ -46,3 +46,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 37 | fix(javascript): resolve request method references from AST | Method scope focused examples passed |
 | 38 | fix(javascript): follow renamed request method aliases | Method scope focused examples passed |
 | 39 | fix(javascript): scope method conjunction branches | Method scope focused examples passed |
+| 40 | fix(javascript): recognize grouped request method writes | Method scope focused examples passed |

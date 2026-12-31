@@ -130,14 +130,15 @@ module Noir
       TS.walk(body) do |node|
         next unless TS.node_type(node).in?("assignment_expression", "augmented_assignment_expression", "update_expression")
         target = TS.field(node, "left") || TS.field(node, "argument") || next
+        target = TS.unwrap_expression(target)
         case TS.node_type(target)
         when "identifier"
           reassigned = true if text(target) == request
         when "member_expression"
-          object = TS.field(target, "object")
+          object = TS.field(target, "object").try { |expr| TS.unwrap_expression(expr) }
           reassigned = true if object && text(object) == request && TS.field(target, "property").try { |key| text(key) == "method" }
         when "subscript_expression"
-          if TS.field(target, "object").try { |obj| text(obj) == request }
+          if TS.field(target, "object").try { |obj| text(TS.unwrap_expression(obj)) == request }
             key = TS.field(target, "index").try { |index| JSStaticString.value(index, @source) }
             reassigned = true if !key || key == "method"
           end
