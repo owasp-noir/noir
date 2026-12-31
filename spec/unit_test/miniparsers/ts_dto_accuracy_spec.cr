@@ -394,4 +394,15 @@ describe "TypeScript DTO accuracy" do
       Noir::TsDtoResolver.new { |_| fake }.fields("Input", "dto.ts").should be_nil
     end
   end
+
+  it "keeps wide DTO schema field collection linear in allocations" do
+    fields = (0...1200).map { |i| "f#{i}: z.string()" }.join(',')
+    source = "const Input = z.object({#{fields}})"
+    before = GC.stats.total_bytes
+    result = Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").not_nil!
+    result.size.should eq(1200)
+    result.first.should eq("f0")
+    result.last.should eq("f1199")
+    (GC.stats.total_bytes - before).should be < 2 * 1024 * 1024
+  end
 end

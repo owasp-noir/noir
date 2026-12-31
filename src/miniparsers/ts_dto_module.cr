@@ -547,12 +547,19 @@ module Noir
             TreeSitter.each_named_arg(node) do |pair|
               if TreeSitter.node_type(pair) == "spread_element"
                 source = TreeSitter.first_named_arg(pair) || return
-                shape += raw_shape(source, depth + 1) || return
+                spread = raw_shape(source, depth + 1) || return
+                shape.fields.concat(spread.fields)
+                shape.bases.concat(spread.bases)
+                shape.wrappers.concat(spread.wrappers)
+                shape.members.merge!(spread.members)
               else
                 key = TreeSitter.field(pair, "key") || pair
-                shape += Shape.new([property_name(key) || return])
+                shape.fields << (property_name(key) || return)
               end
             end
+            shape.fields.uniq!
+            shape.bases.uniq!
+            shape.wrappers.uniq!
             @raw_shapes[node.id] = shape
           ensure
             @active_raw_shapes.delete(node.id)
