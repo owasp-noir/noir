@@ -13,4 +13,9 @@ describe "TypeScript DTO accuracy" do
     source = %q(class Input { ['x-id']: string; [('x-tag' as const)]: string; own: number; })
     Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(%w[x-id x-tag own])
   end
+
+  it "normalizes numeric property names to their runtime keys" do
+    source = "class Input { [42]: string; 0x10: string; 1_000: string; 1e2: string; 1.5: string; }"
+    Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(%w[42 16 1000 100 1.5])
+  end
 end

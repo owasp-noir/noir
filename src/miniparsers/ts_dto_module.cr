@@ -310,15 +310,31 @@ module Noir
 
       private def property_name(key : Node) : String?
         case TreeSitter.node_type(key)
-        when "property_identifier", "shorthand_property_identifier", "number"
+        when "property_identifier", "shorthand_property_identifier"
           text(key)
+        when "number"
+          numeric_key(text(key))
         when "string"
           TreeSitter.decode_string_literal(key, @source)
         when "computed_property_name"
           TreeSitter.first_named_arg(key).try do |expr|
             expr = TreeSitter.unwrap_expression(expr)
-            TreeSitter.node_type(expr) == "string" ? TreeSitter.decode_string_literal(expr, @source) : @literal_keys[text(expr)]?
+            TreeSitter.node_type(expr).in?("string", "number") ? property_name(expr) : @literal_keys[text(expr)]?
           end
+        end
+      end
+
+      private def numeric_key(raw : String) : String?
+        value = raw.delete('_')
+        if value.starts_with?("0x") || value.starts_with?("0X")
+          value[2..].to_i64?(16).try(&.to_s)
+        elsif value.starts_with?("0o") || value.starts_with?("0O")
+          value[2..].to_i64?(8).try(&.to_s)
+        elsif value.starts_with?("0b") || value.starts_with?("0B")
+          value[2..].to_i64?(2).try(&.to_s)
+        elsif number = value.to_f64?
+          return unless number.finite? && number.abs <= 9_007_199_254_740_991
+          number == number.trunc ? number.to_i64.to_s : number.to_s
         end
       end
 
