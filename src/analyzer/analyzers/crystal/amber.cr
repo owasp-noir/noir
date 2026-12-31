@@ -77,12 +77,14 @@ module Analyzer::Crystal
       include_callee = callees_needed?
       actions = include_callee ? collect_controller_actions(source, path) : Hash(String, Array(Noir::CrystalCalleeExtractor::Entry)).new
       last_endpoint = Endpoint.new("", "")
+      active_route_finish = -1
 
       # Stack of `{prefix, finish}` for open `routes "/scope"`/`namespace`
       # blocks. The path scope is the concatenation of every open prefix.
       scope_stack = [] of NamedTuple(prefix: String, finish: Int32)
 
       lines.each_with_index do |line, index|
+        last_endpoint = Endpoint.new("", "") if index >= active_route_finish
         stripped = Noir::CrystalCalleeExtractor.strip_comment(line)
 
         # Open a scope block (routes-with-scope or namespace).
@@ -122,6 +124,7 @@ module Analyzer::Crystal
           end
           endpoints << endpoint
           last_endpoint = endpoint
+          active_route_finish = source.ends[index]? || index + 1
         end
 
         unless last_endpoint.method.empty?
@@ -271,12 +274,6 @@ module Analyzer::Crystal
     private def controller_action_key(controller : String, action : String) : String
       "#{controller}##{action}"
     end
-
-    # Amber prefers `verb "/path", Controller, :action`. One combined
-    # PCRE2 scan replaces the previous 8 sequential controller-form
-    # scans; on miss, the shared simple-route helper covers the
-    # controller-less fallback (another single scan). Was 16 unguarded
-    # `.scan` calls per source line.
 
     AMBER_REQUEST_ACCESSORS = {
       "params"                  => "query",

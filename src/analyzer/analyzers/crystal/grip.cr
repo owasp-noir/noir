@@ -13,11 +13,6 @@ module Analyzer::Crystal
       ["grip"]
     end
 
-    # One combined PCRE2 scan replaces the previous 7 sequential per-verb
-    # matchers. Grip requires whitespace after the verb (`get "/x"`, not
-    # `get("/x")`) — the `\s+` keeps that shape, so `input "/x"` still
-    # cannot be read as `put "/x"`.
-
     SCOPE_OPEN_RE = /^(\s*)scope\s+['"](.+?)['"].*\bdo\b/
 
     def analyze_file(path : String) : Array(Endpoint)
@@ -30,9 +25,11 @@ module Analyzer::Crystal
       include_callee = callees_needed?
       actions = include_callee ? collect_controller_actions(source, path) : Hash(String, Array(Noir::CrystalCalleeExtractor::Entry)).new
       last_endpoint = Endpoint.new("", "")
+      active_route_finish = -1
       scope_stack = [] of NamedTuple(prefix: String, finish: Int32)
 
       lines.each_with_index do |line, index|
+        last_endpoint = Endpoint.new("", "") if index >= active_route_finish
         # Open a scope block, recording its closing statement.
         if line.includes?("scope") && (scope_match = line.match(SCOPE_OPEN_RE))
           scope_stack << {prefix: scope_match[2], finish: source.ends[index]? || lines.size}
@@ -56,6 +53,7 @@ module Analyzer::Crystal
           end
           endpoints << endpoint
           last_endpoint = endpoint
+          active_route_finish = source.ends[index]? || index + 1
         end
 
         # Parse parameters
@@ -72,6 +70,8 @@ module Analyzer::Crystal
             resolve_crystal_controller_params(inputs, target[0], target[1]).each { |param| ws_endpoint.push_param(param) }
           end
           endpoints << ws_endpoint
+          last_endpoint = ws_endpoint
+          active_route_finish = source.ends[index]? || index + 1
         end
       end
 

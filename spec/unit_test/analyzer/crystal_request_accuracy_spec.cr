@@ -519,3 +519,48 @@ describe "Crystal accuracy regressions" do
     Analyzer::Crystal::Lucky.new(options).line_to_endpoint(%q(trace "/owner's" do)).url.should eq "/owner's"
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "bounds Amber and Grip inline request attribution to their own routes" do
+    with_crystal_accuracy_file(<<-'SOURCE') do |path|
+    require "amber"
+    get "/amber" do
+      params.query["inside"]
+    end
+    params.query["outside"]
+    SOURCE
+      endpoint = Analyzer::Crystal::Amber.new(create_test_options).analyze_file(path).first
+      endpoint.params.map(&.name).should eq ["inside"]
+    end
+    with_crystal_accuracy_file(<<-'SOURCE') do |path|
+    get "/grip" do
+      context.fetch_query_params["inside"]
+    end
+    context.fetch_query_params["outside"]
+    SOURCE
+      endpoint = Analyzer::Crystal::Grip.new(create_test_options).analyze_file(path).first
+      endpoint.params.map(&.name).should eq ["inside"]
+    end
+  end
+end
+
+describe "Crystal accuracy regressions" do
+  it "ends HTTP branch inputs without losing reads after nested guards" do
+    with_crystal_accuracy_file(<<-'SOURCE') do |path|
+    HTTP::Server.new do |context|
+      if context.request.path == "/users"
+        if enabled
+          log()
+        end
+        context.request.query_params["inside"]
+      else
+        context.request.query_params["fallback"]
+      end
+      context.request.query_params["outside"]
+    end
+    SOURCE
+      endpoint = Analyzer::Crystal::Http.new(create_test_options).analyze_file(path).first
+      endpoint.params.map(&.name).should eq ["inside", "outside"]
+    end
+  end
+end

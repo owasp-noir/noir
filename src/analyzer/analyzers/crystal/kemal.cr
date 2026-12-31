@@ -55,7 +55,7 @@ module Analyzer::Crystal
       parents = {} of String => Array(Tuple(String, String)),
       prefixes = {} of String => String
 
-    # Router constants' wiring per Kemal project (see `project_key_for`).
+    # Router constants' wiring per Kemal project (see `crystal_project_key_for`).
     # Only constants: a local or instance variable's name means nothing in
     # another file.
     @project_wiring = {} of String => Wiring
@@ -89,9 +89,6 @@ module Analyzer::Crystal
       end
     end
 
-    # The Kemal project a file belongs to: its nearest enclosing kemal
-    # `shard.yml`, else its scan base. Two apps under one `-b` both name
-    # their router `API`; keying on the base let each read the other's mounts.
     private def read_router_wiring(line : String, wiring : Wiring, constants_only : Bool = false) : Nil
       if line.includes?("mount")
         if match = line.match(MOUNT_PATTERN)
@@ -336,10 +333,6 @@ module Analyzer::Crystal
       line.gsub(/\{\{\s*(\w+)\s*\}\}/) { |whole| macro_vars[$~[1]]? || whole }
     end
 
-    # Match the receiver and key together. Checking only that a marker
-    # occurs in code and splitting at its first occurrence can take a key
-    # from a documentation string earlier on the same line.
-    # `env.params.query.fetch_all("page")` / `env.params.body.fetch("name", "")`.
     DEF_LINE_RE = /^\s*(?:(?:private|protected)\s+)?def\b/
     # The block argument a route hands its handler: `do |ctx|`, `{ |ctx| … }`.
     # The last one: `ws "/s" do |socket, ctx|` passes the context second.

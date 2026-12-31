@@ -75,3 +75,4 @@ Each round records a distinct change or regression investigation and its passing
 | 67 | Apply the shared multiline lexer to direct callee extraction while preserving physical source rows. | 69 examples, 0 failures, 0 errors |
 | 68 | Classify generic Amber params reads against route slots while preserving explicit query reads. | 55 examples, 0 failures, 0 errors |
 | 69 | Remove obsolete regex tables and route extra verbs through the same quote-safe literal parser. | 56 examples, 0 failures, 0 errors |
+| 70 | Bound inline and conditional inputs; share unconditional HTTP handler inputs across its routes and retain nested-guard/websocket reads. | 58 examples, 0 failures, 0 errors |
