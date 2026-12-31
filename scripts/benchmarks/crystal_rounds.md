@@ -64,3 +64,4 @@ Each round records a distinct change or regression investigation and its passing
 | 56 | Prevent receiver suffixes and nested objects from impersonating the HTTP handler context. | 44 examples, 0 failures, 0 errors |
 | 57 | Retain TRACE, CONNECT and QUERY only when the handler explicitly dispatches those methods. | 45 examples, 0 failures, 0 errors |
 | 58 | Slice resource/action positions instead of deleting every same-named namespace segment. | 46 examples, 0 failures, 0 errors |
+| 59 | Preserve the final e in house/response/case while handling es plurals such as status and class. | 47 examples, 0 failures, 0 errors |

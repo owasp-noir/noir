@@ -405,3 +405,14 @@ describe "Crystal accuracy regressions" do
     harness.infer_route("nested_route do", "Teams::Teams::Users::Show").should eq({"GET", "/teams/teams/:team_id/users/:user_id"})
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "singularizes regular Lucky resources ending in se" do
+    harness = LuckyRouteAccuracyHarness.new(create_test_options)
+    harness.singularize("houses").should eq "house"
+    harness.singularize("responses").should eq "response"
+    harness.singularize("cases").should eq "case"
+    harness.singularize("statuses").should eq "status"
+    harness.singularize("classes").should eq "class"
+  end
+end

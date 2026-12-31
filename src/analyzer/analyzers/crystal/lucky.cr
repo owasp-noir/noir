@@ -148,7 +148,8 @@ module Analyzer::Crystal
       return word if word.empty?
       if word.ends_with?("ies")
         "#{word[0..-4]}y"
-      elsif word.ends_with?("ses") || word.ends_with?("xes") || word.ends_with?("zes") ||
+      elsif word.ends_with?("sses") || word.in?("statuses", "buses", "aliases", "gases") ||
+            word.ends_with?("xes") || word.ends_with?("zes") ||
             word.ends_with?("ches") || word.ends_with?("shes")
         word[0..-3]
       elsif word.ends_with?("s") && !word.ends_with?("ss")
