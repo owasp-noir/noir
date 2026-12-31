@@ -16,3 +16,11 @@ describe "Crystal accuracy regressions" do
     Noir::CrystalLexer.code_position?(source, source.rindex("get").not_nil!).should be_true
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "masks the remainder of an unterminated multiline string" do
+    lines = [] of String
+    Noir::CrystalLexer.each_statement_line("note = \"unfinished\nget '/ghost' do\nend") { |line, _| lines << line }
+    lines.join.should_not contain("ghost")
+  end
+end
