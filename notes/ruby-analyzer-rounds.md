@@ -7,15 +7,16 @@ Branch: `improve/ruby-analyzer-80-rounds`.
 
 A round investigates one distinct behavior with a named regression and an
 explicit expected input set. Related rounds share implementation commits
-and compiler invocations. There are 100 numbered rounds below, followed by
+and compiler invocations. There are 105 numbered rounds below, followed by
 40 additional review regressions and resource measurements.
 
-The identical 100 examples ran against the baseline in a separate checkout:
-76 failed and 24 passed (the first 80: 60 failures; the next 20: 16 failures).
-All 100 pass on the branch. The 24 passing controls
+The identical 105 examples ran against the baseline in a separate checkout:
+79 failed and 26 passed (the first 80: 60 failures; the next 20: 16 failures;
+the final five: three failures).
+All 105 pass on the branch. The 26 passing controls
 check conservative inference, shadowing, arity, input provenance and output
-deduplication. Baseline classifications: 50 FN, 23 FP, 3 with both, and
-24 passing controls. FP means an extra field or field type; FN means a missing
+deduplication. Baseline classifications: 51 FN, 25 FP, 3 with both, and
+26 passing controls. FP means an extra field or field type; FN means a missing
 field or field type. This selected corpus does not estimate project-wide
 precision or recall. Numbered baseline cases use the existing
 `RubyRequestExtractor.extract_rack(source)` API and compare sorted input
@@ -125,12 +126,18 @@ No application code or interpolation is executed.
 | 98 | Rejects excessive predicate arguments hidden in a splat | FP | Pass |
 | 99 | Keeps an unknown leading splat position uncertain | Pass | Pass |
 | 100 | Bounds large expansions and keeps analyzing later statements | FN | Pass |
+| 101 | Declares a modifier assignment before its if condition | Pass | Pass |
+| 102 | Declares a modifier assignment before its unless condition | Pass | Pass |
+| 103 | Declares a modifier assignment before its while condition | FP | Pass |
+| 104 | Declares a modifier assignment before its until condition | FP | Pass |
+| 105 | Keeps an initialized helper local through a modifier declaration | FN | Pass |
 
 The examples live in
 [`ruby_input_control_flow_spec.cr`](../spec/unit_test/miniparser/ruby_input_control_flow_spec.cr),
 [`ruby_input_loop_values_spec.cr`](../spec/unit_test/miniparser/ruby_input_loop_values_spec.cr)
 [`ruby_input_wrappers_spec.cr`](../spec/unit_test/miniparser/ruby_input_wrappers_spec.cr)
-and [`ruby_input_splat_spec.cr`](../spec/unit_test/miniparser/ruby_input_splat_spec.cr).
+[`ruby_input_splat_spec.cr`](../spec/unit_test/miniparser/ruby_input_splat_spec.cr),
+and [`ruby_input_modifier_spec.cr`](../spec/unit_test/miniparser/ruby_input_modifier_spec.cr).
 
 ## Additional review
 
@@ -139,6 +146,9 @@ rescue clauses; conditions reassigned by their selected arm; return values
 captured before subsequent writes; truthy joins of different request hashes;
 unknown JSON truth; indexed for targets; comments in argument lists; and
 preservation of index-before-accessor ordering after online deduplication.
+Direct modifier assignments declare new helper-named locals before their
+guards; initialized locals retain their existing values. Parenthesized
+leading assignments are handled without moving preceding expressions.
 Stream descriptions and unsupported stream string coercions do not inherit
 body provenance; conversions of completed String reads still do.
 Grape and Hanami explicitly identify helper methods, while custom request
@@ -202,15 +212,15 @@ each input root, result ownership, unrelated substrings, and handler shadows.
 
 ## Validation
 
-- Numbered corpus: baseline 76 failures / 24 passing controls; branch 100 passes.
-- Added unit examples: 140 (100 numbered + 40 supplemental review checks).
-- Final Ruby/Roda parser selection (`292765800`): 406 examples, zero failures/errors.
+- Numbered corpus: baseline 79 failures / 26 passing controls; branch 105 passes.
+- Added unit examples: 145 (105 numbered + 40 supplemental review checks).
+- Final Ruby/Roda parser selection (`aa9fae4e7`): 411 examples, zero failures/errors.
 - Full local suite: `NOIR_SPEC_JOBS=1 just test-compact` at `dd1d620cb`, before
-  the final stream-description and performance follow-ups: 48,295 runner + 2,570 component +
+  the final stream-description, performance, and modifier follow-ups: 48,295 runner + 2,570 component +
   13,774 core examples = 64,639, zero failures/errors/pending.
-- The final follow-ups were checked by the 406-example parser selection,
+- The final follow-ups were checked by the 411-example parser selection,
   full lint, and a fresh compact CLI build.
-- Fresh CLI at `292765800`: four Ruby fixtures match exactly seven routes and
+- Fresh CLI at `aa9fae4e7`: four Ruby fixtures match exactly seven routes and
   20 fields; Crystal smoke returns 136 endpoints as valid JSON, with no stderr.
 - Final `just check`: zero issues. `git diff --check`
   is clean.
@@ -222,6 +232,8 @@ partitions. The PR's standard CI checks the final merge tree with current main.
 
 Compared code: `c0932b9b6` → `292765800`. Times are milliseconds;
 negative time deltas are faster. Allocation deltas refer to GC bytes.
+The final modifier-guard correctness follow-up is not included in this
+measurement revision; modifier declarations are absent from these workloads.
 
 | Workload | Cache | Baseline ms | Branch ms | Time Δ | Baseline GC bytes | Branch GC bytes | Allocation Δ |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
