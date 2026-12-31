@@ -1,0 +1,431 @@
+fixture: fixtures/python/aiohttp_key_expressions/
+counts:
+  techs: 1
+  endpoints: 82
+endpoints:
+- url: /keys/0
+  method: GET
+  params:
+  - name: page_size
+    type: query
+- url: /keys/1
+  method: GET
+  params:
+  - name: page_size
+    type: query
+- url: /keys/2
+  method: GET
+  params:
+  - name: page_size
+    type: query
+- url: /keys/3
+  method: GET
+  params:
+  - name: page-_size
+    type: query
+- url: /keys/4
+  method: GET
+  params:
+  - name: page-_size
+    type: query
+- url: /keys/5
+  method: GET
+  params:
+  - name: page-_size
+    type: query
+- url: /keys/6
+  method: GET
+  params:
+  - name: page_size
+    type: query
+- url: /keys/7
+  method: GET
+  params:
+  - name: page_size
+    type: query
+- url: /keys/8
+  method: GET
+  params:
+  - name: page_size
+    type: query
+- url: /keys/9
+  method: GET
+  params:
+  - name: page-size
+    type: query
+- url: /keys/10
+  method: GET
+  params:
+  - name: page-size
+    type: query
+- url: /keys/11
+  method: GET
+  params:
+  - name: page-size
+    type: query
+- url: /keys/12
+  method: GET
+  params:
+  - name: page_size
+    type: query
+- url: /keys/13
+  method: GET
+  params:
+  - name: page_size
+    type: query
+- url: /keys/14
+  method: GET
+  params:
+  - name: page_size
+    type: query
+- url: /keys/15
+  method: GET
+  params:
+  - name: a_b-end
+    type: query
+- url: /keys/16
+  method: GET
+  params:
+  - name: a_b-end
+    type: query
+- url: /keys/17
+  method: GET
+  params:
+  - name: a_b-end
+    type: query
+- url: /keys/18
+  method: GET
+  params:
+  - name: p
+    type: query
+- url: /keys/19
+  method: GET
+  params:
+  - name: p
+    type: query
+- url: /keys/20
+  method: GET
+  params:
+  - name: p
+    type: query
+- url: /keys/21
+  method: GET
+  params:
+  - name: 색
+    type: query
+- url: /keys/22
+  method: GET
+  params:
+  - name: 색
+    type: query
+- url: /keys/23
+  method: GET
+  params:
+  - name: 색
+    type: query
+- url: /keys/24
+  method: GET
+  params:
+  - name: e
+    type: query
+- url: /keys/25
+  method: GET
+  params:
+  - name: e
+    type: query
+- url: /keys/26
+  method: GET
+  params:
+  - name: e
+    type: query
+- url: /keys/27
+  method: GET
+  params:
+  - name: page
+    type: query
+- url: /keys/28
+  method: GET
+  params:
+  - name: page
+    type: query
+- url: /keys/29
+  method: GET
+  params:
+  - name: page
+    type: query
+- url: /keys/30
+  method: GET
+  params:
+  - name: page
+    type: query
+- url: /keys/31
+  method: GET
+  params:
+  - name: page
+    type: query
+- url: /keys/32
+  method: GET
+  params:
+  - name: page
+    type: query
+- url: /keys/33
+  method: GET
+  params:
+  - name: page
+    type: query
+- url: /keys/34
+  method: GET
+  params:
+  - name: page
+    type: query
+- url: /keys/35
+  method: GET
+  params:
+  - name: page
+    type: query
+- url: /keys/36
+  method: GET
+  params:
+  - name: page
+    type: query
+- url: /keys/37
+  method: GET
+  params:
+  - name: page
+    type: query
+- url: /keys/38
+  method: GET
+  params:
+  - name: page
+    type: query
+- url: /keys/39
+  method: GET
+  params:
+  - name: page
+    type: query
+- url: /keys/40
+  method: GET
+  params:
+  - name: page
+    type: query
+- url: /keys/41
+  method: GET
+  params:
+  - name: page
+    type: query
+- url: /keys/42
+  method: GET
+  params:
+  - name: size
+    type: query
+- url: /keys/43
+  method: GET
+  params:
+  - name: size
+    type: query
+- url: /keys/44
+  method: GET
+  params:
+  - name: size
+    type: query
+- url: /keys/45
+  method: GET
+  params:
+  - name: 검색
+    type: query
+- url: /keys/46
+  method: GET
+  params:
+  - name: 검색
+    type: query
+- url: /keys/47
+  method: GET
+  params:
+  - name: 검색
+    type: query
+- url: /keys/48
+  method: GET
+  params:
+  - name: \page
+    type: query
+- url: /keys/49
+  method: GET
+  params:
+  - name: \page
+    type: query
+- url: /keys/50
+  method: GET
+  params:
+  - name: \page
+    type: query
+- url: /keys/51
+  method: GET
+  params:
+  - name: 'line
+
+      page'
+    type: query
+- url: /keys/52
+  method: GET
+  params:
+  - name: 'line
+
+      page'
+    type: query
+- url: /keys/53
+  method: GET
+  params:
+  - name: 'line
+
+      page'
+    type: query
+- url: /keys/54
+  method: GET
+  params:
+  - name: '{page}'
+    type: query
+- url: /keys/55
+  method: GET
+  params:
+  - name: '{page}'
+    type: query
+- url: /keys/56
+  method: GET
+  params:
+  - name: '{page}'
+    type: query
+- url: /keys/57
+  method: GET
+  params:
+  - name: page_size
+    type: query
+- url: /keys/58
+  method: GET
+  params:
+  - name: page_size
+    type: query
+- url: /keys/59
+  method: GET
+  params:
+  - name: page_size
+    type: query
+- url: /keys/60
+  method: GET
+  params:
+  - name: page
+    type: query
+- url: /keys/61
+  method: GET
+  params:
+  - name: page
+    type: query
+- url: /keys/62
+  method: GET
+  params:
+  - name: page
+    type: query
+- url: /keys/63
+  method: GET
+  params:
+  - name: page-size
+    type: query
+- url: /keys/64
+  method: GET
+  params:
+  - name: page-size
+    type: query
+- url: /keys/65
+  method: GET
+  params:
+  - name: page-size
+    type: query
+- url: /keys/66
+  method: GET
+  params:
+  - name: page
+    type: query
+- url: /keys/67
+  method: GET
+  params:
+  - name: page
+    type: query
+- url: /keys/68
+  method: GET
+  params:
+  - name: page
+    type: query
+- url: /keys/69
+  method: GET
+  params:
+  - name: page_size
+    type: query
+- url: /keys/70
+  method: GET
+  params:
+  - name: page_size
+    type: query
+- url: /keys/71
+  method: GET
+  params:
+  - name: page_size
+    type: query
+- url: /keys/72
+  method: GET
+  params:
+  - name: quote'page
+    type: query
+- url: /keys/73
+  method: GET
+  params:
+  - name: quote'page
+    type: query
+- url: /keys/74
+  method: GET
+  params:
+  - name: quote'page
+    type: query
+- url: /keys/75
+  method: GET
+  params:
+  - name: 'line
+
+      page'
+    type: query
+- url: /keys/76
+  method: GET
+  params:
+  - name: 'line
+
+      page'
+    type: query
+- url: /keys/77
+  method: GET
+  params:
+  - name: 'line
+
+      page'
+    type: query
+- url: /keys/78
+  method: GET
+  params:
+  - name: 'line
+
+      page'
+    type: query
+- url: /keys/79
+  method: GET
+  params:
+  - name: 'line
+
+      page'
+    type: query
+- url: /keys/80
+  method: GET
+  params:
+  - name: 'line
+
+      page'
+    type: query
+- url: /keys/namespace-object
+  method: GET
+  params: []
