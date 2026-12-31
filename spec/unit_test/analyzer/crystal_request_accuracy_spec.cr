@@ -475,3 +475,11 @@ describe "Crystal accuracy regressions" do
     params.map(&.name).should eq ["user-id", "scope:name"]
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "indexes controller methods after a large ordinary body" do
+    body = "value = 1\n" * 1000
+    source = Noir::CrystalSourceIndex.new("class Users\n def show\n#{body} end\n def create\n save()\n end\nend")
+    Noir::CrystalDefinitionIndex.new(source).entries.map(&.name).should eq ["show", "create"]
+  end
+end

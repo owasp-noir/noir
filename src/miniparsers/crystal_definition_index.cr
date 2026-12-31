@@ -17,7 +17,8 @@ module Noir
           scopes.pop
         end
         content = line.lstrip
-        if declaration = content.match(NAMESPACE)
+        declaration = content.match(NAMESPACE) if content.starts_with?("class ") || content.starts_with?("module ") || content.starts_with?("struct ") || content.starts_with?("abstract ")
+        if declaration
           name = declaration[2]
           if name.starts_with?("::")
             name = name[2..]
@@ -25,7 +26,7 @@ module Noir
             name = "#{parent[:name]}::#{name}"
           end
           scopes << {name: name, kind: declaration[1], finish: source.ends[index]? || source.lines.size}
-        elsif (scope = scopes.last?) && (method = content.match(METHOD)) && source.ends.has_key?(index)
+        elsif (scope = scopes.last?) && source.ends.has_key?(index) && (method = content.match(METHOD))
           @entries << Entry.new(scope[:name], method[2], scope[:kind], index, !method[1]?.nil?)
         end
       end
