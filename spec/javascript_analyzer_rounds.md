@@ -74,3 +74,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 65 | perf(javascript): skip literal-only request key parses | Method scope focused examples passed |
 | 66 | test(javascript): cover convex static strings | convex_static_strings functional checks passed |
 | 67 | test(javascript): cover hapi static strings | hapi_static_strings functional checks passed |
+| 68 | test(javascript): cover elysia static strings | elysia_static_strings functional checks passed |
