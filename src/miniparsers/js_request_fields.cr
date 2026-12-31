@@ -42,7 +42,7 @@ module Noir
     SIGNED_COOKIE    = /\G\s*(?:\?\.\s*)?\(\s*[\w$]+\s*,\s*(?:[\w$]+(?:\s*\.\s*[\w$]+)*|'[^'\\]*'|"[^"\\]*")\s*([,)])/
     TYPED_ASSIGN     = /\G:[^=;]+=/
     CONTINUATION     = /\G\s*(?:[.\[(]|\?\.)/
-    IDENTIFIER       = /[\p{L}\p{Nl}_$][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}$\x{200c}\x{200d}]*/
+    IDENTIFIER       = /(?!\x{2e2f})[\p{L}\p{Nl}_$\x{1885}\x{1886}\x{2118}\x{212e}\x{309b}\x{309c}](?:(?!\x{2e2f})[\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}$\x{b7}\x{387}\x{1369}-\x{1371}\x{19da}\x{200c}\x{200d}\x{30fb}\x{ff65}])*/
     WHOLE_IDENTIFIER = /\A#{IDENTIFIER}\z/
     BINDING          = /\A\s*(#{IDENTIFIER}|\d+)\s*(?=[:=]|\z)/
     RENAMED          = /\G:\s*(\{|#{IDENTIFIER})/
