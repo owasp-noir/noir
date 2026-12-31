@@ -90,6 +90,10 @@ class Noir::PhpBlockParser
   # so a dynamic suffix cannot turn a path into a shorter, static endpoint.
   def route_literal(span : Span?) : String?
     return unless span
+    while @m[span.begin]? == '(' && close_of(span.begin) == span.end - 1
+      stop = trim_blank(span.begin + 1, span.end - 1)
+      span = skip_blank(span.begin + 1, stop)...stop
+    end
     pos = span.begin
     parts = String::Builder.new
     loop do

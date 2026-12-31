@@ -76,3 +76,10 @@ describe "PHP static value regressions" do
     parser.calls.first.args.map { |arg| parser.route_literal(arg.value) }.should eq(["/$name/x", nil])
   end
 end
+
+describe "PHP static value regressions" do
+  it "unwraps grouped routes without accepting casts or dynamic suffixes" do
+    parser = Noir::PhpBlockParser.new(%q(f((('/one')), ('/a' . '/b'), ('/x' . $id), (array) '/bad')), php_mode: true)
+    parser.calls.first.args.map { |arg| parser.route_literal(arg.value) }.should eq(["/one", "/a/b", nil, nil])
+  end
+end
