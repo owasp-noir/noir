@@ -8,3 +8,10 @@ describe "Crystal accuracy regressions" do
     reads.map(&.kind).should eq ["query", "query"]
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "supports legacy single quoted request keys" do
+    reads = Noir::CrystalRequestExtractor.extract(%q(params.query['q']), {"params.query" => "query"})
+    reads.map(&.name).should eq ["q"]
+  end
+end

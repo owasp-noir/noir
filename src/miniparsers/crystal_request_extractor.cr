@@ -3,14 +3,14 @@ module Noir::CrystalRequestExtractor
 
   record Access, name : String, kind : String
 
-  READ = /(\w+(?:\.\w+)*)\["([^"]+)"\]/
+  READ = /(\w+(?:\.\w+)*)\[(?:"([^"]+)"|'([^']+)')\]/
 
   # The adapter supplies its exact request accessors and parameter kinds.
   def extract(source : String, accessors : Hash(String, String)) : Array(Access)
     result = [] of Access
     source.scan(READ) do |match|
       next unless kind = accessors[match[1]]?
-      result << Access.new(match[2], kind)
+      result << Access.new(match[2]? || match[3], kind)
     end
     result
   end
