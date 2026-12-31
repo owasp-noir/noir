@@ -336,6 +336,11 @@ module Noir
           member_shape(node)
         when "parenthesized_type", "array_type", "readonly_type"
           TreeSitter.first_named_arg(node).try { |child| type_shape(child, depth + 1) }
+        when "union_type"
+          parts = [] of Node
+          TreeSitter.each_named_arg(node) { |part| parts << part unless nullish_type?(part) }
+          return unless parts.size == 1
+          type_shape(parts.first, depth + 1)
         when "intersection_type"
           shape = Shape.new
           TreeSitter.each_named_arg(node) { |part| shape += type_shape(part, depth + 1) || return }
@@ -343,6 +348,14 @@ module Noir
         when "type_identifier", "nested_type_identifier", "generic_type"
           expression(node, depth + 1)
         end
+      end
+
+      private def nullish_type?(node : Node, depth : Int32 = 0) : Bool
+        return false if depth > 32
+        if TreeSitter.node_type(node) == "parenthesized_type"
+          return TreeSitter.first_named_arg(node).try { |part| nullish_type?(part, depth + 1) } || false
+        end
+        text(node).in?("null", "undefined")
       end
 
       private def member_shape(body : Node) : Shape?
@@ -780,7 +793,7 @@ module Noir
             keys = type_keys(parts[1], depth + 1) || return
             return type_shape(parts[0], depth + 1).try &.select_keys(keys, key == "Pick")
           end
-          if key.in?("Array", "ReadonlyArray", "Readonly")
+          if key.in?("Array", "ReadonlyArray", "Readonly", "NonNullable")
             args = TreeSitter.field(node, "type_arguments") || return
             item = TreeSitter.first_named_arg(args) || return
             return type_shape(item, depth + 1)

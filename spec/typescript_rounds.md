@@ -71,3 +71,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 62 | unwrap DTO wrapper and factory results | Assertions and parentheses preserve wrapper results and returned classes; 56 examples, 0 failures, 0 errors, 0 pending. |
 | 63 | reject reassigned DTO wrapper parameters | Initializer assignments cannot prove transparent schema wrappers; 57 examples, 0 failures, 0 errors, 0 pending. |
 | 64 | reject asynchronous DTO factory guesses | Promises are not immediate schema values or constructable DTO classes; 58 examples, 0 failures, 0 errors, 0 pending. |
+| 65 | retain DTO shapes behind nullish types | A single known object alternative survives nullish and NonNullable wrappers; 59 examples, 0 failures, 0 errors, 0 pending. |

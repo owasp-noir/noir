@@ -476,4 +476,12 @@ describe "TypeScript DTO accuracy" do
     factory = "async function make() { class Page { wrong: string } return Page; } class Input extends make() {}"
     Noir::TsDtoResolver.new { |_| factory }.fields("Input", "dto.ts").should be_nil
   end
+
+  it "retains a single object shape behind nullish and NonNullable wrappers" do
+    source = "interface Item { id: string } type Input = Item | null | undefined; type Present = NonNullable<Item | (null)>;"
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Input", "dto.ts").should eq(["id"])
+    resolver.fields("Present", "dto.ts").should eq(["id"])
+    resolver.fields("Item | External | null", "dto.ts").should be_nil
+  end
 end
