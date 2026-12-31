@@ -46,6 +46,10 @@ class Noir::PhpJsonBody
       when "file_get_contents", "fopen", "readfile", "file"
         filename = @parser.route_literal(call.argument(0, "filename"), interpolation: false) || next
         next unless filename.compare("php://input", case_insensitive: true) == 0
+        if call.name.compare("fopen", case_insensitive: true) == 0
+          mode = @parser.static_literal(call.argument(1, "mode"))
+          next if mode && !mode.starts_with?('r')
+        end
         @positions << start
       when "json_decode"
         input = call.argument(0, "json") || next

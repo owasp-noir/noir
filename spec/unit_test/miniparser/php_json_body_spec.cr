@@ -240,3 +240,9 @@ describe "PHP JSON flow regressions" do
     php_body_keys(%q($raw = file_get_contents('php:' . '//input'); echo json_decode($raw)->id; echo json_decode(file_get_contents('php://input' . $suffix))->wrong;)).should eq(["id"])
   end
 end
+
+describe "PHP JSON flow regressions" do
+  it "does not propagate request streams opened for writing" do
+    php_body_keys(%q($bad = fopen('php://input', 'wb'); echo json_decode(stream_get_contents($bad))->wrong; $good = fopen('php://input', 'rb'); echo json_decode(stream_get_contents($good))->id;)).should eq(["id"])
+  end
+end
