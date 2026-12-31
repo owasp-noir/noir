@@ -21,7 +21,7 @@ module Noir::PhpNames
     scopes = [] of Bool
     blocked = 0
     cursor = 0
-    content.scan(/(?:\A|(?<=[;\n{}]))\s*use\s+((?:[^;{}]|\{[^{}]*\})+);/i) do |declaration|
+    content.scan(/(?:\A|(?<=[;\n{}]))\s*use\s+(?:((?:[A-Za-z_\\]|[^\x00-\x7f])(?:[\w\\]|[^\x00-\x7f])*)(?:\s+as\s+((?:[A-Za-z_]|[^\x00-\x7f])(?:\w|[^\x00-\x7f])*))?\s*;|((?:[^;{}]|\{[^{}]*\})+);)/i) do |declaration|
       start = offsets ? offsets.begin(declaration) : declaration.byte_begin(0)
       while cursor < start
         case chars[cursor]
@@ -35,10 +35,14 @@ module Noir::PhpNames
         cursor += 1
       end
       next if blocked > 0
+      if name = declaration[1]?
+        imports[declaration[2]? || short_name(name)] = name
+        next
+      end
       # A comma separates imports only outside a grouped prefix.
       first = 0
       depth = 0
-      body = declaration[1]
+      body = declaration[3]
       body.each_char_with_index do |char, index|
         depth += 1 if char == '{'
         depth -= 1 if char == '}'
