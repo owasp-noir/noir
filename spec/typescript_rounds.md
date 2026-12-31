@@ -84,3 +84,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 75 | keep merged DTO dictionaries opaque | An unresolved interface declaration cannot be replaced by a partial reopened shape; 66 examples, 0 failures, 0 errors, 0 pending. |
 | 76 | cover cross-file DTO precision in NestJS | Registered project imports retain defaults, projected schemas, and metadata; 67 examples, 0 failures, 0 errors, 0 pending. |
 | 77 | add reproducible analyzer microbenchmarks | Five JSON samples per case validate output counts before reporting costs; 67 examples, 0 failures, 0 errors, 0 pending. |
+| 78 | bound DTO namespace reference traversal | Deep generated namespace chains terminate without recursive stack growth; 68 examples, 0 failures, 0 errors, 0 pending. |

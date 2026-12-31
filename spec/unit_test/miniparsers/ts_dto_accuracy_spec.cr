@@ -566,4 +566,15 @@ describe "TypeScript DTO accuracy" do
       Noir::JSHandlerResolver.reset
     end
   end
+
+  it "bounds deeply nested namespace references without recursive stack growth" do
+    deep = (0...4096).map { |i| "N#{i}" }.join('.')
+    resolver = Noir::TsDtoResolver.new { |_| "type Input = #{deep};" }
+    resolver.fields("Input", "dto.ts").should be_nil
+    normal = (0...32).map { |i| "N#{i}" }.join('.')
+    schema = Noir::TsTypeSchema.parse(normal, Set(String).new) do |name|
+      ParamSchema.new("string") if name == normal
+    end
+    schema.not_nil!.data_type.should eq("string")
+  end
 end

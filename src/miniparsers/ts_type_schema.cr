@@ -18,16 +18,23 @@ module Noir::TsTypeSchema
   end
 
   def self.reference_name(node : Node, source : String) : String?
-    case Noir::TreeSitter.node_type(node)
-    when "identifier", "type_identifier", "property_identifier"
-      Noir::TreeSitter.node_text(node, source)
-    when "nested_type_identifier", "member_expression"
-      base = Noir::TreeSitter.field(node, "module") || Noir::TreeSitter.field(node, "object") || return
-      member = Noir::TreeSitter.field(node, "name") || Noir::TreeSitter.field(node, "property") || return
-      left = reference_name(base, source) || return
-      right = reference_name(member, source) || return
-      "#{left}.#{right}"
+    parts = [] of String
+    64.times do
+      case Noir::TreeSitter.node_type(node)
+      when "identifier", "type_identifier", "property_identifier"
+        parts << Noir::TreeSitter.node_text(node, source)
+        return parts.reverse!.join('.')
+      when "nested_type_identifier", "nested_identifier", "member_expression"
+        base = Noir::TreeSitter.field(node, "module") || Noir::TreeSitter.field(node, "object") || return
+        member = Noir::TreeSitter.field(node, "name") || Noir::TreeSitter.field(node, "property") || return
+        return unless Noir::TreeSitter.node_type(member).in?("identifier", "type_identifier", "property_identifier")
+        parts << Noir::TreeSitter.node_text(member, source)
+        node = base
+      else
+        return
+      end
     end
+    nil
   end
 
   def self.numeric_literal(raw : String) : (Int64 | Float64)?
