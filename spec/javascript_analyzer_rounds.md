@@ -1,6 +1,8 @@
 # JavaScript analyzer improvement rounds
 
-Base: `c0932b9b6e3e55d3e08ece9abee50c5b56829230` (`origin/main`).
+Initial baseline: `c0932b9b6e3e55d3e08ece9abee50c5b56829230` (`origin/main` at branch creation).
+
+Rebased onto `a8acf2691c1dcf5d89d298e586c68a94ee80090f` before the PR. The standalone benchmark kernels and their dependencies are unchanged by the upstream language/framework updates.
 
 Each numbered round records a separate, tested improvement and an English commit.
 Focused checks run during development; full build, suite and lint run before the PR.
@@ -80,6 +82,7 @@ Focused checks run during development; full build, suite and lint run before the
 | 71 | test(javascript): cover nextjs method strings | nextjs_method_strings functional checks passed |
 | 72 | test(javascript): cover netlify static strings | netlify_static_strings functional checks passed |
 | 73 | fix(javascript): align Fetch query key decoding | 23 HTTP and Fetch extractor examples passed |
+| 74 | test(javascript): cover vercel request strings | vercel_request_strings functional checks passed |
 | 75 | test(javascript): cover cloudflare request strings | cloudflare_request_strings functional checks passed |
 | 76 | test(javascript): cover astro export strings | astro_export_strings functional checks passed |
 | 77 | test(javascript): cover sveltekit export strings | sveltekit_export_strings functional checks passed |
@@ -92,7 +95,72 @@ Focused checks run during development; full build, suite and lint run before the
 | 84 | test(javascript): cover nextjs request key constants | nextjs_request_key_constants functional checks passed |
 | 85 | fix(javascript): preserve Unicode query key spacing | 24 HTTP and Fetch extractor examples passed |
 | 86 | fix(javascript): track request method aliases before scoping | 13 method scope examples passed |
-| 74 | test(javascript): cover vercel request strings | vercel_request_strings functional checks passed |
 | 87 | test(javascript): cover positional regex path params | 1 fixture count check and 3 regex endpoint checks passed |
 | 88 | perf(javascript): use cheap request marker checks | 87 request field and key examples passed |
 | 89 | perf(javascript): reduce config prefilter work | 53 config extractor examples and targeted lint passed |
+| 90 | perf(javascript): add reproducible analyzer comparisons | 18 paired workloads, 31 samples per process, 11 exact accuracy cases passed |
+
+## Accuracy comparison
+
+The unchanged `scripts/javascript_accuracy_probe.cr` was compiled at the base and candidate revisions. These 11 selected regressions are an exact-result comparison, not a precision/recall estimate for arbitrary projects. An incorrect replacement can count as both an extra and a missing result. The config probe uses `resolved_string` when available and the base `string` API otherwise, following the Convex adapter's routing behavior.
+
+| Case | Base extra | Base missing | Candidate extra | Candidate missing |
+| --- | ---: | ---: | ---: | ---: |
+| `numeric_keys` | 0 | 2 | 0 | 0 |
+| `identity_escapes` | 0 | 1 | 0 | 0 |
+| `unicode_spaces` | 0 | 1 | 0 | 0 |
+| `invalid_identifier` | 1 | 0 | 0 | 0 |
+| `dynamic_config` | 1 | 0 | 0 | 0 |
+| `surrogate_path` | 1 | 1 | 0 | 0 |
+| `computed_keys` | 0 | 1 | 0 | 0 |
+| `overwritten_path` | 1 | 0 | 0 | 0 |
+| `reversed_method` | 2 | 0 | 0 | 0 |
+| `unrelated_method` | 2 | 0 | 0 | 0 |
+| `method_conjunction` | 2 | 0 | 0 | 0 |
+| **Total** | 10 | 6 | 0 | 0 |
+
+## Performance comparison
+
+Measured on the same Linux environment (4 CPU quota, 16 GiB memory limit), Crystal 1.22.0, release builds with `--release --no-debug --link-flags=-Wl,--no-export-dynamic`. Both revisions use identical benchmark sources. The baseline is the `origin/main` revision above; the candidate includes the final production changes through `a242eb2b4`.
+
+After compilation and regression tests finished, four process pairs alternated base/candidate order. Each process warmed its workloads and collected 31 samples with garbage collection enabled. Benchmark processes were pinned to the same available logical CPU with `GC_MARKERS=1`. Time values are the median of four process medians; parentheses show their minimum and maximum. Use these ranges to assess local timing variation. Allocation values are the median of four process summaries (sample medians for config/request/scope, sample means for lexer). Output routes, fields and token counts match across revisions and runs. Negative deltas mean a reduction.
+
+Times are per extraction/handler for config, request and scope, and per entire source for lexer. Allocations are Crystal-managed bytes per operation; they exclude native Tree-sitter allocation and do not measure peak RSS or whole-project scan throughput.
+
+| Kernel / workload | Unit | Base time | Candidate time | Time delta | Base B/op | Candidate B/op | Allocation delta |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `config/route` | us | 25.77 (19.83-29.31) | 23.53 (21.87-27.51) | -8.7% | 1,952 | 1,616 | -17.2% |
+| `config/unrelated_100` | us | 6197 (5847-7965) | 3406 (3103-3584) | -45.0% | 1,150,500 | 126,509 | -89.0% |
+| `config/unrelated_200` | us | 1.49e+04 (1.201e+04-1.825e+04) | 8538 (6660-1.073e+04) | -42.7% | 2,297,686 | 251,350 | -89.1% |
+| `request/alias` | us | 2.06 (1.613-2.321) | 2.668 (1.702-3.199) | +29.5% | 368 | 368 | +0.0% |
+| `request/aliases_100` | us | 35.97 (20.94-38.28) | 34.66 (31.72-52.41) | -3.7% | 336 | 336 | +0.0% |
+| `request/aliases_200` | us | 56.91 (43.31-61.93) | 74.9 (57.47-100) | +31.6% | 336 | 336 | +0.0% |
+| `request/direct` | us | 0.7552 (0.4182-1.054) | 0.8092 (0.4469-1.177) | +7.1% | 144 | 144 | +0.0% |
+| `request/duplicate_100` | us | 36.52 (25.34-50.89) | 46.29 (43.38-52.21) | +26.7% | 144 | 144 | +0.0% |
+| `request/empty` | us | 0.5723 (0.4972-0.8355) | 0.8205 (0.4685-1.145) | +43.4% | 48 | 48 | +0.0% |
+| `request/mixed` | us | 3.626 (2.905-5.091) | 4.141 (2.962-5.936) | +14.2% | 528 | 528 | +0.0% |
+| `request/unicode` | us | 4.265 (3.536-5.313) | 5.131 (4.439-5.826) | +20.3% | 688 | 688 | +0.0% |
+| `lexer/ascii_routes` | ms | 13.1 (11.98-43.31) | 10 (8.169-12.74) | -23.7% | 7,204,494 | 7,204,434 | -0.0% |
+| `lexer/escaped_routes` | ms | 13.23 (11.11-18.15) | 17.11 (14.92-36.46) | +29.3% | 7,732,187 | 7,732,202 | +0.0% |
+| `lexer/long_string` | ms | 0.1682 (0.1341-0.5554) | 0.1752 (0.1218-1.499) | +4.1% | 1,000,346 | 1,000,345 | -0.0% |
+| `lexer/long_template` | ms | 7.355 (7.237-7.693) | 5.291 (4.475-17.1) | -28.1% | 1,000,543 | 1,000,543 | +0.0% |
+| `lexer/unicode_routes` | ms | 16.55 (14.31-43.2) | 16.91 (15.33-73.41) | +2.2% | 11,015,424 | 11,015,422 | -0.0% |
+| `scope/constant_header` | us | 64.91 (36.45-86.86) | 47.16 (38.49-50.44) | -27.3% | 3,525 | 3,632 | +3.0% |
+| `scope/literal_headers` | us | 23.91 (17.02-26.65) | 16.64 (10.37-22.14) | -30.4% | 602 | 608 | +1.0% |
+
+The static-config workloads include one ordinary route and an object with 100 or 200 unrelated nested properties. Early key filtering avoids decoding those unrelated values. The scope workloads contrast repeated literal header reads (which need no constant-resolution parse) with a module constant that still requires parsing. Request and lexer rows retain the existing representative workload matrix so costs of the stricter handling remain visible.
+
+Reproduction:
+
+1. Create a detached worktree at the base revision and install the same dependencies. Copy the three new scripts listed below into its `scripts/` directory without changing them; the existing request and lexer benchmark scripts are already present at the base.
+2. In each worktree, compile each script with the flags above, using separate output binaries. Run the accuracy probe once. Run each benchmark binary with argument `31` and `GC_MARKERS=1` on the same pinned logical CPU, alternating revision order across four pairs on an otherwise idle machine.
+
+```text
+scripts/javascript_accuracy_probe.cr
+scripts/javascript_static_config_benchmark.cr
+scripts/javascript_method_scope_benchmark.cr
+scripts/benchmark_js_request_fields.cr
+scripts/javascript_lexer_benchmark.cr
+```
+
+Large unrelated-config workloads reduced median time by 42.7–45.0% and managed allocation by 89.0–89.1%. The ordinary route workload used 17.2% fewer managed bytes. Request-field allocations stayed approximately flat. Several request and escaped-lexer workloads had higher timing medians; these costs and their measured ranges are retained in the table.
