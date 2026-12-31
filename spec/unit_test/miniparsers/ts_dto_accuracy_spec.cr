@@ -334,4 +334,14 @@ describe "TypeScript DTO accuracy" do
     fresh["role"][0].not_nil!.enum_values.should eq(%w[read write])
     fresh["roles"][0].not_nil!.items.not_nil!.enum_values.should eq(%w[read write])
   end
+
+  it "reuses complex member schemas without caching recursion cutoffs" do
+    source = %q(class Input { values: Array<'a' | 'b' | null> } type A = B; type B = C; type C = D; type D = E; type E = F; type F = G; type G = H; type H = I; type I = string; class Deep { a: A; i: I })
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.field_metadata("Input", "dto.ts")
+    before = GC.stats.total_bytes
+    400.times { resolver.field_metadata("Input", "dto.ts")["values"][0].not_nil!.items.not_nil!.nullable.should be_true }
+    (GC.stats.total_bytes - before).should be < 2 * 1024 * 1024
+    resolver.field_metadata("Deep", "dto.ts")["i"][0].not_nil!.data_type.should eq("string")
+  end
 end

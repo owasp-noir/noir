@@ -54,3 +54,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 45 | cache repeated DTO field expansion | Repeated deep DTO lookups allocate under 2 MiB with isolated results; 39 examples, 0 failures, 0 errors, 0 pending. |
 | 46 | reuse parsed inline DTO annotations | Known and opaque inline annotations share bounded parse caches; 40 examples, 0 failures, 0 errors, 0 pending. |
 | 47 | isolate returned DTO schema metadata | Mutating returned enum and item arrays cannot change later lookups; 41 examples, 0 failures, 0 errors, 0 pending. |
+| 48 | cache complete DTO member schemas | Complex schemas reuse parsing while recursive cutoffs remain local; 42 examples, 0 failures, 0 errors, 0 pending. |

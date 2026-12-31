@@ -12,6 +12,7 @@ module Noir
 
     CACHE_LIMIT = 512
 
+    @schemas = {} of Symbol => ParamSchema?
     @annotations = {} of Symbol => TsDtoModule::Shape?
     @field_cache = {} of Symbol => Array(String)?
     @modules = {} of String => TsDtoModule
@@ -110,7 +111,18 @@ module Noir
     end
 
     private def member_schema(type : String?, path : String, depth : Int32 = 0) : ParamSchema?
-      return if !type || depth > 8
+      return unless type
+      return read_member_schema(type, path, depth) if depth > 0
+      type = type.strip
+      key = {path, type}
+      found, cached = @mutex.synchronize { {@schemas.has_key?(key), @schemas[key]?} }
+      return cached if found
+      schema = read_member_schema(type, path, depth)
+      @mutex.synchronize { ExtractionResultCache.store_capped(@schemas, key, schema, CACHE_LIMIT) }
+    end
+
+    private def read_member_schema(type : String, path : String, depth : Int32) : ParamSchema?
+      return if depth > 8
       type = type.strip
       return ParamSchema.new(type) if type.in?("number", "string", "boolean")
       if !type.matches?(TYPE_NAME) || type.in?("true", "false", "null")
