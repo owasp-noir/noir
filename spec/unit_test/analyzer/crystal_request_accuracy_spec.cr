@@ -17,3 +17,13 @@ describe "Crystal accuracy regressions" do
     params.map { |p| {p.name, p.param_type} }.should eq [{"page", "query"}, {"name", "form"}]
   end
 end
+
+require "../../../src/analyzer/analyzers/crystal/amber"
+
+describe "Crystal accuracy regressions" do
+  it "keeps real Amber keys after documented accessors" do
+    analyzer = Analyzer::Crystal::Amber.new(create_test_options)
+    params = analyzer.line_to_params(%q(note = %q{params.query["fake"]}; params.query["q"] + params.json["name"]))
+    params.map { |p| {p.name, p.param_type} }.should eq [{"q", "query"}, {"name", "json"}]
+  end
+end

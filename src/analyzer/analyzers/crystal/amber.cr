@@ -119,11 +119,8 @@ module Analyzer::Crystal
           last_endpoint = endpoint
         end
 
-        param = line_to_param(line)
-        unless param.name.empty?
-          unless last_endpoint.method.empty?
-            last_endpoint.push_param(param)
-          end
+        unless last_endpoint.method.empty?
+          line_to_params(line).each { |param| last_endpoint.push_param(param) }
         end
 
         if (static_match = stripped.match(SERVE_STATIC_DISABLED_RE)) &&
@@ -275,62 +272,23 @@ module Analyzer::Crystal
     # `.scan` calls per source line.
     CONTROLLER_ROUTE_RE = /(?:^|[^.\w])(get|post|put|delete|patch|head|options|ws)\s*(?:\(\s*)?['"](.+?)['"]\s*,\s*\w+,\s*:\w+/
 
+    AMBER_REQUEST_ACCESSORS = {
+      "params"                  => "query",
+      "params.query"            => "query",
+      "params.json"             => "json",
+      "params.body"             => "form",
+      "request.headers"         => "header",
+      "request.cookies"         => "cookie",
+      "context.request.headers" => "header",
+      "context.request.cookies" => "cookie",
+    }
+
+    def line_to_params(content : String) : Array(Param)
+      crystal_request_params(content, AMBER_REQUEST_ACCESSORS)
+    end
+
     def line_to_param(content : String) : Param
-      content = Noir::CrystalCalleeExtractor.strip_comment(content)
-
-      # Most source lines never touch params; bail before the includes?/split
-      # chain when none of the Amber accessor prefixes appear.
-      return Param.new("", "", "") unless content.includes?("params") ||
-                                          content.includes?("request.") ||
-                                          content.includes?("context.request")
-
-      markers = ["params[", "params.query[", "params.json[", "params.body[",
-                 "request.headers[", "request.cookies[", "context.request.headers["]
-      return Param.new("", "", "") unless markers.any? { |marker| crystal_code_marker?(content, marker) }
-
-      # Amber uses params object for accessing parameters
-      if content.includes? "params["
-        param = content.split("params[")[1].split("]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "query")
-      end
-
-      # Query parameters
-      if content.includes? "params.query["
-        param = content.split("params.query[")[1].split("]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "query")
-      end
-
-      # JSON parameters
-      if content.includes? "params.json["
-        param = content.split("params.json[")[1].split("]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "json")
-      end
-
-      # Form parameters
-      if content.includes? "params.body["
-        param = content.split("params.body[")[1].split("]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "form")
-      end
-
-      # Headers
-      if content.includes? "request.headers["
-        param = content.split("request.headers[")[1].split("]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "header")
-      end
-
-      # Cookies
-      if content.includes? "request.cookies["
-        param = content.split("request.cookies[")[1].split("]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "cookie")
-      end
-
-      # Context headers access
-      if content.includes? "context.request.headers["
-        param = content.split("context.request.headers[")[1].split("]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "header")
-      end
-
-      Param.new("", "", "")
+      line_to_params(content).first? || Param.new("", "", "")
     end
 
     def line_to_endpoint(content : String) : Endpoint
