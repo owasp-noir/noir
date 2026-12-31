@@ -196,6 +196,9 @@ module Noir::CrystalLexer
       offset += 1
     end
 
+    if multiline && percent_close && last_newline > percent_start
+      multiline << {percent_start, byte_offset}
+    end
     if multiline && quote && last_newline > quote_start
       multiline << {quote_start, byte_offset}
     end

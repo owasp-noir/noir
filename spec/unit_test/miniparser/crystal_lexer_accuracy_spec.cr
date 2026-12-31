@@ -24,3 +24,11 @@ describe "Crystal accuracy regressions" do
     lines.join.should_not contain("ghost")
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "masks the remainder of an unterminated percent literal" do
+    lines = [] of String
+    Noir::CrystalLexer.each_statement_line("note = %q{unfinished\nget '/ghost' do\nend") { |line, _| lines << line }
+    lines.join.should_not contain("ghost")
+  end
+end
