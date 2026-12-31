@@ -1,4 +1,5 @@
 require "../../engines/crystal_engine"
+require "../../../utils/url_path/route_patterns"
 
 module Analyzer::Crystal
   class Amber < CrystalEngine
@@ -72,7 +73,7 @@ module Analyzer::Crystal
       source = Noir::CrystalSourceIndex.new(content)
       lines = source.lines
 
-      inputs = crystal_controller_params(source, AMBER_REQUEST_ACCESSORS)
+      inputs = crystal_controller_params(source, AMBER_CONTROLLER_ACCESSORS)
       include_callee = callees_needed?
       actions = include_callee ? collect_controller_actions(source, path) : Hash(String, Array(Noir::CrystalCalleeExtractor::Entry)).new
       last_endpoint = Endpoint.new("", "")
@@ -117,7 +118,7 @@ module Analyzer::Crystal
           endpoint.details = details
           attach_route_callees(endpoint, line, actions) if include_callee
           if target = extract_route_target(line)
-            resolve_crystal_controller_params(inputs, target[0], target[1]).each { |param| endpoint.push_param(param) }
+            attach_controller_params(endpoint, inputs, target[0], target[1])
           end
           endpoints << endpoint
           last_endpoint = endpoint
@@ -241,7 +242,7 @@ module Analyzer::Crystal
         url = suffix.empty? ? base_path : Noir::URLPath.join(base_path, suffix)
         endpoint = Endpoint.new(url, method)
         endpoint.details = Details.new(PathInfo.new(path, index + 1))
-        resolve_crystal_controller_params(inputs, controller, action.to_s).each { |param| endpoint.push_param(param) }
+        attach_controller_params(endpoint, inputs, controller, action.to_s)
         if include_callee
           if callees = actions[controller_action_key(controller, action.to_s)]?
             attach_crystal_callees(endpoint, callees)
@@ -288,6 +289,16 @@ module Analyzer::Crystal
       "context.request.headers" => "header",
       "context.request.cookies" => "cookie",
     }
+
+    AMBER_CONTROLLER_ACCESSORS = AMBER_REQUEST_ACCESSORS.merge({"params" => "path"})
+
+    private def attach_controller_params(endpoint : Endpoint, inputs : Hash(String, Array(Param)), controller : String, action : String) : Nil
+      path_names = Noir::URLPath.names(endpoint.url, Noir::URLPath::COLON_WORD)
+      resolve_crystal_controller_params(inputs, controller, action).each do |param|
+        param.param_type = "query" if param.param_type == "path" && !path_names.includes?(param.name)
+        endpoint.push_param(param)
+      end
+    end
 
     def line_to_params(content : String) : Array(Param)
       crystal_request_params(content, AMBER_REQUEST_ACCESSORS)

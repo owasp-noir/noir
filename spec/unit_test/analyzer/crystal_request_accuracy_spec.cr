@@ -491,3 +491,22 @@ describe "Crystal accuracy regressions" do
     params.map(&.name).should eq ["q"]
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "keeps Amber route slots distinct from explicit query keys of the same name" do
+    with_crystal_accuracy_file(<<-'SOURCE') do |path|
+    require "amber"
+    class Posts
+      def show
+        params["id"] + params.query["id"] + params["filter"]
+      end
+    end
+    routes :web do
+      get "/posts/:id", Posts, :show
+    end
+    SOURCE
+      endpoint = Analyzer::Crystal::Amber.new(create_test_options).analyze_file(path).first
+      endpoint.params.map { |p| {p.name, p.param_type} }.should eq [{"id", "path"}, {"id", "query"}, {"filter", "query"}]
+    end
+  end
+end
