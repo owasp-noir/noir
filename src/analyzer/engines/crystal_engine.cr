@@ -3,6 +3,7 @@ require "../../models/skipped_files"
 require "./file_scan_engine"
 require "../../miniparsers/crystal_callee_extractor"
 require "../../miniparsers/crystal_source_index"
+require "../../miniparsers/crystal_request_extractor"
 require "../../utils/top_level_split"
 
 module Analyzer::Crystal
@@ -493,6 +494,12 @@ module Analyzer::Crystal
             (scoped_entries[base_path] ||= Array(Tuple(String, Array(Noir::CrystalCalleeExtractor::Entry))).new) << {full_ns, callees}
           end
         end
+      end
+    end
+
+    protected def crystal_request_params(content : String, accessors : Hash(String, String)) : Array(Param)
+      Noir::CrystalRequestExtractor.extract(content, accessors).map do |access|
+        Param.new(access.name, "", access.kind)
       end
     end
 

@@ -36,3 +36,4 @@ Each round records a distinct change or regression investigation and its passing
 | 28 | Bound malformed statement folding so it cannot swallow the rest of a source file. | 35 examples, 0 failures, 0 errors |
 | 29 | Keep logical OR expressions together and preserve their first physical row. | 36 examples, 0 failures, 0 errors |
 | 30 | Remove formatter trailing commas only in executable code, preserving literal key bytes. | 37 examples, 0 failures, 0 errors |
+| 31 | Map parsed request accesses through the common engine without framework parsing duplication. | 20 examples, 0 failures, 0 errors |

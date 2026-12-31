@@ -6,6 +6,10 @@ class CrystalEngineSpecHarness < Analyzer::Crystal::CrystalEngine
     [] of Endpoint
   end
 
+  def test_request_params(content : String, accessors : Hash(String, String)) : Array(Param)
+    crystal_request_params(content, accessors)
+  end
+
   def test_normalize_crystal_interpolation(path : String) : String
     normalize_crystal_interpolation(path)
   end
