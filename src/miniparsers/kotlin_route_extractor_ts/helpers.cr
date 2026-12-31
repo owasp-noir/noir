@@ -95,36 +95,16 @@ module Noir
 
     # Return `{:keyword | :positional | :bare_identifier, key_or_nil, value_node}`.
     private def classify_value_argument(arg : LibTreeSitter::TSNode, source : String) : Tuple(Symbol, String, LibTreeSitter::TSNode?)
-      children = [] of LibTreeSitter::TSNode
-      Noir::TreeSitter.each_named_child(arg) do |child|
-        children << child
-      end
-      if children.size <= 1
-        child = children.first?
-        if child && Noir::TreeSitter.node_type(child) == "simple_identifier"
-          return {:bare_identifier, Noir::TreeSitter.node_text(child, source), child}
-        end
-        return {:positional, "", child}
-      end
-
-      key = ""
+      first : LibTreeSitter::TSNode? = nil
       value : LibTreeSitter::TSNode? = nil
-      named = false
-      children.each do |entry|
-        case Noir::TreeSitter.node_type(entry)
-        when "simple_identifier"
-          if named
-            # second identifier is actually the value expression
-            value = entry
-          else
-            key = Noir::TreeSitter.node_text(entry, source)
-            named = true
-          end
-        else
-          value = entry if value.nil?
-        end
+      Noir::TreeSitter.each_named_arg(arg) do |child|
+        first ? (value = child) : (first = child)
       end
-      {named ? :keyword : :positional, key, value}
+      if first && Noir::TreeSitter.node_type?(first, "simple_identifier")
+        key = Noir::TreeSitter.node_text(first, source)
+        return {value ? :keyword : :bare_identifier, key, value || first}
+      end
+      {:positional, "", first}
     end
 
     # Annotation values never legitimately nest more than a few levels
@@ -147,7 +127,7 @@ module Noir
       case Noir::TreeSitter.node_type(node)
       when "collection_literal"
         # Kotlin's `[...]` array syntax inside annotations.
-        Noir::TreeSitter.each_named_child(node) do |elem|
+        Noir::TreeSitter.each_named_arg(node) do |elem|
           collect_string_values(elem, source, sink, string_constants, local_string_constants, depth + 1, unread_paths)
         end
       when "parenthesized_expression"
@@ -155,7 +135,7 @@ module Noir
         # as `annotation` + sibling `parenthesized_expression`
         # carrying a bare `string_literal` (no `value_arguments`
         # wrapper).
-        Noir::TreeSitter.each_named_child(node) do |elem|
+        Noir::TreeSitter.each_named_arg(node) do |elem|
           collect_string_values(elem, source, sink, string_constants, local_string_constants, depth + 1, unread_paths)
         end
       when "call_expression"
@@ -209,14 +189,14 @@ module Noir
         text = Noir::TreeSitter.node_text(node, source)
         KotlinStringLiteral.render(local_string_constants[text]? || fully_qualified_constant(text, string_constants))
       when "parenthesized_expression"
-        Noir::TreeSitter.each_named_child(node) do |child|
+        Noir::TreeSitter.each_named_arg(node) do |child|
           return resolve_string_value(child, source, string_constants, local_string_constants, depth + 1)
         end
       when "additive_expression"
         return unless JvmTsHelpers.kotlin_string_addition?(node)
         size = 0
         parts = [] of String
-        Noir::TreeSitter.each_named_child(node) do |child|
+        Noir::TreeSitter.each_named_arg(node) do |child|
           part = resolve_string_value(child, source, string_constants, local_string_constants, depth + 1)
           return unless part
           size += part.bytesize
