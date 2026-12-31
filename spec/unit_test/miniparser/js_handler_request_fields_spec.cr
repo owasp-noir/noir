@@ -21,6 +21,16 @@ private def expect_handler_fields(body : String, query = [] of String, headers =
 end
 
 describe Noir::JSHandlerRequestFields do
+  it "decodes escaped wire keys without deriving keys from dynamic templates" do
+    fields = ast_request_fields(<<-'JS')
+      req.query['\uD83D\uDE80']; req.headers[`x-\x69d`];
+      req.state[`\${fixed}`]; req.query[`part-${dynamic}`];
+      JS
+    fields.query_params.should eq(["🚀"])
+    fields.header_params.should eq(["x-id"])
+    fields.cookie_params.should eq(["${fixed}"])
+  end
+
   it "retains possible input aliases after conditional and exception blocks" do
     fields = ast_request_fields(<<-JS)
       let q = req.query;

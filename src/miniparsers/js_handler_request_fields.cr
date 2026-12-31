@@ -132,8 +132,7 @@ module Noir
       when "property_identifier", "shorthand_property_identifier_pattern"
         text(node)
       when "string", "template_string"
-        TS.each_named_child(node) { |child| return if TS.node_type(child) == "template_substitution" }
-        decode_string(node, @source)
+        JSStaticString.value(node, @source)
       when "number"
         raw = text(node)
         if raw.matches?(/\A(?:0|[1-9][0-9]*)\z/) && (number = raw.to_u64?) && number <= 9_007_199_254_740_991_u64

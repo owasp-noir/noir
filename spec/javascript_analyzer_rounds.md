@@ -35,3 +35,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 26 | perf(javascript): defer config key membership allocation | Static config focused examples passed |
 | 27 | fix(javascript): decode framework strings consistently | Engine static string probe passed |
 | 28 | fix(javascript): share AST helper literal decoding | AST helper string example passed |
+| 29 | fix(javascript): decode AST request keys exactly | AST request field focused suite passed |
