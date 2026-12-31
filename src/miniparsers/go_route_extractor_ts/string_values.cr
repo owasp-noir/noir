@@ -84,12 +84,12 @@ module Noir::TreeSitterGoRouteExtractor
         Noir::TreeSitter.each_named_arg(args) { |arg| string_dependencies(arg, source, names) }
       end
     when "composite_literal"
-      if Noir::GoBinding.node_field(node, "type", source) == "[]string" && (body = Noir::TreeSitter.field(node, "body"))
+      if string_slice_type?(node, source) && (body = Noir::TreeSitter.field(node, "body"))
         Noir::TreeSitter.each_named_arg(body) do |element|
           Noir::TreeSitter.first_named_arg(element).try { |arg| string_dependencies(arg, source, names) }
         end
       end
-    when "binary_expression", "parenthesized_expression"
+    when "binary_expression", "parenthesized_expression", "slice_expression"
       Noir::TreeSitter.each_named_child(node) { |child| string_dependencies(child, source, names) }
     end
   end

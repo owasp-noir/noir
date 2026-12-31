@@ -1,5 +1,6 @@
 require "../ext/tree_sitter/tree_sitter"
 require "./extraction_result_cache"
+require "../utils/go_string_literal"
 
 # Tree-sitter-backed Go 1-hop callee extractor. Parallels
 # `Noir::PythonCalleeExtractor` but works at the AST level — Go can't
@@ -828,7 +829,7 @@ module Noir::GoCalleeExtractor
         import_path : String? = nil
         Noir::TreeSitter.each_named_child(node) do |child|
           case Noir::TreeSitter.node_type(child)
-          when "package_identifier"
+          when "package_identifier", "blank_identifier", "dot"
             alias_name = Noir::TreeSitter.node_text(child, source)
           when "interpreted_string_literal", "raw_string_literal"
             import_path = unquote_import_path(Noir::TreeSitter.node_text(child, source))
@@ -844,7 +845,10 @@ module Noir::GoCalleeExtractor
   end
 
   private def unquote_import_path(text : String) : String
-    return text[1...-1] if text.size >= 2 && ((text.starts_with?("\"") && text.ends_with?("\"")) || (text.starts_with?("`") && text.ends_with?("`")))
+    if text.size >= 2
+      return Noir::GoStringLiteral.decode_content(text[1...-1]) if text.starts_with?('"') && text.ends_with?('"')
+      return text[1...-1].delete('\r') if text.starts_with?('`') && text.ends_with?('`')
+    end
     text
   end
 

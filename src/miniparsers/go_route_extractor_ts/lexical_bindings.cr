@@ -97,6 +97,10 @@ module Noir::TreeSitterGoRouteExtractor
   # `case name := <-ch:`, which has no string to read.
   private def statement_binding(statement : LibTreeSitter::TSNode, name : String, source : String) : LexicalBinding?
     case LexicalAST.node_type(statement)
+    when "type_declaration"
+      LexicalAST.each_named_child(statement) do |spec|
+        return LexicalBinding.new(spec, nil) if Noir::GoBinding.node_field(spec, "name", source) == name
+      end
     when "receive_statement"
       left = LexicalAST.field(statement, "left") || return
       LexicalBinding.new(statement, nil) if lexical_index(left, name, source)
@@ -215,7 +219,7 @@ module Noir::TreeSitterGoRouteExtractor
   # with its literal tail.
   def chi_mount_prefix(source : String, row : Int32, values : Hash(String, String)) : String?
     prefix = nil
-    Noir::TreeSitter.parse_go(source) do |root|
+    parse_path_source(source) do |root|
       LexicalAST.walk(root) do |call|
         next if prefix
         next unless LexicalAST.node_type(call) == "call_expression"

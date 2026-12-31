@@ -315,7 +315,7 @@ module Noir
       names = routes.compact_map { |r| r.handler if r.handler_args.size == 1 && r.handler.matches?(/\A\w+\z/) }.to_set
       unused = Set(String).new
       return unused if names.empty?
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         next if Noir::TreeSitter.node_has_error?(root)
         Noir::TreeSitter.each_named_child(root) do |decl|
           next unless Noir::TreeSitter.node_type(decl) == "function_declaration"
@@ -444,7 +444,7 @@ module Noir
                         slot_calls = handle_method.is_a?(String) ? [handle_method] : (handle_method || [] of String).dup
                         MethodValueReader.new(source, package_sources, slot_calls + all_handle_many)
                       end
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         string_values = collect_string_values(root, source, string_seed)
         mux_chained_operands = Set(String).new
 
@@ -638,7 +638,7 @@ module Noir
       key = Noir::ExtractionResultCache.key(source, "go_route_binding_names")
       Noir::ExtractionResultCache.fetch(@@binding_names_memo, key, @@binding_names_mutex) do
         names = Set(String).new
-        Noir::TreeSitter.parse_go(source) do |root|
+        parse_path_source(source) do |root|
           Noir::TreeSitter.walk(root) do |node|
             list = case Noir::TreeSitter.go_node_type(node)
                    when "short_var_declaration", "assignment_statement"
@@ -712,7 +712,7 @@ module Noir
                        group_aliases : Array(String) = [] of String,
                        string_seed : Hash(String, String)? = nil) : Hash(String, String)
       group_prefixes = external_groups.dup
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         string_values = collect_string_values(root, source, string_seed)
 
         regroups = self_regroups(root, source, group_method)
@@ -913,7 +913,7 @@ module Noir
     # overloaded methods that the expansion pass deliberately skipped.
     def router_group_builders(source : String, type_name : String | Array(String), qualifier : String?) : Array({String, RouterBuilder})
       builders = [] of {String, RouterBuilder}
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         Noir::TreeSitter.walk(root) do |node|
           next unless {"function_declaration", "method_declaration"}.includes?(Noir::TreeSitter.go_node_type(node))
           name_node = Noir::TreeSitter.field(node, "name")
@@ -978,7 +978,7 @@ module Noir
     def collect_router_wrapper_constructions(source : String, types : Hash(String, Bool), field : String,
                                              group_method : String = "Group") : Array(WrapperConstruction)
       found = [] of WrapperConstruction
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         literals = [] of {String, String, String, LibTreeSitter::TSNode}
         Noir::TreeSitter.walk(root) do |node|
           case Noir::TreeSitter.go_node_type(node)
@@ -1133,7 +1133,7 @@ module Noir
                                          ambiguous_methods : Set(String) = Set(String).new) : Array(Tuple(String, String, String, Int32, String?, UInt32))
       calls = [] of Tuple(String, String, String, Int32, String?, UInt32)
       return calls if builders.empty?
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         values = nil
         scope_groups = builder_param_groups(root, source, scopes)
         Noir::TreeSitter.walk(root) do |node|
@@ -1297,7 +1297,7 @@ module Noir
       appends = Hash(String, Array(String)).new
       # Declaration start byte and slice name -> whether it declares it.
       local_slices = Hash({UInt32, String}, Bool).new
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         Noir::TreeSitter.walk(root) do |node|
           next unless Noir::TreeSitter.go_node_type(node) == "assignment_statement"
           left = Noir::TreeSitter.field(node, "left").try { |l| Noir::TreeSitter.first_named_child(l) }
@@ -1372,7 +1372,7 @@ module Noir
                                      literal_join : Bool = false,
                                      static_methods : Array(String) = [] of String) : Array(Route)
       routes = [] of Route
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         string_values = collect_string_values(root, source, string_seed)
         find_function_body_node(root, source, func_name) do |body|
           group_prefixes = external_groups.dup
@@ -1444,7 +1444,7 @@ module Noir
     # `"get:Health"` mapping string.
     def extract_controller_methods(source : String) : Hash(String, Array(String))
       result = Hash(String, Array(String)).new
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         Noir::TreeSitter.walk(root) do |node|
           next unless Noir::TreeSitter.go_node_type(node) == "method_declaration"
           receiver = Noir::TreeSitter.field(node, "receiver")
@@ -1488,7 +1488,7 @@ module Noir
     # extraction; this only governs what crosses file boundaries.
     def extract_engine_names(source : String) : Set(String)
       names = Set(String).new
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         Noir::TreeSitter.walk(root) do |node|
           case Noir::TreeSitter.go_node_type(node)
           when "short_var_declaration", "assignment_statement", "var_spec"
@@ -1516,7 +1516,7 @@ module Noir
       names = Set(String).new
       group_prefixes = Hash(String, String).new
       group_candidates = Set(String).new if track_group_candidates
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         string_values = collect_string_values(root, source, string_seed)
         Noir::TreeSitter.walk(root) do |node|
           case Noir::TreeSitter.go_node_type(node)
@@ -1629,7 +1629,7 @@ module Noir
     # map read with `LEXICAL_BINDINGS`.
     def extract_string_values(source : String, top_level_only : Bool = false) : Hash(String, String)
       result = Hash(String, String).new
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         result = collect_string_values(root, source, top_level_only: top_level_only)
       end
       result
@@ -1651,7 +1651,7 @@ module Noir
     def extract_string_method_constant(source : String, receiver_type : String, method_name : String) : String?
       return unless source.includes?(receiver_type) && source.includes?(method_name)
       candidates = Set(String).new
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         values = collect_package_string_constants(root, source)
         Noir::TreeSitter.walk(root) do |method|
           next unless Noir::TreeSitter.node_type(method) == "method_declaration"
@@ -1697,7 +1697,7 @@ module Noir
     def router_builder_name_factory_fields(source : String, builders : Set(String)) : Hash(String, Set(String))
       result = Hash(String, Set(String)).new
       return result if builders.empty? || !source.includes?(".Name(")
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         Noir::TreeSitter.walk(root) do |declaration|
           next unless {"function_declaration", "method_declaration"}.includes?(Noir::TreeSitter.node_type(declaration))
           name = Noir::TreeSitter.field(declaration, "name").try { |n| Noir::TreeSitter.node_text(n, source) } || next
@@ -2048,7 +2048,7 @@ module Noir
                                       external : Proc(String, String, String, Tuple(String, String)?)? = nil) : Array(Route)
       routes = [] of Route
       local_groups = Hash(String, String).new
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         # Same-file string constants/vars win over package-level ones;
         # both feed the scoped walker so a `r.Get(tokenPath, h)` whose
         # path is a constant resolves to its literal value.
@@ -2670,7 +2670,7 @@ module Noir
     # whose result is a router type.
     def router_accessors(source : String) : Array(RouterAccessor)
       found = [] of RouterAccessor
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         Noir::TreeSitter.each_named_child(root) do |decl|
           kind = Noir::TreeSitter.node_type(decl)
           next unless kind == "function_declaration" || kind == "method_declaration"
@@ -2695,7 +2695,7 @@ module Noir
     # (`gin.Default()`), else "".
     def package_var_types(source : String) : Hash(String, String)
       found = Hash(String, String).new
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         Noir::TreeSitter.each_named_child(root) do |decl|
           next unless Noir::TreeSitter.node_type(decl) == "var_declaration"
           specs = [decl]
@@ -2758,7 +2758,7 @@ module Noir
                           receiver_roots : Hash(String, Set(String)), string_seed : Hash(String, String)? = nil,
                           group_vars : Set(String) = Set(String).new) : Array(AccessorPrefix)
       found = [] of AccessorPrefix
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         values = collect_string_values(root, source, string_seed)
         Noir::TreeSitter.each_named_child(root) do |decl|
           kind = Noir::TreeSitter.node_type(decl)
@@ -3498,6 +3498,7 @@ module Noir
         left_text = string_expr_text(left, source, values, depth + 1, partial)
         right_text = string_expr_text(right, source, values, depth + 1)
         if left_text && right_text
+          return if left_text.bytesize.to_i64 + right_text.bytesize > MAX_STATIC_STRING_BYTES
           "#{left_text}#{right_text}"
         elsif partial && right_text && right_text.starts_with?('/') && unresolved_operand?(left, source, values, depth + 1)
           # Only when nothing on the left resolves: `"/a/" + id + "/b"`
@@ -3514,6 +3515,8 @@ module Noir
         # Another package's constant (`config.ApiUri`), when the analyzer
         # seeded it (see `extract_string_exports`).
         values[Noir::TreeSitter.node_text(node, source)]?
+      when "slice_expression"
+        static_string_slice(node, source, values, depth)
       when "call_expression"
         # A one-string-argument wrapper whose definition the analyzer
         # seeded as a template (`conf.BaseUri("/s")` -> `/s`).
@@ -3537,20 +3540,27 @@ module Noir
           end
         end
         operation = call_basename(function, source)
+        if operation == "string"
+          return builtin_string_call(function, args, source, values, depth)
+        end
         if package = path_library(function, source, operation)
           return path_call(package, operation, args, source, values, depth)
         end
         template = values["#{operation}()"]? || return
+        return if template.bytesize > MAX_STATIC_STRING_BYTES
         arg = nil
         count = 0
         Noir::TreeSitter.each_named_arg(args) do |a|
           arg = a
           count += 1
         end
-        return template if count == 0 && !template.includes?(WRAPPER_ARG)
+        return template if count == 0 && !template.includes?(WRAPPER_ARG) && template.bytesize <= MAX_STATIC_STRING_BYTES
         return unless count == 1 && arg
         value = string_expr_text(arg, source, values, depth + 1)
-        value ? template.sub(WRAPPER_ARG, value) : nil
+        return unless value
+        return template unless template.includes?(WRAPPER_ARG)
+        return if template.bytesize.to_i64 + value.bytesize - WRAPPER_ARG.bytesize > MAX_STATIC_STRING_BYTES
+        template.sub(WRAPPER_ARG, value)
       end
     end
 
@@ -3581,6 +3591,7 @@ module Noir
     # return is a candidate, even when the argument itself is a literal.
     private def path_expr_text(arg, source, values, partial : Bool = false) : String?
       text = string_expr_text(arg, source, values, partial: partial) || return
+      return if text.includes?(UNREAD_PREFIX) && !text.includes?('/')
       uses_unread_wrapper?(arg, source, values) ? "#{text}#{HEURISTIC_PREFIX}" : text
     end
 
@@ -3796,7 +3807,7 @@ module Noir
     # nil, so the caller can drop a name defined both ways.
     def extract_string_exports(source : String) : Hash(String, String?)
       exports = Hash(String, String?).new
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         values = collect_package_string_constants(root, source)
         wrapper_values = nil.as(Hash(String, String)?)
         package = nil

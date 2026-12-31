@@ -25,7 +25,7 @@ module Noir
     # extractor's behaviour, which used the same identifier for both).
     def extract_goyave_statics(source : String) : Array(StaticPath)
       results = [] of StaticPath
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         Noir::TreeSitter.walk(root) do |node|
           next unless Noir::TreeSitter.node_type(node) == "call_expression"
           if sp = decode_goyave_static(node, source)
@@ -42,7 +42,7 @@ module Noir
     # argument expression.
     def extract_mux_statics(source : String) : Array(StaticPath)
       results = [] of StaticPath
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         Noir::TreeSitter.walk(root) do |node|
           next unless Noir::TreeSitter.node_type(node) == "call_expression"
           if sp = decode_mux_static(node, source)

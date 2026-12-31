@@ -285,7 +285,7 @@ module Noir
       routes = [] of Route
       return routes unless net_http_route_source?(source)
 
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         http_aliases, httptest_aliases = collect_http_aliases(root, source)
         next if http_aliases.empty? && external_serve_mux_type_aliases.empty? && external_serve_mux_vars.empty?
         bindings = collect_net_http_bindings(root, source, http_aliases, httptest_aliases, external_serve_mux_type_aliases, external_serve_mux_vars)
@@ -387,7 +387,7 @@ module Noir
       empty_info = NetHTTPPackageTypeInfo.new(Set(String).new, Set(String).new, Hash(String, Set(String)).new)
       return empty_info unless source.includes?("type")
 
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         http_aliases, _ = collect_http_aliases(root, source)
         next NetHTTPPackageTypeInfo.new(external_serve_mux_type_aliases.dup, empty_info.type_names, empty_info.alias_dependencies) if http_aliases.empty? && external_serve_mux_type_aliases.empty?
 
@@ -404,7 +404,7 @@ module Noir
       empty_info = NetHTTPPackageMuxVarInfo.new(Set(String).new, Set(String).new, Hash(String, Set(String)).new)
       return empty_info unless source.includes?("var") || source.includes?("type") || source.includes?("const") || source.includes?("func")
 
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         http_aliases, httptest_aliases = collect_http_aliases(root, source)
         bindings = collect_net_http_bindings(root, source, http_aliases, httptest_aliases, external_serve_mux_type_aliases, external_serve_mux_vars)
         vars = bindings[:vars].dup

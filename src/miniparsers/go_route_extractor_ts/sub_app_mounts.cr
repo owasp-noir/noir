@@ -41,7 +41,7 @@ module Noir
       nodes = [] of {String, UInt32}
       mounts = [] of {String, MountEdge}
       files.each do |path, source|
-        Noir::TreeSitter.parse_go(source) do |root|
+        parse_path_source(source) do |root|
           aliases = app_import_aliases(root, source, import_path)
           values = collect_string_values(root, source)
           Noir::TreeSitter.walk(root) do |node|

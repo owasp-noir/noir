@@ -46,7 +46,7 @@ module Noir
 
     def middleware_index(source : String) : MiddlewareIndex
       index = MiddlewareIndex.new
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         collect_middleware_sites(root, source, Int32::MAX, index.sites, extended: true)
         guard_middleware(root, source, Noir::GoCalleeExtractor.extract_import_aliases(root, source), index.scopes, index.handoffs)
         Noir::TreeSitter.walk(root) do |node|

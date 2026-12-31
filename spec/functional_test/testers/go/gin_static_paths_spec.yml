@@ -1,0 +1,29 @@
+fixture: fixtures/go/gin_static_paths/
+counts: {techs: 1, endpoints: 9}
+endpoints:
+  - url: /api/v1/users
+    method: GET
+    params: [{name: limit, type: query}, {name: X-Trace, type: header}]
+  - url: /v2/items
+    method: POST
+    params: [{name: name, type: form}]
+  - url: /codes/-0042
+    method: GET
+    params: [{name: limit, type: query}, {name: X-Trace, type: header}]
+  - url: /encoded/a%2Fb%20c+
+    method: GET
+    params: [{name: limit, type: query}, {name: X-Trace, type: header}]
+  - url: /slice/ok
+    method: GET
+    params: [{name: limit, type: query}, {name: X-Trace, type: header}]
+  - url: /v3/users
+    method: GET
+    params: [{name: limit, type: query}, {name: X-Trace, type: header}]
+  - url: /v04/users/:id
+    method: GET
+    params: [{name: id, type: path}, {name: view, type: query}]
+  - url: /v5/status
+    method: GET
+  - url: /health
+    method: GET
+    params: [{name: limit, type: query}, {name: X-Trace, type: header}]
