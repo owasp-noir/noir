@@ -52,6 +52,21 @@ module Noir
           when 'r'.ord then byte = 13_u8
           when 't'.ord then byte = 9_u8
           when 'u'.ord
+            if bytes[pos] == '{'.ord
+              pos += 1
+              start = pos
+              value = 0
+              while pos < last && bytes[pos] != '}'.ord
+                digit = hex(bytes, pos, 1, last) || return
+                value = value * 16 + digit
+                return if value > 0x10ffff
+                pos += 1
+              end
+              return if pos == start || pos == last || (0xd800..0xdfff).includes?(value)
+              io << value.chr
+              pos += 1
+              next
+            end
             value = hex(bytes, pos, 4, last) || return
             pos += 4
             if (0xd800..0xdbff).includes?(value)

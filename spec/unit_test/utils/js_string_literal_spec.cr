@@ -2,6 +2,13 @@ require "spec"
 require "../../../src/utils/js_string_literal"
 
 describe Noir::JSStringLiteral do
+  it "bounds braced Unicode scalar values while allowing leading zeroes" do
+    Noir::JSStringLiteral.decode(%q('/\u{1f680}/\u{000000061}')).should eq("/🚀/a")
+    [%q('\u{}'), %q('\u{110000}'), %q('\u{d800}'), %q('\u{ffffffff}'), %q('\u{61')].each do |source|
+      Noir::JSStringLiteral.decode(source).should be_nil
+    end
+  end
+
   it "combines surrogate pairs before constructing UTF-8 output" do
     Noir::JSStringLiteral.decode(%q('/\uD83D\uDE80')).should eq("/🚀")
     [%q('\ud800\u0061'), %q('\ud800x'), %q('\udc00\ud800')].each do |source|
