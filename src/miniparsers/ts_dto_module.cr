@@ -1,5 +1,6 @@
 require "../ext/tree_sitter/tree_sitter"
 require "../models/endpoint"
+require "./ts_type_schema"
 
 module Noir
   # A source-only description of request types and the modules they depend on.
@@ -538,7 +539,8 @@ module Noir
         node = TreeSitter.unwrap_expression(node)
         case TreeSitter.node_type(node)
         when "identifier", "type_identifier", "nested_type_identifier", "member_expression"
-          Shape.new(bases: [Base.new(text(node))])
+          name = TsTypeSchema.reference_name(node, @source) || return
+          Shape.new(bases: [Base.new(name)])
         when "generic_type"
           generic_shape(node, depth + 1)
         when "call_expression"

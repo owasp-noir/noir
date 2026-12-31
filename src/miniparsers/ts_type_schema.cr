@@ -17,6 +17,19 @@ module Noir::TsTypeSchema
     schema
   end
 
+  def self.reference_name(node : Node, source : String) : String?
+    case Noir::TreeSitter.node_type(node)
+    when "identifier", "type_identifier", "property_identifier"
+      Noir::TreeSitter.node_text(node, source)
+    when "nested_type_identifier", "member_expression"
+      base = Noir::TreeSitter.field(node, "module") || Noir::TreeSitter.field(node, "object") || return
+      member = Noir::TreeSitter.field(node, "name") || Noir::TreeSitter.field(node, "property") || return
+      left = reference_name(base, source) || return
+      right = reference_name(member, source) || return
+      "#{left}.#{right}"
+    end
+  end
+
   def self.numeric_literal(raw : String) : (Int64 | Float64)?
     value = raw.delete('_')
     sign = value.starts_with?('-') ? -1_i64 : 1_i64
@@ -65,7 +78,7 @@ module Noir::TsTypeSchema
       kind = Noir::TreeSitter.node_text(node, source)
       ParamSchema.new(kind) if kind.in?("string", "number", "boolean", "object")
     when "type_identifier", "nested_type_identifier"
-      resolve.call(Noir::TreeSitter.node_text(node, source))
+      reference_name(node, source).try { |name| resolve.call(name) }
     when "parenthesized_type", "readonly_type", "optional_type", "rest_type"
       Noir::TreeSitter.first_named_arg(node).try { |child| read(child, source, shadows, depth + 1, &resolve) }
     when "union_type"

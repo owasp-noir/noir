@@ -48,3 +48,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 39 | retain inline DTO annotation metadata | Inline objects and composed utility annotations keep field schemas; 33 examples, 0 failures, 0 errors, 0 pending. |
 | 40 | retain mapped DTO field presence | Nest PartialType and RequiredType override inherited presence; 34 examples, 0 failures, 0 errors, 0 pending. |
 | 41 | bind DTO validators through imports | Validation aliases and namespaces resolve without foreign decorator guesses; 35 examples, 0 failures, 0 errors, 0 pending. |
+| 42 | normalize namespaced DTO type references | Comments and whitespace between namespace segments do not hide types; 36 examples, 0 failures, 0 errors, 0 pending. |

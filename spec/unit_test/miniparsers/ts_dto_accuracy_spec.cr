@@ -275,4 +275,14 @@ describe "TypeScript DTO accuracy" do
     foreign = %q(import { IsOptional } from './custom'; class Input { @IsOptional() id: string })
     Noir::TsDtoResolver.new { |_| foreign }.field_metadata("Input", "dto.ts")["id"][1].should be_nil
   end
+
+  it "normalizes namespace references without retaining comment trivia" do
+    source = "type Input = Models /* note */ . Original;"
+    table = Noir::TsDtoModule.parse(source, "dto.ts")
+    table.declarations["Input"].bases.first.name.should eq("Models.Original")
+    schema = Noir::TsTypeSchema.parse("Models /* note */ . Role", Set(String).new) do |name|
+      ParamSchema.new("string") if name == "Models.Role"
+    end
+    schema.not_nil!.data_type.should eq("string")
+  end
 end
