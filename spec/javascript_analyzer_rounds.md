@@ -67,3 +67,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 58 | fix(javascript): expose resolved final config strings | Static config focused examples passed |
 | 59 | fix(javascript): reject overwritten Convex route values | Convex complete final route example passed |
 | 60 | fix(javascript): align ECMAScript request identifier boundaries | Request field syntax focused examples passed |
+| 61 | fix(javascript): decode escaped quoted route tokens | Lexer or route callee focused examples passed |

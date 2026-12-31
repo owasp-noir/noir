@@ -1,4 +1,5 @@
 require "../utils/js_literal_scanner"
+require "../utils/js_string_literal"
 
 module Noir
   # JSToken represents a simple token in JavaScript code.
@@ -213,6 +214,7 @@ module Noir
         end
       end
       advance
+      needs_decode = false
       string_value = String.build do |io|
         while @current_char != quote_char && @current_char != '\0' && @current_char != '\n' && @current_char != '\r'
           if @current_char == '\\'
@@ -224,6 +226,8 @@ module Noir
               advance if @current_char == '\r' && peek == '\n'
               advance
               next
+            else
+              needs_decode = true
             end
           end
           io << @current_char
@@ -231,6 +235,15 @@ module Noir
         end
       end
       advance if @current_char == quote_char
+      if needs_decode
+        raw = token_text(start)
+        if decoded = JSStringLiteral.decode(raw)
+          string_value = decoded
+        else
+          add_token(:unknown, raw, start)
+          return
+        end
+      end
       add_token(:string, string_value, start)
     end
 
