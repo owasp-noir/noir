@@ -15,3 +15,10 @@ describe "Crystal accuracy regressions" do
     reads.map(&.name).should eq ["q"]
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "accepts whitespace around request subscripts" do
+    reads = Noir::CrystalRequestExtractor.extract("params.query [\n \"page\" \n]", {"params.query" => "query"})
+    reads.map(&.name).should eq ["page"]
+  end
+end
