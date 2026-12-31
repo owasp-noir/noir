@@ -59,3 +59,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 50 | perf(javascript): reuse signed cookie and context group names | Request field syntax focused examples passed |
 | 51 | perf(javascript): reuse Hono reader property names | 23 request field syntax examples passed |
 | 52 | refactor(javascript): share escaped request key decoding | Request key focused suite passed |
+| 53 | test(javascript): cover identity escaped request keys | Request key focused suite passed |

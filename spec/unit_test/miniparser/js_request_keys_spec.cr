@@ -6,6 +6,11 @@ private def js_key_reads(source : String)
 end
 
 describe "JavaScript request keys" do
+  it "keeps identity escapes distinct from reserved numeric and control escapes" do
+    js_key_reads(%q(req.query['\q']; req.headers['x-\z']; req.body['\8']; req.body['\v'];))
+      .should eq([{"query", "q"}, {"header", "x-z"}])
+  end
+
   it "shares static literal decoding while retaining request key control restrictions" do
     js_key_reads(%q(req.query['\qterm']; req.body['\n']; req.headers['x-\uD83D\uDE80'];))
       .should eq([{"query", "qterm"}, {"header", "x-🚀"}])
