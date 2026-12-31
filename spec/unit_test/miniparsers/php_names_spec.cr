@@ -11,3 +11,18 @@ describe Noir::PhpNames do
     Noir::PhpNames.qualify("Z", imports, nil).should eq("Z")
   end
 end
+
+describe "PHP import source regions" do
+  it "ignores imports in comments, strings and inline HTML" do
+    source = <<-'PHP'
+      <p>use Fake\Html;</p>
+      <?php
+      /* use Fake\Comment; */
+      $example = 'text;
+      use Fake\String;
+      ';
+      use Real\Controller;
+      PHP
+    Noir::PhpNames.imports(source).should eq({"Controller" => "Real\\Controller"})
+  end
+end

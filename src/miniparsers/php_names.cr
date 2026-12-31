@@ -1,3 +1,5 @@
+require "../minilexers/php_lexer"
+
 # Class-name resolution shared by the PHP analyzers and miniparsers.
 module Noir::PhpNames
   extend self
@@ -5,6 +7,7 @@ module Noir::PhpNames
   # Short name (or alias) => FQCN for every `use` import in `content`.
   def imports(content : String) : Hash(String, String)
     imports = {} of String => String
+    content = PhpLexer.new(content, php_mode: !content.includes?("<?")).masked.join
 
     # Plain imports: `use App\Http\Controllers\FooController;` (optional alias).
     content.scan(/(?:\A|[;\n{])\s*use\s+([A-Za-z_\\][\w\\]*)(?:\s+as\s+([A-Za-z_]\w*))?\s*;/) do |match|
