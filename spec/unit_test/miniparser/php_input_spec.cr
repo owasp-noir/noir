@@ -151,3 +151,9 @@ describe "PHP input expression regressions" do
     ])
   end
 end
+
+describe "PHP input expression regressions" do
+  it "reads concatenated superglobal keys without counting writes or deletions" do
+    PhpInputReader.new.keys(%q(echo $_GET['user' . '_id']; $_POST['made' . '_up'] = 1; unset($_GET['tmp' . '_id']);)).should eq([{"GET", "user_id"}])
+  end
+end
