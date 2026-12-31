@@ -48,3 +48,12 @@ describe "Crystal accuracy regressions" do
     Noir::CrystalLexer.code_positions(source, offsets).should eq [false, true, false]
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "keeps percent strings independent from prior regex character class state" do
+    source = %q(pattern = /[/]/; note = %q/[data/; get "/real" do)
+    offset = source.byte_index("get").not_nil!
+    Noir::CrystalLexer.code_position?(source, offset).should be_true
+    Noir::CrystalLexer.code_positions(source, [offset]).should eq [true]
+  end
+end
