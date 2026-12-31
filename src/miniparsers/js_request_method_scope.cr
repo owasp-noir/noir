@@ -136,7 +136,10 @@ module Noir
           object = TS.field(target, "object")
           reassigned = true if object && text(object) == request && TS.field(target, "property").try { |key| text(key) == "method" }
         when "subscript_expression"
-          reassigned = true if TS.field(target, "object").try { |obj| text(obj) == request }
+          if TS.field(target, "object").try { |obj| text(obj) == request }
+            key = TS.field(target, "index").try { |index| JSStaticString.value(index, @source) }
+            reassigned = true if !key || key == "method"
+          end
         when "object_pattern", "array_pattern"
           reassigned = true if text(target).includes?(request)
         end

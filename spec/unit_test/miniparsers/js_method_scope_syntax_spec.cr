@@ -9,6 +9,14 @@ private def method_scope_keys(body : String)
 end
 
 describe "JavaScript method scope syntax" do
+  it "keeps scoping after known non-method request writes and stops for unknown keys" do
+    check = "if (req.method === 'POST') { req.query.post; } else { req.query.get; }"
+    method_scope_keys("req['body'] = local; #{check}")
+      .should eq({"GET" => ["get"], "POST" => ["post"]})
+    method_scope_keys("req[key] = local; #{check}")
+      .should eq({"GET" => ["post", "get"], "POST" => ["post", "get"]})
+  end
+
   it "keeps method scoping after writes to unrelated object methods" do
     method_scope_keys("other.method = 'GET'; if (req.method === 'POST') { req.query.post; } else { req.query.get; }")
       .should eq({"GET" => ["get"], "POST" => ["post"]})
