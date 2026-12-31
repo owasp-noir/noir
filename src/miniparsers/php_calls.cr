@@ -187,9 +187,13 @@ class Noir::PhpBlockParser
     return unless call.operator.empty?
     pos = call.start
     return if pos > 0 && @m[pos - 1] == '$'
-    return pos unless pos > 0 && @m[pos - 1] == '\\'
-    return if pos > 1 && (ident_char?(@m[pos - 2]) || @m[pos - 2] == '\\')
-    pos - 1
+    if pos > 0 && @m[pos - 1] == '\\'
+      return if pos > 1 && (ident_char?(@m[pos - 2]) || @m[pos - 2] == '\\')
+      pos -= 1
+    end
+    before = trim_blank(0, pos)
+    return if before >= 3 && kw?(before - 3, "new")
+    pos
   end
 
   # A simple variable on the left of an assignment to this call.

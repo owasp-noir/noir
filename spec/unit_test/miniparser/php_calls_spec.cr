@@ -158,3 +158,10 @@ describe "PHP attribute arguments" do
     positional.should eq([%q("/path")])
   end
 end
+
+describe "PHP call boundary regressions" do
+  it "rejects builtin-shaped constructors while keeping global function calls" do
+    parser = Noir::PhpBlockParser.new(%q(new file_get_contents('php://input'); new \json_decode($x); \file_get_contents('php://input');), php_mode: true)
+    parser.calls.map { |call| !!parser.function_start(call) }.should eq([false, false, true])
+  end
+end
