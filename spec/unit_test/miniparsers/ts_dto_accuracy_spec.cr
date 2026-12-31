@@ -598,4 +598,11 @@ describe "TypeScript DTO accuracy" do
     shape.members.size.should eq(2400)
     projection.select_keys(selected.first(100), false).fields.should eq(selected[100..])
   end
+
+  it "flattens unlabeled rest arrays and tuple aliases into element metadata" do
+    source = "type Numbers = [number, ...number[]]; class Input { tuple: readonly [string, ...number[]]; tail: [boolean, ...Numbers] }"
+    metadata = Noir::TsDtoResolver.new { |_| source }.field_metadata("Input", "dto.ts")
+    metadata["tuple"][0].not_nil!.items.not_nil!.types.should eq(%w[string number])
+    metadata["tail"][0].not_nil!.items.not_nil!.types.should eq(%w[boolean number])
+  end
 end

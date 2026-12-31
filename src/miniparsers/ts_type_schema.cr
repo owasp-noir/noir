@@ -112,7 +112,7 @@ module Noir::TsTypeSchema
       items = [] of ParamSchema
       complete = true
       Noir::TreeSitter.each_named_arg(node) do |part|
-        rest = false
+        rest = Noir::TreeSitter.node_type(part) == "rest_type"
         if Noir::TreeSitter.node_type(part).in?("required_parameter", "optional_parameter")
           name = Noir::TreeSitter.field(part, "name")
           rest = !!(name && Noir::TreeSitter.node_type(name) == "rest_pattern")
