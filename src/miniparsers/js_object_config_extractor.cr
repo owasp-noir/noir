@@ -120,7 +120,7 @@ module Noir
       return found if source.empty? || required_keys.empty?
 
       Noir::TreeSitter.parse_js_family(source, path) do |root|
-        walk(root, source, required_keys, found, 0)
+        walk(root, source, required_keys.uniq, found, 0)
       end
       found
     end
@@ -146,7 +146,8 @@ module Noir
     end
 
     private def required_object?(node : LibTreeSitter::TSNode, source : String, required_keys : Array(String)) : Bool
-      missing = required_keys.to_set
+      remaining = required_keys.size
+      matched = nil.as(Set(String)?)
       Noir::TreeSitter.each_named_child(node) do |entry|
         key = case Noir::TreeSitter.node_type(entry)
               when "pair"
@@ -165,8 +166,11 @@ module Noir
                   end
                 end
               end
-        missing.delete(key) if key
-        return true if missing.empty?
+        if key && required_keys.includes?(key)
+          seen = matched ||= Set(String).new
+          remaining -= 1 if seen.add?(key)
+          return true if remaining == 0
+        end
       end
       false
     end

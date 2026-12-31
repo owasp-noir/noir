@@ -6,6 +6,13 @@ private def static_js_config(source : String, keys = ["path"])
 end
 
 describe "JavaScript static configs" do
+  it "keeps duplicate requirements and repeated property definitions exact" do
+    source = "const c = { path: '/old', path: '/items', method: 'GET' };"
+    config = static_js_config(source, ["path", "path", "method"])
+    config.string("path").should eq("/items")
+    Noir::JSObjectConfigExtractor.extract("const c = { path: '/only', path: '/also' };", ["path", "method"]).should be_empty
+  end
+
   it "finds nested route configs inside large unrelated object values" do
     noise = (0...200).map { |i| "k#{i}: { deep: { value: [1, 2, 3] } }" }.join(',')
     source = "const c = { #{noise}, nested: { path: '/kept' } };"
