@@ -218,3 +218,16 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "resolves uniquely named namespaced Marten handlers" do
+    with_crystal_accuracy_project({
+      "routes.cr" => %(Marten.routes.draw do\n path "/users", Users\nend),
+      "users.cr"  => %(module API\n class Users < Marten::Handler\n def post\n request.data["name"]\n end\n end\nend),
+    }) do |base|
+      endpoints = Analyzer::Crystal::Marten.new(crystal_accuracy_options(base)).analyze
+      endpoints.map(&.method).should eq ["POST"]
+      endpoints.first.params.map(&.name).should eq ["name"]
+    end
+  end
+end

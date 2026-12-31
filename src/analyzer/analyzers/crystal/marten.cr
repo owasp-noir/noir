@@ -195,8 +195,8 @@ module Analyzer::Crystal
       url = Noir::URLPath.join(prefix, entry.path)
       return unless valid_crystal_route_path?(url)
 
-      handler = normalize_absolute_crystal_const(entry.target)
       base = configured_base_for(entry.file)
+      handler = resolve_handler_name(base, entry.target)
       methods = @handler_methods[{base, handler}]? || ["get"]
       methods.each do |method|
         endpoint = Endpoint.new(url, method.upcase)
@@ -207,6 +207,13 @@ module Analyzer::Crystal
         end
         @result << endpoint
       end
+    end
+
+    private def resolve_handler_name(base : String, target : String) : String
+      normalized = normalize_absolute_crystal_const(target)
+      return normalized if @handler_methods.has_key?({base, normalized}) || target.starts_with?("::")
+      matches = @handler_methods.keys.select { |key| key[0] == base && key[1].ends_with?("::#{normalized}") }
+      matches.size == 1 ? matches.first[1] : normalized
     end
 
     private def include_callee? : Bool

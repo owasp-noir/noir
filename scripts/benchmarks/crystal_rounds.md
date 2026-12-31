@@ -50,3 +50,4 @@ Each round records a distinct change or regression investigation and its passing
 | 42 | Prevent helper methods after a Lucky route from adding false query parameters. | 30 examples, 0 failures, 0 errors |
 | 43 | Collect handler request inputs and optional callees while route files are already parsed. | 31 examples, 0 failures, 0 errors |
 | 44 | Replace the unconditional Marten GET result with each declared handler verb and its own inputs. | 32 examples, 0 failures, 0 errors |
+| 45 | Resolve unique relative handler namespaces while keeping absolute references exact. | 33 examples, 0 failures, 0 errors |
