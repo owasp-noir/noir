@@ -48,3 +48,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 39 | fix(javascript): scope method conjunction branches | Method scope focused examples passed |
 | 40 | fix(javascript): recognize grouped request method writes | Method scope focused examples passed |
 | 41 | fix(javascript): reject numeric dotted request keys | Request field syntax focused examples passed |
+| 42 | fix(javascript): validate Unicode request property names | Request field syntax focused examples passed |

@@ -6,6 +6,11 @@ private def hardened_js_reads(source : String)
 end
 
 describe "JavaScript request field syntax" do
+  it "validates Unicode property identifiers without accepting emoji or combining starts" do
+    hardened_js_reads("req.query.이름; req.query.prénom; req.query.🚀; req.query.́bad;")
+      .should eq([{"query", "이름"}, {"query", "prénom"}])
+  end
+
   it "requires a valid identifier start after dotted request properties" do
     hardened_js_reads("req.query.123; req.query.real; req.body.$title;")
       .should eq([{"query", "real"}, {"json", "$title"}])

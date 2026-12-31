@@ -461,7 +461,9 @@ module Noir
         end
       end
       return {reuse, pos} if reuse && bytes[start...pos] == reuse.to_slice
-      {@code.byte_slice(start, pos - start), pos}
+      name = @code.byte_slice(start, pos - start)
+      return if !name.ascii_only? && !name.matches?(WHOLE_IDENTIFIER)
+      {name, pos}
     end
 
     private def alias_name(word, aliases)
