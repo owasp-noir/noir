@@ -12,7 +12,7 @@ describe "JavaScript method scope syntax" do
   it "preserves large literal-only header handlers and still resolves Unicode constants" do
     source = "export default function handler(req) { #{"req.headers['x-id'];" * 1000} }"
     scopes = Noir::JSRequestMethodScope.new(source, ["GET", "POST"]).sources("handler.ts")
-    scopes.each_value { |text| text.should eq(source) }
+    scopes.should eq({"GET" => source, "POST" => source})
     source = "const 토큰 = 'x-id'; export default function handler(req) { req.headers[토큰]; }"
     scoped = Noir::JSRequestMethodScope.new(source, ["GET"]).sources("handler.ts")["GET"]
     Noir::JSRequestFields.new(scoped).map { |field| {field.name, field.unresolved} }.should eq([{"x-id", false}])
