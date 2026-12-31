@@ -179,10 +179,7 @@ end
 
 describe "PHP escaped multiline input keys" do
   it "keeps escaped newlines inside a complete quoted key" do
-    source = <<-'PHP'
-      echo $_GET["a\
-      b"];
-      PHP
+    source = "echo $_GET[\"a\\\nb\"];"
     PhpInputReader.new.keys(source).should eq([{"GET", "a\\\nb"}])
   end
 end

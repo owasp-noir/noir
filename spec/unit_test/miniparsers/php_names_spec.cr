@@ -36,7 +36,7 @@ end
 describe "PHP name resolution regression" do
   it "keeps imports that share a line" do
     imports = Noir::PhpNames.imports(%q(<?php use App\One; use App\Two; use App\{Three}; use App\Four;))
-    imports.keys.sort.should eq(%w[Four One Three Two])
+    imports.keys.sort!.should eq(%w[Four One Three Two])
   end
 end
 

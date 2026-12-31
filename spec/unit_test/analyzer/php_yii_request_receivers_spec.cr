@@ -19,7 +19,7 @@ describe "Yii complete request receivers" do
       }
       PHP
     endpoints = Analyzer::Php::Yii.new(create_test_options).analyze_file(path)
-    endpoint = endpoints.find { |item| item.url == "/example/index" }.not_nil!
+    endpoint = endpoints.find! { |item| item.url == "/example/index" }
     endpoint.params.map { |param| {param.name, param.param_type} }.should eq([
       {"page", "query"}, {"X-Token", "header"}, {"session", "cookie"},
     ])
