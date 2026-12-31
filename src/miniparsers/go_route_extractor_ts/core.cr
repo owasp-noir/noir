@@ -3547,6 +3547,7 @@ module Noir
           return path_call(package, operation, args, source, values, depth)
         end
         template = values["#{operation}()"]? || return
+        return if template.bytesize > MAX_STATIC_STRING_BYTES
         arg = nil
         count = 0
         Noir::TreeSitter.each_named_arg(args) do |a|
@@ -3590,6 +3591,7 @@ module Noir
     # return is a candidate, even when the argument itself is a literal.
     private def path_expr_text(arg, source, values, partial : Bool = false) : String?
       text = string_expr_text(arg, source, values, partial: partial) || return
+      return if text.includes?(UNREAD_PREFIX) && !text.includes?('/')
       uses_unread_wrapper?(arg, source, values) ? "#{text}#{HEURISTIC_PREFIX}" : text
     end
 

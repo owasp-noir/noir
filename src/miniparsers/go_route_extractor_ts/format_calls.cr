@@ -57,17 +57,13 @@ module Noir::TreeSitterGoRouteExtractor
         precision = match[3]?.try { |text| text.lchop('.').to_i? || return }
         return if width > 256 || (precision && precision > 256)
         flags = match[1]
-        formatted = sprintf_slot(node, match[5], flags, precision, source, values, depth, seen) || return
+        formatted = sprintf_slot(node, match[5], flags, width, precision, source, values, depth, seen) || return
         value = formatted.text
         unless value.includes?(UNREAD_PREFIX)
           if flags.includes?('-')
             value = value.ljust(width)
-          elsif flags.includes?('0') && formatted.numeric && precision.nil?
-            prefix = value.to_slice[0]?.in?(45_u8, 43_u8, 32_u8) ? 1 : 0
-            prefix += 2 if {"0x", "0X", "0b", "0o"}.any? { |head| value.byte_slice(prefix).starts_with?(head) }
-            value = value.byte_slice(0, prefix) + value.byte_slice(prefix).rjust({width - prefix, 0}.max, '0')
           else
-            value = value.rjust(width, flags.includes?('0') && precision.nil? ? '0' : ' ')
+            value = value.rjust(width, flags.includes?('0') && !formatted.numeric ? '0' : ' ')
           end
         end
         return if io.bytesize.to_i64 + value.bytesize > MAX_STATIC_STRING_BYTES
@@ -82,7 +78,7 @@ module Noir::TreeSitterGoRouteExtractor
     end
   end
 
-  private def sprintf_slot(node, verb, flags, precision, source, values, depth, seen) : FormattedSlot?
+  private def sprintf_slot(node, verb, flags, width, precision, source, values, depth, seen) : FormattedSlot?
     node = PathAST.unwrap_expression(node)
     if text = string_expr_text(node, source, values, depth + 1)
       if verb.in?("x", "X")
@@ -93,6 +89,7 @@ module Noir::TreeSitterGoRouteExtractor
         return FormattedSlot.new(hex)
       end
       return unless verb.in?("s", "v", "q")
+      return if verb == "q" && flags.includes?('#')
       return unless text.valid_encoding?
       text = text.each_char.first(precision).join if precision
       if verb == "q" || (verb == "v" && flags.includes?('#'))
@@ -113,9 +110,15 @@ module Noir::TreeSitterGoRouteExtractor
              when "o", "O" then 8
              else               return
              end
+      flags = flags.delete('+').delete('#') if verb == "v"
+      return FormattedSlot.new("", true) if number == 0 && precision == 0
+      sign = number < 0 ? "-" : (flags.includes?('+') ? "+" : (flags.includes?(' ') ? " " : ""))
       digits = number.abs.to_s(base, upcase: verb == "X")
-      digits = "" if number == 0 && precision == 0
       digits = digits.rjust(precision, '0') if precision
+      if precision.nil? && flags.includes?('0') && !flags.includes?('-')
+        digits = digits.rjust({width - sign.size, 0}.max, '0')
+      end
+      digits = "0#{digits}" if verb == "O" && flags.includes?('#') && !digits.starts_with?('0')
       prefix = if verb == "O"
                  "0o"
                elsif flags.includes?('#')
@@ -129,7 +132,6 @@ module Noir::TreeSitterGoRouteExtractor
                else
                  ""
                end
-      sign = number < 0 ? "-" : (flags.includes?('+') ? "+" : (flags.includes?(' ') ? " " : ""))
       return FormattedSlot.new(sign + prefix + digits, true)
     end
     case PathAST.node_type(node)

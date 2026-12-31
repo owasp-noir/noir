@@ -97,6 +97,10 @@ module Noir::TreeSitterGoRouteExtractor
   # `case name := <-ch:`, which has no string to read.
   private def statement_binding(statement : LibTreeSitter::TSNode, name : String, source : String) : LexicalBinding?
     case LexicalAST.node_type(statement)
+    when "type_declaration"
+      LexicalAST.each_named_child(statement) do |spec|
+        return LexicalBinding.new(spec, nil) if Noir::GoBinding.node_field(spec, "name", source) == name
+      end
     when "receive_statement"
       left = LexicalAST.field(statement, "left") || return
       LexicalBinding.new(statement, nil) if lexical_index(left, name, source)

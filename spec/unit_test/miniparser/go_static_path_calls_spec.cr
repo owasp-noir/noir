@@ -206,3 +206,76 @@ describe "Go static helper scope and scaling" do
     large.should be < small * 18
   end
 end
+
+describe "Go static format review regressions" do
+  [
+    {81, "keeps string zero padding with precision", %q(fmt.Sprintf("/%05.2s", "x")), "/0000x"},
+    {82, "suppresses signs and prefixes for zero integer precision", %q(fmt.Sprintf("/%+.0d/%#.0x", 0, 0)), "//"},
+    {83, "pads base digits before adding alternate prefixes", %q(fmt.Sprintf("/%#05x", 1)), "/0x00001"},
+    {84, "uses general formatting flags for integers", %q(fmt.Sprintf("/%+v", 42)), "/42"},
+    {85, "combines octal O and alternate form", %q(fmt.Sprintf("/%#O", 42)), "/0o052"},
+    {86, "declines unsupported raw quoting flags", %q(fmt.Sprintf("/%#q", "ghost")), nil},
+  ].each do |round, description, expression, expected|
+    it "round #{round} #{description}" do
+      static_path_value(expression).should eq(expected)
+    end
+  end
+
+  it "round 87 leaves unresolved non-path format messages out of routes" do
+    source = %q(package app; func setup(name string) { msg := fmt.Sprintf("title:%s", name); r.GET(msg, h) })
+    Noir::TreeSitterGoRouteExtractor.extract_routes(source).should be_empty
+  end
+
+  it "round 88 rejects local type aliases with library names" do
+    source = %q(package app; func setup() { type path = segment; r.GET(path.Join("/api", "ghost"), h) })
+    Noir::TreeSitterGoRouteExtractor.extract_routes(source).should be_empty
+  end
+
+  it "round 89 does not assume the origin of an unrelated dot imported helper" do
+    static_path_value(%q(Sprintf("/%s", "ghost")), %q(import . "example.com/custom")).should be_nil
+  end
+
+  it "round 90 decodes escaped import paths" do
+    static_path_value(%q(f.Sprintf("/%s", "items")), %q(import f "\x66mt")).should eq("/items")
+  end
+end
+
+describe "Go static expansion review" do
+  it "round 91 bounds constant wrapper templates" do
+    source = %q(package app; func setup() { r.GET(wrap("/api"), h) })
+    seed = {"wrap()" => "/#{"a" * 70000}"}
+    Noir::TreeSitterGoRouteExtractor.extract_routes(source, string_seed: seed).should be_empty
+  end
+
+  it "round 92 stops materializing rejected variadic arguments" do
+    parts = Array.new(500, %q(strings.Repeat("a", 65536))).join(',')
+    source = "package app\nvar result = path.Join(#{parts})\n"
+    GC.collect
+    before = GC.stats.total_bytes
+    Noir::TreeSitterGoRouteExtractor.extract_string_values(source)["result"]?.should be_nil
+    (GC.stats.total_bytes - before).should be < 8 * 1024 * 1024
+  end
+end
+
+private def top_level_helper_allocations(noise)
+  source = String.build do |io|
+    io << "package app\nimport \"path\"\nvar result = path.Join(\"/api\", \"items\")\nfunc unused() {\n"
+    noise.times { |i| io << "noise#{i} := 0; _ = noise#{i}\n" }
+    io << "}\n"
+  end
+  Noir::TreeSitterGoRouteExtractor.extract_string_values(source, top_level_only: true)
+  3.times.min_of do
+    GC.collect
+    before = GC.stats.total_bytes
+    Noir::TreeSitterGoRouteExtractor.extract_string_values(source, top_level_only: true)["result"]?.should eq("/api/items")
+    GC.stats.total_bytes - before
+  end
+end
+
+describe "Go package helper scaling" do
+  it "round 93 avoids indexing locals for package-only string facts" do
+    small = top_level_helper_allocations(0)
+    large = top_level_helper_allocations(3000)
+    large.should be < small + 96 * 1024
+  end
+end

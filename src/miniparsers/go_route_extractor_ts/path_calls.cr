@@ -15,7 +15,14 @@ module Noir::TreeSitterGoRouteExtractor
   }
   PATH_OPERATION_NAMES = PATH_OPERATIONS.values.flatten.to_set
 
-  record PathLibraries, aliases : Hash(String, String), hidden : Set(String), dots : Set(String), names : Set(String), locals : Set(String), complete : Bool
+  class PathLibraries
+    getter aliases : Hash(String, String), hidden : Set(String), dots : Set(String), names : Set(String)
+    property locals : Set(String)?
+    property? complete = true
+
+    def initialize(@aliases, @hidden, @dots, @names)
+    end
+  end
 
   # Borrowed nodes and their derived metadata live only for this callback.
   # Holding the source itself also makes identity checks safe across GC reuse.
@@ -65,7 +72,6 @@ module Noir::TreeSitterGoRouteExtractor
     hidden = Set(String).new
     dots = Set(String).new
     names = Set(String).new
-    locals = Set(String).new
     PathAST.each_named_child(root) do |decl|
       if PathAST.go_node_type(decl) == "import_declaration"
         PathAST.walk(decl) do |spec|
@@ -80,9 +86,16 @@ module Noir::TreeSitterGoRouteExtractor
         path_declared_names(decl, source, names)
       end
     end
+    PathLibraries.new(aliases, hidden, dots, names)
+  end
+
+  private def index_path_locals(use, source, libraries)
+    locals = Set(String).new
     cutoffs = Fiber.current.noir_ts_walk_cutoffs
-    PathAST.walk(root) do |node|
+    PathAST.walk(tree_root(use)) do |node|
       case PathAST.go_node_type(node)
+      when "type_spec", "type_alias"
+        locals << Noir::GoBinding.node_field(node, "name", source)
       when "parameter_declaration", "variadic_parameter_declaration", "var_spec", "const_spec"
         PathAST.each_named_child(node) do |id|
           locals << PathAST.node_text(id, source) if PathAST.go_node_type(id) == "identifier"
@@ -95,11 +108,27 @@ module Noir::TreeSitterGoRouteExtractor
         end
       end
     end
-    PathLibraries.new(aliases, hidden, dots, names, locals, cutoffs == Fiber.current.noir_ts_walk_cutoffs)
+    libraries.locals = locals
+    libraries.complete = cutoffs == Fiber.current.noir_ts_walk_cutoffs
   end
 
   private def path_name_shadowed?(node, name, source, libraries)
-    libraries.names.includes?(name) || ((!libraries.complete || libraries.locals.includes?(name)) && !lexical_binding(node, name, source).nil?)
+    return true if libraries.names.includes?(name)
+    # A package initializer cannot see function locals. Keep its metadata
+    # independent of unrelated handler bodies, as the constant collector is.
+    current = PathAST.parent(node)
+    local = false
+    while current
+      if PathAST.go_node_type(current).in?("function_declaration", "method_declaration", "func_literal")
+        local = true
+        break
+      end
+      current = PathAST.parent(current)
+    end
+    return false unless local
+    index_path_locals(node, source, libraries) unless libraries.locals
+    locals = libraries.locals || return false
+    (!libraries.complete? || locals.includes?(name)) && !lexical_binding(node, name, source).nil?
   end
 
   private def path_operation?(package, name)
@@ -117,7 +146,7 @@ module Noir::TreeSitterGoRouteExtractor
       candidates = libraries.dots.select { |package| path_operation?(package, name) }
       return candidates.first if candidates.size == 1
       return if candidates.size > 1
-      return "fmt" if name == "Sprintf" && !libraries.hidden.includes?("fmt")
+      return "fmt" if name == "Sprintf" && libraries.dots.empty? && !libraries.hidden.includes?("fmt")
       return
     end
     return unless PathAST.node_type(receiver) == "identifier"
@@ -143,16 +172,18 @@ module Noir::TreeSitterGoRouteExtractor
     end
 
     parts = [] of String
+    bytes = 0_i64
     PathAST.each_named_arg(args) do |arg|
-      parts << (string_expr_text(arg, source, values, depth + 1) || return)
+      part = string_expr_text(arg, source, values, depth + 1) || return
+      bytes += part.bytesize
+      return if bytes > MAX_STATIC_STRING_BYTES
+      parts << part
     end
     case {package, name}
-    when {"fmt", "Sprint"}
-      parts.join unless parts.empty?
     when {"path", "Join"}
-      return if parts.sum(0_i64, &.bytesize) > MAX_STATIC_STRING_BYTES
-      joined = parts.reject!(&.empty?).join('/')
-      return if joined.bytesize > MAX_STATIC_STRING_BYTES
+      parts.reject!(&.empty?)
+      return if bytes + {parts.size - 1, 0}.max > MAX_STATIC_STRING_BYTES
+      joined = parts.join('/')
       joined.empty? ? joined : Path.posix(joined).normalize.to_s
     when {"path", "Clean"}
       return unless parts.size == 1
@@ -336,11 +367,12 @@ module Noir::TreeSitterGoRouteExtractor
   private def string_slice_join(args, source, values, depth) : String?
     return unless PathAST.named_arg_count(args) == 2
     parts = [] of String
+    bytes = 0_i64
     first = true
     PathAST.each_named_arg(args) do |arg|
       unless first
         separator = string_expr_text(arg, source, values, depth + 1) || return
-        return if separator.bytesize.to_i64 * {parts.size - 1, 0}.max + parts.sum(0_i64, &.bytesize) > MAX_STATIC_STRING_BYTES
+        return if separator.bytesize.to_i64 * {parts.size - 1, 0}.max + bytes > MAX_STATIC_STRING_BYTES
         return parts.join(separator)
       end
       first = false
@@ -351,7 +383,10 @@ module Noir::TreeSitterGoRouteExtractor
       PathAST.each_named_arg(body) do |item|
         return unless PathAST.node_type(item) == "literal_element"
         expr = PathAST.first_named_arg(item) || return
-        parts << (string_expr_text(expr, source, values, depth + 1) || return)
+        part = string_expr_text(expr, source, values, depth + 1) || return
+        bytes += part.bytesize
+        return if bytes > MAX_STATIC_STRING_BYTES
+        parts << part
       end
     end
     nil
