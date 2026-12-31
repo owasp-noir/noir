@@ -85,3 +85,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 76 | cover cross-file DTO precision in NestJS | Registered project imports retain defaults, projected schemas, and metadata; 67 examples, 0 failures, 0 errors, 0 pending. |
 | 77 | add reproducible analyzer microbenchmarks | Five JSON samples per case validate output counts before reporting costs; 67 examples, 0 failures, 0 errors, 0 pending. |
 | 78 | bound DTO namespace reference traversal | Deep generated namespace chains terminate without recursive stack growth; 68 examples, 0 failures, 0 errors, 0 pending. |
+| 79 | respect JavaScript numeric key precision | Unsafe integer keys stay opaque and numeric literals follow JavaScript rounding; 69 examples, 0 failures, 0 errors, 0 pending. |

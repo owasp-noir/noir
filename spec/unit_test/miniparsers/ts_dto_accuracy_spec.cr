@@ -577,4 +577,13 @@ describe "TypeScript DTO accuracy" do
     end
     schema.not_nil!.data_type.should eq("string")
   end
+  it "does not report numeric property keys with unsafe JavaScript precision" do
+    source = "class Input { [0x20000000000001]: string }"
+    Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should be_nil
+    source = "class Input { large: 0x20000000000001 }"
+    schema = Noir::TsDtoResolver.new { |_| source }.field_metadata("Input", "dto.ts")["large"][0].not_nil!
+    schema.enum_values.should eq([9_007_199_254_740_992.0])
+    tiny = "class Input { [1e-7]: string }"
+    Noir::TsDtoResolver.new { |_| tiny }.fields("Input", "dto.ts").should be_nil
+  end
 end

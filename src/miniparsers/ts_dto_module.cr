@@ -307,7 +307,8 @@ module Noir
           if resolved
             known[key] = resolved
             values << resolved
-            @literal_keys["#{name}.#{key}"] = resolved.to_s
+            literal = resolved.is_a?(String) ? resolved : numeric_key(resolved.to_s)
+            @literal_keys["#{name}.#{key}"] = literal if literal
             next_number = case resolved
                           when Int64   then resolved < Int64::MAX ? resolved + 1 : nil
                           when Float64 then resolved + 1
@@ -321,8 +322,7 @@ module Noir
       end
 
       private def enum_number(raw : String) : Int64 | Float64?
-        normalized = numeric_key(raw) || return
-        normalized.to_i64? || normalized.to_f64?
+        TsTypeSchema.numeric_literal(raw)
       end
 
       # Only a single local class followed by an unconditional return of
@@ -577,17 +577,12 @@ module Noir
       end
 
       private def numeric_key(raw : String) : String?
-        value = raw.delete('_')
-        if value.starts_with?("0x") || value.starts_with?("0X")
-          value[2..].to_i64?(16).try(&.to_s)
-        elsif value.starts_with?("0o") || value.starts_with?("0O")
-          value[2..].to_i64?(8).try(&.to_s)
-        elsif value.starts_with?("0b") || value.starts_with?("0B")
-          value[2..].to_i64?(2).try(&.to_s)
-        elsif number = value.to_f64?
-          return unless number.finite? && number.abs <= 9_007_199_254_740_991
-          number == number.trunc ? number.to_i64.to_s : number.to_s
-        end
+        number = TsTypeSchema.numeric_literal(raw) || return
+        return number.to_s if number.is_a?(Int64)
+        return unless number.abs <= TsTypeSchema::MAX_SAFE_INTEGER
+        return number.to_i64.to_s if number == number.trunc
+        value = number.to_s
+        value unless value.includes?('e') || value.includes?('E')
       end
 
       private def static_value(node : Node, depth : Int32 = 0) : Node?

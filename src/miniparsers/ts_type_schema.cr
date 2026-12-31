@@ -3,6 +3,7 @@ require "../models/endpoint"
 
 module Noir::TsTypeSchema
   alias Node = LibTreeSitter::TSNode
+  MAX_SAFE_INTEGER = 9_007_199_254_740_991_i64
 
   # Parse annotations as syntax. Resolution of names belongs to the caller's
   # module; AST nodes never escape the tree's lifetime.
@@ -39,14 +40,21 @@ module Noir::TsTypeSchema
 
   def self.numeric_literal(raw : String) : (Int64 | Float64)?
     value = raw.delete('_')
+    if integer = value.to_i64?
+      return integer if -MAX_SAFE_INTEGER <= integer <= MAX_SAFE_INTEGER
+      return integer.to_f64
+    end
     sign = value.starts_with?('-') ? -1_i64 : 1_i64
-    value = value.lchop('-').lchop('+')
-    prefix = value.byte_slice(0, Math.min(2, value.bytesize)).downcase
+    magnitude = value.lchop('-').lchop('+')
+    prefix = magnitude.byte_slice(0, Math.min(2, magnitude.bytesize)).downcase
     base = {"0x" => 16, "0o" => 8, "0b" => 2}[prefix]?
-    return value[2..].to_i64?(base).try { |number| number * sign } if base
-    number = value.to_i64? || value.to_f64? || return
-    return if number.is_a?(Float64) && !number.finite?
-    number * sign
+    if base
+      number = magnitude[2..].to_u64?(base) || return
+      return number.to_f64 * sign if number > MAX_SAFE_INTEGER
+      return number.to_i64 * sign
+    end
+    number = value.to_f64? || return
+    number if number.finite?
   end
 
   private def self.merge(choices : Array(ParamSchema), nullable : Bool = false, depth : Int32 = 0) : ParamSchema?
