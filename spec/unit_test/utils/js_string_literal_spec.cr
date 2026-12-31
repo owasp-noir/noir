@@ -2,6 +2,12 @@ require "spec"
 require "../../../src/utils/js_string_literal"
 
 describe Noir::JSStringLiteral do
+  it "accepts a null escape without guessing legacy octal sequences" do
+    Noir::JSStringLiteral.decode(%q('a\0b')).should eq("a\u0000b")
+    Noir::JSStringLiteral.decode(%q('\00')).should be_nil
+    Noir::JSStringLiteral.decode(%q('\07')).should be_nil
+  end
+
   it "preserves backspace form feed and vertical tab values" do
     Noir::JSStringLiteral.decode(%q('a\bb\fc\vd')).should eq("a\bb\fc\vd")
   end
