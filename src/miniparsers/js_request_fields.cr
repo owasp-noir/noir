@@ -502,13 +502,16 @@ module Noir
       # Reuse the common group strings across repeated request reads.
       if group
         case bytes[start...pos]
-        when "get".to_slice     then return {"get", pos}
-        when "header".to_slice  then return {"header", pos}
-        when "query".to_slice   then return {"query", pos}
-        when "body".to_slice    then return {"body", pos}
-        when "headers".to_slice then return {"headers", pos}
-        when "cookies".to_slice then return {"cookies", pos}
-        when "params".to_slice  then return {"params", pos}
+        when "get".to_slice           then return {"get", pos}
+        when "header".to_slice        then return {"header", pos}
+        when "query".to_slice         then return {"query", pos}
+        when "body".to_slice          then return {"body", pos}
+        when "headers".to_slice       then return {"headers", pos}
+        when "cookies".to_slice       then return {"cookies", pos}
+        when "signedCookies".to_slice then return {"signedCookies", pos}
+        when "raw".to_slice           then return {"raw", pos}
+        when "request".to_slice       then return {"request", pos}
+        when "params".to_slice        then return {"params", pos}
         end
       end
       return {reuse, pos} if reuse && bytes[start...pos] == reuse.to_slice

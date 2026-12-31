@@ -56,3 +56,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 47 | perf(javascript): search request literal markers once | Request field syntax focused examples passed |
 | 48 | perf(javascript): search comment markers in one pass | Request field syntax focused examples passed |
 | 49 | perf(javascript): reuse UTF-8 validation for marker searches | Request field syntax focused examples passed |
+| 50 | perf(javascript): reuse signed cookie and context group names | Request field syntax focused examples passed |

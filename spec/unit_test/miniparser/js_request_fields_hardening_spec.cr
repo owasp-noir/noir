@@ -6,6 +6,11 @@ private def hardened_js_reads(source : String)
 end
 
 describe "JavaScript request field syntax" do
+  it "shares repeated signed cookie and raw header groups without changing kinds" do
+    hardened_js_reads("req.signedCookies.sid; req.signedCookies.sid; req.raw.headers['x-id']; ctx.request.query.page;")
+      .should eq([{"cookie", "sid"}, {"header", "x-id"}, {"query", "page"}])
+  end
+
   it "preserves UTF-8 offsets through marker searches and comment masking" do
     text = "한글" * 500
     hardened_js_reads("/* #{text} */ req.query.이름; '#{text}'; req.headers['x-토큰'];")
