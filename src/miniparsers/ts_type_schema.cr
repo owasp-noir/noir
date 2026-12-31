@@ -31,6 +31,10 @@ module Noir::TsTypeSchema
 
   private def self.merge(choices : Array(ParamSchema), nullable : Bool = false, depth : Int32 = 0) : ParamSchema?
     return if choices.empty? || depth > 32
+    nullable ||= choices.any? { |choice| choice.nullable == true || choice.data_type == "null" }
+    choices = choices.reject { |choice| choice.data_type == "null" }
+    return ParamSchema.new("null", nullable: true) if choices.empty? && nullable
+    return if choices.empty?
     kinds = choices.flat_map { |choice| choice.types || [choice.data_type] }.uniq!
     values = choices.all?(&.enum_values) ? choices.flat_map { |choice| choice.enum_values || [] of ParamSchema::Scalar }.uniq! : nil
     arrays = choices.select { |choice| choice.data_type == "array" }
@@ -62,7 +66,7 @@ module Noir::TsTypeSchema
       ParamSchema.new(kind) if kind.in?("string", "number", "boolean", "object")
     when "type_identifier", "nested_type_identifier"
       resolve.call(Noir::TreeSitter.node_text(node, source))
-    when "parenthesized_type", "readonly_type"
+    when "parenthesized_type", "readonly_type", "optional_type", "rest_type"
       Noir::TreeSitter.first_named_arg(node).try { |child| read(child, source, shadows, depth + 1, &resolve) }
     when "union_type"
       choices = [] of ParamSchema
@@ -76,6 +80,26 @@ module Noir::TsTypeSchema
       return ParamSchema.new("null", nullable: true) if choices.empty? && nullable
       return if choices.empty?
       merge(choices, nullable)
+    when "tuple_type"
+      items = [] of ParamSchema
+      complete = true
+      Noir::TreeSitter.each_named_arg(node) do |part|
+        rest = false
+        if Noir::TreeSitter.node_type(part).in?("required_parameter", "optional_parameter")
+          name = Noir::TreeSitter.field(part, "name")
+          rest = !!(name && Noir::TreeSitter.node_type(name) == "rest_pattern")
+          type_node = Noir::TreeSitter.field(part, "type")
+          part = type_node.try { |ann| Noir::TreeSitter.first_named_arg(ann) } || return
+        end
+        schema = read(part, source, shadows, depth + 1, &resolve)
+        schema = schema.try(&.items) if rest
+        if schema
+          items << schema
+        else
+          complete = false
+        end
+      end
+      ParamSchema.new("array", items: complete ? merge(items) : nil)
     when "array_type"
       item = Noir::TreeSitter.first_named_arg(node) || return
       ParamSchema.new("array", items: read(item, source, shadows, depth + 1, &resolve))

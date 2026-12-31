@@ -216,4 +216,12 @@ describe "TypeScript DTO accuracy" do
     metadata["outer"][0].not_nil!.types.should eq(%w[string array])
     metadata["outer"][0].not_nil!.nullable.should be_nil
   end
+
+  it "retains tuple item kinds without exposing tuple labels as request fields" do
+    source = "class Input { tuple: readonly [name: string, count?: number, ...flags: boolean[]]; nullable: [null, string] }"
+    metadata = Noir::TsDtoResolver.new { |_| source }.field_metadata("Input", "dto.ts")
+    metadata["tuple"][0].not_nil!.items.not_nil!.types.should eq(%w[string number boolean])
+    metadata["nullable"][0].not_nil!.items.not_nil!.data_type.should eq("string")
+    metadata["nullable"][0].not_nil!.items.not_nil!.nullable.should be_true
+  end
 end

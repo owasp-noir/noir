@@ -42,3 +42,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 33 | retain literal DTO scalar schemas | String, numeric, boolean, and aliased literal constraints; 27 examples, 0 failures, 0 errors, 0 pending. |
 | 34 | retain nullable DTO union schemas | Finite unions, widened alternatives, and unknown members stay distinct; 28 examples, 0 failures, 0 errors, 0 pending. |
 | 35 | preserve DTO array union item schemas | Array precedence and item nullability remain independent; 29 examples, 0 failures, 0 errors, 0 pending. |
+| 36 | retain DTO tuple item schemas | Readonly tuple labels, optional slots, and rest items describe arrays; 30 examples, 0 failures, 0 errors, 0 pending. |
