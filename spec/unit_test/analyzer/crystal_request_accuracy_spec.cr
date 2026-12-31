@@ -416,3 +416,12 @@ describe "Crystal accuracy regressions" do
     harness.singularize("classes").should eq "class"
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "uses stable Lucky path keys for irregular and unchanged plurals" do
+    harness = LuckyRouteAccuracyHarness.new(create_test_options)
+    harness.infer_route("route do", "People::Show").should eq({"GET", "/people/:person_id"})
+    harness.infer_route("route do", "Children::Edit").should eq({"GET", "/children/:child_id/edit"})
+    harness.infer_route("route do", "Series::Show").should eq({"GET", "/series/:series_id"})
+  end
+end

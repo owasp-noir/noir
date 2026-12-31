@@ -144,8 +144,17 @@ module Analyzer::Crystal
 
     # Minimal inflector for the `:resource_id` path-param name. Lucky uses
     # Wordsmith; these rules cover the regular plurals real resources use.
+    LUCKY_SINGULARS = {
+      "people" => "person", "children" => "child", "men" => "man", "women" => "woman",
+      "mice" => "mouse", "teeth" => "tooth", "feet" => "foot", "geese" => "goose",
+      "series" => "series", "species" => "species", "news" => "news",
+    }
+
     private def lucky_singularize(word : String) : String
       return word if word.empty?
+      if singular = LUCKY_SINGULARS[word]?
+        return singular
+      end
       if word.ends_with?("ies")
         "#{word[0..-4]}y"
       elsif word.ends_with?("sses") || word.in?("statuses", "buses", "aliases", "gases") ||
