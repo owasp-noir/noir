@@ -77,7 +77,7 @@ module Analyzer::Rust
 
     # A path prefix alone (e.g. #[tokio::test]) does not identify a route.
     # Leave comments between segments or before the arguments to the parser.
-    ROUTE_ATTRIBUTE = /\[\s*(?:::\s*)?(?:(?:r#)?\w+\s*::\s*)*(?:\/|(?:r#)?\w+\s*\/|(?:get|post|put|patch|delete|head|options|route)\s*[(\[{])/i
+    ROUTE_ATTRIBUTE = /\[\s*(?:::\s*)?(?:(?:r#)?\w+\s*::\s*)*(?:\/|(?:r#)?\w+\s*\/|(?:r#)?(?:get|post|put|patch|delete|head|options|route)\s*[(\[{]|(?:r#)?server\s*(?:[(\[{]|\]))/i
 
     protected def route_attribute_candidate?(source : String) : Bool
       source.includes?('#') && source.matches?(ROUTE_ATTRIBUTE)

@@ -27,6 +27,18 @@ describe Analyzer::Rust::RustEngine do
     "#[rocket /* comment */ ::get()]".matches?(pattern).should be_true
   end
 
+  it "accepts raw verb names and bare server attributes in the route prefilter" do
+    pattern = Analyzer::Rust::RustEngine::ROUTE_ATTRIBUTE
+    %q(#[r#get("/live")]).matches?(pattern).should be_true
+    "#[server]".matches?(pattern).should be_true
+    "#[leptos::r#server]".matches?(pattern).should be_true
+  end
+
+  it "does not parse component files just because their bodies mention server or get" do
+    source = %q(#[component] fn App() { let label = "server"; data.get(0); })
+    source.matches?(Analyzer::Rust::RustEngine::ROUTE_ATTRIBUTE).should be_false
+  end
+
   describe ".test_path?" do
     it "skips Cargo test modules named tests.rs" do
       Analyzer::Rust::RustEngine.test_path?("src/apps/todo/tests.rs").should be_true
