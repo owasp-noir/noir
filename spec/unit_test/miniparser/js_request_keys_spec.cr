@@ -6,6 +6,10 @@ private def js_key_reads(source : String)
 end
 
 describe "JavaScript request keys" do
+  it "shares static literal decoding while retaining request key control restrictions" do
+    js_key_reads(%q(req.query['\qterm']; req.body['\n']; req.headers['x-\uD83D\uDE80'];))
+      .should eq([{"query", "qterm"}, {"header", "x-🚀"}])
+  end
   it "requires exact literal validation targets" do
     js_key_reads(<<-JS).should eq([{"query", "term"}, {"cookie", "sid"}, {"form", "file"}])
       c.req.valid('query').term; c.req.valid("cookie").sid;
