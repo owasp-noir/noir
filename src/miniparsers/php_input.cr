@@ -103,7 +103,7 @@ module Noir::PhpInput
         else
           call = tree.calls.bsearch { |candidate| candidate.start >= start }
           next unless call && call.start == start && tree.function_start(call)
-          input_call_keys(tree, call) { |source, name| yield source, name }
+          input_call_keys(tree, call) { |kind, name| yield kind, name }
         end
       end
     end
@@ -174,7 +174,7 @@ module Noir::PhpInput
       tree = parser ||= Noir::PhpBlockParser.new(lexer)
       call = tree.calls.bsearch { |candidate| candidate.start >= start }
       next unless call && call.start == start && tree.function_start(call)
-      input_call_keys(tree, call) { |source, name| yield source, name }
+      input_call_keys(tree, call) { |kind, name| yield kind, name }
     end
   end
 
