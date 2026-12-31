@@ -20,10 +20,10 @@ module Noir::PhpInput
   FILTER_TYPE         = /\\?INPUT_(GET|POST|SERVER|COOKIE)/.source
   ARRAY_TYPE_RE       = /\A#{FILTER_TYPE}\z/
 
-  FAST_FILTER_RE = /\G(?i:filter_input|filter_has_var)\s*\(\s*(?:
+  FILTER_READ_RE = /\b(?i:filter_input|filter_has_var)\b(?=\s*\()(?:\s*\(\s*(?:
     (?:(?:input_)?type\s*:\s*)?#{FILTER_TYPE}\s*,\s*(?:var_name\s*:\s*)?(#{KEY})
     | var_name\s*:\s*(#{KEY})\s*,\s*(?:input_)?type\s*:\s*#{FILTER_TYPE}
-  )\s*(?=[,)])/x
+  )\s*(?=[,)]))?/x
 
   private def input_function?(masked : Array(Char), pos : Int32) : Bool
     return false if pos > 0 && masked[pos - 1] == '$'
@@ -159,15 +159,14 @@ module Noir::PhpInput
         yield match[1]? || match[2], name
       end
     end
-    return unless has_calls && code.matches?(FILTER_NAME_RE)
-    input_matches(code, FILTER_NAME_RE, offset) do |match, start, _|
+    return unless has_calls
+    input_matches(code, FILTER_READ_RE, offset) do |match, start, _|
       next unless lexer.in_code?(start)
       next if member_access?(masked, start)
       next unless input_function?(masked, start)
-      # The surrounding scan has already validated this UTF-8 subject.
-      if fast = FAST_FILTER_RE.match_at_byte_index(code, match.byte_begin(0), options: Regex::MatchOptions::NO_UTF_CHECK)
-        if name = literal_input_name(fast[2]? || fast[3])
-          yield fast[1]? || fast[4], name
+      if source = match[1]? || match[4]?
+        if name = literal_input_name(match[2]? || match[3])
+          yield source, name
         end
         next
       end
@@ -259,7 +258,9 @@ module Noir::PhpInput
   PHP_JSON_KEY_READ_RE = /(?<!\$)\$([\w\x{80}-\x{10ffff}]+)\s*#{JSON_ACCESS}/
 
   private def json_access_name(match : Regex::MatchData) : String?
-    return match[3] if match[3]?
+    if name = match[3]?
+      return name
+    end
     token = match[2]? || match[4]
     return literal_input_name(token) if token.matches?(SINGLE_KEY_RE)
     parser = Noir::PhpBlockParser.new(token, php_mode: true)
