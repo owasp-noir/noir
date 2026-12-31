@@ -425,3 +425,17 @@ describe "Crystal accuracy regressions" do
     harness.infer_route("route do", "Series::Show").should eq({"GET", "/series/:series_id"})
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "keeps apostrophes in literal route constants" do
+    with_crystal_accuracy_file(<<-'SOURCE') do |path|
+    PATH = "/owner's"
+    get PATH do
+      "ok"
+    end
+    SOURCE
+      endpoints = Analyzer::Crystal::Kemal.new(create_test_options).analyze_file(path)
+      endpoints.map(&.url).should eq ["/owner's"]
+    end
+  end
+end

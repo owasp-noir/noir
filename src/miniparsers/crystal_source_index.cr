@@ -19,8 +19,9 @@ module Noir
     END_TOKEN           = /(?<![\w.:@])end\b(?![!?:])/
     MAX_STATEMENT_LINES = 256
 
-    CALL          = /(?<![.@\w:])([a-z_]\w*[!?]?)\s*(?:\(\s*)?(?:"((?:[^"\\]++|\\.)*)"|'((?:[^'\\]++|\\.)*)')(?=\s*(?:[,;){}]|do\b|$))/
-    RECEIVER_CALL = /(?<![.\w@:$])(@{0,2}[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)\.([a-z_]\w*[!?]?)\s*(?:\(\s*)?(?:"((?:[^"\\]++|\\.)*)"|'((?:[^'\\]++|\\.)*)')(?=\s*(?:[,;){}]|do\b|$))/
+    CALL               = /(?<![.@\w:])([a-z_]\w*[!?]?)\s*(?:\(\s*)?(?:"((?:[^"\\]++|\\.)*)"|'((?:[^'\\]++|\\.)*)')(?=\s*(?:[,;){}]|do\b|$))/
+    RECEIVER_CALL      = /(?<![.\w@:$])(@{0,2}[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)\.([a-z_]\w*[!?]?)\s*(?:\(\s*)?(?:"((?:[^"\\]++|\\.)*)"|'((?:[^'\\]++|\\.)*)')(?=\s*(?:[,;){}]|do\b|$))/
+    LITERAL_ASSIGNMENT = /\A\s*([A-Z][A-Z0-9_]*)\s*=\s*(?:"((?:[^"\\]++|\\.)*)"|'((?:[^'\\]++|\\.)*)')\s*\z/
 
     def initialize(source : String)
       pending = [] of String
@@ -80,6 +81,14 @@ module Noir
         return {match[1], literal}
       end
       nil
+    end
+
+    def self.literal_assignment(text : String) : Tuple(String, String)?
+      return unless match = text.match(LITERAL_ASSIGNMENT)
+      literal = match[2]? || match[3]
+      return if literal.includes?("\#{")
+      literal = literal.gsub(/\\(["'\\])/, "\\1") if literal.includes?('\\')
+      {match[1], literal}
     end
 
     def self.receiver_literal_call(text : String, names : Array(String), receivers : Set(String)) : Tuple(String, String, String)?

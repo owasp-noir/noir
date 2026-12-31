@@ -178,9 +178,9 @@ module Analyzer::Crystal
       lines.each do |line|
         content = line.lstrip
         next if content.empty? || !content[0].in?('A'..'Z') || !content.includes?('=')
-        next unless match = Noir::CrystalCalleeExtractor.strip_comment(line).match(CRYSTAL_PATH_CONSTANT_RE)
+        next unless assignment = Noir::CrystalSourceIndex.literal_assignment(Noir::CrystalCalleeExtractor.strip_comment(line))
 
-        name, value = match[1], match[2]
+        name, value = assignment
         constants[name] = constants.has_key?(name) ? nil : value
       end
       constants.compact_map { |name, value| value ? {name, value} : nil }.to_h

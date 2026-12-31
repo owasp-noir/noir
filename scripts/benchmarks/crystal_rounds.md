@@ -66,3 +66,4 @@ Each round records a distinct change or regression investigation and its passing
 | 58 | Slice resource/action positions instead of deleting every same-named namespace segment. | 46 examples, 0 failures, 0 errors |
 | 59 | Preserve the final e in house/response/case while handling es plurals such as status and class. | 47 examples, 0 failures, 0 errors |
 | 60 | Handle common irregular and unchanged plurals when deriving Lucky path parameter names. | 48 examples, 0 failures, 0 errors |
+| 61 | Resolve quote-safe literal route constants and leave interpolated constant expressions unresolved. | 49 examples, 0 failures, 0 errors |
