@@ -523,4 +523,14 @@ describe "TypeScript DTO accuracy" do
     source = "class Input { generator = function* () { yield 1 }; own: string; constructor(public callback = () => 1, public value = 42) {} }"
     Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(%w[own value])
   end
+
+  it "retains anonymous default DTO classes and class-valued bindings" do
+    table = Noir::TsDtoModule.parse("export default class { id: string; }", "dto.ts")
+    name = table.exports["default"].name
+    table.declarations[name].fields.should eq(["id"])
+    source = "const Input = class { active: boolean; };"
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Input", "dto.ts").should eq(["active"])
+    resolver.field_metadata("Input", "dto.ts")["active"][0].not_nil!.data_type.should eq("boolean")
+  end
 end

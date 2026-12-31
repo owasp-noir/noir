@@ -108,12 +108,15 @@ module Noir
             next
           when "export_statement"
             read_exports(statement)
-            node = TreeSitter.field(statement, "declaration") || next
+            node = TreeSitter.field(statement, "declaration") || TreeSitter.field(statement, "value") || next
           else
             node = statement
           end
           exported = TreeSitter.node_type(statement) == "export_statement"
           name = field_text(node, "name")
+          if !name && exported && child_token?(statement, "default") && TreeSitter.node_type(node) != "identifier"
+            name = "#default"
+          end
           if name && exported
             key = child_token?(statement, "default") ? "default" : name
             @table.exports[key] = Binding.new(name)
@@ -121,7 +124,7 @@ module Noir
           case TreeSitter.node_type(node)
           when "enum_declaration"
             next
-          when "class_declaration", "abstract_class_declaration", "interface_declaration"
+          when "class_declaration", "abstract_class_declaration", "interface_declaration", "class"
             if name
               class_shape(node).try do |shape|
                 previous = @table.declarations[name]?
@@ -152,6 +155,10 @@ module Noir
                   record_class_factory(local, value)
                 end
               end
+            end
+          else
+            if name == "#default"
+              expression(node).try { |shape| @table.declarations["#default"] = shape }
             end
           end
         end
@@ -777,6 +784,8 @@ module Noir
         case TreeSitter.node_type(node)
         when "object"
           raw_shape(node)
+        when "class"
+          class_shape(node)
         when "identifier", "type_identifier", "nested_type_identifier", "member_expression"
           name = TsTypeSchema.reference_name(node, @source) || return
           return if @type_parameters.includes?(name.partition('.').first)
