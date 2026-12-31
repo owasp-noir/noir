@@ -182,3 +182,12 @@ describe "PHP call boundary regressions" do
     parser.literal(call.argument(0, "pattern")).should eq("/fixed")
   end
 end
+
+describe "PHP call boundary regressions" do
+  it "does not use a closure that is only the prefix of another expression" do
+    parser = Noir::PhpBlockParser.new(%q(f(function () {} . '/suffix', function () {} /* end */)), php_mode: true)
+    call = parser.calls.first
+    parser.closure(call.args.first.value).should be_nil
+    parser.closure(call.args.last.value).should_not be_nil
+  end
+end

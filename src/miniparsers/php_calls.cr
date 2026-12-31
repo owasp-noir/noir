@@ -184,7 +184,8 @@ class Noir::PhpBlockParser
     return unless span
     pos = callable_start(span.begin, span.end) || return
     node = code_unit_at(pos) || return
-    node if node.start == pos && (node.kind.closure? || node.kind.arrow_fn?)
+    node if node.start == pos && (node.kind.closure? || node.kind.arrow_fn?) &&
+            trim_blank(pos, node.stop) == span.end
   end
 
   # A possible built-in is a bare function or an explicitly global one.
