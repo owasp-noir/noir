@@ -448,4 +448,11 @@ describe "TypeScript DTO accuracy" do
     source = "const Input = z.object({ id: s }).brand<'Tag'>().prefault({ id: 'x' }).catch({ id: 'fallback' }).nonoptional().loose().catchall(s).check(validate).overwrite(value => value);"
     Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(["id"])
   end
+
+  it "proves transparent single-parameter arrow schema wrappers" do
+    source = "const keep = schema => schema.refine(validate); const Input = keep(z.object({ id: s }));"
+    Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(["id"])
+    raw = "const make = fields => z.object(fields); const fields = { id: s }; const Input = make(fields);"
+    Noir::TsDtoResolver.new { |_| raw }.fields("Input", "dto.ts").should eq(["id"])
+  end
 end

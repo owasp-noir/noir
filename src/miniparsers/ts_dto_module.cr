@@ -621,9 +621,13 @@ module Noir
       # is its schema parameter (possibly refined). Arbitrary calls can
       # replace the entire shape.
       private def record_wrapper(local : String, fn : Node) : Nil
-        params = TreeSitter.field(fn, "parameters") || return
-        param = TreeSitter.first_named_arg(params) || return
-        name = field_text(param, "pattern") || return
+        name = if params = TreeSitter.field(fn, "parameters")
+                 param = TreeSitter.first_named_arg(params) || return
+                 field_text(param, "pattern")
+               else
+                 field_text(fn, "parameter")
+               end
+        return unless name
         body = TreeSitter.field(fn, "body") || return
         result = body
         if TreeSitter.node_type(body) == "statement_block"
