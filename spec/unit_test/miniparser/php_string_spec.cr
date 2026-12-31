@@ -104,3 +104,10 @@ describe "PHP static value regressions" do
     parser.strings(parser.calls.first.argument(0, "value")).should eq(["GET", "$static"])
   end
 end
+
+describe "PHP static value regressions" do
+  it "only returns static subscript names after request calls" do
+    parser = Noir::PhpBlockParser.new(%q(f()["$key"]; g()["\x70age"];), php_mode: true)
+    parser.calls.map { |call| parser.key_after(call.stop) }.should eq([nil, "page"])
+  end
+end

@@ -264,7 +264,7 @@ class Noir::PhpBlockParser
   def key_after(stop : Int32) : String?
     pos = skip_blank(stop, @size)
     return unless @m[pos]? == '[' && (close = close_of(pos))
-    literal(skip_blank(pos + 1, close)...trim_blank(pos + 1, close))
+    static_literal(skip_blank(pos + 1, close)...trim_blank(pos + 1, close))
   end
 
   private def member_operator(stop : Int32) : String?
