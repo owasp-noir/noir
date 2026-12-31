@@ -12,11 +12,14 @@ module Noir
 
     record Parameter, name : String, type : String
     # Distinguish an unknown local value from a not-yet-initialized local.
-    UNKNOWN          = "\0"
-    FALSEY           = "\0falsey"
-    TRUTHY           = "\0truthy"
-    ACCESSORS        = {"[]", "fetch", "dig", "fetch_values", "values_at", "slice", "slice!", "key?", "has_key?", "include?", "member?"}
-    PLURAL_ACCESSORS = {"fetch_values", "values_at", "slice", "slice!"}
+    UNKNOWN           = "\0"
+    FALSEY            = "\0falsey"
+    TRUTHY            = "\0truthy"
+    ACCESSORS         = {"[]", "fetch", "dig", "fetch_values", "values_at", "slice", "slice!", "key?", "has_key?", "include?", "member?", "assoc", "delete", "extract!"}
+    PLURAL_ACCESSORS  = {"fetch_values", "values_at", "slice", "slice!", "extract!"}
+    IDENTITY_WRAPPERS = %w[dup clone freeze itself]
+    HASH_WRAPPERS     = %w[to_h to_hash compact]
+    RAW_READERS       = %w[read gets readline readpartial read_nonblock sysread]
 
     @reads = [] of Parameter
     @calls = [] of Parameter
@@ -99,8 +102,15 @@ module Noir
         unless RubySourceIndex.write_only?(node)
           if object = TS.field(node, "object")
             key = nil.as(Node?)
-            TS.each_named_arg(node) { |child| key ||= child unless child.id == object.id }
-            add(key, binding(object, source), source, @reads) if key
+            count = 0
+            dynamic = false
+            TS.each_named_arg(node) do |child|
+              next if child.id == object.id
+              key ||= child
+              count += 1
+              dynamic ||= TS.ruby_node_type(child) == "splat_argument"
+            end
+            add(key, binding(object, source), source, @reads) if key && (count == 1 || dynamic)
           end
         end
       when "call"
@@ -551,6 +561,9 @@ module Noir
       if result = @returns.try(&.[node.id.address]?)
         return result.transform_keys { |path| name + path }
       end
+      if object = identity_receiver(node, source)
+        return assigned_value(object, name, source)
+      end
       kind = TS.ruby_node_type(node)
       if kind.in?("parenthesized_statements", "begin", "then", "else", "body_statement") && (inner = expression_value(node))
         return TS.descend { assigned(inner, name, source) } || Bindings.new
@@ -641,11 +654,17 @@ module Noir
       if type = @bindings[receiver]?
         return input_type?(type) ? type : nil
       end
-      return unless @body && TS.ruby_node_type(node) == "call"
+      return unless TS.ruby_node_type(node) == "call"
       method = AST.field_text(node, "method", source)
       object = TS.field(node, "receiver") || return
       arguments = TS.field(node, "arguments")
-      if method == "read" || (method == "to_s" && !TS.field(node, "block") && (arguments.nil? || TS.named_arg_count(arguments) == 0))
+      simple = !TS.field(node, "block") && (arguments.nil? || TS.named_arg_count(arguments) == 0)
+      if simple && (IDENTITY_WRAPPERS.includes?(method) || HASH_WRAPPERS.includes?(method))
+        type = TS.descend { binding(object, source) }
+        return type if IDENTITY_WRAPPERS.includes?(method) || type != "raw"
+      end
+      return unless @body
+      if RAW_READERS.includes?(method) || (method.in?("to_s", "to_str") && simple)
         return "raw" if TS.descend { binding(object, source) } == "raw"
       end
       parser = RubySourceIndex.receiver_name(object, source).lchop("::")
@@ -662,8 +681,24 @@ module Noir
       format if TS.descend { binding(argument, source) } == "raw"
     end
 
+    private def identity_receiver(node : Node, source : String) : Node?
+      return unless TS.ruby_node_type(node) == "call" && IDENTITY_WRAPPERS.includes?(AST.field_text(node, "method", source))
+      arguments = TS.field(node, "arguments")
+      return if TS.field(node, "block") || (arguments && TS.named_arg_count(arguments) > 0)
+      TS.field(node, "receiver")
+    end
+
     def self.each_accessor_key(node : Node, method : String, & : Node ->)
       arguments = TS.field(node, "arguments") || return
+      unless PLURAL_ACCESSORS.includes?(method)
+        count = TS.named_arg_count(arguments)
+        valid = method == "fetch" ? count.in?(1, 2) : method == "dig" ? count > 0 : count == 1
+        unless valid
+          dynamic = false
+          TS.each_named_arg(arguments) { |key| dynamic ||= TS.ruby_node_type(key) == "splat_argument" }
+          return unless dynamic
+        end
+      end
       TS.each_named_arg(arguments) do |key|
         yield key
         break unless PLURAL_ACCESSORS.includes?(method)
