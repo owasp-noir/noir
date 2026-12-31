@@ -34,3 +34,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 25 | exclude callable DTO property variants | Optional callbacks, call signatures, and asserted functions are behavior; 19 examples, 0 failures, 0 errors, 0 pending. |
 | 26 | bind mapped DTO helpers to imports | Namespace helpers resolve and foreign lookalikes remain opaque; 20 examples, 0 failures, 0 errors, 0 pending. |
 | 27 | index DTO enum keys before shapes | Later enum declarations can supply computed member names; 21 examples, 0 failures, 0 errors, 0 pending. |
+| 28 | retain implicit numeric DTO enums | Numeric enum sequences reset explicitly and unknown values stay opaque; 22 examples, 0 failures, 0 errors, 0 pending. |

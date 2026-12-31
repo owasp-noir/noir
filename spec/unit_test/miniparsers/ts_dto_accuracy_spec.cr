@@ -148,4 +148,13 @@ describe "TypeScript DTO accuracy" do
     source = %q(class Input { [Keys.Id]: string } export enum Keys { Id = 'x-id' })
     Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(["x-id"])
   end
+
+  it "retains numeric enum auto increments and explicit resets" do
+    source = "enum Mode { First, Second, Third = 10, Fourth } class Input { mode: Mode }"
+    schema = Noir::TsDtoResolver.new { |_| source }.field_metadata("Input", "dto.ts")["mode"][0].not_nil!
+    schema.data_type.should eq("integer")
+    schema.enum_values.should eq([0_i64, 1_i64, 10_i64, 11_i64])
+    bad = "enum Mode { First = runtime(), Second } class Input { mode: Mode }"
+    Noir::TsDtoResolver.new { |_| bad }.field_metadata("Input", "dto.ts")["mode"][0].should be_nil
+  end
 end

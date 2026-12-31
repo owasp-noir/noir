@@ -219,6 +219,7 @@ module Noir
         body = TreeSitter.field(node, "body") || return
         values = [] of ParamSchema::Scalar
         complete = true
+        next_number = 0_i64.as(Int64?)
         TreeSitter.each_named_arg(body) do |member|
           key = field_text(member, "name")
           value = TreeSitter.field(member, "value")
@@ -226,10 +227,13 @@ module Noir
             literal = TreeSitter.decode_string_literal(value, @source)
             @literal_keys["#{name}.#{key}"] = literal
             values << literal
-          elsif value && (number = text(value).to_i64?)
+            next_number = nil
+          elsif number = value ? text(value).to_i64? : next_number
             values << number
+            next_number = number == Int64::MAX ? nil : number + 1
           else
             complete = false
+            next_number = nil
           end
         end
         @table.enums[name] = values if complete && values.present?
