@@ -1,4 +1,5 @@
 require "../ext/tree_sitter/tree_sitter"
+require "./rust_bindings"
 
 module Noir::RustExpressionContext
   # Yield whole statements except for the impossible arms of a top-level
@@ -18,11 +19,11 @@ module Noir::RustExpressionContext
         node = Noir::TreeSitter.first_named_child(node) || node
       end
       if Noir::TreeSitter.node_type(node) == "let_declaration" && (pattern = Noir::TreeSitter.field(node, "pattern"))
-        shadowed ||= Noir::TreeSitter.node_text(pattern, source).includes?(argument)
+        shadowed ||= RustBindings.pattern_binds?(pattern, source, argument)
       end
       value = Noir::TreeSitter.field(node, "value")
       if !shadowed && Noir::TreeSitter.node_type(node) == "match_expression" && value &&
-         Noir::TreeSitter.node_text(value, source) == subject && (arms = Noir::TreeSitter.field(node, "body"))
+         expression_text(value, source) == subject && (arms = Noir::TreeSitter.field(node, "body"))
         Noir::TreeSitter.each_named_child(arms) do |arm|
           pattern = Noir::TreeSitter.field(arm, "pattern")
           yield arm unless pattern && excluded_patterns.includes?(Noir::TreeSitter.node_text(pattern, source))
@@ -39,9 +40,14 @@ module Noir::RustExpressionContext
     Noir::TreeSitter.each_named_child(params) do |param|
       pattern = Noir::TreeSitter.field(param, "pattern") || next
       # A plain immutable parameter has just its pattern and type.
-      return true if LibTreeSitter.ts_node_named_child_count(param) == 2 && Noir::TreeSitter.node_text(pattern, source) == argument
+      return true if Noir::TreeSitter.named_arg_count(param) == 2 && Noir::TreeSitter.node_text(pattern, source).lchop("r#") == argument
     end
     false
+  end
+
+  private def self.expression_text(node : LibTreeSitter::TSNode, source : String) : String
+    text = Noir::TreeSitter.node_text(node, source)
+    RustCodeView.byte_view(text, comments_only: true).gsub(/\s+|r#/, "")
   end
 
   # The annotated let binding receiving this call's result. Follow only
@@ -59,9 +65,12 @@ module Noir::RustExpressionContext
         value = parent
       when "field_expression"
         field = Noir::TreeSitter.field(parent, "field") || return
-        return unless {"unwrap", "expect"}.includes?(Noir::TreeSitter.node_text(field, source))
+        method = Noir::TreeSitter.node_text(field, source).lchop("r#")
+        return unless {"unwrap", "expect"}.includes?(method)
         wrapper = Noir::TreeSitter.parent(parent) || return
         return unless Noir::TreeSitter.node_type(wrapper) == "call_expression"
+        args = Noir::TreeSitter.field(wrapper, "arguments") || return
+        return unless Noir::TreeSitter.named_arg_count(args) == (method == "unwrap" ? 0 : 1)
         value = wrapper
       else
         return
