@@ -37,3 +37,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 28 | fix(javascript): share AST helper literal decoding | AST helper string example passed |
 | 29 | fix(javascript): decode AST request keys exactly | AST request field focused suite passed |
 | 30 | fix(javascript): decode Fastify contract literal paths | Contract string focused examples passed |
+| 31 | fix(javascript): decode resolved contract template fragments | 2 contract string examples passed |
