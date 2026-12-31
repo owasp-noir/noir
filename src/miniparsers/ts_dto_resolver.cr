@@ -59,7 +59,7 @@ module Noir
       end
       return result unless members
       members.each do |name, (member, file)|
-        result[name] = {member_schema(member.enum_name || member.type, file).try(&.detached_copy), member.required}
+        result[name] = {member_schema(member.enum_name || member.type, file, shadows: member.enum_name ? nil : member.shadows).try(&.detached_copy), member.required}
       end
       result
     end
@@ -120,9 +120,10 @@ module Noir
       result
     end
 
-    private def member_schema(type : String?, path : String, depth : Int32 = 0) : ParamSchema?
+    private def member_schema(type : String?, path : String, depth : Int32 = 0, shadows : Set(String)? = nil) : ParamSchema?
       return unless type
-      return read_member_schema(type, path, depth) if depth > 0
+      return if shadows.try(&.includes?(type.strip))
+      return read_member_schema(type, path, depth, shadows) if depth > 0 || shadows
       type = type.strip
       key = {path, type}
       found, cached = @mutex.synchronize { {@schemas.has_key?(key), @schemas[key]?} }
@@ -131,12 +132,14 @@ module Noir
       @mutex.synchronize { ExtractionResultCache.store_capped(@schemas, key, schema, CACHE_LIMIT) }
     end
 
-    private def read_member_schema(type : String, path : String, depth : Int32) : ParamSchema?
+    private def read_member_schema(type : String, path : String, depth : Int32, shadows : Set(String)? = nil) : ParamSchema?
       return if depth > 8
       type = type.strip
       return ParamSchema.new(type) if type.in?("number", "string", "boolean")
       if !type.matches?(TYPE_NAME) || type.in?("true", "false", "null")
-        return TsTypeSchema.parse(type, read_module(path).type_names) { |name| member_schema(name, path, depth + 1) }
+        names = read_module(path).type_names
+        names = names | shadows if shadows
+        return TsTypeSchema.parse(type, names) { |name| member_schema(name, path, depth + 1, shadows) }
       end
       file, name = local_symbol(path, type, Set(Symbol).new) || return
       table = read_module(file)

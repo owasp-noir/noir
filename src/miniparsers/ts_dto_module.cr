@@ -13,7 +13,7 @@ module Noir
     # A wrapper must return its first argument's schema, or z.object of
     # that argument when the caller passed a raw shape.
     record Wrapper, name : String, raw_shape : Bool
-    record Member, type : String?, required : Bool?, enum_name : String?
+    record Member, type : String?, required : Bool?, enum_name : String?, shadows : Set(String)? = nil
     record Shape, fields = [] of String, bases = [] of Base, wrappers = [] of Wrapper, members = {} of String => Member do
       def +(other : Shape) : Shape
         Shape.new(fields | other.fields, bases | other.bases, wrappers | other.wrappers, members.merge(other.members))
@@ -65,6 +65,7 @@ module Noir
       @literal_keys : Hash(String, String)
       @values = {} of String => Node
       @type_values = {} of String => Node
+      @type_parameters = Set(String).new
       @raw_shapes = {} of Pointer(Void) => Shape
       @active_raw_shapes = Set(Pointer(Void)).new
       @mask_flags = {} of Pointer(Void) => Hash(String, Bool)
@@ -128,12 +129,14 @@ module Noir
           when "type_alias_declaration"
             if name && (value = TreeSitter.field(node, "value"))
               @table.aliases[name] = text(value)
-              type_shape(value).try { |shape| @table.declarations[name] = shape }
+              with_type_parameters(node) { type_shape(value) }.try { |shape| @table.declarations[name] = shape }
             end
           when "function_declaration"
             if name
-              record_wrapper(name, node)
-              record_class_factory(name, node)
+              with_type_parameters(node) do
+                record_wrapper(name, node)
+                record_class_factory(name, node)
+              end
             end
           when "lexical_declaration", "variable_declaration"
             next unless child_token?(node, "const")
@@ -313,6 +316,25 @@ module Noir
       end
 
       private def class_shape(node : Node) : Shape?
+        with_type_parameters(node) { read_class_shape(node) }
+      end
+
+      private def with_type_parameters(node : Node, &)
+        previous = @type_parameters
+        @type_parameters = previous.dup
+        if params = TreeSitter.field(node, "type_parameters")
+          TreeSitter.each_named_arg(params) do |param|
+            field_text(param, "name").try { |name| @type_parameters << name }
+          end
+        end
+        begin
+          yield
+        ensure
+          @type_parameters = previous
+        end
+      end
+
+      private def read_class_shape(node : Node) : Shape?
         body = TreeSitter.field(node, "body") || return
         shape = member_shape(body) || return
         TreeSitter.each_named_arg(node) do |heritage|
@@ -402,7 +424,7 @@ module Noir
                        true
                      end
           enum_name = validators["IsEnum"]?
-          shape.members[name] = Member.new(type.try { |item| text(item) }, required, enum_name)
+          shape.members[name] = Member.new(type.try { |item| text(item) }, required, enum_name, @type_parameters.empty? ? nil : @type_parameters)
         end
         shape
       end
@@ -466,7 +488,7 @@ module Noir
           next if type && callable_type?(type)
           shape.fields << name
           required = TreeSitter.node_type(param) == "optional_parameter" ? false : nil
-          shape.members[name] = Member.new(type.try { |item| text(item) }, required, nil)
+          shape.members[name] = Member.new(type.try { |item| text(item) }, required, nil, @type_parameters.empty? ? nil : @type_parameters)
         end
       end
 
@@ -718,6 +740,7 @@ module Noir
           raw_shape(node)
         when "identifier", "type_identifier", "nested_type_identifier", "member_expression"
           name = TsTypeSchema.reference_name(node, @source) || return
+          return if @type_parameters.includes?(name.partition('.').first)
           Shape.new(bases: [Base.new(name)])
         when "generic_type"
           generic_shape(node, depth + 1)
@@ -779,6 +802,7 @@ module Noir
       private def generic_shape(node : Node, depth : Int32) : Shape?
         name = TreeSitter.field(node, "name") || return
         key = text(name)
+        return if @type_parameters.includes?(key)
         unless @table.type_names.includes?(key)
           if key.in?("Partial", "Required")
             args = TreeSitter.field(node, "type_arguments") || return
@@ -791,7 +815,7 @@ module Noir
             TreeSitter.each_named_arg(args) { |part| parts << part }
             return unless parts.size == 2
             keys = type_keys(parts[0], depth + 1) || return
-            members = keys.to_h { |field_key| {field_key, Member.new(text(parts[1]), nil, nil)} }
+            members = keys.to_h { |field_key| {field_key, Member.new(text(parts[1]), nil, nil, @type_parameters.empty? ? nil : @type_parameters)} }
             return Shape.new(keys, members: members)
           end
           if key.in?("Pick", "Omit")
@@ -816,6 +840,7 @@ module Noir
         case TreeSitter.node_type(node)
         when "type_identifier"
           name = text(node)
+          return if @type_parameters.includes?(name)
           if keys = @table.key_sets[name]?
             return keys
           end

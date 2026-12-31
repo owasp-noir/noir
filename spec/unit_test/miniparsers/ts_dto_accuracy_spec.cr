@@ -491,4 +491,14 @@ describe "TypeScript DTO accuracy" do
     resolver.fields("Input", "dto.ts").should eq(%w[id name])
     resolver.fields("Omit<Base, Keys>", "dto.ts").should eq(["secret"])
   end
+
+  it "keeps generic type parameters scoped to their own declarations" do
+    source = "interface Base { id: string } type Unsafe<Partial> = Partial<Base>; type Safe = Partial<Base>; type T = string; class Input<T> { value: T; values: Array<T> } class Plain { value: T }"
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Unsafe", "dto.ts").should be_nil
+    resolver.fields("Safe", "dto.ts").should eq(["id"])
+    resolver.field_metadata("Input", "dto.ts")["value"][0].should be_nil
+    resolver.field_metadata("Input", "dto.ts")["values"][0].not_nil!.items.should be_nil
+    resolver.field_metadata("Plain", "dto.ts")["value"][0].not_nil!.data_type.should eq("string")
+  end
 end
