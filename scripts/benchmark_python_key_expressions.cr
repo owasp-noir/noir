@@ -14,18 +14,19 @@ lookup = Noir::PythonRequestKeys::Lookup.new do |name|
 end
 
 {
-  "concat"    => "prefix + '_' + suffix",
-  "join"      => "'-'.join([prefix, suffix])",
-  "unknown"   => "unknown(prefix)",
-  "reference" => "prefix",
-}.each do |mode, expression|
+  "concat"    => Array.new(count, "prefix + '_' + suffix"),
+  "join"      => Array.new(count, "'-'.join([prefix, suffix])"),
+  "unknown"   => Array.new(count, "unknown(prefix)"),
+  "reference" => Array.new(count, "prefix"),
+  "unique"    => Array.new(count) { |i| "prefix + '_#{i}' + suffix" },
+}.each do |mode, expressions|
   samples = Array.new(runs) do
     Noir::ExtractionResultCache.clear_all
     GC.collect
     before = GC.stats.total_bytes
     resolved = 0
     elapsed = Time.measure do
-      count.times { resolved += 1 if Noir::PythonRequestKeys.resolve(expression, lookup) }
+      expressions.each { |expression| resolved += 1 if Noir::PythonRequestKeys.resolve(expression, lookup) }
     end
     {milliseconds: elapsed.total_milliseconds, allocated_bytes: GC.stats.total_bytes - before, resolved: resolved}
   end

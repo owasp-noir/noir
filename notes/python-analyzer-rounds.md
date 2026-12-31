@@ -83,11 +83,16 @@ the analyzer does not execute scanned Python code.
 | 71 | Do not recursively invoke helper arguments. | Nested-helper control. |
 | 72 | Do not execute recursive helper returns. | Recursive-return control. |
 
+| 73 | Resolve named-separator module constants. | Source-index module key regression. |
+| 74 | Propagate literal selectors through request events. | Module and direct dictionary selections reach their request fields. |
+| 75 | Preserve request-local bindings when sharing expression plans. | Handler shadowing and reassignment controls. |
+
 The first 26 examples pass. The full 72-example focused matrix has
 30 failures against the original parser, and 20 after these changes.
 The shared plan cache retains at most 128 expression texts and stores no
-lookup results or borrowed AST nodes. Compilation uses a 128-node and
-16-level budget; input and resolved output remain limited to 4,096 bytes.
+lookup results or borrowed AST nodes. The cache retains at most 8,192 syntax nodes across its entries. The resolver
+caps expression input and resolved output at 4,096 bytes, with a 16-level
+compilation and evaluation depth limit.
 Failed plans are cached too, and the existing scan reset clears the cache.
 
 All 18 selector examples pass, including tuple-index and slice-bound review
@@ -100,3 +105,8 @@ string expressions and the string-only !s conversion are accepted.
 
 The 12 helper validation examples pass. All 74 focused examples now pass;
 the original 72-example matrix had 30 failures on the unchanged base parser.
+
+The broader Python parser group passes 811 examples. Cache controls cover
+1,000 distinct expressions, worker-local lookups, scan reset, and a valid
+200-element join. Cache accounting evicts old plans to admit large valid
+expressions; leaf plans share empty storage.

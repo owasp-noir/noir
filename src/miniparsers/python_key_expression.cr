@@ -15,21 +15,30 @@ module Noir::PythonRequestKeys
   end
 
   class Expression
+    # Plans are immutable after construction; leaves need no private array.
+    EMPTY_PARTS = [] of Expression
+
     getter kind : ExpressionKind, text : String, parts : Array(Expression)
     getter keywords : Array(String?)?
 
-    def initialize(@kind, @text = "", @parts = [] of Expression, @keywords = nil)
+    def initialize(@kind, @text = "", @parts = EMPTY_PARTS, @keywords = nil)
     end
   end
 
   class ExpressionBudget
-    @remaining = 128
+    @remaining = MAX_SIZE
+
+    def used : Int32
+      MAX_SIZE - @remaining
+    end
 
     def take : Bool
       @remaining -= 1
       @remaining >= 0
     end
   end
+
+  record ExpressionPlan, expression : Expression?, nodes : Int32
 
   class IndexExpression < Expression
     getter index : Int32
@@ -47,19 +56,24 @@ module Noir::PythonRequestKeys
     end
   end
 
-  private MAX_PLANS = 128
-  private REFERENCE = /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/
-  private RESERVED  = Set{
+  private MAX_PLANS        =  128
+  private MAX_CACHED_NODES = 8192
+  private REFERENCE        = /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/
+  private RESERVED         = Set{
     "False", "None", "True", "and", "as", "assert", "async", "await",
     "break", "class", "continue", "def", "del", "elif", "else", "except",
     "finally", "for", "from", "global", "if", "import", "in", "is", "lambda",
     "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield",
   }
   private RESERVED_COMPONENT = Regex.new("(?:\\A|\\.)(?:#{RESERVED.join('|')})(?:\\.|\\z)")
-  @@expression_plans = {} of String => Expression?
+  @@expression_plans = {} of String => ExpressionPlan
+  @@expression_nodes = 0
   @@expression_mutex = Mutex.new
   ExtractionResultCache.register_clearer do
-    @@expression_mutex.synchronize { @@expression_plans.clear }
+    @@expression_mutex.synchronize do
+      @@expression_plans.clear
+      @@expression_nodes = 0
+    end
     nil
   end
 
@@ -70,17 +84,32 @@ module Noir::PythonRequestKeys
 
   private def expression_plan(text : String) : Expression?
     @@expression_mutex.synchronize do
-      return @@expression_plans[text] if @@expression_plans.has_key?(text)
+      if cached = @@expression_plans[text]?
+        return cached.expression
+      end
     end
     source = "(#{text})"
+    budget = ExpressionBudget.new
     plan = TS.parse_python(source) do |root|
       next if TS.node_has_error?(root) || TS.named_arg_count(root) != 1
       statement = TS.first_named_arg(root) || next
       node = TS.first_named_arg(statement) || next
-      compile_expression(node, source, ExpressionBudget.new, 0)
+      compile_expression(node, source, budget, 0)
     end
+    entry = ExpressionPlan.new(plan, plan ? budget.used : 0)
     @@expression_mutex.synchronize do
-      ExtractionResultCache.store_capped(@@expression_plans, text, plan, MAX_PLANS)
+      if cached = @@expression_plans[text]?
+        return cached.expression
+      end
+      # Bound the entire retained syntax, allowing large valid expressions
+      # to displace old plans instead of imposing a small per-key limit.
+      while @@expression_plans.size >= MAX_PLANS || @@expression_nodes + entry.nodes > MAX_CACHED_NODES
+        _, evicted = @@expression_plans.shift
+        @@expression_nodes -= evicted.nodes
+      end
+      @@expression_plans[text] = entry
+      @@expression_nodes += entry.nodes
+      entry.expression
     end
   end
 
