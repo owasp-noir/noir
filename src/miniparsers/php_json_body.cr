@@ -126,8 +126,6 @@ class Noir::PhpJsonBody
         if variable = match[1]?
           next unless lookup(variable, locals, pos).decoded?
           next if deleted.try(&.includes?(pos))
-          after = skip_input_space(@masked, stop)
-          next if @masked[after]? == '[' && !subscript_read_end(@parser, after)
         else
           if input = @decodes[pos + 1]?
             next unless resolve(input, locals, pos).raw?
@@ -139,6 +137,8 @@ class Noir::PhpJsonBody
             next
           end
         end
+        after = skip_input_space(@masked, stop)
+        next if @masked[after]? == '[' && !subscript_read_end(@parser, after)
         if name = json_access_name(match)
           names << name
         end

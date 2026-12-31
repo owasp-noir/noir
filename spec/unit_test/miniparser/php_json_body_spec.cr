@@ -261,3 +261,9 @@ describe "PHP JSON flow regressions" do
     php_body_keys(source.lchop("<?php ")).should eq(["id"])
   end
 end
+
+describe "PHP JSON flow regressions" do
+  it "does not read a key used only to create a nested inline field" do
+    php_body_keys(%q(json_decode(file_get_contents('php://input'))->local[] = 1; echo json_decode(file_get_contents('php://input'))->actual['id'];)).should eq(["actual"])
+  end
+end
