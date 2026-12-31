@@ -6,6 +6,13 @@ private def hardened_js_reads(source : String)
 end
 
 describe "JavaScript request field syntax" do
+  it "keeps marker-free and mixed literal handlers equivalent at large sizes" do
+    noise = "work(value.field);" * 500
+    hardened_js_reads("#{noise} req.query.real;").should eq([{"query", "real"}])
+    hardened_js_reads("'req.query.fake'; /req.query.noise/; `text ${req.query.live}`; req.query.real;")
+      .should eq([{"query", "live"}, {"query", "real"}])
+  end
+
   it "handles every ECMAScript Unicode separator around reads and deletes" do
     spaces = ["\u1680", "\u2000", "\u200a", "\u2028", "\u2029", "\u202f", "\u205f", "\u3000"]
     spaces.each do |space|
