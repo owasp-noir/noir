@@ -76,3 +76,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 67 | scope generic DTO type parameters | Generic parameters cannot borrow module types or builtin utility semantics; 61 examples, 0 failures, 0 errors, 0 pending. |
 | 68 | respect local DTO value bindings | Mutable and destructured locals cannot borrow global literal or Zod identities; 62 examples, 0 failures, 0 errors, 0 pending. |
 | 69 | keep generic DTO aliases opaque without substitution | Generic aliases and arrow factories cannot borrow unrelated module types; 63 examples, 0 failures, 0 errors, 0 pending. |
+| 70 | reject mutable contract schema aliases | Contract input schemas follow the same immutable binding rule as paths; 1 examples, 0 failures, 0 errors, 0 pending. |

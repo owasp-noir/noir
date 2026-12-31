@@ -948,7 +948,7 @@ module Noir
       # Copies keep a caller's merge/pick from changing another route.
       name = text(node, ctx)
       decl = ctx.visible_decl(node, name) || return [] of String
-      if ctx.effect_bindings && !ctx.constants.includes?(name) && !ctx.grammar.type(decl).in?("class_declaration", "abstract_class_declaration")
+      if !ctx.constants.includes?(name) && !ctx.grammar.type(decl).in?("class_declaration", "abstract_class_declaration")
         return [] of String
       end
       if cached = ctx.schema_cache[decl.id]?
