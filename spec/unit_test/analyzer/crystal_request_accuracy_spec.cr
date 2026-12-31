@@ -584,3 +584,37 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "keeps every Marten mutating and metadata method separate" do
+    with_crystal_accuracy_project({
+      "routes.cr" => %(Marten.routes.draw do\n path "/items", Items\nend),
+      "items.cr"  => <<-'SOURCE',
+    class Items < Marten::Handler
+      def put
+        request.data["put_name"]
+      end
+      def patch
+        request.data["patch_name"]
+      end
+      def delete
+        request.headers["X-Delete"]
+      end
+      def head
+        request.headers["X-Head"]
+      end
+      def options
+        request.headers["X-Options"]
+      end
+      def self.get
+        request.query_params["class_ghost"]
+      end
+    end
+    SOURCE
+    }) do |base|
+      endpoints = Analyzer::Crystal::Marten.new(crystal_accuracy_options(base)).analyze
+      endpoints.map(&.method).should eq %w[PUT PATCH DELETE HEAD OPTIONS]
+      endpoints.map { |e| e.params.first.name }.should eq ["put_name", "patch_name", "X-Delete", "X-Head", "X-Options"]
+    end
+  end
+end
