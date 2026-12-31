@@ -195,16 +195,18 @@ module Analyzer::Crystal
       url = Noir::URLPath.join(prefix, entry.path)
       return unless valid_crystal_route_path?(url)
 
-      endpoint = Endpoint.new(url, "GET")
-      endpoint.details = Details.new(PathInfo.new(entry.file, entry.line))
-
       handler = normalize_absolute_crystal_const(entry.target)
-      if action = @handler_actions[handler_action_key(configured_base_for(entry.file), handler, "get")]?
-        action.params.each { |param| endpoint.push_param(param) }
-        attach_crystal_callees(endpoint, action.callees) if include_callee?
+      base = configured_base_for(entry.file)
+      methods = @handler_methods[{base, handler}]? || ["get"]
+      methods.each do |method|
+        endpoint = Endpoint.new(url, method.upcase)
+        endpoint.details = Details.new(PathInfo.new(entry.file, entry.line))
+        if action = @handler_actions[handler_action_key(base, handler, method)]?
+          action.params.each { |param| endpoint.push_param(param) }
+          attach_crystal_callees(endpoint, action.callees) if include_callee?
+        end
+        @result << endpoint
       end
-
-      @result << endpoint
     end
 
     private def include_callee? : Bool

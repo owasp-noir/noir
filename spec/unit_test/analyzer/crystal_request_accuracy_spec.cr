@@ -205,3 +205,16 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "emits Marten handler verbs with their own request inputs" do
+    with_crystal_accuracy_project({
+      "routes.cr" => %(Marten.routes.draw do\n path "/users", Users\nend),
+      "users.cr"  => %(class Users < Marten::Handler\n def get\n request.query_params["page"]\n end\n def post\n request.data["name"]\n end\nend),
+    }) do |base|
+      endpoints = Analyzer::Crystal::Marten.new(crystal_accuracy_options(base)).analyze
+      endpoints.map(&.method).should eq ["GET", "POST"]
+      endpoints.map { |e| e.params.map(&.name) }.should eq [["page"], ["name"]]
+    end
+  end
+end
