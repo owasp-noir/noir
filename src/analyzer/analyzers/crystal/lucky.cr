@@ -75,11 +75,8 @@ module Analyzer::Crystal
           next if inferred
         end
 
-        param = line_to_param(line, index <= route_body_end ? last_endpoint.url : "")
-        unless param.name.empty?
-          unless last_endpoint.method.empty?
-            last_endpoint.push_param(param)
-          end
+        unless last_endpoint.method.empty?
+          line_to_params(line, index <= route_body_end ? last_endpoint.url : "").each { |param| last_endpoint.push_param(param) }
         end
       end
 
@@ -164,60 +161,26 @@ module Analyzer::Crystal
     TRACE_ROUTE_PATTERN = /(?:^|[^.\w])trace\s*(?:\(\s*)?['"](.+?)['"]/
     LUCKY_EXTRA_ROUTES  = [{"TRACE", TRACE_ROUTE_PATTERN}] of Tuple(String, Regex)
 
-    def line_to_param(content : String, route_path : String = "") : Param
-      content = Noir::CrystalCalleeExtractor.strip_comment(content)
+    LUCKY_REQUEST_ACCESSORS = {
+      "params.from_query"     => "query",
+      "params.from_json"      => "json",
+      "params.from_form_data" => "form",
+      "params"                => "path",
+      "request.headers"       => "header",
+      "cookies"               => "cookie",
+    }
 
-      # Most source lines never touch params; bail before the includes?/split
-      # chain when none of the Lucky accessor prefixes appear.
-      return Param.new("", "", "") unless content.includes?("params.") ||
-                                          content.includes?("request.") ||
-                                          content.includes?("cookies")
-
-      markers = ["params.from_query[", "params.from_json[", "params.from_form_data[",
-                 "params.get(", "request.headers[", "cookies.get(", "cookies["]
-      return Param.new("", "", "") unless markers.any? { |marker| crystal_code_marker?(content, marker) }
-
-      if content.includes? "params.from_query[\""
-        param = content.split("params.from_query[\"")[1].split("\"]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "query")
-      end
-
-      if content.includes? "params.from_json[\""
-        param = content.split("params.from_json[\"")[1].split("\"]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "json")
-      end
-
-      if content.includes? "params.from_form_data[\""
-        param = content.split("params.from_form_data[\"")[1].split("\"]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "form")
-      end
-
-      if content.includes? "params.get("
-        receiver, _, args = content.partition("params.get(")
-        if !receiver.matches?(/[.\w]\z/) && (read = args.match(/\A\s*(?::(\w+)|"(\w+)")\s*\)/))
-          name = read[1]? || read[2]
-          return Param.new(name, "", "path") if route_path.split('/').includes?(":#{name}")
+    def line_to_params(content : String, route_path : String = "") : Array(Param)
+      crystal_request_params(content, LUCKY_REQUEST_ACCESSORS).map do |param|
+        if param.param_type == "path" && !route_path.split('/').includes?(":#{param.name}")
+          param.param_type = "query"
         end
-        param = args.split(")")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param.gsub(":", ""), "", "query")
+        param
       end
+    end
 
-      if content.includes? "request.headers["
-        param = content.split("request.headers[")[1].split("]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "header")
-      end
-
-      if content.includes? "cookies.get("
-        param = content.split("cookies.get(")[1].split(")")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "cookie")
-      end
-
-      if content.includes? "cookies["
-        param = content.split("cookies[")[1].split("]")[0].gsub("\"", "").gsub("'", "")
-        return Param.new(param, "", "cookie")
-      end
-
-      Param.new("", "", "")
+    def line_to_param(content : String, route_path : String = "") : Param
+      line_to_params(content, route_path).first? || Param.new("", "", "")
     end
 
     def line_to_endpoint(content : String) : Endpoint

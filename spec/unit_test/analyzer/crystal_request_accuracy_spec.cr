@@ -37,3 +37,13 @@ describe "Crystal accuracy regressions" do
     params.map { |p| {p.name, p.param_type} }.should eq [{"q", "query"}, {"X-Key", "header"}]
   end
 end
+
+require "../../../src/analyzer/analyzers/crystal/lucky"
+
+describe "Crystal accuracy regressions" do
+  it "keeps Lucky path and query reads distinct on one line" do
+    analyzer = Analyzer::Crystal::Lucky.new(create_test_options)
+    params = analyzer.line_to_params(%q(params.get(:user_id) + params.from_query["user_id"] + cookies.get("sid")), "/users/:user_id")
+    params.map { |p| {p.name, p.param_type} }.should eq [{"user_id", "path"}, {"user_id", "query"}, {"sid", "cookie"}]
+  end
+end
