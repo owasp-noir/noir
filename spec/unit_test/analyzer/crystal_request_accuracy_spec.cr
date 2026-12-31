@@ -644,3 +644,13 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "scans the Kemal precision fixture with no phantom routes or inputs" do
+    base = File.join(Dir.current, "spec/functional_test/fixtures/crystal/kemal_precision")
+    analyzer = Analyzer::Crystal::Kemal.new(crystal_accuracy_options(base))
+    endpoints = analyzer.analyze_file(File.join(base, "src/app.cr"))
+    endpoints.map(&.url).should eq ["/owner's", "/dense", "/router's"]
+    endpoints.flat_map(&.params).map(&.name).should eq ["q", "page", "name", "X-Key", "sid"]
+  end
+end
