@@ -26,3 +26,4 @@ Each round records a distinct change or regression investigation and its passing
 | 18 | Decode escaped quote/backslash punctuation without stripping valid key characters. | 13 examples, 0 failures, 0 errors |
 | 19 | Treat literal request-key presence checks as parameter evidence. | 14 examples, 0 failures, 0 errors |
 | 20 | Skip regex work on lines without key literals and guard against dynamic key expressions. | 15 examples, 0 failures, 0 errors |
+| 21 | Add a single lexical pass for sorted candidate offsets. | 34 examples, 0 failures, 0 errors |

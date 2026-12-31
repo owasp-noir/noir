@@ -40,3 +40,11 @@ describe "Crystal accuracy regressions" do
     Noir::CrystalLexer.code_position?(source, source.byte_index("get", source.byte_index("ghost").not_nil! + 5).not_nil!).should be_true
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "classifies multiple code positions in one lexical pass" do
+    source = %q(note = %q{params["fake"]}; params["real"] # params["comment"])
+    offsets = source.scan(/params/).map(&.byte_begin(0))
+    Noir::CrystalLexer.code_positions(source, offsets).should eq [false, true, false]
+  end
+end

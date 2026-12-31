@@ -57,7 +57,7 @@ module Noir::CrystalLexer
 
   # Expose code positions to the statement parser in the same pass that
   # tracks percent strings, interpolation and escaped delimiters.
-  def walk_code(content : String, byte_offset : Int32, multiline : Array(Tuple(Int32, Int32))? = nil, &) : Bool
+  def walk_code(content : String, byte_offset : Int32, multiline : Array(Tuple(Int32, Int32))? = nil, *, include_interpolation : Bool = false, &) : Bool
     quote = nil.as(UInt8?)
     triple_quoted = false
     escaped = false
@@ -77,7 +77,7 @@ module Noir::CrystalLexer
     while offset < byte_offset
       byte = content.byte_at(offset)
       last_newline = offset if byte == '\n'.ord
-      yield offset, byte if !quote && !percent_close && interpolation_depth == 0
+      yield offset, byte if !quote && !percent_close && (include_interpolation || interpolation_depth == 0)
 
       if percent_close
         if percent_escaped
@@ -213,6 +213,21 @@ module Noir::CrystalLexer
       multiline << {quote_start, byte_offset}
     end
     quote.nil? && percent_close.nil?
+  end
+
+  # Offsets must be sorted in source order. Inspect all requested positions
+  # during one lexical pass instead of rescanning each preceding prefix.
+  def code_positions(content : String, offsets : Array(Int32)) : Array(Bool)
+    result = Array(Bool).new(offsets.size, false)
+    return result if offsets.empty?
+    index = 0
+    walk_code(content, Math.min(offsets.last + 1, content.bytesize), include_interpolation: true) do |offset, _|
+      while (target = offsets[index]?) && target <= offset
+        result[index] = target == offset
+        index += 1
+      end
+    end
+    result
   end
 
   private def triple_quote?(source : String, offset : Int32) : Bool
