@@ -292,4 +292,12 @@ describe "TypeScript DTO accuracy" do
     resolver.field_metadata("Wrong", "dto.ts").should be_empty
     resolver.field_metadata("Input", "dto.ts")["id"][0].not_nil!.data_type.should eq("string")
   end
+
+  it "uses the declaring module literals in inline DTO annotations" do
+    source = %q(const key = 'x-id'; enum Keys { Flag = 'active' })
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    type = "{ [key]: string; [Keys.Flag]?: boolean }"
+    resolver.fields(type, "dto.ts").should eq(%w[x-id active])
+    resolver.field_metadata(type, "dto.ts")["active"][1].should be_false
+  end
 end

@@ -45,6 +45,7 @@ module Noir
     getter factories = {} of String => Shape
     getter wrappers = {} of String => Bool
     getter enums = {} of String => Array(ParamSchema::Scalar)
+    getter literal_keys = {} of String => String
     getter type_names = Set(String).new
     getter stars = [] of String
 
@@ -59,12 +60,15 @@ module Noir
     end
 
     private class Reader
+      @literal_keys : Hash(String, String)
+
       # These operations preserve the keys of the input object, including
       # pipe, whose right-hand schema describes the *output* of the first.
       INPUT_KEYS = %w[meta describe refine superRefine pipe transform default optional nullable partial required strict passthrough strip readonly]
 
       def initialize(@source : String, @table : TsDtoModule, literal_keys : Hash(String, String))
-        @literal_keys = literal_keys.dup
+        @literal_keys = @table.literal_keys
+        @literal_keys.merge!(literal_keys)
       end
 
       private def text(node : Node) : String

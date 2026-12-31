@@ -51,7 +51,8 @@ module Noir
     end
 
     private def annotation_shape(type : String, path : String) : TsDtoModule::Shape?
-      TsDtoModule.parse("type Request = #{type}", "annotation.ts", type_names: read_module(path).type_names).declarations["Request"]?
+      table = read_module(path)
+      TsDtoModule.parse("type Request = #{type}", "annotation.ts", table.literal_keys, type_names: table.type_names).declarations["Request"]?
     end
 
     private def members_for_symbol(path : String, name : String, active : Set(Symbol), memo : Hash(Symbol, Hash(String, MemberOrigin)), factory : Bool = false) : Hash(String, MemberOrigin)?
