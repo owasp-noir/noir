@@ -250,7 +250,7 @@ module Analyzer::Ruby
           next
         end
 
-        reads = Noir::RubyRequestExtractor.extract(call.body.to_s)
+        reads = Noir::RubyRequestExtractor.extract(call.body.to_s, shadowed: call.parameters, helpers: Noir::RubyRequestExtractor::RACK_HELPERS)
         entry.paths.each do |raw|
           url = build_path(parts, raw)
           names = extract_path_params(url)

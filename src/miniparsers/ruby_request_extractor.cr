@@ -22,15 +22,16 @@ module Noir::RubyRequestExtractor
   # Sinatra and Padrino expose instance methods even when a local
   # shadows the implicit receiver. Roda and WEBrick use block arguments.
   def extract_rack(source : String, shadowed : Array(String)? = nil) : Array(Parameter)
-    extract_inputs(source, RACK_COLLECTIONS, shadowed, "request", true)
+    extract_inputs(source, RACK_COLLECTIONS, shadowed, "request", true, RACK_HELPERS)
   end
 
-  def extract(source : String, collections : Hash(String, String) = COLLECTIONS, *, shadowed : Array(String)? = nil, body_request : String? = nil) : Array(Parameter)
-    extract_inputs(source, collections, shadowed, body_request, false)
+  def extract(source : String, collections : Hash(String, String) = COLLECTIONS, *, shadowed : Array(String)? = nil, body_request : String? = nil, helpers : Array(String)? = nil) : Array(Parameter)
+    extract_inputs(source, collections, shadowed, body_request, false, helpers)
   end
 
-  private def extract_inputs(source : String, collections : Hash(String, String), shadowed : Array(String)?, body_request : String?, rack_helpers : Bool) : Array(Parameter)
+  private def extract_inputs(source : String, collections : Hash(String, String), shadowed : Array(String)?, body_request : String?, rack_helpers : Bool, helpers : Array(String)?) : Array(Parameter)
     context = {collections, shadowed, body_request, rack_helpers}.hash
+    context = {context, helpers}.hash if helpers && !rack_helpers
     key = {ExtractionResultCache.source_fingerprint(source), context.to_u64!}
     if cached = @@mutex.synchronize { @@cache[key]? }
       return cached.dup
@@ -49,12 +50,18 @@ module Noir::RubyRequestExtractor
       unless rack_helpers
         bindings["request.env"] ||= "rack_env"
         bindings["#{body_request}.body"] = "raw" if body_request
+        if helpers
+          bindings = bindings.transform_keys do |receiver|
+            root = receiver.includes?('.') ? receiver.partition('.').first : receiver
+            helpers.includes?(root) ? "self.#{receiver}" : receiver
+          end
+        end
       end
       shadowed.try do |names|
         bindings.reject! { |receiver, _| names.any? { |name| receiver == name || receiver.starts_with?("#{name}.") } }
         names.each { |name| bindings[name] = RubyInputExtractor::UNKNOWN }
       end
-      result = RubyInputExtractor.new(bindings, body: !body_request.nil?, separate_calls: true, helpers: (RACK_HELPERS if rack_helpers)).extract(source)
+      result = RubyInputExtractor.new(bindings, body: !body_request.nil?, separate_calls: true, helpers: helpers).extract(source)
     else
       result = [] of Parameter
     end

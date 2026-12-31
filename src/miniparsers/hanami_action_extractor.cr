@@ -6,6 +6,7 @@ module Noir::HanamiActionExtractor
   record Body, source : String, line : Int32
   record Action, declared : Array(String), reads : Array(RubyRequestExtractor::Parameter), bodies : Array(Body)
   COLLECTIONS = {"params" => "query", "request.params" => "query", "request.headers" => "header", "request.cookies" => "cookie"}
+  HELPERS     = %w[params]
 
   def extract(source : String) : Action
     index = RubySourceIndex.parse(source)
@@ -30,7 +31,7 @@ module Noir::HanamiActionExtractor
     end
     # RequestExtractor consumes handler fragments. Keep Hanami's existing
     # whole-action coverage, including helper methods, by passing each body.
-    reads = methods.flat_map { |method| RubyRequestExtractor.extract(method.body, COLLECTIONS) }.uniq!
+    reads = methods.flat_map { |method| RubyRequestExtractor.extract(method.body, COLLECTIONS, helpers: HELPERS) }.uniq!
     Action.new(declared.uniq!, reads, bodies)
   end
 end

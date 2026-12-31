@@ -1,5 +1,30 @@
 require "spec"
 require "../../../src/miniparsers/ruby_request_extractor"
+require "../../../src/miniparsers/hanami_action_extractor"
+
+describe "Ruby input helper contexts" do
+  it "isolates helper and local collection cache contexts" do
+    source = "if false; params = other; end; params[:local]; self.params[:helper]"
+    Noir::RubyRequestExtractor.extract(source).map(&.name).should eq(["local"])
+    Noir::RubyRequestExtractor.extract(source, helpers: ["params"]).map(&.name).should eq(["helper"])
+    Noir::RubyRequestExtractor.extract(source).map(&.name).should eq(["local"])
+  end
+
+  it "keeps custom request locals independent of a helper declaration" do
+    source = "if false; params = other; request = other; end; params[:ghost]; self.params[:page]; request.params[:sort]"
+    Noir::RubyRequestExtractor.extract(source, Noir::HanamiActionExtractor::COLLECTIONS, helpers: ["params"]).map(&.name).should eq(%w[page sort])
+  end
+
+  it "honors a handler parameter that shadows an implicit helper" do
+    source = "params[:ghost]; self.params[:page]"
+    Noir::RubyRequestExtractor.extract(source, shadowed: ["params"], helpers: ["params"]).map(&.name).should eq(["page"])
+  end
+
+  it "uses the helper context in Hanami action methods" do
+    source = "class Show < Hanami::Action; def handle(request, response); if false; params = other; end; params[:ghost]; self.params[:page]; request.params[:sort]; end; end"
+    Noir::HanamiActionExtractor.extract(source).reads.map(&.name).should eq(%w[page sort])
+  end
+end
 
 describe "Ruby input wrappers" do
   cases = [
