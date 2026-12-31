@@ -88,7 +88,11 @@ module Noir
                      elsif TS.node_type(object) == "subscript_expression"
                        TS.field(object, "index").try { |key| JSStaticString.value(key, @source) }
                      end
-          uses << {name, node} if property.in?("headers", "cookies")
+          if property.in?("headers", "cookies")
+            uses << {name, node}
+          else
+            literals.delete(name)
+          end
         else
           literals.delete(name)
         end

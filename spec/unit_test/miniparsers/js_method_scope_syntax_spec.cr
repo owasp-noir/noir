@@ -9,6 +9,13 @@ private def method_scope_keys(body : String)
 end
 
 describe "JavaScript method scope syntax" do
+  it "keeps constant key resolution conservative around unrelated indexed uses" do
+    source = %q(const TOKEN = 'x-id'; export default function handler(req) { other[TOKEN]; req.headers[TOKEN]; })
+    scoped = Noir::JSRequestMethodScope.new(source, ["GET"]).sources("handler.ts")["GET"]
+    Noir::JSRequestFields.new(scoped).map { |field| {field.name, field.unresolved} }
+      .should eq([{"TOKEN", true}])
+  end
+
   it "resolves constants on quoted header and cookie containers" do
     source = %q(const TOKEN = 'x-id'; const SESSION = 'sid'; export default function handler(req) { req['headers'][TOKEN]; req[`cookies`][SESSION]; })
     scoped = Noir::JSRequestMethodScope.new(source, ["GET"]).sources("handler.ts")["GET"]
