@@ -13,3 +13,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 4 | fix(javascript): decode common control escapes | 4 static string examples passed |
 | 5 | fix(javascript): decode remaining control escapes | 5 static string examples passed |
 | 6 | fix(javascript): distinguish null and legacy octal escapes | 6 static string examples passed |
+| 7 | fix(javascript): decode hexadecimal string escapes | 7 static string examples passed |

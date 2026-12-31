@@ -18,6 +18,21 @@ module Noir
       source.byte_slice(1, source.bytesize - 2)
     end
 
+    private def self.hex(bytes : Bytes, pos : Int32, width : Int32, last : Int32) : Int32?
+      return if pos + width > last
+      value = 0
+      width.times do |offset|
+        digit = case byte = bytes[pos + offset]
+                when 48..57  then byte.to_i - 48
+                when 65..70  then byte.to_i - 55
+                when 97..102 then byte.to_i - 87
+                else              return
+                end
+        value = value * 16 + digit
+      end
+      value
+    end
+
     private def self.escaped(source : String, pos : Int32, quote : UInt8) : String?
       bytes = source.to_slice
       last = bytes.size - 1
@@ -36,6 +51,11 @@ module Noir
           when 'n'.ord then byte = 10_u8
           when 'r'.ord then byte = 13_u8
           when 't'.ord then byte = 9_u8
+          when 'x'.ord
+            value = hex(bytes, pos, 2, last) || return
+            pos += 2
+            io << value.chr
+            next
           when '0'.ord
             return if bytes[pos].unsafe_chr.ascii_number?
             byte = 0_u8
