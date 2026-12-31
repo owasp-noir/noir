@@ -33,3 +33,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 24 | retain constructor DTO property schemas | Public parameter properties carry types and optional presence; 18 examples, 0 failures, 0 errors, 0 pending. |
 | 25 | exclude callable DTO property variants | Optional callbacks, call signatures, and asserted functions are behavior; 19 examples, 0 failures, 0 errors, 0 pending. |
 | 26 | bind mapped DTO helpers to imports | Namespace helpers resolve and foreign lookalikes remain opaque; 20 examples, 0 failures, 0 errors, 0 pending. |
+| 27 | index DTO enum keys before shapes | Later enum declarations can supply computed member names; 21 examples, 0 failures, 0 errors, 0 pending. |

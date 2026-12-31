@@ -79,6 +79,12 @@ module Noir
         end
         index_type_names(root)
         read_literal_keys(root)
+        TreeSitter.each_named_arg(root) do |statement|
+          node = TreeSitter.field(statement, "declaration") || statement
+          if TreeSitter.node_type(node) == "enum_declaration" && (name = field_text(node, "name"))
+            enum_keys(node, name)
+          end
+        end
         values = {} of String => Node
         TreeSitter.each_named_arg(root) do |statement|
           case TreeSitter.node_type(statement)
@@ -98,7 +104,7 @@ module Noir
           end
           case TreeSitter.node_type(node)
           when "enum_declaration"
-            enum_keys(node, name) if name
+            next
           when "class_declaration", "abstract_class_declaration", "interface_declaration"
             if name
               class_shape(node).try do |shape|

@@ -143,4 +143,9 @@ describe "TypeScript DTO accuracy" do
       Noir::TsDtoResolver.new { |_| fake }.fields("Input", "dto.ts").should be_nil
     end
   end
+
+  it "resolves enum field keys before their textual declaration" do
+    source = %q(class Input { [Keys.Id]: string } export enum Keys { Id = 'x-id' })
+    Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(["x-id"])
+  end
 end
