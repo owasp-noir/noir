@@ -9,30 +9,37 @@ module Noir::PhpNames
     imports = {} of String => String
     content = PhpLexer.new(content, php_mode: !content.includes?("<?")).masked.join
 
-    # Plain imports: `use App\Http\Controllers\FooController;` (optional alias).
-    content.scan(/(?:\A|(?<=[;\n{]))\s*use\s+([^;{}]+);/i) do |declaration|
-      declaration[1].split(',').each do |entry|
-        next unless match = entry.strip.match(/\A((?:[A-Za-z_\\]|[^\x00-\x7f])(?:[\w\\]|[^\x00-\x7f])*)(?:\s+as\s+((?:[A-Za-z_]|[^\x00-\x7f])(?:\w|[^\x00-\x7f])*))?\z/i)
-        fqcn = match[1]
-        short = match[2]? || fqcn.split('\\').last
-        imports[short] = fqcn unless short.empty?
+    content.scan(/(?:\A|(?<=[;\n{}]))\s*use\s+((?:[^;{}]|\{[^{}]*\})+);/i) do |declaration|
+      # A comma separates imports only outside a grouped prefix.
+      first = 0
+      depth = 0
+      body = declaration[1]
+      body.each_char_with_index do |char, index|
+        depth += 1 if char == '{'
+        depth -= 1 if char == '}'
+        if char == ',' && depth == 0
+          import_entry(imports, body[first...index])
+          first = index + 1
+        end
       end
-    end
-
-    # Grouped imports: `use App\Http\Controllers\{FooController, BarController as Bar};`
-    content.scan(/(?:\A|(?<=[;\n{]))\s*use\s+((?:[A-Za-z_\\]|[^\x00-\x7f])(?:[\w\\]|[^\x00-\x7f])*\\)\{([^}]+)\}/i) do |match|
-      prefix = match[1]
-      match[2].split(',').each do |entry|
-        item = entry.strip
-        next if item.empty?
-        next unless m = item.match(/\A((?:[A-Za-z_\\]|[^\x00-\x7f])(?:[\w\\]|[^\x00-\x7f])*)(?:\s+as\s+((?:[A-Za-z_]|[^\x00-\x7f])(?:\w|[^\x00-\x7f])*))?\z/i)
-        fqcn = prefix + m[1]
-        short = m[2]? || m[1].split('\\').last
-        imports[short] = fqcn unless short.empty?
-      end
+      import_entry(imports, body[first..])
     end
 
     imports
+  end
+
+  private def import_entry(imports : Hash(String, String), entry : String, prefix : String = "") : Nil
+    entry = entry.strip
+    if open = entry.index('{')
+      base = entry[0...open].strip
+      return unless base.ends_with?('\\') && (close = entry.rindex('}'))
+      entry[(open + 1)...close].split(',').each { |part| import_entry(imports, part, base) }
+      return
+    end
+    match = entry.match(/\A((?:[A-Za-z_\\]|[^\x00-\x7f])(?:[\w\\]|[^\x00-\x7f])*)(?:\s+as\s+((?:[A-Za-z_]|[^\x00-\x7f])(?:\w|[^\x00-\x7f])*))?\z/i) || return
+    fqcn = prefix + match[1]
+    short = match[2]? || match[1].split('\\').last
+    imports[short] = fqcn unless short.empty?
   end
 
   # `ref` as a fully-qualified class name, resolved through `imports` and

@@ -75,3 +75,10 @@ describe "PHP import grammar regressions" do
     imports.should eq({"페이지" => "앱\\제어기", "다음" => "앱\\다음"})
   end
 end
+
+describe "PHP import grammar regressions" do
+  it "keeps every grouped and ungrouped entry in one use statement" do
+    imports = Noir::PhpNames.imports(%q(<?php use App\{One, Two as Second}, Other\Three, More\{Four,};))
+    imports.should eq({"One" => "App\\One", "Second" => "App\\Two", "Three" => "Other\\Three", "Four" => "More\\Four"})
+  end
+end
