@@ -64,6 +64,7 @@ module Noir::PhpString
                 end
               end
             end
+            return nil
           end
         end
         io.write_byte(byte)

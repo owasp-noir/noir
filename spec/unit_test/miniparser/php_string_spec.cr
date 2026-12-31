@@ -36,3 +36,11 @@ describe Noir::PhpString do
     Noir::PhpString.decode(%q(\u{61}), '\'').should eq(%q(\u{61}))
   end
 end
+
+describe Noir::PhpString do
+  it "rejects invalid PHP Unicode scalar escapes" do
+    %w[\u{} \u{110000} \u{d800} \u{xyz} \u{61].each do |value|
+      Noir::PhpString.decode(value, '"').should be_nil
+    end
+  end
+end
