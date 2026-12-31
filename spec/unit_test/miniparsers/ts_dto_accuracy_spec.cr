@@ -509,4 +509,13 @@ describe "TypeScript DTO accuracy" do
     destructured = "const { z } = custom; const Input = z.object({ wrong: s })"
     Noir::TsDtoResolver.new { |_| destructured }.fields("Input", "dto.ts").should be_nil
   end
+
+  it "does not resolve generic aliases through unrelated module type names" do
+    source = %q(type K = 'secret'; type Keys<K = 'id'> = K; interface Base { id: string; secret: string } type Input = Pick<Base, Keys>; class Request { key: Keys })
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Input", "dto.ts").should be_nil
+    resolver.field_metadata("Request", "dto.ts")["key"][0].should be_nil
+    factory = "type T = string; const make = <T>() => { class Page { value: T } return Page; }; class Input extends make<number>() {}"
+    Noir::TsDtoResolver.new { |_| factory }.field_metadata("Input", "dto.ts")["value"][0].should be_nil
+  end
 end

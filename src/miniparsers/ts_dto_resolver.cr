@@ -144,6 +144,7 @@ module Noir
       file, name = local_symbol(path, type, Set(Symbol).new) || return
       table = read_module(file)
       if target = table.aliases[name]?
+        return if table.generic_aliases.includes?(name)
         return member_schema(target, file, depth + 1)
       end
       values = table.enums[name]? || return

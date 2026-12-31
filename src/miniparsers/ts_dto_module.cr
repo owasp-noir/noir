@@ -41,6 +41,7 @@ module Noir
     getter declarations = {} of String => Shape
     getter imports = {} of String => Binding
     getter exports = {} of String => Binding
+    getter generic_aliases = Set(String).new
     getter aliases = {} of String => String
     getter factories = {} of String => Shape
     getter wrappers = {} of String => Bool
@@ -146,14 +147,19 @@ module Noir
               value = TreeSitter.field(decl, "value") || next
               @table.exports[local] = Binding.new(local) if exported
               if TreeSitter.node_type(value) == "arrow_function"
-                record_wrapper(local, value)
-                record_class_factory(local, value)
+                with_type_parameters(value) do
+                  record_wrapper(local, value)
+                  record_class_factory(local, value)
+                end
               end
             end
           end
         end
         @values.each { |name, value| expression(value).try { |shape| @table.declarations[name] = shape } }
-        @type_values.each { |name, value| type_keys(value, 0).try { |keys| @table.key_sets[name] = keys } }
+        @type_values.each do |name, value|
+          next if @table.generic_aliases.includes?(name)
+          type_keys(value, 0).try { |keys| @table.key_sets[name] = keys }
+        end
       end
 
       private def index_type_names(root : Node) : Nil
@@ -165,6 +171,7 @@ module Noir
             @local_values << name if TreeSitter.node_type(node).in?("class_declaration", "abstract_class_declaration", "function_declaration", "enum_declaration")
             if TreeSitter.node_type(node) == "type_alias_declaration" && (value = TreeSitter.field(node, "value"))
               @type_values[name] = value
+              @table.generic_aliases << name if TreeSitter.field(node, "type_parameters")
             end
           end
           if TreeSitter.node_type(node).in?("lexical_declaration", "variable_declaration")
@@ -866,7 +873,7 @@ module Noir
         case TreeSitter.node_type(node)
         when "type_identifier"
           name = text(node)
-          return if @type_parameters.includes?(name)
+          return if @type_parameters.includes?(name) || @table.generic_aliases.includes?(name)
           if keys = @table.key_sets[name]?
             return keys
           end
