@@ -61,3 +61,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 52 | refactor(javascript): share escaped request key decoding | Request key focused suite passed |
 | 53 | test(javascript): cover identity escaped request keys | Request key focused suite passed |
 | 54 | test(javascript): cover Unicode request key continuations | Request key focused suite passed |
+| 55 | fix(javascript): resolve escaped request key constants | Method scope focused examples passed |

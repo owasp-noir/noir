@@ -67,10 +67,9 @@ module Noir
         TS.each_named_child(declaration) do |binding|
           name = TS.field(binding, "name") || next
           value = TS.field(binding, "value").try { |expr| TS.unwrap_expression(expr) } || next
-          next unless TS.node_type(name) == "identifier" && TS.node_type(value) == "string"
-          # The downstream reader accepts plain quoted wire keys.
+          next unless TS.node_type(name) == "identifier" && JSStaticString.value(value, @source)
+          # Keep the complete literal for the downstream wire-key decoder.
           literal = text(value)
-          next unless literal.matches?(/\A['"][^'"\\\s]+['"]\z/)
           literals[text(name)] = {LibTreeSitter.ts_node_start_byte(name).to_i, literal}
         end
       end

@@ -9,6 +9,13 @@ private def method_scope_keys(body : String)
 end
 
 describe "JavaScript method scope syntax" do
+  it "resolves escaped and static template header constants without guessing dynamic values" do
+    source = %q(const TOKEN = `x-\u0069d`; export default function handler(req) { req.headers[TOKEN]; })
+    scoped = Noir::JSRequestMethodScope.new(source, ["GET"]).sources("handler.ts")["GET"]
+    Noir::JSRequestFields.new(scoped).map { |field| {field.name, field.unresolved} }
+      .should eq([{"x-id", false}])
+  end
+
   it "keeps request method overrides conservative through grouped targets" do
     check = "if (req.method === 'POST') { req.query.post; } else { req.query.get; }"
     method_scope_keys("(req).method = 'GET'; #{check}")
