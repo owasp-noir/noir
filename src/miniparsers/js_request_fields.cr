@@ -361,6 +361,20 @@ module Noir
       {name, key_suffix(stop, source)}
     end
 
+    private def numeric_key(pos)
+      pos = skip_space(pos, @source)
+      start = pos
+      while @source.byte_at?(pos).try(&.unsafe_chr.ascii_number?)
+        pos += 1
+      end
+      return if start == pos
+      name = @source.byte_slice(start, pos - start)
+      return if name.bytesize > 1 && name.starts_with?('0')
+      value = name.to_u64? || return
+      return if value > 9_007_199_254_740_991_u64
+      {name, key_suffix(pos, @source)}
+    end
+
     private def validated_reader(pos)
       args = opening(pos, '(') || return
       name, stop = literal_key(args) || return
@@ -433,7 +447,7 @@ module Noir
         return
       end
       if bytes[pos]? == '['.ord
-        name, stop = literal_key(pos + 1, reuse: reuse || expected) || return
+        name, stop = literal_key(pos + 1, reuse: reuse || expected) || numeric_key(pos + 1) || return
         return unless @source.byte_at?(stop) == ']'.ord
         return if expected && name != expected
         return {name, stop + 1}

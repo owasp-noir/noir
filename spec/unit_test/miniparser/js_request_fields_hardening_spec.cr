@@ -6,6 +6,11 @@ private def hardened_js_reads(source : String)
 end
 
 describe "JavaScript request field syntax" do
+  it "reads canonical safe integer bracket keys without guessing numeric expressions" do
+    hardened_js_reads("req.query[0]; req.body[12]; req.query[9007199254740993]; req.query[1 + 1]; req.query[01]; req.query[1.5];")
+      .should eq([{"query", "0"}, {"json", "12"}])
+  end
+
   it "validates Unicode property identifiers without accepting emoji or combining starts" do
     hardened_js_reads("req.query.이름; req.query.prénom; req.query.🚀; req.query.́bad;")
       .should eq([{"query", "이름"}, {"query", "prénom"}])

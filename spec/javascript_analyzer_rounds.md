@@ -49,3 +49,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 40 | fix(javascript): recognize grouped request method writes | Method scope focused examples passed |
 | 41 | fix(javascript): reject numeric dotted request keys | Request field syntax focused examples passed |
 | 42 | fix(javascript): validate Unicode request property names | Request field syntax focused examples passed |
+| 43 | fix(javascript): read canonical numeric bracket keys | Request field syntax focused examples passed |
