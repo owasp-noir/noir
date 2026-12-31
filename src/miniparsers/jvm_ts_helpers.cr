@@ -457,6 +457,41 @@ module Noir
     KOTLIN_EXPRESSION_DEPTH =   64
     KOTLIN_EXPRESSION_SIZE  = 4096
 
+    # Use identifier nodes when trivia changes a qualified constant's
+    # spelling. Whitespace inside a backtick identifier is part of its name.
+    def self.kotlin_constant_reference(node : LibTreeSitter::TSNode, source : String) : String?
+      text = Noir::TreeSitter.node_text(node, source)
+      return if text.bytesize > KOTLIN_EXPRESSION_SIZE
+      return text unless text.matches?(/[\s\/`?]/)
+      String.build do |io|
+        return unless append_kotlin_reference(node, source, io, 0)
+      end
+    end
+
+    private def self.append_kotlin_reference(node, source, io, depth) : Bool
+      return false if depth > KOTLIN_EXPRESSION_DEPTH
+      case Noir::TreeSitter.kotlin_node_type(node)
+      when "simple_identifier", "type_identifier"
+        io << Noir::TreeSitter.node_text(node, source).strip('`')
+        true
+      when "navigation_expression"
+        owner = Noir::TreeSitter.first_named_arg(node)
+        return false unless owner && append_kotlin_reference(owner, source, io, depth + 1)
+        Noir::TreeSitter.each_named_arg(node) do |suffix|
+          next if suffix.id == owner.id
+          return false unless Noir::TreeSitter.node_type?(suffix, "navigation_suffix")
+          return false if Noir::TreeSitter.node_text(suffix, source).lstrip.starts_with?("?.")
+          name = Noir::TreeSitter.first_named_arg(suffix)
+          return false unless name && Noir::TreeSitter.node_type?(name, "simple_identifier")
+          io << '.'
+          return false unless append_kotlin_reference(name, source, io, depth + 1)
+        end
+        true
+      else
+        false
+      end
+    end
+
     def self.kotlin_array_constructor?(node : LibTreeSitter::TSNode, source : String) : Bool
       first = Noir::TreeSitter.first_named_child(node)
       return false unless first
@@ -506,7 +541,7 @@ module Noir
         when "simple_identifier"
           KotlinStringLiteral.render(local_string_constants[Noir::TreeSitter.node_text(node, source)]?)
         when "navigation_expression"
-          text = Noir::TreeSitter.node_text(node, source)
+          text = JvmTsHelpers.kotlin_constant_reference(node, source) || return
           KotlinStringLiteral.render(local_string_constants[text]? || string_constants[text]?)
         when "parenthesized_expression"
           Noir::TreeSitter.each_named_arg(node) do |child|

@@ -186,7 +186,7 @@ module Noir
         name = Noir::TreeSitter.node_text(node, source)
         KotlinStringLiteral.render(local_string_constants[name]? || string_constants[name]?)
       when "navigation_expression"
-        text = Noir::TreeSitter.node_text(node, source)
+        text = JvmTsHelpers.kotlin_constant_reference(node, source) || return
         KotlinStringLiteral.render(local_string_constants[text]? || fully_qualified_constant(text, string_constants))
       when "parenthesized_expression"
         Noir::TreeSitter.each_named_arg(node) do |child|

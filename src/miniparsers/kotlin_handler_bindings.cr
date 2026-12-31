@@ -24,11 +24,19 @@ module Noir
       @value : Value
       protected setter others : Hash(String, Value)?
 
+      # Escaped and ordinary spellings denote the same Kotlin binding.
+      # Preserve spaces within a quoted identifier and keep the common case
+      # allocation-free.
+      def self.identifier_name(name : String) : String
+        name.starts_with?('`') ? name.strip('`') : name
+      end
+
       def empty?
         @name.nil?
       end
 
       def lookup(name : String) : Value
+        name = Bindings.identifier_name(name)
         name == @name ? @value : @others.try(&.[name]?)
       end
 
@@ -37,10 +45,12 @@ module Noir
       end
 
       def has_key?(name : String)
+        name = Bindings.identifier_name(name)
         name == @name || @others.try(&.has_key?(name))
       end
 
       def []=(name : String, value : Value)
+        name = Bindings.identifier_name(name)
         if @name.nil? || name == @name
           @name = name
           @value = value
@@ -50,6 +60,7 @@ module Noir
       end
 
       def hide(name : String, mask : Bool)
+        name = Bindings.identifier_name(name)
         if name == @name || mask
           self[name] = nil
         else
@@ -70,7 +81,7 @@ module Noir
       return if depth > JvmTsHelpers::KOTLIN_EXPRESSION_DEPTH
       case HandlerTS.kotlin_node_type(node)
       when "simple_identifier", "interpolated_identifier"
-        key = HandlerTS.node_text(node, source)
+        key = Bindings.identifier_name(HandlerTS.node_text(node, source))
         if bindings
           # A project-wide bare name is insufficient evidence in a handler.
           return bindings.lookup(key).as?(String) if bindings.has_key?(key)
@@ -79,7 +90,7 @@ module Noir
           KotlinStringLiteral.render(locals[key]? || constants[key]?)
         end
       when "navigation_expression"
-        key = HandlerTS.node_text(node, source)
+        key = JvmTsHelpers.kotlin_constant_reference(node, source) || return
         return if bindings && bindings.has_key?(key.partition('.').first)
         KotlinStringLiteral.render(locals[key]? || constants[key]?) || builtin_key(key)
       when "interpolated_expression", "parenthesized_expression"
