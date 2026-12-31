@@ -28,3 +28,4 @@ Each round records a distinct change or regression investigation and its passing
 | 20 | Skip regex work on lines without key literals and guard against dynamic key expressions. | 15 examples, 0 failures, 0 errors |
 | 21 | Add a single lexical pass for sorted candidate offsets. | 34 examples, 0 failures, 0 errors |
 | 22 | Batch executable-position checks for dense request expressions, avoiding quadratic prefix scans. | 35 examples, 0 failures, 0 errors |
+| 23 | Resolve all route-looking candidate positions with one lexical pass. | 36 examples, 0 failures, 0 errors |

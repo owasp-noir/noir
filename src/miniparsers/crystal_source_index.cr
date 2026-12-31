@@ -65,8 +65,10 @@ module Noir
 
     def self.literal_call(text : String, names : Array(String)) : Tuple(String, String)?
       return unless text.includes?('"') || text.includes?('\'')
-      text.scan(CALL) do |match|
-        next unless names.includes?(match[1]) && CrystalLexer.code_position?(text, match.byte_begin(1))
+      matches = text.scan(CALL).select { |match| names.includes?(match[1]) }
+      executable = CrystalLexer.code_positions(text, matches.map(&.byte_begin(1)))
+      matches.each_with_index do |match, index|
+        next unless executable[index]
         return {match[1], match[2]? || match[3]}
       end
       nil
