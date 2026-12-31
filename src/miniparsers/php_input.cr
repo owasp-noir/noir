@@ -172,9 +172,7 @@ module Noir::PhpInput
   private def decode_input_name(name : String, quote : String) : String?
     return if name.empty?
     return unless static_php_input_name?(name, quote)
-    return name unless name.includes?('\\')
-    escapes = quote == "'" ? /\\['\\]/ : /\\["\\$]/
-    name.gsub(escapes, &.byte_slice(1, 1))
+    PhpString.decode(name, quote == "'" ? '\'' : '"')
   end
 
   # PHP interpolates `$name` and `{$name}` only in double-quoted strings.

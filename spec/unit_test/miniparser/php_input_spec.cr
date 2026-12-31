@@ -95,3 +95,11 @@ describe Noir::PhpInput do
     ])
   end
 end
+
+describe "PHP static value regressions" do
+  it "decodes PHP control, hex and Unicode escapes in input keys" do
+    PhpInputReader.new.keys(%q($_GET["\x70age"]; $_POST["\u{61}uthor"]; filter_input(INPUT_GET, "sort\x2Dby");)).should eq([
+      {"GET", "page"}, {"POST", "author"}, {"GET", "sort-by"},
+    ])
+  end
+end
