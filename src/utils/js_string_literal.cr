@@ -52,6 +52,10 @@ module Noir
             next
           end
           next if byte == 10
+          if byte == 0xe2 && pos + 1 < last && bytes[pos] == 0x80 && bytes[pos + 1].in?(0xa8, 0xa9)
+            pos += 2
+            next
+          end
           case byte
           when 'n'.ord then byte = 10_u8
           when 'r'.ord then byte = 13_u8
