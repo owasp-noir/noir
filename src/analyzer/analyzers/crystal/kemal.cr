@@ -82,7 +82,7 @@ module Analyzer::Crystal
         next unless scan_accepts?(path)
         content = read_file_content(path) rescue next
         next unless content.includes?("mount") || content.includes?("Kemal::Router")
-        wiring = @project_wiring[project_key_for(path)] ||= Wiring.new
+        wiring = @project_wiring[crystal_project_key_for(path)] ||= Wiring.new
         statements = Noir::CrystalSourceIndex.new(content).lines
         statements.each do |line|
           read_router_wiring(line, wiring, constants_only: true)
@@ -93,12 +93,6 @@ module Analyzer::Crystal
     # The Kemal project a file belongs to: its nearest enclosing kemal
     # `shard.yml`, else its scan base. Two apps under one `-b` both name
     # their router `API`; keying on the base let each read the other's mounts.
-    private def project_key_for(path : String) : String
-      expanded = Noir::PathScope.expand(path)
-      shard_roots.select { |root| Noir::PathScope.under_normalized_root?(expanded, root) }.max_by?(&.size) ||
-        configured_base_for(path)
-    end
-
     private def read_router_wiring(line : String, wiring : Wiring, constants_only : Bool = false) : Nil
       if line.includes?("mount")
         if match = line.match(MOUNT_PATTERN)
@@ -168,7 +162,7 @@ module Analyzer::Crystal
       # project's, so two files that each name a local router `api` keep
       # their own prefixes.
       wiring = Wiring.new
-      project_wiring = @project_wiring[project_key_for(path)]?
+      project_wiring = @project_wiring[crystal_project_key_for(path)]?
       macro_vars = {} of String => String
       # Router names bound so far. Constants come from the whole project;
       # locals and instance variables bind at their `Kemal::Router.new`

@@ -34,7 +34,7 @@ module Analyzer::Crystal
     # A `Marten::Routing::Map.draw do … end` block: the application's main
     # map (`Marten.routes.draw`, fqn `__main__`) or a named sub-map
     # (`Auth::ROUTES = Marten::Routing::Map.draw`, fqn `Auth::ROUTES`).
-    record MartenRouteMap, fqn : String, entries : Array(MartenMapEntry)
+    record MartenRouteMap, fqn : String, project : String, entries : Array(MartenMapEntry)
 
     MAIN_MAP_FQN = "__main__"
 
@@ -50,14 +50,14 @@ module Analyzer::Crystal
       # routes (`/auth` + `/signin` => `/auth/signin`) instead of emitting
       # the sub-routes bare and the mount line as a junk endpoint.
       main_maps = [] of MartenRouteMap
-      named_maps = Hash(String, MartenRouteMap).new
+      named_maps = Hash(Tuple(String, String), MartenRouteMap).new
 
       # Merged in file order, not worker-completion order: two apps that
       # declare the same map name leave the later file's map in place, so the
       # order decides which wins (see `ordered_file_scan`).
       per_file = ordered_file_scan do |path|
         local_main = [] of MartenRouteMap
-        local_named = Hash(String, MartenRouteMap).new
+        local_named = Hash(Tuple(String, String), MartenRouteMap).new
         source = read_source_lines(path)
         parse_route_maps_in_file(source, path, local_main, local_named)
         local_actions = collect_handler_actions(source, path)
@@ -87,7 +87,7 @@ module Analyzer::Crystal
     private def parse_route_maps_in_file(source : Noir::CrystalSourceIndex,
                                          path : String,
                                          main_maps : Array(MartenRouteMap),
-                                         named_maps : Hash(String, MartenRouteMap)) : Nil
+                                         named_maps : Hash(Tuple(String, String), MartenRouteMap)) : Nil
       lines = source.lines
       module_stack = [] of NamedTuple(name: String, indent: Int32)
       index = 0
@@ -113,7 +113,7 @@ module Analyzer::Crystal
 
         if content.matches?(/^Marten\.routes\.draw\b/)
           entries, index = parse_draw_block(source, index, path)
-          main_maps << MartenRouteMap.new(MAIN_MAP_FQN, entries)
+          main_maps << MartenRouteMap.new(MAIN_MAP_FQN, crystal_project_key_for(path), entries)
           next
         end
 
@@ -121,7 +121,7 @@ module Analyzer::Crystal
           scope = module_stack.map(&.[:name]).join("::")
           fqn = scope.empty? ? const[1] : "#{scope}::#{const[1]}"
           entries, index = parse_draw_block(source, index, path)
-          named_maps[fqn] = MartenRouteMap.new(fqn, entries)
+          named_maps[{crystal_project_key_for(path), fqn}] = MartenRouteMap.new(fqn, crystal_project_key_for(path), entries)
           next
         end
 
@@ -151,12 +151,12 @@ module Analyzer::Crystal
     # onto sub-map routes. A sub-map referenced by no map (orphan) is still
     # emitted bare so its routes are never lost.
     private def emit_maps(main_maps : Array(MartenRouteMap),
-                          named_maps : Hash(String, MartenRouteMap)) : Nil
-      referenced = Set(String).new
+                          named_maps : Hash(Tuple(String, String), MartenRouteMap)) : Nil
+      referenced = Set(Tuple(String, String)).new
       (main_maps + named_maps.values).each do |map|
         map.entries.each do |entry|
-          if target = resolve_map(entry.target, named_maps)
-            referenced << target.fqn
+          if target = resolve_map(entry.target, named_maps, map.project)
+            referenced << {target.project, target.fqn}
           end
         end
       end
@@ -170,14 +170,14 @@ module Analyzer::Crystal
 
     private def walk_map(map : MartenRouteMap,
                          prefix : String,
-                         named_maps : Hash(String, MartenRouteMap),
+                         named_maps : Hash(Tuple(String, String), MartenRouteMap),
                          visiting : Set(String)) : Nil
       return if visiting.includes?(map.fqn)
       visiting = visiting.dup
       visiting << map.fqn
 
       map.entries.each do |entry|
-        if target = resolve_map(entry.target, named_maps)
+        if target = resolve_map(entry.target, named_maps, map.project)
           walk_map(target, Noir::URLPath.join(prefix, entry.path), named_maps, visiting)
         else
           emit_leaf(entry, prefix)
@@ -186,16 +186,16 @@ module Analyzer::Crystal
     end
 
     private def resolve_map(target : String,
-                            named_maps : Hash(String, MartenRouteMap)) : MartenRouteMap?
+                            named_maps : Hash(Tuple(String, String), MartenRouteMap), project : String) : MartenRouteMap?
       normalized = normalize_absolute_crystal_const(target)
-      named_maps[normalized]? || named_maps.values.find(&.fqn.ends_with?("::#{normalized}"))
+      named_maps[{project, normalized}]? || named_maps.values.find { |map| map.project == project && map.fqn.ends_with?("::#{normalized}") }
     end
 
     private def emit_leaf(entry : MartenMapEntry, prefix : String) : Nil
       url = Noir::URLPath.join(prefix, entry.path)
       return unless valid_crystal_route_path?(url)
 
-      base = configured_base_for(entry.file)
+      base = crystal_project_key_for(entry.file)
       handler = resolve_handler_name(base, entry.target)
       methods = @handler_methods[{base, handler}]? || ["get"]
       methods.each do |method|
@@ -231,7 +231,7 @@ module Analyzer::Crystal
         next unless body = source.body(entry.index)
         params = crystal_request_params(body[0], MARTEN_REQUEST_ACCESSORS)
         callees = include_callee? ? Noir::CrystalCalleeExtractor.callees_for_body(body[0], path, body[1]) : [] of Noir::CrystalCalleeExtractor::Entry
-        actions[handler_action_key(configured_base_for(path), entry.namespace, entry.name)] = HandlerAction.new(params, callees)
+        actions[handler_action_key(crystal_project_key_for(path), entry.namespace, entry.name)] = HandlerAction.new(params, callees)
       end
       actions
     end

@@ -51,3 +51,4 @@ Each round records a distinct change or regression investigation and its passing
 | 43 | Collect handler request inputs and optional callees while route files are already parsed. | 31 examples, 0 failures, 0 errors |
 | 44 | Replace the unconditional Marten GET result with each declared handler verb and its own inputs. | 32 examples, 0 failures, 0 errors |
 | 45 | Resolve unique relative handler namespaces while keeping absolute references exact. | 33 examples, 0 failures, 0 errors |
+| 46 | Scope map and handler names to the nearest framework shard; cache project keys without intermediate arrays. | 34 examples, 0 failures, 0 errors |

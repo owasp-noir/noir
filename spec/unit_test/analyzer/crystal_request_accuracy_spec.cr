@@ -231,3 +231,22 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "isolates same-named Marten maps and handlers in sibling shard projects" do
+    manifest = "dependencies:\n  marten:\n    github: martenframework/marten\n"
+    with_crystal_accuracy_project({
+      "one/shard.yml" => manifest,
+      "two/shard.yml" => manifest,
+      "one/routes.cr" => %(AUTH = Marten::Routing::Map.draw do\n path "/login", Users\nend\nMarten.routes.draw do\n path "/one", AUTH\nend),
+      "two/routes.cr" => %(AUTH = Marten::Routing::Map.draw do\n path "/signup", Users\nend\nMarten.routes.draw do\n path "/two", AUTH\nend),
+      "one/users.cr"  => %(class Users < Marten::Handler\n def post\n request.data["one"]\n end\nend),
+      "two/users.cr"  => %(class Users < Marten::Handler\n def get\n request.query_params["two"]\n end\nend),
+    }) do |base|
+      endpoints = Analyzer::Crystal::Marten.new(crystal_accuracy_options(base)).analyze
+      endpoints.map { |e| {e.method, e.url, e.params.map(&.name)} }.sort_by(&.[1]).should eq [
+        {"POST", "/one/login", ["one"]}, {"GET", "/two/signup", ["two"]},
+      ]
+    end
+  end
+end

@@ -49,6 +49,24 @@ module Analyzer::Crystal
       roots
     end
 
+    @crystal_project_keys = {} of String => String
+    @crystal_project_key_lock = Mutex.new
+
+    protected def crystal_project_key_for(path : String) : String
+      @crystal_project_key_lock.synchronize do
+        @crystal_project_keys[path] ||= begin
+          expanded = Noir::PathScope.expand(path)
+          best = nil.as(String?)
+          shard_roots.each do |root|
+            if Noir::PathScope.under_normalized_root?(expanded, root) && (!best || root.bytesize > best.bytesize)
+              best = root
+            end
+          end
+          best || configured_base_for(path)
+        end
+      end
+    end
+
     # A shard entry is a two-space-indented mapping key under `dependencies:`
     # / `development_dependencies:`. Anchoring on the key keeps `kemal` from
     # matching a `kemal_json_serializer` line, and keeps the shard's own
