@@ -15,6 +15,8 @@ describe "Ruby input loop evaluation" do
     {"keeps for targets out of request bindings", "for params in rows; params[:ghost]; self.params[:page]; end", "query:page"},
     {"executes a begin while body before its false condition", "begin; fields = params; end while false; fields[:page]", "query:page"},
     {"executes a begin until body before its true condition", "begin; fields = cookies; end until true; fields[:sid]", "cookie:sid"},
+    {"reads inputs used to evaluate a for assignment target", "for store[params[:key]] in rows; end", "query:key"},
+    {"excludes write-only for assignment keys", "for params[:output] in rows; end; params[:page]", "query:page"},
   ]
   cases.each do |name, source, expected|
     it name do

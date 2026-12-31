@@ -33,6 +33,15 @@ describe "Ruby input control flow" do
     {"captures a returned helper before a skipped else declares it", "fields = if true; params; else; params = other; end; fields[:page]; params[:ghost]", "query:page"},
     {"uses evaluated logical operands in a condition", "if (flag = params) && (flag = nil; cookies); params[:page]; else; headers['Ghost']; end", "query:page"},
     {"captures a logical left value before a skipped right declaration", "fields = params || (params = other); fields[:page]; params[:ghost]", "query:page"},
+    {"keeps differing Hash inputs truthy after a ternary join", "fields = flag ? params : cookies; fields ||= headers['Ghost']", ""},
+    {"keeps differing Hash inputs truthy after a statement join", "fields = params; if flag; fields = cookies; end; fields ||= headers['Ghost']", ""},
+    {"recognizes a direct Hash conversion condition", "if params.to_h; cookies[:sid]; else; params[:ghost]; end", "cookie:sid"},
+    {"evaluates nested logical return values before outer short circuiting", "((flag = params) && (flag = nil; cookies)) && headers['Accept']", "header:Accept"},
+    {"keeps an arbitrary alternative truth uncertain", "fields = flag ? params : external; fields ||= cookies[:sid]", "cookie:sid"},
+    {"keeps a parsed JSON alternative truth uncertain", "fields = flag ? JSON.parse(request.body.read) : params; fields ||= cookies[:sid]", "cookie:sid"},
+    {"declares a pattern local in a skipped arm", "if false; row => {params:}; end; params[:ghost]; self.params[:page]", "query:page"},
+    {"declares a rescue local in a skipped arm", "if false; begin; nil; rescue Error => request; end; end; request.params[:ghost]; self.params[:page]", "query:page"},
+    {"preserves existing locals across skipped pattern captures", "params = cookies; if false; row => {params:}; end; params[:sid]", "cookie:sid"},
   ]
 
   cases.each do |name, source, expected|

@@ -268,6 +268,7 @@ module Noir
 
     # Parallel assignment wraps its targets in a list. Compound assignment
     # still reads the old value and deliberately does not count as write-only.
+    # A for pattern is another write target, including its parallel lists.
     def self.write_only?(node : LibTreeSitter::TSNode) : Bool
       target = node
       parent = TS.parent(target)
@@ -275,7 +276,13 @@ module Noir
         target = parent
         parent = TS.parent(target)
       end
-      !!(parent && TS.ruby_node_type(parent) == "assignment" && TS.field(parent, "left").try(&.id) == target.id)
+      return false unless parent
+      field = case TS.ruby_node_type(parent)
+              when "assignment" then "left"
+              when "for"        then "pattern"
+              else                   return false
+              end
+      TS.field(parent, field).try(&.id) == target.id
     end
 
     def self.literal(node : LibTreeSitter::TSNode, source : String) : String?

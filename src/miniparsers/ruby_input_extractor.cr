@@ -73,7 +73,10 @@ module Noir
       when "for"
         descend(TS.field(node, "value"), source)
         changes = branch do
-          TS.field(node, "pattern").try { |pattern| invalidate_targets(pattern, source) }
+          if pattern = TS.field(node, "pattern")
+            invalidate_targets(pattern, source)
+            descend(pattern, source)
+          end
           descend(TS.field(node, "body"), source)
         end
         apply(join(changes, nil))
@@ -153,7 +156,7 @@ module Noir
 
     private def binary(node : Node, source : String, op : String) : Nil
       left = TS.field(node, "left")
-      descend(left, source)
+      evaluate(left, source)
       value = left.try { |part| truth(part, source) }
       remember_choice(node, value)
       left_value = returned_value(left, source) if @value_depth > 0
@@ -241,6 +244,7 @@ module Noir
     private def common(a : String?, b : String?) : String?
       return a if a == b
       return FALSEY if (a == FALSEY && b.nil?) || (b == FALSEY && a.nil?)
+      return TRUTHY if state_truth(a) == true && state_truth(b) == true
       UNKNOWN
     end
 
@@ -318,19 +322,26 @@ module Noir
       target = case kind
                when "assignment", "operator_assignment" then TS.field(node, "left")
                when "for"                               then TS.field(node, "pattern")
+               when "exception_variable"                then TS.first_named_arg(node)
                end
       declare_targets(target, source) if target
+      if kind.in?("match_pattern", "test_pattern", "in_clause") && (pattern = TS.field(node, "pattern"))
+        capture(pattern, source, declare_only: true)
+      end
       TS.each_named_child(node) { |child| declare_locals(child, source) }
     end
 
     private def declare_targets(node : Node, source : String) : Nil
       kind = TS.ruby_node_type(node)
       if kind == "identifier"
-        name = TS.node_text(node, source)
-        put(name, FALSEY) if @helpers.try(&.includes?(name)) && !@bindings.has_key?(name)
+        declare_name(TS.node_text(node, source))
       elsif kind.in?("left_assignment_list", "rest_assignment", "destructured_left_assignment")
         TS.each_named_child(node) { |child| declare_targets(child, source) }
       end
+    end
+
+    private def declare_name(name : String) : Nil
+      put(name, FALSEY) if @helpers.try(&.includes?(name)) && !@bindings.has_key?(name)
     end
 
     # A selected arm can reassign the condition's variables. Preserve its
@@ -376,18 +387,20 @@ module Noir
       capture(pattern, source)
     end
 
-    private def capture(node : Node, source : String) : Nil
+    private def capture(node : Node, source : String, declare_only : Bool = false) : Nil
       case TS.ruby_node_type(node)
       when "identifier"
-        mark_unknown(TS.node_text(node, source))
+        name = TS.node_text(node, source)
+        declare_only ? declare_name(name) : mark_unknown(name)
       when "keyword_pattern"
         if value = TS.field(node, "value")
-          TS.descend { capture(value, source) }
+          TS.descend { capture(value, source, declare_only) }
         elsif key = TS.field(node, "key")
-          mark_unknown(TS.node_text(key, source))
+          name = TS.node_text(key, source)
+          declare_only ? declare_name(name) : mark_unknown(name)
         end
       when "hash_pattern", "array_pattern", "find_pattern", "as_pattern", "alternative_pattern", "splat_parameter", "hash_splat_parameter"
-        TS.each_named_child(node) { |child| capture(child, source) }
+        TS.each_named_child(node) { |child| capture(child, source, declare_only) }
       end
     end
 
@@ -460,8 +473,11 @@ module Noir
         return value if !value.nil? && value != run_when
         other = TS.descend { truth(right, source) }
         value.nil? ? (other if other == !run_when) : other
-      when "identifier", "call"
+      when "identifier"
         truth(receiver_name(node, source))
+      when "call"
+        value = truth(receiver_name(node, source))
+        value.nil? ? state_truth(binding(node, source)) : value
       end
     end
 
@@ -621,7 +637,11 @@ module Noir
     end
 
     private def common_assignments(left : Bindings, right : Bindings) : Bindings
-      left.reject! { |name, type| right[name]? != type }
+      left.reject! do |name, type|
+        value = right[name]?.try { |other| common(type, other) }
+        left[name] = value if value
+        value.nil? || value == UNKNOWN
+      end
     end
 
     private def assign_multiple(node : Node, source : String) : Nil
