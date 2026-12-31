@@ -18,4 +18,10 @@ describe "TypeScript DTO accuracy" do
     source = "class Input { [42]: string; 0x10: string; 1_000: string; 1e2: string; 1.5: string; }"
     Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(%w[42 16 1000 100 1.5])
   end
+
+  it "follows immutable computed key aliases declared after a DTO" do
+    source = %q(class Input { [alias]: string; [count]: number; } const alias = key; const key = 'x-id' as const; const count = 42;)
+    Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(%w[x-id 42])
+    Noir::TsDtoResolver.new { |_| "const a = b; const b = a; class Input { [a]: string }" }.fields("Input", "dto.ts").should be_nil
+  end
 end

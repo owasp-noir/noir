@@ -16,3 +16,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 07 | decode literal controller method names | Quoted and computed string handler names retain their runtime keys; 6 examples, 0 failures, 0 errors, 0 pending. |
 | 08 | read computed literal DTO fields | Literal and asserted property keys resolve before neighboring fields; 2 examples, 0 failures, 0 errors, 0 pending. |
 | 09 | normalize numeric DTO property keys | Computed, hexadecimal, separated, and exponential numeric keys; 3 examples, 0 failures, 0 errors, 0 pending. |
+| 10 | resolve immutable DTO field keys | Forward constant aliases resolve and cyclic keys terminate; 4 examples, 0 failures, 0 errors, 0 pending. |

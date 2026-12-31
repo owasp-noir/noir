@@ -67,6 +67,7 @@ module Noir
       end
 
       def read(root : Node) : Nil
+        read_literal_keys(root)
         values = {} of String => Node
         TreeSitter.each_named_arg(root) do |statement|
           case TreeSitter.node_type(statement)
@@ -113,6 +114,33 @@ module Noir
           end
         end
         values.each { |name, value| expression(value).try { |shape| @table.declarations[name] = shape } }
+      end
+
+      private def read_literal_keys(root : Node) : Nil
+        constants = {} of String => Node
+        TreeSitter.each_named_arg(root) do |statement|
+          node = TreeSitter.field(statement, "declaration") || statement
+          next unless TreeSitter.node_type(node) == "lexical_declaration" && text(node).starts_with?("const ")
+          TreeSitter.each_named_arg(node) do |decl|
+            name = TreeSitter.field(decl, "name") || next
+            value = TreeSitter.field(decl, "value") || next
+            constants[text(name)] = value if TreeSitter.node_type(name) == "identifier"
+          end
+        end
+        constants.each do |name, value|
+          literal_key(value, constants).try { |key| @literal_keys[name] = key }
+        end
+      end
+
+      private def literal_key(node : Node, constants : Hash(String, Node), depth : Int32 = 0) : String?
+        return if depth > 32
+        node = TreeSitter.unwrap_expression(node)
+        case TreeSitter.node_type(node)
+        when "string" then TreeSitter.decode_string_literal(node, @source)
+        when "number" then numeric_key(text(node))
+        when "identifier"
+          constants[text(node)]?.try { |value| literal_key(value, constants, depth + 1) }
+        end
       end
 
       private def read_import(statement : Node)
