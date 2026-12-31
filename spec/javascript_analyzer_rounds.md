@@ -27,3 +27,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 18 | perf(javascript): decode AST literal byte views directly | 18 static string examples passed |
 | 19 | feat(javascript): share static AST string decoding | 2 AST static string examples passed |
 | 20 | fix(javascript): keep dynamic config strings unresolved | Static config focused examples passed |
+| 21 | fix(javascript): read object keys and values by AST fields | Static config focused examples passed |

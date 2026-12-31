@@ -173,39 +173,24 @@ module Noir
           next
         end
         key, value = pair_key_value(pair, source)
-        next if key.empty?
+        next unless key
         data[key] = value ? decode_value(value, source, depth + 1) : nil
       end
 
       data
     end
 
-    private def pair_key_value(pair : LibTreeSitter::TSNode, source : String) : Tuple(String, LibTreeSitter::TSNode?)
-      key = ""
-      value : LibTreeSitter::TSNode? = nil
-
-      # Comments are named extras: `path: /* x */ "/p"` would take the
-      # comment for the value.
-      Noir::TreeSitter.each_named_arg(pair) do |child|
-        case Noir::TreeSitter.node_type(child)
-        when "property_identifier", "identifier"
-          if key.empty?
-            key = Noir::TreeSitter.node_text(child, source)
-          else
-            value = child if value.nil?
-          end
-        when "string"
-          if key.empty?
-            key = decode_string(child, source) || ""
-          else
-            value = child if value.nil?
-          end
-        else
-          value = child if value.nil?
-        end
-      end
-
-      {key, value}
+    private def pair_key_value(pair : LibTreeSitter::TSNode, source : String) : Tuple(String?, LibTreeSitter::TSNode?)
+      key = Noir::TreeSitter.field(pair, "key")
+      name = if key
+               case Noir::TreeSitter.node_type(key)
+               when "property_identifier", "identifier"
+                 Noir::TreeSitter.node_text(key, source)
+               when "string"
+                 decode_string(key, source)
+               end
+             end
+      {name, Noir::TreeSitter.field(pair, "value")}
     end
 
     private def decode_value(node : LibTreeSitter::TSNode, source : String, depth : Int32) : ConfigValue
