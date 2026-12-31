@@ -1,0 +1,11 @@
+fixture: fixtures/javascript/express_numeric_keys/
+counts: {techs: 1, endpoints: 1}
+options: {include_callee: true}
+endpoints:
+  - url: "/search"
+    method: "GET"
+    params:
+      - {name: "0", type: "query"}
+      - {name: "term", type: "query"}
+    callees:
+      - {name: "load", line: 3}
