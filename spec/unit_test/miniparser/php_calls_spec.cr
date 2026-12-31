@@ -202,3 +202,10 @@ describe "PHP call boundary regressions" do
     parser.strings(call.args[2].value).should eq(["ok"])
   end
 end
+
+describe "PHP call boundary regressions" do
+  it "reads arrays inside grouping without accepting array casts" do
+    parser = Noir::PhpBlockParser.new(%q(f((['GET']), ((array('POST'))), (array) $dynamic)), php_mode: true)
+    parser.calls.first.args.map { |arg| parser.strings(arg.value) }.should eq([["GET"], ["POST"], [] of String])
+  end
+end

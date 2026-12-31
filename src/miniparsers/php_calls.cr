@@ -128,7 +128,17 @@ class Noir::PhpBlockParser
     parts.to_s
   end
 
+  # Grouping preserves a value; casts can change it.
+  private def grouped(span : Span) : Span
+    while @m[span.begin]? == '(' && close_of(span.begin) == span.end - 1
+      stop = trim_blank(span.begin + 1, span.end - 1)
+      span = skip_blank(span.begin + 1, stop)...stop
+    end
+    span
+  end
+
   def array_body(span : Span) : Span?
+    span = grouped(span)
     pos = span.begin
     legacy = kw?(pos, "array")
     pos = skip_blank(pos + 5, span.end) if legacy
@@ -139,6 +149,7 @@ class Noir::PhpBlockParser
 
   def entries(span : Span?) : Array(ArrayEntry)
     if span
+      span = grouped(span)
       pos = span.begin
       legacy = kw?(pos, "array")
       pos = skip_blank(pos + 5, span.end) if legacy
