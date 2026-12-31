@@ -62,3 +62,4 @@ Each round records a distinct change or regression investigation and its passing
 | 54 | Move receiver literal parsing into the shared parser and preserve matching quote delimiters. | 42 examples, 0 failures, 0 errors |
 | 55 | Support parenthesized Grip calls and quote-safe paths through the shared route parser. | 43 examples, 0 failures, 0 errors |
 | 56 | Prevent receiver suffixes and nested objects from impersonating the HTTP handler context. | 44 examples, 0 failures, 0 errors |
+| 57 | Retain TRACE, CONNECT and QUERY only when the handler explicitly dispatches those methods. | 45 examples, 0 failures, 0 errors |

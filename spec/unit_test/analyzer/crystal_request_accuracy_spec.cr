@@ -368,3 +368,22 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "preserves explicitly dispatched HTTP server methods" do
+    with_crystal_accuracy_file(<<-'SOURCE') do |path|
+    HTTP::Server.new do |context|
+      if context.request.method == "TRACE" && context.request.path == "/trace"
+        "trace"
+      elsif context.request.method == "CONNECT" && context.request.path == "/connect"
+        "connect"
+      elsif context.request.method == "QUERY" && context.request.path == "/search"
+        "query"
+      end
+    end
+    SOURCE
+      endpoints = Analyzer::Crystal::Http.new(create_test_options).analyze_file(path)
+      endpoints.map(&.method).should eq ["TRACE", "CONNECT", "QUERY"]
+    end
+  end
+end
