@@ -2,6 +2,12 @@ require "spec"
 require "../../../src/utils/js_string_literal"
 
 describe Noir::JSStringLiteral do
+  it "normalizes raw template CR and CRLF line endings to line feeds" do
+    Noir::JSStringLiteral.decode("`a\rb\r\nc`").should eq("a\nb\nc")
+    Noir::JSStringLiteral.decode("`a\\`b\rc`").should eq("a`b\nc")
+    Noir::JSStringLiteral.decode("'a\rb'").should be_nil
+  end
+
   it "removes Unicode line separator and paragraph separator continuations" do
     ["\u2028", "\u2029"].each do |ending|
       Noir::JSStringLiteral.decode("'/first\\#{ending}/last'").should eq("/first/last")

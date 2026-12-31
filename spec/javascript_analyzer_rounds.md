@@ -21,3 +21,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 12 | fix(javascript): remove escaped line feed continuations | 12 static string examples passed |
 | 13 | fix(javascript): remove CRLF string continuations | 13 static string examples passed |
 | 14 | fix(javascript): remove Unicode line continuations | 14 static string examples passed |
+| 15 | fix(javascript): normalize template line endings | 15 static string examples passed |
