@@ -9,30 +9,37 @@ module Noir::PhpNames
   def imports(content : String) : Hash(String, String)
     imports = {} of String => String
     return imports unless content.matches?(/\buse\b/i)
-    lexer = PhpLexer.new(content, php_mode: !content.includes?("<?"))
-    chars = lexer.masked
-    content = chars.join
-
-    offsets = CharOffsets.new(content) unless content.ascii_only?
+    chars = nil.as(Array(Char)?)
+    offsets = nil.as(CharOffsets?)
     namespace_opens = Set(Int32).new
-    content.scan(/\bnamespace\s*(?:[\w\\\x{80}-\x{10ffff}]+\s*)?\{/i) do |match|
-      namespace_opens << (offsets ? offsets.end(match) : match.byte_end(0)) - 1
+    if plain = plain_import_code(content)
+      content = plain
+    else
+      lexer = PhpLexer.new(content, php_mode: !content.includes?("<?"))
+      chars = lexer.masked
+      content = chars.join
+      offsets = CharOffsets.new(content) unless content.ascii_only?
+      content.scan(/\bnamespace\s*(?:[\w\\\x{80}-\x{10ffff}]+\s*)?\{/i) do |match|
+        namespace_opens << (offsets ? offsets.end(match) : match.byte_end(0)) - 1
+      end
     end
     scopes = [] of Bool
     blocked = 0
     cursor = 0
     content.scan(/(?:\A|(?<=[;\n{}]))\s*use\s+(?:((?:[A-Za-z_\\]|[^\x00-\x7f])(?:[\w\\]|[^\x00-\x7f])*)(?:\s+as\s+((?:[A-Za-z_]|[^\x00-\x7f])(?:\w|[^\x00-\x7f])*))?\s*;|((?:[^;{}]|\{[^{}]*\})+);)/i) do |declaration|
-      start = offsets ? offsets.begin(declaration) : declaration.byte_begin(0)
-      while cursor < start
-        case chars[cursor]
-        when '{'
-          allowed = namespace_opens.includes?(cursor)
-          scopes << allowed
-          blocked += 1 unless allowed
-        when '}'
-          blocked -= 1 if scopes.pop? == false
+      if chars
+        start = offsets ? offsets.begin(declaration) : declaration.byte_begin(0)
+        while cursor < start
+          case chars[cursor]
+          when '{'
+            allowed = namespace_opens.includes?(cursor)
+            scopes << allowed
+            blocked += 1 unless allowed
+          when '}'
+            blocked -= 1 if scopes.pop? == false
+          end
+          cursor += 1
         end
-        cursor += 1
       end
       next if blocked > 0
       if name = declaration[1]?
@@ -55,6 +62,18 @@ module Noir::PhpNames
     end
 
     imports
+  end
+
+  # Headers without strings, comments, markup or blocks cannot contain an
+  # inert use or a trait inclusion. Avoid a character buffer for this case.
+  private def plain_import_code(content : String) : String?
+    if content.byte_slice(0, 5).compare("<?php", case_insensitive: true) == 0
+      after = content.byte_at?(5)
+      return if after && !after.unsafe_chr.ascii_whitespace?
+      content = content.byte_slice(5)
+    end
+    return if content.matches?(/['"`\/#\{\}<>?]/)
+    content
   end
 
   private def import_entry(imports : Hash(String, String), entry : String, prefix : String = "") : Nil
