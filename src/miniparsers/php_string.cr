@@ -2,6 +2,25 @@
 module Noir::PhpString
   extend self
 
+  # Skip escaped bytes as pairs, so escaped dollars stay static and an
+  # even backslash run exposes the interpolation that follows it.
+  def interpolated?(value : String) : Bool
+    bytes = value.to_slice
+    i = 0
+    while i < bytes.size
+      if bytes[i] == 92
+        i += 2
+        next
+      end
+      if bytes[i] == 36 && (following = bytes[i + 1]?)
+        return true if following == 123 || following == 95 || following >= 128 ||
+                       65 <= following <= 90 || 97 <= following <= 122
+      end
+      i += 1
+    end
+    false
+  end
+
   def decode(value : String, quote : Char) : String?
     return value unless value.includes?('\\')
     String.build(value.bytesize) do |io|

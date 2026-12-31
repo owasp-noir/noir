@@ -59,3 +59,13 @@ describe "PHP static value regressions" do
     end
   end
 end
+
+describe "PHP static value regressions" do
+  it "distinguishes escaped dollars, Unicode variables and dollar punctuation" do
+    Noir::PhpString.interpolated?(%q(\$name)).should be_false
+    Noir::PhpString.interpolated?(%q(\\$name)).should be_true
+    Noir::PhpString.interpolated?(%q({$검색})).should be_true
+    Noir::PhpString.interpolated?(%q(${name})).should be_true
+    Noir::PhpString.interpolated?(%q($1 $/ $)).should be_false
+  end
+end

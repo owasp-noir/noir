@@ -181,25 +181,7 @@ module Noir::PhpInput
   # Such a read is not a literal input name; single-quoted names remain
   # static even when they contain a dollar sign.
   protected def static_php_input_name?(name : String, quote : String) : Bool
-    return true unless quote == "\""
-
-    bytes = name.to_slice
-    bytes.each_with_index do |byte, index|
-      next unless byte == '$'.ord.to_u8
-      following = bytes[index + 1]?
-      next unless following == '{'.ord.to_u8 || following == '_'.ord.to_u8 ||
-                  (following && ((following >= 65_u8 && following <= 90_u8) ||
-                  (following >= 97_u8 && following <= 122_u8) || following >= 128_u8))
-
-      slashes = 0
-      cursor = index - 1
-      while cursor >= 0 && bytes[cursor] == '\\'.ord.to_u8
-        slashes += 1
-        cursor -= 1
-      end
-      return false if slashes.even?
-    end
-    true
+    quote != "\"" || !PhpString.interpolated?(name)
   end
 
   # First-level keys read off `json_vars` in `code`, in first-seen order:
