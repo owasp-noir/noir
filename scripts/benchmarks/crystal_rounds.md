@@ -78,3 +78,4 @@ Each round records a distinct change or regression investigation and its passing
 | 70 | Bound inline and conditional inputs; share unconditional HTTP handler inputs across its routes and retain nested-guard/websocket reads. | 58 examples, 0 failures, 0 errors |
 | 71 | Resolve lint findings and verify common HTTP inputs apply to every route without crossing branch inputs. | 59 examples, 0 failures, 0 errors |
 | 72 | Verify PUT/PATCH/DELETE/HEAD/OPTIONS inputs remain separate and class methods do not become handlers. | 60 examples, 0 failures, 0 errors |
+| 73 | Verify resource action filters, scoped paths and per-action parameter attribution together. | 61 examples, 0 failures, 0 errors |

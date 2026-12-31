@@ -618,3 +618,29 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "maps only selected Amber resource actions to their own inputs" do
+    with_crystal_accuracy_file(<<-'SOURCE') do |path|
+    require "amber"
+    class Posts
+      def show
+        params["id"] + params.query["include"]
+      end
+      def update
+        params["id"] + params.json["title"]
+      end
+    end
+    routes :web, "/api" do
+      resources "/posts", Posts, only: [:show, :update]
+    end
+    SOURCE
+      endpoints = Analyzer::Crystal::Amber.new(create_test_options).analyze_file(path)
+      endpoints.map(&.method).should eq %w[GET PUT PATCH]
+      endpoints.map(&.url).uniq.should eq ["/api/posts/:id"]
+      endpoints[0].params.map(&.name).should eq ["id", "include"]
+      endpoints[1].params.map(&.name).should eq ["id", "title"]
+      endpoints[2].params.map(&.name).should eq ["id", "title"]
+    end
+  end
+end
