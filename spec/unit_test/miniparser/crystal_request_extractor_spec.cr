@@ -29,3 +29,10 @@ describe "Crystal accuracy regressions" do
     reads.map(&.name).should eq ["real"]
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "accepts fetch with default values" do
+    reads = Noir::CrystalRequestExtractor.extract(%q(params.query.fetch("page", "1")), {"params.query" => "query"})
+    reads.map(&.name).should eq ["page"]
+  end
+end
