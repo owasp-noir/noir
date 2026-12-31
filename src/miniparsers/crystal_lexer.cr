@@ -146,8 +146,10 @@ module Noir::CrystalLexer
           break if offset == byte_offset
         end
         pending = nil
-      elsif multiline && byte == '#'.ord
-        offset = content.byte_index('\n', offset) || byte_offset
+      elsif byte == '#'.ord
+        finish = content.byte_index('\n', offset) || content.bytesize
+        return false if byte_offset <= finish
+        offset = finish
         next
       elsif byte == '/'.ord && regex_opener?(content, offset)
         # Slash-delimited regexes can contain interpolation, parentheses

@@ -1,0 +1,9 @@
+# Crystal analyzer improvement rounds
+
+Base: `c0932b9b6` from the latest `origin/main` at branch creation.
+
+Each round records a distinct change or regression investigation and its passing focused checks. Full application, suite and lint verification follow the rounds.
+
+| Round | Change | Verification |
+| --- | --- | --- |
+| 01 | Exclude comments from executable positions and resume on the following row. | 14 examples, 0 failures, 0 errors |
