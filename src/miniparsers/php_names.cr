@@ -9,19 +9,20 @@ module Noir::PhpNames
   def imports(content : String) : Hash(String, String)
     imports = {} of String => String
     return imports unless content.matches?(/\buse\b/i)
-    content = PhpLexer.new(content, php_mode: !content.includes?("<?")).masked.join
+    lexer = PhpLexer.new(content, php_mode: !content.includes?("<?"))
+    chars = lexer.masked
+    content = chars.join
 
-    offsets = CharOffsets.new(content)
+    offsets = CharOffsets.new(content) unless content.ascii_only?
     namespace_opens = Set(Int32).new
     content.scan(/\bnamespace\s*(?:[\w\\\x{80}-\x{10ffff}]+\s*)?\{/i) do |match|
-      namespace_opens << offsets.end(match) - 1
+      namespace_opens << (offsets ? offsets.end(match) : match.byte_end(0)) - 1
     end
     scopes = [] of Bool
     blocked = 0
     cursor = 0
-    chars = content.chars
     content.scan(/(?:\A|(?<=[;\n{}]))\s*use\s+((?:[^;{}]|\{[^{}]*\})+);/i) do |declaration|
-      start = offsets.begin(declaration)
+      start = offsets ? offsets.begin(declaration) : declaration.byte_begin(0)
       while cursor < start
         case chars[cursor]
         when '{'
