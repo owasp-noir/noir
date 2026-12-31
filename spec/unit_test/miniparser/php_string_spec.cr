@@ -22,3 +22,10 @@ describe Noir::PhpString do
     Noir::PhpString.decode(%q(\141), '\'').should eq(%q(\141))
   end
 end
+
+describe Noir::PhpString do
+  it "accepts one or two hex digits and preserves an empty hex escape" do
+    Noir::PhpString.decode(%q(/\x61\x2f\xA!\xZ\x123), '"').should eq("/a/\n!\\xZ\u00123")
+    Noir::PhpString.decode(%q(\x61), '\'').should eq(%q(\x61))
+  end
+end

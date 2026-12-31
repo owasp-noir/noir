@@ -41,6 +41,19 @@ module Noir::PhpString
             i = stop
             next
           end
+          if quote == '"' && following == 120
+            stop = i + 2
+            number = 0
+            while stop < value.bytesize && stop < i + 4 && (digit = value.byte_at(stop).unsafe_chr.to_i?(16))
+              number = number * 16 + digit
+              stop += 1
+            end
+            if stop > i + 2
+              io.write_byte(number.to_u8)
+              i = stop
+              next
+            end
+          end
           # Other double-quoted escape forms are handled here.
         end
         io.write_byte(byte)
