@@ -134,3 +134,10 @@ describe "PHP callee accuracy regressions" do
     Noir::PhpCalleeExtractor.callees_for_body(source, "index.php", 1).map(&.[0]).should eq(["helper"])
   end
 end
+
+describe "PHP callee accuracy regressions" do
+  it "keeps nullsafe object and static-property method calls" do
+    source = "$request?->query('q');\nContainer::$request?->header('X-Id');"
+    Noir::PhpCalleeExtractor.callees_for_body(source, "index.php", 3).map(&.[0]).should eq(["$request?->query", "Container::$request?->header"])
+  end
+end
