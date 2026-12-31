@@ -100,7 +100,12 @@ module Noir
           when "enum_declaration"
             enum_keys(node, name) if name
           when "class_declaration", "abstract_class_declaration", "interface_declaration"
-            class_shape(node).try { |shape| @table.declarations[name] = shape } if name
+            if name
+              class_shape(node).try do |shape|
+                previous = @table.declarations[name]?
+                @table.declarations[name] = previous ? previous + shape : shape
+              end
+            end
           when "type_alias_declaration"
             if name && (value = TreeSitter.field(node, "value"))
               type_shape(value).try { |shape| @table.declarations[name] = shape }

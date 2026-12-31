@@ -113,4 +113,11 @@ describe "TypeScript DTO accuracy" do
     resolver.fields("Input", "dto.ts").should eq(%w[id active])
     resolver.field_metadata("Input", "dto.ts").values.map(&.[1]).should eq([true, true])
   end
+
+  it "merges reopened interfaces and class interface augmentations" do
+    source = "interface Input { id: string } interface Input { name: string } interface Model { extra: string } class Model { own: number }"
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Input", "dto.ts").should eq(%w[id name])
+    resolver.fields("Model", "dto.ts").should eq(%w[extra own])
+  end
 end
