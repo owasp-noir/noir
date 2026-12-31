@@ -89,3 +89,10 @@ describe "PHP import grammar regressions" do
     imports.should eq({"Handler" => "Vendor\\Handler", "Other" => "Vendor\\Other"})
   end
 end
+
+describe "PHP import grammar regressions" do
+  it "returns an empty import map for source without imports" do
+    Noir::PhpNames.imports("<?php class Controller {}" * 100).should be_empty
+    Noir::PhpNames.imports("<?php USE Vendor\\\\Controller;").keys.should eq(["Controller"])
+  end
+end

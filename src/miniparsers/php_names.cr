@@ -8,6 +8,7 @@ module Noir::PhpNames
   # Short name (or alias) => FQCN for every `use` import in `content`.
   def imports(content : String) : Hash(String, String)
     imports = {} of String => String
+    return imports unless content.matches?(/\buse\b/i)
     content = PhpLexer.new(content, php_mode: !content.includes?("<?")).masked.join
 
     offsets = CharOffsets.new(content)
