@@ -82,3 +82,10 @@ describe "PHP import grammar regressions" do
     imports.should eq({"One" => "App\\One", "Second" => "App\\Two", "Three" => "Other\\Three", "Four" => "More\\Four"})
   end
 end
+
+describe "PHP import grammar regressions" do
+  it "keeps namespace imports separate from trait inclusion" do
+    imports = Noir::PhpNames.imports(%q(<?php namespace App { use Vendor\Handler; class C { use Fake\Handler; } use Vendor\Other; }))
+    imports.should eq({"Handler" => "Vendor\\Handler", "Other" => "Vendor\\Other"})
+  end
+end

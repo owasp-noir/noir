@@ -1,4 +1,5 @@
 require "../minilexers/php_lexer"
+require "../utils/char_offsets"
 
 # Class-name resolution shared by the PHP analyzers and miniparsers.
 module Noir::PhpNames
@@ -9,7 +10,29 @@ module Noir::PhpNames
     imports = {} of String => String
     content = PhpLexer.new(content, php_mode: !content.includes?("<?")).masked.join
 
+    offsets = CharOffsets.new(content)
+    namespace_opens = Set(Int32).new
+    content.scan(/\bnamespace\s*(?:[\w\\\x{80}-\x{10ffff}]+\s*)?\{/i) do |match|
+      namespace_opens << offsets.end(match) - 1
+    end
+    scopes = [] of Bool
+    blocked = 0
+    cursor = 0
+    chars = content.chars
     content.scan(/(?:\A|(?<=[;\n{}]))\s*use\s+((?:[^;{}]|\{[^{}]*\})+);/i) do |declaration|
+      start = offsets.begin(declaration)
+      while cursor < start
+        case chars[cursor]
+        when '{'
+          allowed = namespace_opens.includes?(cursor)
+          scopes << allowed
+          blocked += 1 unless allowed
+        when '}'
+          blocked -= 1 if scopes.pop? == false
+        end
+        cursor += 1
+      end
+      next if blocked > 0
       # A comma separates imports only outside a grouped prefix.
       first = 0
       depth = 0
