@@ -38,7 +38,7 @@ module Noir
 
       def add_fields(names : Array(String), type : String)
         return if names.empty?
-        path_names = path_param_names if type.in?("query", "json") && (@path.includes?(':') || @path.includes?('{'))
+        path_names = path_param_names if type.in?("query", "json") && (@path.includes?(':') || @path.includes?('{') || @path.includes?('*'))
         # Avoid a temporary hash table for the small field sets typical
         # of headers and URL parameters. Bound both sides of the scan.
         if names.size <= 4 && @params.size <= 8
@@ -60,13 +60,15 @@ module Noir
       end
 
       private def path_param_names : Set(String)
-        @path.split('/').compact_map do |segment|
-          if segment.starts_with?(':')
-            segment[1..]
+        names = Set(String).new
+        @path.split('/').each do |segment|
+          if segment.starts_with?(':') || segment.starts_with?('*')
+            URLPath.each_name(segment, URLPath::COLON_OR_STAR) { |name| names << name }
           elsif segment.starts_with?('{') && segment.ends_with?('}')
-            segment[1..-2]
+            names << URLPath.template_name(segment[1..-2]).lstrip('+')
           end
-        end.to_set
+        end
+        names
       end
     end
 
