@@ -53,3 +53,11 @@ describe "PHP name resolution regression" do
     Noir::PhpNames.qualify("usercontroller\\Nested", imports, "Other").should eq("App\\Http\\UserController\\Nested")
   end
 end
+
+describe "PHP name resolution regression" do
+  it "resolves namespace-relative names before considering aliases" do
+    imports = {"namespace" => "Wrong"}
+    Noir::PhpNames.qualify("namespace\\Controller", imports, "App").should eq("App\\Controller")
+    Noir::PhpNames.qualify("namespace\\Controller", imports, nil).should eq("Controller")
+  end
+end

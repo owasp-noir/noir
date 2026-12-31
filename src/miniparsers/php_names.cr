@@ -39,6 +39,10 @@ module Noir::PhpNames
   # the file's `namespace` the way PHP resolves a class reference.
   def qualify(ref : String, imports : Hash(String, String), namespace : String?) : String
     return ref.lchop('\\') if ref.starts_with?('\\')
+    if ref.starts_with?("namespace\\")
+      local = ref.byte_slice(10)
+      return namespace && !namespace.empty? ? "#{namespace}\\#{local}" : local
+    end
     head, _, rest = ref.partition('\\')
     if mapped = imports[head]? || imports.find { |key, _| key.compare(head, case_insensitive: true) == 0 }.try(&.[1])
       mapped = mapped.lchop('\\')
