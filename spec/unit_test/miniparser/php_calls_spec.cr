@@ -165,3 +165,10 @@ describe "PHP call boundary regressions" do
     parser.calls.map { |call| !!parser.function_start(call) }.should eq([false, false, true])
   end
 end
+
+describe "PHP call boundary regressions" do
+  it "does not treat first-class callable syntax as a builtin invocation" do
+    parser = Noir::PhpBlockParser.new(%q($reader = file_get_contents(...); file_get_contents(...$args);), php_mode: true)
+    parser.calls.map { |call| !!parser.function_start(call) }.should eq([false, true])
+  end
+end

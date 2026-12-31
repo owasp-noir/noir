@@ -185,6 +185,7 @@ class Noir::PhpBlockParser
   # collect_calls starts on the identifier, after any namespace separator.
   def function_start(call : Call) : Int32?
     return unless call.operator.empty?
+    return if call.args.size == 1 && text(call.args.first.value) == "..."
     pos = call.start
     return if pos > 0 && @m[pos - 1] == '$'
     if pos > 0 && @m[pos - 1] == '\\'
