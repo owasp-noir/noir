@@ -90,3 +90,10 @@ describe "PHP static value regressions" do
     parser.calls.first.args.map { |arg| parser.route_literal(arg.value) }.should eq(["/one", "/two/three"])
   end
 end
+
+describe "PHP static value regressions" do
+  it "keeps static option fields while dropping dynamic names and values" do
+    parser = Noir::PhpBlockParser.new(%q(f(['fixed' => '/ok', "$key" => '/wrong', 'url' => "/$id"])), php_mode: true)
+    parser.fields(parser.calls.first.argument(0, "value")).should eq({"fixed" => "/ok"})
+  end
+end

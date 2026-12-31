@@ -86,6 +86,14 @@ class Noir::PhpBlockParser
     PhpString.decode(text((start + 1)...(stop - 1)), quote)
   end
 
+  def static_literal(span : Span?) : String?
+    return unless span
+    first = span.begin
+    first += 1 if @m[first]?.try(&.downcase(:ascii)) == 'b'
+    return if @lexer.source_char(first) == '"' && PhpString.interpolated?(text(span))
+    literal(span)
+  end
+
   # Only route arguments accept concatenations. Consume the entire expression
   # so a dynamic suffix cannot turn a path into a shorter, static endpoint.
   def route_literal(span : Span?) : String?
@@ -152,8 +160,8 @@ class Noir::PhpBlockParser
   def fields(span : Span?) : Hash(String, String)
     result = {} of String => String
     entries(span).each do |entry|
-      key = literal(entry.key) || next
-      value = literal(entry.value) || next
+      key = static_literal(entry.key) || next
+      value = static_literal(entry.value) || next
       result[key] ||= value
     end
     result
