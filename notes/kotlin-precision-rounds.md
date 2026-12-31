@@ -322,3 +322,26 @@ transitive declaration scope, repeated finalization and bounded cyclic
 expansion. Two review findings (initializer scope and quoted owner shadows)
 were fixed and covered by rounds 85–102 before the final suite. No unresolved
 correctness findings remain.
+
+
+## Crystal 1.21 CI follow-up
+
+The shared 1.21 spec build stopped producing phase progress after semantic
+analysis on two GitHub runners. The first run was cancelled with explicit
+user approval and retried. Recent main builds completed the same compile in
+about five minutes. A local full-binary attempt with incremental codegen
+reached native emission but was killed by the 16 GiB memory limit.
+
+The 1.21 CI leg now uses the repository's existing `test-low-memory` driver:
+three complementary binaries from the same complete suite inventory, with
+serial build/test scheduling and a fresh CLI binary. The 1.22 leg retains
+shared-binary default/random ordering checks. Grouped binaries retain the
+dynamic-symbol guard, and only the shared binary is cached as `noir_spec`.
+The workflow is part of the existing linked-binary cache fingerprint.
+
+Workflow YAML and shell syntax checks pass, as do all 28 existing cache-key,
+suite-scheduling and partition tests. A local Crystal 1.21 grouped run against
+the earlier PR merge tree passed 65,318 examples (CLI 108; runner 51,058;
+core 14,152), with zero failures/errors/pending. The PR's CI records the final
+execution results after rebasing onto current main and retaining its compiler
+memory profile. No analyzer code or test expectations changed in this follow-up.
