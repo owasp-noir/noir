@@ -80,11 +80,7 @@ module Noir::TsDecoratorExtractor
       when "method_definition"
         # The JavaScript grammar would nest them in the method instead.
         collect_decorators(member, source, pending)
-        non_instance = LibTreeSitter.ts_node_child_count(member).times.any? do |i|
-          Noir::TreeSitter.node_type(LibTreeSitter.ts_node_child(member, i)).in?("static", "get", "set")
-        end
-        constructor = Noir::TreeSitter.field(member, "name").try { |name| Noir::TreeSitter.node_text(name, source) == "constructor" }
-        methods << read_method(member, source, pending) unless pending.empty? || non_instance || constructor
+        methods << read_method(member, source, pending) if !pending.empty? && instance_method?(member, source)
         pending = [] of Decorator
       else
         pending = [] of Decorator
@@ -93,6 +89,14 @@ module Noir::TsDecoratorExtractor
 
     name = Noir::TreeSitter.field(node, "name").try { |n| Noir::TreeSitter.node_text(n, source) } || ""
     ClassDecl.new(name, decorators, methods, Noir::TreeSitter.node_start_row(node), Noir::TreeSitter.node_end_row(node), superclass(node, source))
+  end
+
+  private def self.instance_method?(node : LibTreeSitter::TSNode, source : String) : Bool
+    name = Noir::TreeSitter.field(node, "name") || return false
+    return false if Noir::TreeSitter.node_type(name) == "private_property_identifier" || Noir::TreeSitter.node_text(name, source) == "constructor"
+    LibTreeSitter.ts_node_child_count(node).times.none? do |i|
+      Noir::TreeSitter.node_type(LibTreeSitter.ts_node_child(node, i)).in?("static", "get", "set")
+    end
   end
 
   private def self.superclass(node : LibTreeSitter::TSNode, source : String) : String?

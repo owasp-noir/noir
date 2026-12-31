@@ -16,4 +16,9 @@ describe "TypeScript decorated controller precision" do
     source = "@Controller() class C { @Get('/wrong') constructor() {} @Get('/live') live() {} }"
     Noir::TsDecoratorExtractor.extract(source, "c.ts").first.methods.map(&.name).should eq(["live"])
   end
+
+  it "excludes runtime private methods while retaining TypeScript private handlers" do
+    source = "@Controller() class C { @Get('/hidden') #hidden() {} @Get('/live') private live() {} }"
+    Noir::TsDecoratorExtractor.extract(source, "c.ts").first.methods.map(&.name).should eq(["live"])
+  end
 end
