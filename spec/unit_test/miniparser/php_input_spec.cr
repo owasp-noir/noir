@@ -127,3 +127,11 @@ describe "PHP input expression regressions" do
     ])
   end
 end
+
+describe "PHP input expression regressions" do
+  it "resolves grouped filter constants and quoted input arguments" do
+    PhpInputReader.new.keys(%q(filter_input((INPUT_GET), ('page')); key_exists(('name'), $_POST); filter_input_array((INPUT_COOKIE), ['sid' => FILTER_DEFAULT]);)).should eq([
+      {"POST", "name"}, {"COOKIE", "sid"}, {"GET", "page"},
+    ])
+  end
+end

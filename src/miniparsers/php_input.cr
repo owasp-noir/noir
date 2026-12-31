@@ -133,7 +133,7 @@ module Noir::PhpInput
   private def input_call_keys(parser : Noir::PhpBlockParser, call : Noir::PhpBlockParser::Call, & : String, String ->) : Nil
     if call.name.downcase == "filter_input_array"
       type = call.argument(0, "type") || return
-      source = ARRAY_TYPE_RE.match(parser.text(type)) || return
+      source = ARRAY_TYPE_RE.match(parser.text(parser.ungroup(type))) || return
       # Only the outer definition keys are request fields. Inner arrays
       # contain filter configuration such as flags and default values.
       parser.entries(call.argument(1, "options")).each do |entry|
@@ -143,7 +143,7 @@ module Noir::PhpInput
       end
     elsif call.name.downcase.in?("filter_input", "filter_has_var")
       type = call.argument(0, "type", "input_type") || return
-      source = ARRAY_TYPE_RE.match(parser.text(type)) || return
+      source = ARRAY_TYPE_RE.match(parser.text(parser.ungroup(type))) || return
       if name = input_literal(parser, call.argument(1, "var_name"))
         yield source[1], name
       end
@@ -157,7 +157,9 @@ module Noir::PhpInput
   end
 
   private def input_literal(parser : Noir::PhpBlockParser, span : Noir::PhpBlockParser::Span?) : String?
-    return unless span && parser.literal(span)
+    return unless span
+    span = parser.ungroup(span)
+    return unless parser.literal(span)
     literal_input_name(parser.text(span))
   end
 
