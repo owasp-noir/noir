@@ -426,4 +426,13 @@ describe "TypeScript DTO accuracy" do
     resolver.fields("Input", "dto.ts").should eq(%w[kind a b])
     resolver.fields("Both", "dto.ts").should eq(%w[kind a b])
   end
+
+  it "honors boolean DTO masks and later overrides across spreads" do
+    source = "const id = true; const baseMask = { id, name: true }; const mask = { ...baseMask, name: false }; const Base = z.object({ id: s, name: s }); const Input = Base.pick(mask); const Omitted = Base.omit(mask);"
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Input", "dto.ts").should eq(["id"])
+    resolver.fields("Omitted", "dto.ts").should eq(["name"])
+    dynamic = "const Base = z.object({ id: s }); const Input = Base.pick({ id: runtime() })"
+    Noir::TsDtoResolver.new { |_| dynamic }.fields("Input", "dto.ts").should be_nil
+  end
 end

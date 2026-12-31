@@ -64,8 +64,8 @@ module Noir
       @values = {} of String => Node
       @raw_shapes = {} of Pointer(Void) => Shape
       @active_raw_shapes = Set(Pointer(Void)).new
-      @object_keys = {} of Pointer(Void) => Array(String)
-      @active_objects = Set(Pointer(Void)).new
+      @mask_flags = {} of Pointer(Void) => Hash(String, Bool)
+      @active_masks = Set(Pointer(Void)).new
 
       # These operations preserve the keys of the input object, including
       # pipe, whose right-hand schema describes the *output* of the first.
@@ -496,7 +496,7 @@ module Noir
       private def static_value(node : Node, depth : Int32 = 0) : Node?
         return if depth > 32
         node = TreeSitter.unwrap_expression(node)
-        return node unless TreeSitter.node_type(node) == "identifier"
+        return node unless TreeSitter.node_type(node).in?("identifier", "shorthand_property_identifier")
         @values[text(node)]?.try { |value| static_value(value, depth + 1) }
       end
 
@@ -505,27 +505,32 @@ module Noir
         value if TreeSitter.node_type(value) == "object"
       end
 
-      private def object_keys(obj : Node, depth : Int32 = 0) : Array(String)?
+      private def mask_flags(node : Node, depth : Int32 = 0) : Hash(String, Bool)?
         return if depth > 32
-        obj = static_object(obj) || return
-        if cached = @object_keys[obj.id]?
+        obj = static_object(node) || return
+        if cached = @mask_flags[obj.id]?
           return cached
         end
-        return unless @active_objects.add?(obj.id)
+        return unless @active_masks.add?(obj.id)
         begin
-          keys = [] of String
+          flags = {} of String => Bool
           TreeSitter.each_named_arg(obj) do |pair|
             if TreeSitter.node_type(pair) == "spread_element"
               source = TreeSitter.first_named_arg(pair) || return
-              keys.concat(object_keys(source, depth + 1) || return)
+              flags.merge!(mask_flags(source, depth + 1) || return)
             else
               key = TreeSitter.field(pair, "key") || pair
-              keys << (property_name(key) || return)
+              name = property_name(key) || return
+              value = TreeSitter.field(pair, "value") || pair
+              value = static_value(value) || return
+              kind = TreeSitter.node_type(value)
+              return unless kind.in?("true", "false")
+              flags[name] = kind == "true"
             end
           end
-          @object_keys[obj.id] = keys.uniq!
+          @mask_flags[obj.id] = flags
         ensure
-          @active_objects.delete(obj.id)
+          @active_masks.delete(obj.id)
         end
       end
 
@@ -780,7 +785,8 @@ module Noir
           base = expression(receiver, depth) || return
           base + extra
         when "pick", "omit"
-          keys = arg.try { |obj| object_keys(obj) } || return
+          flags = arg.try { |obj| mask_flags(obj) } || return
+          keys = flags.select { |_, enabled| enabled }.keys
           expression(receiver, depth).try &.select_keys(keys, property == "pick")
         else
           expression(receiver, depth) if INPUT_KEYS.includes?(property)
