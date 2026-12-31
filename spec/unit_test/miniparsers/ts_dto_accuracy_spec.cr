@@ -164,4 +164,12 @@ describe "TypeScript DTO accuracy" do
     resolver.fields("Input", "dto.ts").should eq(%w[x-id 7 key])
     resolver.field_metadata("Input", "dto.ts")["key"][0].not_nil!.enum_values.should eq(["x-id"])
   end
+
+  it "retains nondecimal, fractional, and heterogeneous enum schemas" do
+    source = %q(enum Scale { Small = 0x10, Large = 1_000, Fraction = 1.5, Next } enum Mixed { Text = 'x', Number = 7 } class Input { scale: Scale; mixed: Mixed })
+    metadata = Noir::TsDtoResolver.new { |_| source }.field_metadata("Input", "dto.ts")
+    metadata["scale"][0].not_nil!.data_type.should eq("number")
+    metadata["scale"][0].not_nil!.enum_values.should eq([16_i64, 1000_i64, 1.5, 2.5])
+    metadata["mixed"][0].not_nil!.types.should eq(%w[string integer])
+  end
 end

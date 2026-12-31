@@ -220,7 +220,7 @@ module Noir
         values = [] of ParamSchema::Scalar
         known = {} of String => ParamSchema::Scalar
         complete = true
-        next_number = 0_i64.as(Int64?)
+        next_number = 0_i64.as(Int64 | Float64?)
         TreeSitter.each_named_arg(body) do |member|
           key_node = TreeSitter.field(member, "name") || member
           key = property_name(key_node) || return
@@ -230,7 +230,7 @@ module Noir
                        if TreeSitter.node_type(value) == "string"
                          TreeSitter.decode_string_literal(value, @source)
                        else
-                         raw.to_i64? || known[raw.lchop("#{name}.")]?
+                         enum_number(raw) || known[raw.lchop("#{name}.")]?
                        end
                      else
                        next_number
@@ -239,13 +239,21 @@ module Noir
             known[key] = resolved
             values << resolved
             @literal_keys["#{name}.#{key}"] = resolved.to_s
-            next_number = resolved.is_a?(Int64) && resolved < Int64::MAX ? resolved + 1 : nil
+            next_number = case resolved
+                          when Int64   then resolved < Int64::MAX ? resolved + 1 : nil
+                          when Float64 then resolved + 1
+                          end
           else
             complete = false
             next_number = nil
           end
         end
         @table.enums[name] = values.uniq if complete && values.present?
+      end
+
+      private def enum_number(raw : String) : Int64 | Float64?
+        normalized = numeric_key(raw) || return
+        normalized.to_i64? || normalized.to_f64?
       end
 
       # Only a single local class followed by an unconditional return of

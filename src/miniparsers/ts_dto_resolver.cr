@@ -51,12 +51,16 @@ module Noir
       return unless type.matches?(TYPE_NAME)
       file, name = local_symbol(path, type, Set(Symbol).new) || return
       values = read_module(file).enums[name]? || return
-      kind = if values.all?(String)
-               "string"
-             elsif values.all?(Int64)
-               "integer"
-             end
-      ParamSchema.new(kind, enum_values: values) if kind
+      kinds = values.map do |value|
+        case value
+        when String  then "string"
+        when Int64   then "integer"
+        when Float64 then "number"
+        else              return
+        end
+      end.uniq!
+      kinds = ["number"] if kinds.all?(&.in?("integer", "number")) && kinds.includes?("number")
+      ParamSchema.new(kinds.first, enum_values: values, types: kinds.size > 1 ? kinds : nil)
     end
 
     private def read_module(path : String) : TsDtoModule
