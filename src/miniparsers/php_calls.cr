@@ -109,7 +109,7 @@ class Noir::PhpBlockParser
       span = skip_blank(span.begin + 1, stop)...stop
     end
     pos = span.begin
-    parts = String::Builder.new
+    parts = nil.as(String::Builder?)
     loop do
       token = pos
       token += 1 if @m[token]?.try(&.downcase(:ascii)) == 'b' && @lexer.source_char(token + 1).in?('\'', '"')
@@ -121,13 +121,13 @@ class Noir::PhpBlockParser
       return literal(span) if pos == span.begin && stop == span.end
       value = literal(pos...stop) || return
       return if dynamic
-      parts << value
+      (parts ||= String::Builder.new) << value
       pos = skip_blank(stop, span.end)
       break if pos == span.end
       return unless @m[pos] == '.'
       pos = skip_blank(pos + 1, span.end)
     end
-    parts.to_s
+    parts.try(&.to_s)
   end
 
   # Grouping preserves a value; casts can change it.
