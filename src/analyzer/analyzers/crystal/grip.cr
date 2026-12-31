@@ -17,11 +17,8 @@ module Analyzer::Crystal
     # matchers. Grip requires whitespace after the verb (`get "/x"`, not
     # `get("/x")`) — the `\s+` keeps that shape, so `input "/x"` still
     # cannot be read as `put "/x"`.
-    GRIP_ROUTE_RE = /(?:^|[^.\w])(get|post|put|patch|delete|options|head)\s+['"](.+?)['"]/
 
     SCOPE_OPEN_RE = /^(\s*)scope\s+['"](.+?)['"].*\bdo\b/
-    SCOPE_END_RE  = /^(\s*)end\b/
-    WS_ROUTE_RE   = /(?:^|[^.\w])ws\s+['"](.+?)['"]/
 
     def analyze_file(path : String) : Array(Endpoint)
       endpoints = [] of Endpoint

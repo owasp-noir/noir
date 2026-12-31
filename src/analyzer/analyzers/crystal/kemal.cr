@@ -33,7 +33,6 @@ module Analyzer::Crystal
     ROUTER_MOUNT_PATTERN = /(?:^|[^.\w@])(@{0,2}\w+)\.mount\s*\(?\s*(?:["']([^"']*)["']\s*,\s*)?(@{0,2}\w+)/
     # `router.get "/x"`: group 1 = receiver, 2 = verb, 3 = path. The receiver
     # is checked against the file's `Kemal::Router` names by the caller.
-    ROUTER_ROUTE_PATTERN = /(?:^|[^.\w@])(@{0,2}\w+)\.(get|post|put|delete|patch|head|options|ws|sse|query)\s*(?:\(\s*)?['"](.+?)['"]/
     # Compile-time macro var assignment, e.g. `{{namespace = Routes::API::V1}}`.
     # invidious sets it once, then registers 50+ routes as
     # `get "/…", {{namespace}}::Videos, :videos` — substituting it back lets
@@ -340,12 +339,8 @@ module Analyzer::Crystal
     # Match the receiver and key together. Checking only that a marker
     # occurs in code and splitting at its first occurrence can take a key
     # from a documentation string earlier on the same line.
-    PARAM_INDEX_RE = /(?<![.\w@:])(\w+)\.(?:params\.(query|json|body)|request\.(headers|cookies))\[\s*(?:"([^"]+)"|'([^']+)')\s*\]/
-    PARAM_TYPES    = {"query" => "query", "json" => "json", "body" => "form", "headers" => "header", "cookies" => "cookie"}
-    COOKIE_RAW_RE  = /\bcookies\.get_raw\(\s*(?:"([^"]+)"|'([^']+)')\s*\)/
     # `env.params.query.fetch_all("page")` / `env.params.body.fetch("name", "")`.
-    PARAM_FETCH_RE = /(?<![.\w@:])(\w+)\.params\.(query|json|body)\.fetch(?:_all)?\s*\(\s*["']([^"']+)["']/
-    DEF_LINE_RE    = /^\s*(?:(?:private|protected)\s+)?def\b/
+    DEF_LINE_RE = /^\s*(?:(?:private|protected)\s+)?def\b/
     # The block argument a route hands its handler: `do |ctx|`, `{ |ctx| … }`.
     # The last one: `ws "/s" do |socket, ctx|` passes the context second.
     BLOCK_ARG_RE = /(?:\bdo|\{)\s*\|[^|]*?(\w+)\s*\|/
@@ -376,17 +371,8 @@ module Analyzer::Crystal
       line_to_params(content, receiver).first? || Param.new("", "", "")
     end
 
-    # Kemal's `query` route DSL (RFC 10008, kemalcr/kemal#769) is
-    # Kemal-specific, unlike `get`/`post`/etc. which the shared engine's
-    # SIMPLE_ROUTE_RE already covers for every Crystal analyzer (Amber,
-    # Lucky). It's stitched in via `match_crystal_simple_route(..., extra:)`
-    # instead of touching that shared pattern, mirroring Lucky's TRACE
-    # extra route. The same `(?:^|[^.\w])` lead-in that keeps `before_get`
-    # / `after_get` from matching `get` also keeps `before_query` /
-    # `after_query` filters from matching here — they must not emit
-    # endpoints.
-    QUERY_ROUTE_PATTERN = /(?:^|[^.\w])query\s*(?:\(\s*)?['"](.+?)['"]/
-    KEMAL_EXTRA_ROUTES  = [{"QUERY", QUERY_ROUTE_PATTERN}] of Tuple(String, Regex)
+    # QUERY is an explicit Kemal extension to the shared verbs.
+    KEMAL_ROUTE_METHODS = SIMPLE_METHODS + %w[query]
 
     private def bind_router_name(line : String, routers : Set(String)) : Nil
       return unless line.includes?('=')
@@ -435,7 +421,7 @@ module Analyzer::Crystal
       return Endpoint.new("", "") unless content.matches?(ROUTE_HANDLER_RE)
       # Shared engine helper: precompiled per-verb patterns + includes?
       # gates. Replaces 8 sequential unguarded .scan calls per source line.
-      match_crystal_simple_route(content, extra: KEMAL_EXTRA_ROUTES)
+      match_crystal_simple_route(content, methods: KEMAL_ROUTE_METHODS)
     end
   end
 end

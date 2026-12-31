@@ -168,10 +168,8 @@ module Analyzer::Crystal
       end
     end
 
-    # Lucky uniquely registers TRACE routes. Shared engine verbs cover the
-    # rest; this is stitched in via `match_crystal_simple_route(..., extra:)`.
-    TRACE_ROUTE_PATTERN = /(?:^|[^.\w])trace\s*(?:\(\s*)?['"](.+?)['"]/
-    LUCKY_EXTRA_ROUTES  = [{"TRACE", TRACE_ROUTE_PATTERN}] of Tuple(String, Regex)
+    # TRACE is an explicit Lucky extension to the shared verbs.
+    LUCKY_ROUTE_METHODS = SIMPLE_METHODS + %w[trace]
 
     LUCKY_REQUEST_ACCESSORS = {
       "params.from_query"     => "query",
@@ -200,7 +198,7 @@ module Analyzer::Crystal
       # unguarded .scan calls per source line.
       match_crystal_simple_route(
         Noir::CrystalCalleeExtractor.strip_comment(content),
-        extra: LUCKY_EXTRA_ROUTES
+        methods: LUCKY_ROUTE_METHODS
       )
     end
   end

@@ -74,3 +74,4 @@ Each round records a distinct change or regression investigation and its passing
 | 66 | Keep batched scans for dense expressions and avoid offset/flag arrays for the common single-candidate case. | 54 examples, 0 failures, 0 errors |
 | 67 | Apply the shared multiline lexer to direct callee extraction while preserving physical source rows. | 69 examples, 0 failures, 0 errors |
 | 68 | Classify generic Amber params reads against route slots while preserving explicit query reads. | 55 examples, 0 failures, 0 errors |
+| 69 | Remove obsolete regex tables and route extra verbs through the same quote-safe literal parser. | 56 examples, 0 failures, 0 errors |

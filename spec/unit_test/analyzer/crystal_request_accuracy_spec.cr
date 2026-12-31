@@ -510,3 +510,12 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "preserves matching quote delimiters for Amber and extra Crystal verbs" do
+    options = create_test_options
+    Analyzer::Crystal::Amber.new(options).line_to_endpoint(%q(get "/owner's", Posts, :show)).url.should eq "/owner's"
+    Analyzer::Crystal::Kemal.new(options).line_to_endpoint(%q(query "/owner's" do)).url.should eq "/owner's"
+    Analyzer::Crystal::Lucky.new(options).line_to_endpoint(%q(trace "/owner's" do)).url.should eq "/owner's"
+  end
+end

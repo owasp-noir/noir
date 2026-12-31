@@ -170,7 +170,6 @@ module Analyzer::Crystal
     # Simple absolute route constants are common in Kemal apps (`PATH =
     # "/users"; get PATH do … end`). Keep ambiguous reassignments out of the
     # map so a same-named constant from another class cannot redirect a route.
-    CRYSTAL_PATH_CONSTANT_RE  = /^\s*([A-Z][A-Z0-9_]*)\s*=\s*["']([^"']*)["']\s*$/
     CRYSTAL_ROUTE_CONSTANT_RE = /(?:^|[^.\w])(get|post|put|patch|delete|options|head|ws|query|trace)\s*(?:\(\s*)?([A-Z][A-Z0-9_]*)\b/
 
     protected def crystal_path_constants(lines : Array(String)) : Hash(String, String)
@@ -581,10 +580,10 @@ module Analyzer::Crystal
     protected def match_crystal_simple_route(content : String,
                                              *,
                                              include_ws : Bool = true,
-                                             extra : Array(Tuple(String, Regex)) = [] of Tuple(String, Regex)) : Endpoint
+                                             methods : Array(String) = SIMPLE_METHODS) : Endpoint
       return Endpoint.new("", "") unless content.includes?('"') || content.includes?("'")
 
-      if call = Noir::CrystalSourceIndex.literal_call(content, SIMPLE_METHODS)
+      if call = Noir::CrystalSourceIndex.literal_call(content, methods)
         verb, literal = call
         path = normalize_crystal_interpolation(literal)
         if verb == "ws"
@@ -595,15 +594,6 @@ module Analyzer::Crystal
           end
         else
           return Endpoint.new(path, verb.upcase)
-        end
-      end
-
-      extra.each do |method, pattern|
-        next unless content.includes?(method.downcase)
-        content.scan(pattern) do |match|
-          next unless crystal_code_position?(content, match.byte_begin(0))
-
-          return Endpoint.new(normalize_crystal_interpolation(match[1]), method)
         end
       end
 

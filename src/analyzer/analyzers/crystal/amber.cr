@@ -277,7 +277,6 @@ module Analyzer::Crystal
     # scans; on miss, the shared simple-route helper covers the
     # controller-less fallback (another single scan). Was 16 unguarded
     # `.scan` calls per source line.
-    CONTROLLER_ROUTE_RE = /(?:^|[^.\w])(get|post|put|delete|patch|head|options|ws)\s*(?:\(\s*)?['"](.+?)['"]\s*,\s*\w+,\s*:\w+/
 
     AMBER_REQUEST_ACCESSORS = {
       "params"                  => "query",
@@ -309,25 +308,7 @@ module Analyzer::Crystal
     end
 
     def line_to_endpoint(content : String) : Endpoint
-      content = Noir::CrystalCalleeExtractor.strip_comment(content)
-      return Endpoint.new("", "") unless content.includes?('"') || content.includes?("'")
-
-      # Controller-action form first (Amber's primary DSL).
-      content.scan(CONTROLLER_ROUTE_RE) do |match|
-        next unless crystal_code_position?(content, match.byte_begin(1))
-
-        verb = match[1]
-        path = normalize_crystal_interpolation(match[2])
-        if verb == "ws"
-          endpoint = Endpoint.new(path, "GET")
-          endpoint.protocol = "ws"
-          return endpoint
-        end
-        return Endpoint.new(path, verb.upcase)
-      end
-
-      # Simple `verb "/path"` fallback (shared engine helper).
-      match_crystal_simple_route(content)
+      match_crystal_simple_route(Noir::CrystalCalleeExtractor.strip_comment(content))
     end
   end
 end
