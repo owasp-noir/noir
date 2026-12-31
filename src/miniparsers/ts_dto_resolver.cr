@@ -50,7 +50,11 @@ module Noir
       return ParamSchema.new(type) if type.in?("number", "string", "boolean")
       return unless type.matches?(TYPE_NAME)
       file, name = local_symbol(path, type, Set(Symbol).new) || return
-      values = read_module(file).enums[name]? || return
+      table = read_module(file)
+      if target = table.aliases[name]?
+        return member_schema(target, file, depth + 1)
+      end
+      values = table.enums[name]? || return
       kinds = values.map do |value|
         case value
         when String  then "string"
@@ -113,7 +117,7 @@ module Noir
 
     private def local_symbol(path : String, name : String, visited : Set(Symbol)) : Symbol?
       table = read_module(path)
-      return {path, name} if table.declarations.has_key?(name) || table.factories.has_key?(name) || table.wrappers.has_key?(name) || table.enums.has_key?(name)
+      return {path, name} if table.declarations.has_key?(name) || table.aliases.has_key?(name) || table.factories.has_key?(name) || table.wrappers.has_key?(name) || table.enums.has_key?(name)
       root, _, member = name.partition('.')
       binding = table.imports[root]? || return
       target = binding.source.try { |src| JSHandlerResolver.resolve_specifier(path, src) } || return

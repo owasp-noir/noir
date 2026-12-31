@@ -172,4 +172,12 @@ describe "TypeScript DTO accuracy" do
     metadata["scale"][0].not_nil!.enum_values.should eq([16_i64, 1000_i64, 1.5, 2.5])
     metadata["mixed"][0].not_nil!.types.should eq(%w[string integer])
   end
+
+  it "follows scalar type aliases and bounds recursive metadata" do
+    source = "type Id = string; type UserId = Id; type Cycle = Cycle; class Input { id: UserId; cyclic: Cycle; tags: Id[] }"
+    metadata = Noir::TsDtoResolver.new { |_| source }.field_metadata("Input", "dto.ts")
+    metadata["id"][0].not_nil!.data_type.should eq("string")
+    metadata["tags"][0].not_nil!.items.not_nil!.data_type.should eq("string")
+    metadata["cyclic"][0].should be_nil
+  end
 end

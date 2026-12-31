@@ -40,6 +40,7 @@ module Noir
     getter declarations = {} of String => Shape
     getter imports = {} of String => Binding
     getter exports = {} of String => Binding
+    getter aliases = {} of String => String
     getter factories = {} of String => Shape
     getter wrappers = {} of String => Bool
     getter enums = {} of String => Array(ParamSchema::Scalar)
@@ -114,6 +115,7 @@ module Noir
             end
           when "type_alias_declaration"
             if name && (value = TreeSitter.field(node, "value"))
+              @table.aliases[name] = text(value)
               type_shape(value).try { |shape| @table.declarations[name] = shape }
             end
           when "function_declaration"
