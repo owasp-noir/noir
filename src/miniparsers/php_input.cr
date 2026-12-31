@@ -56,8 +56,9 @@ module Noir::PhpInput
 
   # Matches are ordered. Walk the UTF-8 prefix at most once per scan,
   # without a file-sized byte-to-character table for a handful of keys.
-  private def input_matches(code : String, pattern : Regex, offset : Int32, & : Regex::MatchData, Int32, Int32 ->) : Nil
+  private def input_matches(code : String, pattern : Regex, offset : Int32, ascii_pattern : Regex? = nil, & : Regex::MatchData, Int32, Int32 ->) : Nil
     ascii = code.ascii_only?
+    pattern = ascii_pattern if ascii && ascii_pattern
     bytes = code.to_slice
     cursor = 0
     pos = offset
@@ -260,6 +261,8 @@ module Noir::PhpInput
   JSON_ACCESS          = /(?:\[\s*(#{STATIC_KEY})\s*\]|\??->\s*(?:([A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*)|\{\s*(#{STATIC_KEY})\s*\})(?!\w|\s*\())#{READ}/.source
   PHP_JSON_KEY_READ_RE = /(?<!\$)\$([\w\x{80}-\x{10ffff}]+)\s*#{JSON_ACCESS}/
 
+  PHP_JSON_KEY_READ_RE_ASCII = Regex.new(PHP_JSON_KEY_READ_RE.source.gsub("\\x{80}-\\x{10ffff}", ""))
+
   private def json_access_name(match : Regex::MatchData) : String?
     if name = match[3]?
       return name
@@ -275,7 +278,7 @@ module Noir::PhpInput
 
     keys_by_variable = {} of String => Set(String)
     json_vars.each { |variable| keys_by_variable[variable] = Set(String).new }
-    input_matches(code, PHP_JSON_KEY_READ_RE, offset) do |m, pos, _|
+    input_matches(code, PHP_JSON_KEY_READ_RE, offset, PHP_JSON_KEY_READ_RE_ASCII) do |m, pos, _|
       keys = keys_by_variable[m[1]]? || next
       next unless lexer.masked[pos]? == '$'
       next if member_access?(lexer.masked, pos)

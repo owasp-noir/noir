@@ -23,8 +23,8 @@ module Noir::PhpString
 
   # Endpoint names and paths are serialized as UTF-8 text. PHP's binary
   # escapes remain available through decode for byte-oriented consumers.
-  def decode_utf8(value : String, quote : Char) : String?
-    return value if !value.includes?('\\') && value.ascii_only?
+  def decode_utf8(value : String, quote : Char, *, source_ascii : Bool = false) : String?
+    return value if !value.includes?('\\') && (source_ascii || value.ascii_only?)
     decoded = decode(value, quote) || return
     decoded if decoded.valid_encoding?
   end

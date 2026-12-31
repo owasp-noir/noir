@@ -27,7 +27,7 @@ class Noir::PhpJsonBody
       quote = lexer.source_char(start)
       raw = lexer.source((start + 1)...(stop - 1))
       next false if quote == '"' && PhpString.interpolated?(raw)
-      decoded = PhpString.decode_utf8(raw, quote)
+      decoded = PhpString.decode_utf8(raw, quote, source_ascii: lexer.ascii?)
       !!decoded && decoded.compare("php://input", case_insensitive: true) == 0
     end
   end
@@ -35,6 +35,8 @@ class Noir::PhpJsonBody
   # The first four captures match PhpInput's JSON access pattern. A closing
   # parenthesis instead of a variable can be an inline json_decode(...)[key].
   EVENT = /(?:(?<!\$)\$([\w\x{80}-\x{10ffff}]+)|\))\s*(?:#{JSON_ACCESS}|(=(?![=>])\s*))|(?<!\$)\b(?i:(unset|fclose|array_key_exists|key_exists|property_exists))\s*\(/
+
+  EVENT_ASCII = Regex.new(EVENT.source.gsub("\\x{80}-\\x{10ffff}", ""))
 
   getter positions = [] of Int32
   @calls = {} of Int32 => Call
@@ -94,7 +96,7 @@ class Noir::PhpJsonBody
     locals = shared ? @shared : History.new
     names = Set(String).new
     deleted = nil
-    input_matches(code, EVENT, offset) do |match, pos, stop|
+    input_matches(code, EVENT, offset, EVENT_ASCII) do |match, pos, stop|
       next if @masked[pos].whitespace?
       next if member_access?(@masked, pos)
       if function = match[6]?
