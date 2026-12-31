@@ -1,4 +1,5 @@
 require "./php_block_parser"
+require "./php_string"
 
 # Calls use the same character offsets and delimiter table as declarations,
 # arrays and closures. No dependency on an analyzer or the filesystem.
@@ -79,7 +80,7 @@ class Noir::PhpBlockParser
     return unless kind == :string && start == span.begin && stop == span.end
     quote = @lexer.source_char(start)
     return unless @lexer.source_char(stop - 1) == quote
-    text((start + 1)...(stop - 1))
+    PhpString.decode(text((start + 1)...(stop - 1)), quote)
   end
 
   # Only route arguments accept concatenations. Consume the entire expression
