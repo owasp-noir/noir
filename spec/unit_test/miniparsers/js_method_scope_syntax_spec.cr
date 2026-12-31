@@ -9,6 +9,11 @@ private def method_scope_keys(body : String)
 end
 
 describe "JavaScript method scope syntax" do
+  it "skips unreachable conjunction operands and branches for other methods" do
+    method_scope_keys("if (req.method === 'POST' && req.query.enabled) { req.query.post; } else { req.query.other; }")
+      .should eq({"GET" => ["other"], "POST" => ["enabled", "post", "other"]})
+  end
+
   it "follows renamed destructured request method aliases" do
     method_scope_keys("const { method: verb } = req; if (verb === 'POST') { req.query.post; } else { req.query.get; }")
       .should eq({"GET" => ["get"], "POST" => ["post"]})

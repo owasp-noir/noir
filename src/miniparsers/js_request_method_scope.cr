@@ -208,6 +208,14 @@ module Noir
             return
           end
           @edits[method] << edit(branch)
+        elsif TS.field(cond, "operator").try { |op| text(op) == "&&" }
+          left = TS.field(cond, "left") || return
+          if verb = compared_method(TS.unwrap_expression(left))
+            return if verb == method
+            right = TS.field(cond, "right") || return
+            @edits[method] << edit(right)
+            @edits[method] << edit(branch)
+          end
         elsif TS.field(cond, "operator").try { |op| text(op) == "||" }
           left = TS.field(cond, "left") || return
           if compared_method(left) == method
