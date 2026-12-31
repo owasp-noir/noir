@@ -68,4 +68,11 @@ describe "TypeScript DTO accuracy" do
     shadowed = Noir::TsDtoResolver.new { |_| "interface Array<T> { own: string } interface Item { wrong: string }" }
     shadowed.fields("Array<Item>", "dto.ts").should eq(["own"])
   end
+
+  it "preserves data fields of readonly utility types" do
+    source = "interface Original { id: string; name?: string } type Input = Readonly<Original>;"
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Input", "dto.ts").should eq(%w[id name])
+    resolver.fields("Readonly<{ query?: string }>", "dto.ts").should eq(["query"])
+  end
 end

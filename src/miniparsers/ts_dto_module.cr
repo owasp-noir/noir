@@ -489,7 +489,7 @@ module Noir
         name = TreeSitter.field(node, "name") || return
         key = text(name)
         unless @table.type_names.includes?(key)
-          if key.in?("Array", "ReadonlyArray")
+          if key.in?("Array", "ReadonlyArray", "Readonly")
             args = TreeSitter.field(node, "type_arguments") || return
             item = TreeSitter.first_named_arg(args) || return
             return type_shape(item, depth + 1)
