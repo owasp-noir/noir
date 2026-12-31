@@ -27,7 +27,10 @@ module Noir::PhpCalleeExtractor
     code_lines(body, php_mode) do |line, index, code, offset|
       scan_line(line, file_path, start_line + index, entries, code, offset)
     end
-    entries.uniq!
+    return entries.uniq! if entries.size <= 16
+    # A Set keeps only keys; Array#uniq! stores each large tuple twice.
+    seen = Set(Entry).new(initial_capacity: entries.size)
+    entries.select! { |entry| seen.add?(entry) }
   end
 
   # `content` with `//`, `#` and `/* */` comments (docblocks too) blanked,

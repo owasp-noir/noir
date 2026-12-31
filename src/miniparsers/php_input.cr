@@ -236,6 +236,9 @@ module Noir::PhpInput
 
   private def decode_input_name(name : String, quote : String) : String?
     return unless static_php_input_name?(name, quote)
+    # Regex subjects were already validated; only escape decoding can
+    # introduce new binary bytes into this token.
+    return name unless name.includes?('\\')
     PhpString.decode_utf8(name, quote == "'" ? '\'' : '"')
   end
 
