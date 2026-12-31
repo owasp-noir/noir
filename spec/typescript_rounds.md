@@ -65,3 +65,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 56 | combine DTO schema merge operands | Merge, intersection, and alternative chains contribute unique input keys; 50 examples, 0 failures, 0 errors, 0 pending. |
 | 57 | resolve DTO schema union constructors | Named tuples and intersection constructors contribute object variants; 51 examples, 0 failures, 0 errors, 0 pending. |
 | 58 | honor DTO schema selection mask values | Boolean masks, shorthand flags, and spread overrides select exact keys; 52 examples, 0 failures, 0 errors, 0 pending. |
+| 59 | bind DTO schema constructors to Zod imports | Aliased and CommonJS Zod namespaces resolve without local lookalikes; 53 examples, 0 failures, 0 errors, 0 pending. |

@@ -435,4 +435,13 @@ describe "TypeScript DTO accuracy" do
     dynamic = "const Base = z.object({ id: s }); const Input = Base.pick({ id: runtime() })"
     Noir::TsDtoResolver.new { |_| dynamic }.fields("Input", "dto.ts").should be_nil
   end
+
+  it "binds Zod constructor namespaces and excludes local lookalikes" do
+    ["import { z as schema } from 'zod'; const Input = schema.object({ id: s })", "import * as lib from 'zod/v4'; const Input = lib.z.strictObject({ id: s })", "const schema = require('zod'); const Input = schema.object({ id: s })"].each do |source|
+      Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(["id"])
+    end
+    ["const z = { object: runtime }; const Input = z.object({ wrong: s })", "import { z } from './custom'; const Input = z.object({ wrong: s })"].each do |source|
+      Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should be_nil
+    end
+  end
 end

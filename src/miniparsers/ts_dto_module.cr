@@ -575,6 +575,34 @@ module Noir
         end
       end
 
+      private def zod_namespace?(node : Node, depth : Int32 = 0) : Bool
+        return false if depth > 32
+        node = TreeSitter.unwrap_expression(node)
+        case TreeSitter.node_type(node)
+        when "identifier"
+          name = text(node)
+          if binding = @table.imports[name]?
+            return binding.source.in?("zod", "zod/v3", "zod/v4", "zod/mini", "zod/v4/mini") && binding.name.in?("z", "*", "default")
+          end
+          if value = @values[name]?
+            return zod_namespace?(value, depth + 1)
+          end
+          name == "z" && !@table.type_names.includes?(name)
+        when "member_expression"
+          receiver = TreeSitter.field(node, "object") || return false
+          field_text(node, "property") == "z" && zod_namespace?(receiver, depth + 1)
+        when "call_expression"
+          callee = TreeSitter.field(node, "function") || return false
+          return false unless text(callee) == "require"
+          return false if @table.type_names.includes?("require")
+          args = TreeSitter.field(node, "arguments") || return false
+          value = TreeSitter.first_named_arg(args) || return false
+          TreeSitter.node_type(value) == "string" && TreeSitter.decode_string_literal(value, @source).in?("zod", "zod/v3", "zod/v4", "zod/mini", "zod/v4/mini")
+        else
+          false
+        end
+      end
+
       private def object_schema?(node : Node, depth : Int32 = 0) : Bool
         return false if depth > 32
         node = TreeSitter.unwrap_expression(node)
@@ -585,7 +613,7 @@ module Noir
         callee = TreeSitter.field(node, "function") || return false
         receiver = TreeSitter.field(callee, "object") || return false
         property = field_text(callee, "property") || return false
-        return text(receiver) == "z" if property.in?("object", "strictObject", "looseObject")
+        return zod_namespace?(receiver) if property.in?("object", "strictObject", "looseObject")
         property.in?("extend", "safeExtend", "merge", "pick", "omit", "partial", "required", "strict", "passthrough", "strip", "readonly", "describe") && object_schema?(receiver, depth + 1)
       end
 
@@ -616,7 +644,7 @@ module Noir
           callee = TreeSitter.field(result, "function") || return
           receiver = TreeSitter.field(callee, "object") || return
           property = field_text(callee, "property")
-          if property == "object" && text(receiver) == "z"
+          if property == "object" && zod_namespace?(receiver)
             args = TreeSitter.field(result, "arguments") || return
             result = TreeSitter.first_named_arg(args) || return
             raw_shape = true
@@ -750,7 +778,7 @@ module Noir
         arg = args.first?
         case property
         when "union", "discriminatedUnion", "intersection"
-          return unless text(receiver) == "z"
+          return unless zod_namespace?(receiver)
           if property == "intersection"
             return unless args.size == 2
             first = expression(args[0], depth + 1) || return
@@ -763,11 +791,11 @@ module Noir
           TreeSitter.each_named_arg(tuple) { |item| shape += expression(item, depth + 1) || return }
           shape
         when "object", "strictObject", "looseObject"
-          return unless text(receiver) == "z" && arg
+          return unless zod_namespace?(receiver) && arg
           raw_shape(arg)
         when "array"
           # A DTO array still has the object fields carried by each item.
-          if text(receiver) == "z" && arg
+          if zod_namespace?(receiver) && arg
             expression(arg, depth + 1)
           elsif arg.nil?
             expression(receiver, depth + 1)
