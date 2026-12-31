@@ -29,3 +29,10 @@ describe Noir::PhpString do
     Noir::PhpString.decode(%q(\x61), '\'').should eq(%q(\x61))
   end
 end
+
+describe Noir::PhpString do
+  it "decodes Unicode scalar escapes without losing surrounding UTF-8" do
+    Noir::PhpString.decode(%q(/검색/\u{1f600}/\u{61}), '"').should eq("/검색/😀/a")
+    Noir::PhpString.decode(%q(\u{61}), '\'').should eq(%q(\u{61}))
+  end
+end

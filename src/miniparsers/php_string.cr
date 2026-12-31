@@ -54,7 +54,17 @@ module Noir::PhpString
               next
             end
           end
-          # Other double-quoted escape forms are handled here.
+          if quote == '"' && following == 117 && value.byte_at?(i + 2) == 123
+            if stop = value.byte_index('}', i + 3)
+              if number = value.byte_slice(i + 3, stop - i - 3).to_i?(16)
+                if 0 <= number <= 0x10ffff && !((0xd800..0xdfff).includes?(number))
+                  io << number.chr
+                  i = stop + 1
+                  next
+                end
+              end
+            end
+          end
         end
         io.write_byte(byte)
         i += 1
