@@ -300,3 +300,16 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "skips nested shard spec support files without filtering production code" do
+    with_crystal_accuracy_project({
+      "service/shard.yml"           => "dependencies:\n  kemal:\n    github: kemalcr/kemal\n",
+      "service/src/app.cr"          => %(get "/real" do; end),
+      "service/spec/support/app.cr" => %(get "/spec-ghost" do; end),
+    }) do |base|
+      endpoints = Analyzer::Crystal::Kemal.new(crystal_accuracy_options(base)).analyze
+      endpoints.map(&.url).should eq ["/real"]
+    end
+  end
+end

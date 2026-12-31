@@ -56,3 +56,4 @@ Each round records a distinct change or regression investigation and its passing
 | 48 | Verify an absolute map name cannot silently bind to a nested namesake. | 36 examples, 0 failures, 0 errors |
 | 49 | Read YAML dependency maps, including inline syntax, without mistaking other sections for dependencies. | 37 examples, 0 failures, 0 errors |
 | 50 | Keep nested projects from inheriting an unrelated parent framework dependency. | 38 examples, 0 failures, 0 errors |
+| 51 | Apply Crystal spec-directory conventions relative to the owning shard in monorepos. | 39 examples, 0 failures, 0 errors |
