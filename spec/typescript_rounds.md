@@ -92,3 +92,4 @@ attempts, and performance measurements. Final-head full CI is required before me
 | 82 | add an independent parser test target | The parser suite runs without application setup through just test-typescript; 581 examples, 0 failures, 0 errors, 0 pending. |
 | 83 | record analyzer validation results | Paired six-case benchmarks, scoped fixture comparison, source review, and final parser suite; 581 examples, 0 failures, 0 errors, 0 pending. |
 | 84 | constrain spec compiler memory | Latest main integrated; compiler-only YAML changes, 10 CI scheduling/cache tests, 581 parser examples, and full formatting/lint passed; completed local full suite and idle benchmarks recorded. |
+| 85 | lower image compiler memory | Two ARM64 allocation failures reproduced; CI-only single-module compilation preserves release defaults and coverage; YAML checks, 10 CI tests, formatting, and lint passed. |

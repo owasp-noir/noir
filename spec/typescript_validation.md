@@ -49,12 +49,15 @@ reader; no framework adapter gained file walking or source reads.
 | `just test-low-memory` at round 83 | CLI: 108; runner: 50,434; core: 14,016 examples; all passed |
 | Final `just check` | Formatting and Ameba passed |
 | Fresh CLI build and scans at round 83 | Exact three-route/seven-parameter TypeScript inventory and a nonempty Crystal smoke scan |
-| Crystal 1.22 CI on round 83 | 64,557 examples each in default and randomized order; all passed |
-| Windows CI on round 83 | 16,746 unit examples (12 platform skips) and 47,808 functional examples; zero failures or errors |
+| Crystal 1.22 CI on round 84 | 65,860 examples each in default and randomized order; all passed |
+| Crystal 1.21 CI on round 84 | 17,140 unit and 48,720 functional examples; all passed |
+| Windows CI on round 84 | 17,137 unit examples (12 platform skips) and 48,720 functional examples; zero failures or errors |
 
 Round 84 integrates `main` at `a8acf2691` and applies the constrained compiler
 profile (2 GiB initial heap, divisor 32, two markers) to the shared CI build.
 The TypeScript parser source is unchanged by this integration.
+Round 85 also compiles CI images with one LLVM module after repeated ARM64
+compiler allocation failures. Published images retain their release default.
 
 The local full run uses the repository's supported memory-constrained partitions.
 CI retains the shared suite for checks across groups and example orders. The
