@@ -234,3 +234,9 @@ describe "PHP JSON flow regressions" do
     php_body_keys(%q($data = json_decode(file_get_contents('php://input')); echo ( $data )->name; echo (($data))['id']; echo other($data)->wrong;)).should eq(%w[name id])
   end
 end
+
+describe "PHP JSON flow regressions" do
+  it "recognizes a complete static stream name and rejects dynamic suffixes" do
+    php_body_keys(%q($raw = file_get_contents('php:' . '//input'); echo json_decode($raw)->id; echo json_decode(file_get_contents('php://input' . $suffix))->wrong;)).should eq(["id"])
+  end
+end
