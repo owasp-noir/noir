@@ -57,3 +57,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 48 | cache complete DTO member schemas | Complex schemas reuse parsing while recursive cutoffs remain local; 42 examples, 0 failures, 0 errors, 0 pending. |
 | 49 | reuse resolved DTO metadata origins | Deep metadata inheritance resolves once per annotation and module; 43 examples, 0 failures, 0 errors, 0 pending. |
 | 50 | coalesce concurrent DTO module reads | Concurrent workers read each module once, including unreadable sources; 44 examples, 0 failures, 0 errors, 0 pending. |
+| 51 | resolve named raw DTO schema shapes | Forward const shape aliases resolve while mutable bindings stay opaque; 45 examples, 0 failures, 0 errors, 0 pending. |

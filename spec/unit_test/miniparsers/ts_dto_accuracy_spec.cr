@@ -369,4 +369,12 @@ describe "TypeScript DTO accuracy" do
       reads.should eq(1)
     end
   end
+
+  it "resolves immutable raw Zod shapes through forward aliases" do
+    source = "const Schema = z.object(alias); const alias = fields; const fields = { id: z.string(), active: z.boolean() } as const; class Input extends createZodDto(Schema) {}"
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Input", "dto.ts").should eq(%w[id active])
+    dynamic = "let fields = { stale: s }; fields = runtime(); const Input = z.object(fields)"
+    Noir::TsDtoResolver.new { |_| dynamic }.fields("Input", "dto.ts").should be_nil
+  end
 end

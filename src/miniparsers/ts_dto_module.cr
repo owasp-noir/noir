@@ -61,6 +61,7 @@ module Noir
 
     private class Reader
       @literal_keys : Hash(String, String)
+      @values = {} of String => Node
 
       # These operations preserve the keys of the input object, including
       # pipe, whose right-hand schema describes the *output* of the first.
@@ -91,7 +92,6 @@ module Noir
             enum_keys(node, name)
           end
         end
-        values = {} of String => Node
         TreeSitter.each_named_arg(root) do |statement|
           case TreeSitter.node_type(statement)
           when "import_statement"
@@ -133,7 +133,6 @@ module Noir
             TreeSitter.each_named_arg(node) do |decl|
               local = field_text(decl, "name") || next
               value = TreeSitter.field(decl, "value") || next
-              values[local] = value
               @table.exports[local] = Binding.new(local) if exported
               if TreeSitter.node_type(value) == "arrow_function"
                 record_wrapper(local, value)
@@ -142,7 +141,7 @@ module Noir
             end
           end
         end
-        values.each { |name, value| expression(value).try { |shape| @table.declarations[name] = shape } }
+        @values.each { |name, value| expression(value).try { |shape| @table.declarations[name] = shape } }
       end
 
       private def index_type_names(root : Node) : Nil
@@ -167,6 +166,7 @@ module Noir
             constants[text(name)] = value if TreeSitter.node_type(name) == "identifier"
           end
         end
+        @values = constants
         constants.each do |name, value|
           literal_key(value, constants).try { |key| @literal_keys[name] = key }
         end
@@ -489,8 +489,17 @@ module Noir
         end
       end
 
+      private def static_object(node : Node, depth : Int32 = 0) : Node?
+        return if depth > 32
+        node = TreeSitter.unwrap_expression(node)
+        return node if TreeSitter.node_type(node) == "object"
+        if TreeSitter.node_type(node) == "identifier"
+          @values[text(node)]?.try { |value| static_object(value, depth + 1) }
+        end
+      end
+
       private def object_keys(obj : Node) : Array(String)?
-        return unless TreeSitter.node_type(obj) == "object"
+        obj = static_object(obj) || return
         keys = [] of String
         TreeSitter.each_named_arg(obj) do |pair|
           key = TreeSitter.field(pair, "key") || pair
@@ -542,6 +551,8 @@ module Noir
         return if depth > 32
         node = TreeSitter.unwrap_expression(node)
         case TreeSitter.node_type(node)
+        when "object"
+          object_keys(node).try { |keys| Shape.new(keys) }
         when "identifier", "type_identifier", "nested_type_identifier", "member_expression"
           name = TsTypeSchema.reference_name(node, @source) || return
           Shape.new(bases: [Base.new(name)])
@@ -577,7 +588,7 @@ module Noir
           when "createZodDto"
             expression(arg, depth + 1)
           else
-            raw_shape = TreeSitter.node_type(arg) == "object"
+            raw_shape = !static_object(arg).nil?
             shape = raw_shape ? object_keys(arg).try { |keys| Shape.new(keys) } : expression(arg, depth + 1)
             shape.try { |input| input + Shape.new(wrappers: [Wrapper.new(name, raw_shape)]) }
           end
