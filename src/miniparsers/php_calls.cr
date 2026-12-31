@@ -278,6 +278,11 @@ class Noir::PhpBlockParser
     text(start...span.end) if word_end(start) == span.end
   end
 
+  def trimmed(span : Span) : Span
+    stop = trim_blank(span.begin, span.end)
+    skip_blank(span.begin, stop)...stop
+  end
+
   # Strip grouping and casts that preserve first-level field names.
   def ungroup(span : Span) : Span
     start, stop = span.begin, span.end

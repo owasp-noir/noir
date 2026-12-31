@@ -228,3 +228,9 @@ describe "PHP JSON flow regressions" do
     php_body_keys(%q(echo ((json_decode(file_get_contents('php://input'))))->id; echo other(json_decode(file_get_contents('php://input')))->wrong;)).should eq(["id"])
   end
 end
+
+describe "PHP JSON flow regressions" do
+  it "reads grouped decoded roots without confusing unrelated function results" do
+    php_body_keys(%q($data = json_decode(file_get_contents('php://input')); echo ( $data )->name; echo (($data))['id']; echo other($data)->wrong;)).should eq(%w[name id])
+  end
+end

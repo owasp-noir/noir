@@ -140,6 +140,16 @@ module Noir
       c >= 0 ? c : nil
     end
 
+    private getter openings : Hash(Int32, Int32) do
+      result = {} of Int32 => Int32
+      @close.each_with_index { |close, open| result[close] = open if close >= 0 }
+      result
+    end
+
+    def open_of(close : Int32) : Int32?
+      openings[close]?
+    end
+
     # The nodes enclosing `pos`, outermost first (the root excluded).
     def path(pos : Int32) : Array(Node)
       out = [] of Node

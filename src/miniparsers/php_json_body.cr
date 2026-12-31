@@ -113,8 +113,15 @@ class Noir::PhpJsonBody
           after = skip_input_space(@masked, stop)
           next if @masked[after]? == '[' && !subscript_read_end(@parser, after)
         else
-          input = @decodes[pos + 1]? || next
-          next unless resolve(input, locals, pos).raw?
+          if input = @decodes[pos + 1]?
+            next unless resolve(input, locals, pos).raw?
+          elsif open = @parser.open_of(pos)
+            outer = @parser.calls.bsearch { |candidate| candidate.open >= open }
+            next if outer && outer.open == open
+            next unless resolve((open + 1)...pos, locals, pos).decoded?
+          else
+            next
+          end
         end
         if name = json_access_name(match)
           names << name
@@ -192,7 +199,7 @@ class Noir::PhpJsonBody
 
   private def resolve(span : Span, locals : History, pos : Int32, depth : Int32 = 0) : Value
     return Value::Other if depth > 16
-    span = @parser.ungroup(span)
+    span = @parser.ungroup(@parser.trimmed(span))
     return Value::Other if span.empty?
     if @masked[span.begin] == '$'
       variable = @parser.simple_variable(span) || return Value::Other
