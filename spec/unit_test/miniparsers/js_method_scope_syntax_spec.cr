@@ -9,6 +9,13 @@ private def method_scope_keys(body : String)
 end
 
 describe "JavaScript method scope syntax" do
+  it "recognizes bracket spaced and grouped request method references" do
+    method_scope_keys("if ((req)['method'] === 'POST') { req.query.post; } else { req.query.get; }")
+      .should eq({"GET" => ["get"], "POST" => ["post"]})
+    method_scope_keys("const verb = (req . method); if (verb === 'POST') { req.query.post; } else { req.query.get; }")
+      .should eq({"GET" => ["get"], "POST" => ["post"]})
+  end
+
   it "scopes reversed equality tests without depending on literal order" do
     method_scope_keys("if ('POST' === req.method) { req.query.post; } else { req.query.get; }")
       .should eq({"GET" => ["get"], "POST" => ["post"]})

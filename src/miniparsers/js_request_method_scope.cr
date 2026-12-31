@@ -12,6 +12,7 @@ module Noir
     record Edit, start : Int32, finish : Int32, replacement : String
 
     @edits : Hash(String, Array(Edit))
+    @request_name : String?
 
     def initialize(@source : String, @methods : Array(String))
       @edits = @methods.to_h { |method| {method, [] of Edit} }
@@ -107,7 +108,7 @@ module Noir
       request = text(first)
       body = TS.field(fn, "body") || return
       return if request_reassigned?(body, request)
-      @method_refs << "#{request}.method"
+      @request_name = request
       # A direct statement in this function sees its first argument and
       # preceding const declarations. Nested scopes may rebind either.
       TS.each_named_child(body) do |node|
@@ -152,7 +153,7 @@ module Noir
       TS.each_named_child(node) do |binding|
         name = TS.field(binding, "name") || next
         value = TS.field(binding, "value") || next
-        if text(value) == "#{request}.method" && TS.node_type(name) == "identifier"
+        if method_reference?(value) && TS.node_type(name) == "identifier"
           @method_refs << text(name)
         elsif text(value) == request && TS.node_type(name) == "object_pattern"
           TS.each_named_child(name) do |key|
@@ -162,15 +163,29 @@ module Noir
       end
     end
 
+    private def method_reference?(node : Node) : Bool
+      node = TS.unwrap_expression(node)
+      kind = TS.node_type(node)
+      return @method_refs.includes?(text(node)) if kind == "identifier"
+      return false unless kind.in?("member_expression", "subscript_expression")
+      object = TS.field(node, "object").try { |expr| TS.unwrap_expression(expr) } || return false
+      return false unless TS.node_type(object) == "identifier" && text(object) == @request_name
+      if kind == "member_expression"
+        TS.field(node, "property").try { |key| text(key) == "method" } || false
+      else
+        TS.field(node, "index").try { |key| JSStaticString.value(key, @source) == "method" } || false
+      end
+    end
+
     private def compared_method(node : Node) : String?
       return unless TS.node_type(node) == "binary_expression"
       op = TS.field(node, "operator") || return
       return unless text(op).in?("===", "==")
       left = TS.field(node, "left") || return
       right = TS.field(node, "right") || return
-      if @method_refs.includes?(text(left))
+      if method_reference?(left)
         JSStaticString.value(right, @source)
-      elsif @method_refs.includes?(text(right))
+      elsif method_reference?(right)
         JSStaticString.value(left, @source)
       end
     end
@@ -202,7 +217,7 @@ module Noir
 
     private def read_switch(node : Node) : Nil
       value = TS.field(node, "value").try { |expr| TS.unwrap_expression(expr) } || return
-      return unless @method_refs.includes?(text(value))
+      return unless method_reference?(value)
       body = TS.field(node, "body") || return
       cases = [] of Tuple(Node, String?, Bool)
       TS.each_named_arg(body) do |arm|

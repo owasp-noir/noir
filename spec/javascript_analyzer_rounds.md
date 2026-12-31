@@ -43,3 +43,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 34 | fix(javascript): isolate unrelated method assignments | Method scope focused examples passed |
 | 35 | fix(javascript): distinguish request property writes | Method scope focused examples passed |
 | 36 | fix(javascript): scope reversed request method tests | Method scope focused examples passed |
+| 37 | fix(javascript): resolve request method references from AST | Method scope focused examples passed |
