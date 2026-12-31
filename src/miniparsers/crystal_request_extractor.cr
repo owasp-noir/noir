@@ -15,6 +15,7 @@ module Noir::CrystalRequestExtractor
       next unless CrystalLexer.code_position?(source, match.byte_begin(1))
       name = match[2]? || match[3]? || match[4]
       next if name.includes?("\#{")
+      name = name.gsub(/\\(["'\\])/, "\\1") if name.includes?('\\')
       result << Access.new(name, kind)
     end
     result

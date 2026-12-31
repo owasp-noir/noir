@@ -82,6 +82,13 @@ end
 describe "Crystal accuracy regressions" do
   it "captures escaped quotes without truncating the key" do
     reads = Noir::CrystalRequestExtractor.extract(%q(params.query["a\"b"]), {"params.query" => "query"})
-    reads.map(&.name).should eq [%q(a\"b)]
+    reads.map(&.name).should eq [%q(a"b)]
+  end
+end
+
+describe "Crystal accuracy regressions" do
+  it "retains apostrophes and decodes escaped backslashes" do
+    reads = Noir::CrystalRequestExtractor.extract(%q(params.query["owner's"] + params.query["a\\b"]), {"params.query" => "query"})
+    reads.map(&.name).should eq ["owner's", %q(a\b)]
   end
 end
