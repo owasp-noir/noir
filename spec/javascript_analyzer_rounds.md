@@ -82,3 +82,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 73 | fix(javascript): align Fetch query key decoding | 23 HTTP and Fetch extractor examples passed |
 | 75 | test(javascript): cover cloudflare request strings | cloudflare_request_strings functional checks passed |
 | 76 | test(javascript): cover astro export strings | astro_export_strings functional checks passed |
+| 77 | test(javascript): cover sveltekit export strings | sveltekit_export_strings functional checks passed |

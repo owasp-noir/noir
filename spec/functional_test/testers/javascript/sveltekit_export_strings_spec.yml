@@ -1,0 +1,8 @@
+fixture: fixtures/javascript/sveltekit_export_strings/
+counts: {techs: 1, endpoints: 1}
+options: {include_callee: true}
+endpoints:
+  - url: "/items"
+    method: "GET"
+    callees:
+      - {name: "load", line: 2}
