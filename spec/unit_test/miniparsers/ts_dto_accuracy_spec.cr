@@ -120,4 +120,14 @@ describe "TypeScript DTO accuracy" do
     resolver.fields("Input", "dto.ts").should eq(%w[id name])
     resolver.fields("Model", "dto.ts").should eq(%w[extra own])
   end
+
+  it "retains schemas and optional presence of constructor parameter properties" do
+    source = "class Input { constructor(public id: string, readonly count?: number, private secret?: string) {} }"
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Input", "dto.ts").should eq(%w[id count])
+    metadata = resolver.field_metadata("Input", "dto.ts")
+    metadata["id"][0].not_nil!.data_type.should eq("string")
+    metadata["count"][0].not_nil!.data_type.should eq("number")
+    metadata["count"][1].should be_false
+  end
 end

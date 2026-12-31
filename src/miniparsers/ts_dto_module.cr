@@ -313,7 +313,7 @@ module Noir
           when "ERROR", "index_signature"
             return # A dictionary can receive arbitrary keys.
           when "method_definition"
-            constructor_fields(member, shape.fields) if field_text(member, "name") == "constructor"
+            constructor_fields(member, shape) if field_text(member, "name") == "constructor"
             next
           when "public_field_definition", "property_signature", "abstract_property_signature"
             # Data property.
@@ -344,13 +344,18 @@ module Noir
         shape
       end
 
-      private def constructor_fields(method : Node, fields : Array(String))
+      private def constructor_fields(method : Node, shape : Shape)
         params = TreeSitter.field(method, "parameters") || return
         TreeSitter.each_named_arg(params) do |param|
           next unless child_token?(param, "accessibility_modifier") || child_token?(param, "readonly")
           next if private_or_static?(param)
           pattern = TreeSitter.field(param, "pattern") || next
-          fields << text(pattern) if TreeSitter.node_type(pattern) == "identifier"
+          next unless TreeSitter.node_type(pattern) == "identifier"
+          name = text(pattern)
+          shape.fields << name
+          type = TreeSitter.field(param, "type").try { |ann| TreeSitter.first_named_arg(ann) }
+          required = TreeSitter.node_type(param) == "optional_parameter" ? false : nil
+          shape.members[name] = Member.new(type.try { |item| text(item) }, required, nil)
         end
       end
 

@@ -30,3 +30,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 21 | preserve Partial DTO field presence | Partial retains known fields and marks direct members optional; 15 examples, 0 failures, 0 errors, 0 pending. |
 | 22 | preserve Required DTO field presence | Required wins over nested Partial and optional signatures; 16 examples, 0 failures, 0 errors, 0 pending. |
 | 23 | merge reopened DTO interfaces | Interface augmentation retains fields from every declaration; 17 examples, 0 failures, 0 errors, 0 pending. |
+| 24 | retain constructor DTO property schemas | Public parameter properties carry types and optional presence; 18 examples, 0 failures, 0 errors, 0 pending. |
