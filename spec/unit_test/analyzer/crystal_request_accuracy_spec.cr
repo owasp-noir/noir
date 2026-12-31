@@ -57,3 +57,22 @@ describe "Crystal accuracy regressions" do
     params.map { |p| {p.name, p.param_type} }.should eq [{"X-Key", "header"}, {"sid", "cookie"}]
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "keeps controller request keys attached to their own action" do
+    harness = CrystalEngineSpecHarness.new(create_test_options)
+    source = Noir::CrystalSourceIndex.new(<<-'SOURCE')
+    class Users
+      def show
+        params.query["q"]
+      end
+      def create
+        params.body["name"]
+      end
+    end
+    SOURCE
+    inputs = harness.test_controller_params(source, {"params.query" => "query", "params.body" => "form"})
+    harness.test_resolve_controller_params(inputs, "Users", "show").map(&.name).should eq ["q"]
+    harness.test_resolve_controller_params(inputs, "Users", "create").map(&.name).should eq ["name"]
+  end
+end

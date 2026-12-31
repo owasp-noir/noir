@@ -4,6 +4,7 @@ require "./file_scan_engine"
 require "../../miniparsers/crystal_callee_extractor"
 require "../../miniparsers/crystal_source_index"
 require "../../miniparsers/crystal_request_extractor"
+require "../../miniparsers/crystal_definition_index"
 require "../../utils/top_level_split"
 
 module Analyzer::Crystal
@@ -495,6 +496,25 @@ module Analyzer::Crystal
           end
         end
       end
+    end
+
+    protected def crystal_controller_params(source : Noir::CrystalSourceIndex,
+                                            accessors : Hash(String, String)) : Hash(String, Array(Param))
+      result = {} of String => Array(Param)
+      Noir::CrystalDefinitionIndex.new(source).entries.each do |entry|
+        next unless body = source.body(entry.index)
+        result["#{entry.namespace}##{entry.name}"] = crystal_request_params(body[0], accessors)
+      end
+      result
+    end
+
+    protected def resolve_crystal_controller_params(inputs : Hash(String, Array(Param)),
+                                                    controller : String, action : String) : Array(Param)
+      key = "#{controller.lchop("::")}##{action}"
+      return inputs[key] if inputs.has_key?(key)
+      return [] of Param if controller.starts_with?("::")
+      matches = inputs.keys.select(&.ends_with?("::#{key}"))
+      matches.size == 1 ? inputs[matches.first] : [] of Param
     end
 
     protected def crystal_request_params(content : String, accessors : Hash(String, String)) : Array(Param)

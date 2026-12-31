@@ -43,3 +43,4 @@ Each round records a distinct change or regression investigation and its passing
 | 35 | Read all Lucky inputs while keeping route-bound path getters distinct from query reads. | 24 examples, 0 failures, 0 errors |
 | 36 | Prevent inner expression strings from becoming request keys and retain multiple real reads. | 25 examples, 0 failures, 0 errors |
 | 37 | Introduce a framework-neutral declaration index for controller method ownership and bodies. | 14 examples, 0 failures, 0 errors |
+| 38 | Index request inputs by qualified controller and action, rejecting ambiguous suffix matches. | 26 examples, 0 failures, 0 errors |
