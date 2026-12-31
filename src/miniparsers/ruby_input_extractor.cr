@@ -57,7 +57,7 @@ module Noir
         scoped(node, source)
         return
       when "if", "unless", "elsif", "conditional", "if_modifier", "unless_modifier"
-        conditional(node, source)
+        conditional(node, source, kind)
         return
       when "case", "case_match"
         alternatives(node, source)
@@ -259,12 +259,13 @@ module Noir
       apply(join(changes, nil))
     end
 
-    private def conditional(node : Node, source : String) : Nil
+    private def conditional(node : Node, source : String, kind : String) : Nil
+      declare_modifier_assignment(TS.field(node, "body"), source) if kind.in?("if_modifier", "unless_modifier")
       condition = TS.field(node, "condition")
       evaluate(condition, source)
       value = condition.try { |part| truth(part, source) }
       remember_choice(node, value)
-      value = !value if !value.nil? && TS.ruby_node_type(node).in?("unless", "unless_modifier")
+      value = !value if !value.nil? && kind.in?("unless", "unless_modifier")
       yes = TS.field(node, "consequence") || TS.field(node, "body")
       no = TS.field(node, "alternative")
       unless value.nil?
@@ -295,6 +296,7 @@ module Noir
 
     private def loop_body(node : Node, source : String, kind : String) : Nil
       body = TS.field(node, "body")
+      declare_modifier_assignment(body, source) if kind.in?("while_modifier", "until_modifier")
       # Only begin/end modifiers are post-test loops. An ordinary modifier
       # tests its condition before evaluating the expression it guards.
       post = kind.in?("while_modifier", "until_modifier") && body.try { |part| TS.ruby_node_type(part) == "begin" }
@@ -309,6 +311,22 @@ module Noir
       end
       changes = branch { descend(body, source) }
       apply(join(changes, nil))
+    end
+
+    # Modifier assignment targets are parsed before their guards. A new
+    # helper-named local is therefore nil when the guard first reads it.
+    # Restrict this to leading assignments, with no preceding expressions.
+    private def declare_modifier_assignment(node : Node?, source : String) : Nil
+      return unless @helpers && node
+      kind = TS.ruby_node_type(node)
+      if kind == "parenthesized_statements"
+        inner = RubySourceIndex.wrapped_expression(node) || return
+        TS.descend { declare_modifier_assignment(inner, source) }
+      elsif kind.in?("assignment", "operator_assignment")
+        if left = TS.field(node, "left")
+          declare_targets(left, source)
+        end
+      end
     end
 
     # Skipping execution does not undo Ruby's lexical local declarations.
