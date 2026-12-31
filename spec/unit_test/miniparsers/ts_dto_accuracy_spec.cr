@@ -135,4 +135,12 @@ describe "TypeScript DTO accuracy" do
     source = "class Input { callback?: (() => void) | undefined; fn = (() => 1) as Fn; callable: { (x: string): void }; own: string; constructor(public cb: () => void, public live: string) {} }"
     Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(%w[own live])
   end
+
+  it "binds namespaced mapped-type helpers to their actual packages" do
+    source = %q(import * as mapped from '@nestjs/mapped-types'; class Base { id: string; secret: string } class Input extends mapped.PickType(Base, ['id']) {})
+    Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(["id"])
+    %q(import { PickType } from './custom'; class Base { wrong: string } class Input extends PickType(Base, ['wrong']) {}).tap do |fake|
+      Noir::TsDtoResolver.new { |_| fake }.fields("Input", "dto.ts").should be_nil
+    end
+  end
 end

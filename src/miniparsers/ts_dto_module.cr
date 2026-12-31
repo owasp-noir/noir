@@ -492,17 +492,14 @@ module Noir
           callee = TreeSitter.field(node, "function") || return
           args = [] of Node
           TreeSitter.field(node, "arguments").try { |list| TreeSitter.each_named_arg(list) { |arg| args << arg } }
-          if receiver = TreeSitter.field(callee, "object")
+          mapped = mapped_callee(callee)
+          if !mapped && (receiver = TreeSitter.field(callee, "object"))
             property = field_text(callee, "property") || return
             return schema_method(receiver, property, args.first?, depth + 1)
           end
-          name = text(callee)
-          binding = @table.imports[name]?
-          if binding && {"@nestjs/mapped-types", "@nestjs/swagger", "@nestjs/graphql", "nestjs-zod"}.includes?(binding.source)
-            name = binding.name
-          end
+          name = mapped || text(callee)
           arg = args.first? || return
-          case name
+          case mapped
           when "IntersectionType"
             shape = Shape.new
             args.each { |base| shape += expression(base, depth + 1) || return }
@@ -524,6 +521,24 @@ module Noir
             shape.try { |input| input + Shape.new(wrappers: [Wrapper.new(name, raw_shape)]) }
           end
         end
+      end
+
+      private def mapped_callee(callee : Node) : String?
+        name = text(callee)
+        binding = @table.imports[name]?
+        if TreeSitter.node_type(callee) == "member_expression"
+          receiver = TreeSitter.field(callee, "object") || return
+          binding = @table.imports[text(receiver)]? || return
+          return unless binding.name == "*"
+          name = field_text(callee, "property") || return
+        elsif binding
+          name = binding.name
+        else
+          return if @table.type_names.includes?(name)
+          return name if name.in?("PartialType", "RequiredType", "PickType", "OmitType", "IntersectionType", "createZodDto")
+          return
+        end
+        name if {"@nestjs/mapped-types", "@nestjs/swagger", "@nestjs/graphql", "nestjs-zod"}.includes?(binding.source)
       end
 
       private def generic_shape(node : Node, depth : Int32) : Shape?
