@@ -180,4 +180,11 @@ describe "TypeScript DTO accuracy" do
     metadata["tags"][0].not_nil!.items.not_nil!.data_type.should eq("string")
     metadata["cyclic"][0].should be_nil
   end
+
+  it "parses readonly and spaced array annotations as TypeScript syntax" do
+    source = "class Input { names: readonly (string) [ ]; counts: ReadonlyArray < number >; }"
+    metadata = Noir::TsDtoResolver.new { |_| source }.field_metadata("Input", "dto.ts")
+    metadata["names"][0].not_nil!.items.not_nil!.data_type.should eq("string")
+    metadata["counts"][0].not_nil!.items.not_nil!.data_type.should eq("number")
+  end
 end

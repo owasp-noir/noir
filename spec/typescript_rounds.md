@@ -38,3 +38,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 29 | resolve DTO enum member references | Enum aliases retain distinct field keys and unique schema values; 23 examples, 0 failures, 0 errors, 0 pending. |
 | 30 | retain numeric and mixed DTO enum schemas | Numeric literal forms, fractional increments, and mixed enum types; 24 examples, 0 failures, 0 errors, 0 pending. |
 | 31 | resolve scalar DTO type aliases | Aliased scalar and array schemas resolve with bounded recursion; 25 examples, 0 failures, 0 errors, 0 pending. |
+| 32 | parse complex DTO array schemas with AST | Readonly, parenthesized, and spaced array annotations retain items; 26 examples, 0 failures, 0 errors, 0 pending. |

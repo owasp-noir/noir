@@ -1,4 +1,5 @@
 require "./ts_dto_module"
+require "./ts_type_schema"
 require "./js_handler_resolver"
 
 module Noir
@@ -45,10 +46,12 @@ module Noir
     private def member_schema(type : String?, path : String, depth : Int32 = 0) : ParamSchema?
       return if !type || depth > 8
       type = type.strip
-      item = type.rchop?("[]") || type.match(/\A(?:Readonly)?Array<(.+)>\z/).try(&.[1])
+      item = type.rchop?("[]")
       return ParamSchema.new("array", items: member_schema(item, path, depth + 1)) if item
       return ParamSchema.new(type) if type.in?("number", "string", "boolean")
-      return unless type.matches?(TYPE_NAME)
+      unless type.matches?(TYPE_NAME)
+        return TsTypeSchema.parse(type, read_module(path).type_names) { |name| member_schema(name, path, depth + 1) }
+      end
       file, name = local_symbol(path, type, Set(Symbol).new) || return
       table = read_module(file)
       if target = table.aliases[name]?
