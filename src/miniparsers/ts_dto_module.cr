@@ -754,10 +754,13 @@ module Noir
           # zod-class declares class members in the object passed to Z.class.
           return unless text(receiver) == "Z" && arg
           raw_shape(arg)
-        when "extend", "pick", "omit"
-          keys = arg.try { |obj| object_keys(obj) } || return
+        when "extend", "safeExtend"
+          extra = arg.try { |obj| raw_shape(obj) } || return
           base = expression(receiver, depth) || return
-          property == "extend" ? base + Shape.new(keys) : base.select_keys(keys, property == "pick")
+          base + extra
+        when "pick", "omit"
+          keys = arg.try { |obj| object_keys(obj) } || return
+          expression(receiver, depth).try &.select_keys(keys, property == "pick")
         else
           expression(receiver, depth) if INPUT_KEYS.includes?(property)
         end

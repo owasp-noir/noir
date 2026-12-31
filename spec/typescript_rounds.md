@@ -61,3 +61,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 52 | expand bounded DTO object shape spreads | Repeated spread fanout is memoized and cyclic shapes stay opaque; 46 examples, 0 failures, 0 errors, 0 pending. |
 | 53 | resolve proven DTO schema shape projections | Projected field maps compose while schema instances and decoy shapes stay opaque; 47 examples, 0 failures, 0 errors, 0 pending. |
 | 54 | collect wide DTO schema fields in one pass | A 1200-field DTO shape allocates under 2 MiB in source order; 48 examples, 0 failures, 0 errors, 0 pending. |
+| 55 | compose DTO schema extensions | Extend and safeExtend accept named and projected field maps; 49 examples, 0 failures, 0 errors, 0 pending. |

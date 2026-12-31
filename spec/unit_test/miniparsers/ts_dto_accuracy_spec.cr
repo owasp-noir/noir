@@ -405,4 +405,11 @@ describe "TypeScript DTO accuracy" do
     result.last.should eq("f1199")
     (GC.stats.total_bytes - before).should be < 2 * 1024 * 1024
   end
+
+  it "extends DTO schemas with named and projected raw shapes" do
+    source = "const Base = z.object({ id: s }); const Extra = z.object({ name: s }); const fields = Extra.shape; const Input = Base.safeExtend(fields).extend({ active: s });"
+    Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(%w[active id name])
+    dynamic = "const Base = z.object({ id: s }); const Input = Base.extend(runtime())"
+    Noir::TsDtoResolver.new { |_| dynamic }.fields("Input", "dto.ts").should be_nil
+  end
 end
