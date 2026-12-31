@@ -66,6 +66,7 @@ module Noir
       @values = {} of String => Node
       @type_values = {} of String => Node
       @type_parameters = Set(String).new
+      @local_values = Set(String).new
       @raw_shapes = {} of Pointer(Void) => Shape
       @active_raw_shapes = Set(Pointer(Void)).new
       @mask_flags = {} of Pointer(Void) => Hash(String, Bool)
@@ -161,17 +162,42 @@ module Noir
           node = TreeSitter.field(statement, "declaration") || statement
           field_text(node, "name").try do |name|
             @table.type_names << name
+            @local_values << name if TreeSitter.node_type(node).in?("class_declaration", "abstract_class_declaration", "function_declaration", "enum_declaration")
             if TreeSitter.node_type(node) == "type_alias_declaration" && (value = TreeSitter.field(node, "value"))
               @type_values[name] = value
             end
           end
           if TreeSitter.node_type(node).in?("lexical_declaration", "variable_declaration")
-            TreeSitter.each_named_arg(node) { |decl| field_text(decl, "name").try { |name| @table.type_names << name } }
+            TreeSitter.each_named_arg(node) do |decl|
+              pattern = TreeSitter.field(decl, "name") || next
+              names = binding_names(pattern)
+              @table.type_names.concat(names)
+              @local_values.concat(names)
+            end
           end
         end
       end
 
+      private def binding_names(pattern : Node) : Array(String)
+        names = [] of String
+        stack = [pattern]
+        while node = stack.pop?
+          case TreeSitter.node_type(node)
+          when "identifier", "shorthand_property_identifier_pattern"
+            names << text(node)
+          when "assignment_pattern", "object_assignment_pattern"
+            TreeSitter.field(node, "left").try { |left| stack << left }
+          when "pair_pattern"
+            TreeSitter.field(node, "value").try { |value| stack << value }
+          when "object_pattern", "array_pattern", "rest_pattern"
+            TreeSitter.each_named_arg(node) { |part| stack << part }
+          end
+        end
+        names
+      end
+
       private def read_literal_keys(root : Node) : Nil
+        @literal_keys.reject! { |key, _| @local_values.includes?(key.partition('.').first) }
         constants = {} of String => Node
         TreeSitter.each_named_arg(root) do |statement|
           node = TreeSitter.field(statement, "declaration") || statement

@@ -501,4 +501,12 @@ describe "TypeScript DTO accuracy" do
     resolver.field_metadata("Input", "dto.ts")["values"][0].not_nil!.items.should be_nil
     resolver.field_metadata("Plain", "dto.ts")["value"][0].not_nil!.data_type.should eq("string")
   end
+
+  it "keeps local values and destructuring from borrowing global DTO literals" do
+    source = "let key = runtime(); enum Keys { Other = 'other' } class Input { [key]: string; [Keys.Id]: string }"
+    resolver = Noir::TsDtoResolver.new({"key" => "borrowed", "Keys.Id" => "borrowed"}) { |_| source }
+    resolver.fields("Input", "dto.ts").should be_nil
+    destructured = "const { z } = custom; const Input = z.object({ wrong: s })"
+    Noir::TsDtoResolver.new { |_| destructured }.fields("Input", "dto.ts").should be_nil
+  end
 end
