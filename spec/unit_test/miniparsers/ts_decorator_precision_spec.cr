@@ -11,4 +11,9 @@ describe "TypeScript decorated controller precision" do
     source = "@Controller() class C { @Get('/get') get value() { return 1 } @Post('/set') set value(v: number) {} @Get('/live') live() {} }"
     Noir::TsDecoratorExtractor.extract(source, "c.ts").first.methods.map(&.name).should eq(["live"])
   end
+
+  it "does not turn constructor metadata into an endpoint" do
+    source = "@Controller() class C { @Get('/wrong') constructor() {} @Get('/live') live() {} }"
+    Noir::TsDecoratorExtractor.extract(source, "c.ts").first.methods.map(&.name).should eq(["live"])
+  end
 end

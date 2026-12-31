@@ -83,7 +83,8 @@ module Noir::TsDecoratorExtractor
         non_instance = LibTreeSitter.ts_node_child_count(member).times.any? do |i|
           Noir::TreeSitter.node_type(LibTreeSitter.ts_node_child(member, i)).in?("static", "get", "set")
         end
-        methods << read_method(member, source, pending) unless pending.empty? || non_instance
+        constructor = Noir::TreeSitter.field(member, "name").try { |name| Noir::TreeSitter.node_text(name, source) == "constructor" }
+        methods << read_method(member, source, pending) unless pending.empty? || non_instance || constructor
         pending = [] of Decorator
       else
         pending = [] of Decorator
