@@ -2,6 +2,12 @@ require "spec"
 require "../../../src/utils/js_string_literal"
 
 describe Noir::JSStringLiteral do
+  it "removes CR and CRLF continuations without leaving carriage returns" do
+    ["\r", "\r\n"].each do |ending|
+      Noir::JSStringLiteral.decode("'/first\\#{ending}/last'").should eq("/first/last")
+    end
+  end
+
   it "removes escaped line feeds from quoted and template strings" do
     ["'", "`"].each do |quote|
       Noir::JSStringLiteral.decode("#{quote}/first\\\n/last#{quote}").should eq("/first/last")

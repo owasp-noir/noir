@@ -19,3 +19,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 10 | fix(javascript): validate braced Unicode scalar escapes | 10 static string examples passed |
 | 11 | fix(javascript): retain template literal line feeds | 11 static string examples passed |
 | 12 | fix(javascript): remove escaped line feed continuations | 12 static string examples passed |
+| 13 | fix(javascript): remove CRLF string continuations | 13 static string examples passed |
