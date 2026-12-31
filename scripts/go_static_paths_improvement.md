@@ -10,5 +10,7 @@ These controlled cases do not estimate precision or recall on arbitrary projects
 |---|---|---|---|
 | 01–10 | Import aliases, package shadows, blank and dot imports | 4/10 pass | 10/10 pass |
 
+| 11–30 | Unicode trimming, bounded repetition and replacement, slice joins | Pending replay | 20/20 pass |
+
 The first group fixes four false static values and two missed static values.
 Full validation, benchmark results and review findings are recorded after all rounds.

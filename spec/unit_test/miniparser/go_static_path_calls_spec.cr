@@ -47,3 +47,32 @@ describe "Go static path calls" do
     static_path_value(%q(Sprint("/api", "/items")), %q(import . "fmt")).should eq("/api/items")
   end
 end
+
+describe "Go static string operations" do
+  [
+    {11, "trims Go Unicode whitespace", %q(strings.TrimSpace("\u0085\u00a0/api\u3000")), "/api"},
+    {12, "trims a Unicode cutset", %q(strings.Trim("é/apié", "é")), "/api"},
+    {13, "trims only the left cutset", %q(strings.TrimLeft("--/api--", "-")), "/api--"},
+    {14, "trims only the right cutset", %q(strings.TrimRight("/api--", "-")), "/api"},
+    {15, "folds ASCII title case", %q(strings.ToTitle("/api")), "/API"},
+    {16, "repeats static segments", %q(strings.Repeat("/api", 2)), "/api/api"},
+    {17, "keeps zero repetitions empty", %q(strings.Repeat("/api", 0)), ""},
+    {18, "rejects negative repetition counts", %q(strings.Repeat("/api", -1)), nil},
+    {19, "bounds repetition allocations", %q(strings.Repeat("x", 1000000000)), nil},
+    {20, "does not allocate an empty repeated string", %q(strings.Repeat("", 9223372036854775807)), ""},
+    {21, "replaces every literal match", %q(strings.ReplaceAll("/old/old", "old", "new")), "/new/new"},
+    {22, "limits literal replacements", %q(strings.Replace("/a/a/a", "a", "b", 2)), "/b/b/a"},
+    {23, "keeps zero replacement counts", %q(strings.Replace("/a/a", "a", "b", 0)), "/a/a"},
+    {24, "treats negative replacement counts as unlimited", %q(strings.Replace("/a/a", "a", "b", -2)), "/b/b"},
+    {25, "inserts empty matches at Unicode boundaries", %q(strings.ReplaceAll("é", "", "/")), "/é/"},
+    {26, "bounds replacement growth", %q(strings.ReplaceAll(strings.Repeat("a", 32768), "a", "bbbb")), nil},
+    {27, "keeps replacements without a match", %q(strings.ReplaceAll("/api", "missing", "new")), "/api"},
+    {28, "rejects a replacement with missing arguments", %q(strings.ReplaceAll("/api", "a")), nil},
+    {29, "joins an empty string slice", %q(strings.Join([]string{}, "/")), ""},
+    {30, "recognizes a commented slice element type", %q(strings.Join([] /* segments */ string{"", "api"}, "/")), "/api"},
+  ].each do |round, description, expression, expected|
+    it "round #{round} #{description}" do
+      static_path_value(expression).should eq(expected)
+    end
+  end
+end

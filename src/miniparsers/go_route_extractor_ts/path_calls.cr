@@ -1,6 +1,8 @@
 # Static route expressions shared by verb, method-first and group calls.
 module Noir::TreeSitterGoRouteExtractor
   alias PathAST = Noir::TreeSitter
+  MAX_STATIC_STRING_BYTES = 65536
+  GO_SPACE                = "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
 
   record PathLibraries, aliases : Hash(String, String), hidden : Set(String), dots : Set(String), names : Set(String)
   @@path_libraries = Hash(UInt64, PathLibraries).new
@@ -46,7 +48,7 @@ module Noir::TreeSitterGoRouteExtractor
     case package
     when "fmt"     then name.in?("Sprint", "Sprintf")
     when "path"    then name.in?("Join", "Clean")
-    when "strings" then name.in?("Join", "TrimPrefix", "TrimSuffix", "TrimSpace", "ToLower", "ToUpper")
+    when "strings" then name.in?("Join", "TrimPrefix", "TrimSuffix", "TrimSpace", "Trim", "TrimLeft", "TrimRight", "ToLower", "ToUpper", "ToTitle", "Repeat", "Replace", "ReplaceAll")
     else                false
     end
   end
@@ -55,7 +57,7 @@ module Noir::TreeSitterGoRouteExtractor
   # always takes precedence over the conventional package spelling.
   private def path_library(function, source, name) : String?
     case name
-    when "Join", "Clean", "Sprint", "Sprintf", "TrimPrefix", "TrimSuffix", "TrimSpace", "ToLower", "ToUpper"
+    when "Join", "Clean", "Sprint", "Sprintf", "TrimPrefix", "TrimSuffix", "TrimSpace", "Trim", "TrimLeft", "TrimRight", "ToLower", "ToUpper", "ToTitle", "Repeat", "Replace", "ReplaceAll"
     else
       return
     end
@@ -84,6 +86,9 @@ module Noir::TreeSitterGoRouteExtractor
     if package == "strings" && name == "Join"
       return string_slice_join(args, source, values, depth)
     end
+    if package == "strings" && name.in?("Repeat", "Replace", "ReplaceAll")
+      return string_count_call(name, args, source, values, depth)
+    end
 
     parts = [] of String
     PathAST.each_named_arg(args) do |arg|
@@ -103,11 +108,82 @@ module Noir::TreeSitterGoRouteExtractor
     when {"strings", "TrimSuffix"}
       parts[0].rchop(parts[1]) if parts.size == 2
     when {"strings", "TrimSpace"}
-      parts[0].strip if parts.size == 1
+      parts[0].strip(GO_SPACE) if parts.size == 1 && parts[0].valid_encoding?
+    when {"strings", "Trim"}
+      parts[0].strip(parts[1]) if parts.size == 2 && parts.all?(&.valid_encoding?)
+    when {"strings", "TrimLeft"}
+      parts[0].lstrip(parts[1]) if parts.size == 2 && parts.all?(&.valid_encoding?)
+    when {"strings", "TrimRight"}
+      parts[0].rstrip(parts[1]) if parts.size == 2 && parts.all?(&.valid_encoding?)
     when {"strings", "ToLower"}
       parts[0].downcase if parts.size == 1 && parts[0].ascii_only?
-    when {"strings", "ToUpper"}
+    when {"strings", "ToUpper"}, {"strings", "ToTitle"}
       parts[0].upcase if parts.size == 1 && parts[0].ascii_only?
+    end
+  end
+
+  private def static_integer(node, source, depth = 0) : Int64?
+    return if depth > 16
+    node = PathAST.unwrap_expression(node)
+    case PathAST.node_type(node)
+    when "int_literal"
+      text = PathAST.node_text(node, source)
+      text.to_i64?(underscore: true, prefix: true, leading_zero_is_octal: text.bytesize > 1)
+    when "unary_expression"
+      operator = Noir::GoBinding.node_field(node, "operator", source)
+      return unless operator.in?("+", "-")
+      operand = PathAST.field(node, "operand") || return
+      value = static_integer(operand, source, depth + 1) || return
+      operator == "-" ? -value : value
+    end
+  end
+
+  private def string_count_call(name, args, source, values, depth) : String?
+    nodes = [] of LibTreeSitter::TSNode
+    PathAST.each_named_arg(args) { |node| nodes << node }
+    expected = name == "Repeat" ? 2 : (name == "Replace" ? 4 : 3)
+    return unless nodes.size == expected
+    value = string_expr_text(nodes[0], source, values, depth + 1) || return
+    return if value.bytesize > MAX_STATIC_STRING_BYTES
+    if name == "Repeat"
+      count = static_integer(nodes[1], source) || return
+      return if count < 0
+      return "" if value.empty?
+      return if count > MAX_STATIC_STRING_BYTES // value.bytesize
+      return value * count.to_i
+    end
+    old = string_expr_text(nodes[1], source, values, depth + 1) || return
+    replacement = string_expr_text(nodes[2], source, values, depth + 1) || return
+    count = name == "Replace" ? (static_integer(nodes[3], source) || return) : -1_i64
+    return value if count == 0 || old == replacement
+    positions = [] of Int32
+    if old.empty?
+      return unless value.valid_encoding?
+      offset = 0
+      value.each_char do |char|
+        break if count >= 0 && positions.size >= count
+        positions << offset
+        offset += char.bytesize
+      end
+      positions << value.bytesize if count < 0 || positions.size < count
+    else
+      offset = 0
+      while position = value.byte_index(old, offset)
+        break if count >= 0 && positions.size >= count
+        positions << position
+        offset = position + old.bytesize
+      end
+    end
+    return value if positions.empty?
+    bytes = value.bytesize.to_i64 + (replacement.bytesize.to_i64 - old.bytesize) * positions.size
+    return if bytes > MAX_STATIC_STRING_BYTES
+    String.build(bytes.to_i) do |io|
+      offset = 0
+      positions.each do |match_offset|
+        io << value.byte_slice(offset, match_offset - offset) << replacement
+        offset = match_offset + old.bytesize
+      end
+      io << value.byte_slice(offset)
     end
   end
 
@@ -125,7 +201,9 @@ module Noir::TreeSitterGoRouteExtractor
       end
       first = false
       literal = PathAST.unwrap_expression(arg)
-      return unless PathAST.node_type(literal) == "composite_literal" && Noir::GoBinding.node_field(literal, "type", source) == "[]string"
+      return unless PathAST.node_type(literal) == "composite_literal"
+      type = PathAST.field(literal, "type") || return
+      return unless PathAST.node_type(type) == "slice_type" && Noir::GoBinding.node_field(type, "element", source) == "string"
       body = PathAST.field(literal, "body") || return
       PathAST.each_named_arg(body) do |item|
         return unless PathAST.node_type(item) == "literal_element"
