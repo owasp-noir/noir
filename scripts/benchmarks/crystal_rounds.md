@@ -60,3 +60,4 @@ Each round records a distinct change or regression investigation and its passing
 | 52 | Use one visiting set per traversal, restoring it between branches instead of duplicating it at every node. | 40 examples, 0 failures, 0 errors |
 | 53 | Validate raw Grip paths before joining scopes so unrelated relative text cannot become an absolute route. | 41 examples, 0 failures, 0 errors |
 | 54 | Move receiver literal parsing into the shared parser and preserve matching quote delimiters. | 42 examples, 0 failures, 0 errors |
+| 55 | Support parenthesized Grip calls and quote-safe paths through the shared route parser. | 43 examples, 0 failures, 0 errors |

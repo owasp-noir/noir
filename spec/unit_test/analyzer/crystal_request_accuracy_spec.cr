@@ -342,3 +342,11 @@ describe "Crystal accuracy regressions" do
     receiver.should eq "api"
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "reads parenthesized Grip routes without splitting apostrophes" do
+    analyzer = Analyzer::Crystal::Grip.new(create_test_options)
+    analyzer.line_to_endpoint(%q(get("/owner's", Users)), [] of String).url.should eq "/owner's"
+    analyzer.line_to_websocket(%q(ws("/chat's", Chat)), [] of String).url.should eq "/chat's"
+  end
+end
