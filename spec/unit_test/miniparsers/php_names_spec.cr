@@ -26,3 +26,9 @@ describe "PHP import source regions" do
     Noir::PhpNames.imports(source).should eq({"Controller" => "Real\\Controller"})
   end
 end
+
+describe "PHP name resolution regression" do
+  it "resolves each comma-separated import independently" do
+    Noir::PhpNames.imports(%q(<?php use App\One, App\Two as Second;)).should eq({"One" => "App\\One", "Second" => "App\\Two"})
+  end
+end

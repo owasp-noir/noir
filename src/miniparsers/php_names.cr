@@ -10,10 +10,13 @@ module Noir::PhpNames
     content = PhpLexer.new(content, php_mode: !content.includes?("<?")).masked.join
 
     # Plain imports: `use App\Http\Controllers\FooController;` (optional alias).
-    content.scan(/(?:\A|[;\n{])\s*use\s+([A-Za-z_\\][\w\\]*)(?:\s+as\s+([A-Za-z_]\w*))?\s*;/) do |match|
-      fqcn = match[1]
-      short = match[2]? || fqcn.split('\\').last
-      imports[short] = fqcn unless short.empty?
+    content.scan(/(?:\A|[;\n{])\s*use\s+([^;{}]+);/) do |declaration|
+      declaration[1].split(',').each do |entry|
+        next unless match = entry.strip.match(/\A([A-Za-z_\\][\w\\]*)(?:\s+as\s+([A-Za-z_]\w*))?\z/)
+        fqcn = match[1]
+        short = match[2]? || fqcn.split('\\').last
+        imports[short] = fqcn unless short.empty?
+      end
     end
 
     # Grouped imports: `use App\Http\Controllers\{FooController, BarController as Bar};`
