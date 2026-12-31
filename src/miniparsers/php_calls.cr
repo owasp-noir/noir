@@ -102,7 +102,7 @@ class Noir::PhpBlockParser
 
   # Only route arguments accept concatenations. Consume the entire expression
   # so a dynamic suffix cannot turn a path into a shorter, static endpoint.
-  def route_literal(span : Span?) : String?
+  def route_literal(span : Span?, *, interpolation : Bool = true) : String?
     return unless span
     while @m[span.begin]? == '(' && close_of(span.begin) == span.end - 1
       stop = trim_blank(span.begin + 1, span.end - 1)
@@ -116,9 +116,11 @@ class Noir::PhpBlockParser
       index = @lexer.spans.bsearch_index { |(_, start, _)| start >= token } || return
       kind, start, stop = @lexer.spans[index]
       return unless kind == :string && start == token && stop <= span.end
+      dynamic = @lexer.source_char(start) == '"' && PhpString.interpolated?(text(start...stop))
+      return if dynamic && !interpolation
       return literal(span) if pos == span.begin && stop == span.end
       value = literal(pos...stop) || return
-      return if @lexer.source_char(start) == '"' && PhpString.interpolated?(text(start...stop))
+      return if dynamic
       parts << value
       pos = skip_blank(stop, span.end)
       break if pos == span.end

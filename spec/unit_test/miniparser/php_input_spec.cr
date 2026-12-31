@@ -135,3 +135,11 @@ describe "PHP input expression regressions" do
     ])
   end
 end
+
+describe "PHP input expression regressions" do
+  it "folds complete static key expressions while refusing dynamic pieces" do
+    PhpInputReader.new.keys(%q(key_exists('user' . '_id', $_GET); filter_input(INPUT_POST, 'first' . 'Name'); key_exists('prefix' . $id, $_GET); key_exists("$key", $_POST);)).should eq([
+      {"GET", "user_id"}, {"POST", "firstName"},
+    ])
+  end
+end

@@ -158,9 +158,7 @@ module Noir::PhpInput
 
   private def input_literal(parser : Noir::PhpBlockParser, span : Noir::PhpBlockParser::Span?) : String?
     return unless span
-    span = parser.ungroup(span)
-    return unless parser.literal(span)
-    literal_input_name(parser.text(span))
+    parser.route_literal(span, interpolation: false)
   end
 
   private def literal_input_name(token : String) : String?
