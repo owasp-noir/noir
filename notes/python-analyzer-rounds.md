@@ -36,7 +36,6 @@ the analyzer does not execute scanned Python code.
 | 24 | Reject an unknown unpacked sequence. | Starred-sequence rejection. |
 | 25 | Bound a symbol-supplied separator. | Oversized-separator regression. |
 | 26 | Check total join size before appending. | Combined-output bound. |
-
 | 27 | Select one character from a concrete string. | Positive index regression. |
 | 28 | Index Unicode strings by characters. | Korean character selection. |
 | 29 | Select a character with a negative index. | Negative-index regression. |
@@ -53,6 +52,24 @@ the analyzer does not execute scanned Python code.
 | 40 | Do not assume a runtime collection is a literal. | Unknown-collection rejection. |
 | 41 | Do not coerce floating-point indices. | Float-index rejection. |
 | 42 | Keep boolean indexing outside the supported subset. | Boolean-index rejection. |
+| 43 | Resolve raw f-string content without decoding its backslash. | Raw interpolation regression. |
+| 44 | Decode Python escapes in normal f-string text. | Newline escape regression. |
+| 45 | Collapse escaped f-string braces before decoding text. | Escaped-brace regression. |
+| 46 | Resolve concatenation inside an interpolation. | Compound-field regression. |
+| 47 | Resolve a literal expression inside an interpolation. | Literal-field regression. |
+| 48 | Resolve a known join inside an interpolation. | Join-field regression. |
+| 49 | Preserve multiline interpolated text. | Triple-quoted control. |
+| 50 | Allow !s only for already resolved strings. | String-conversion regression. |
+| 51 | Preserve adjacent f-string evaluation. | Adjacent-string control. |
+| 52 | Decode an escaped quote in interpolated text. | Escaped-quote regression. |
+| 53 | Preserve an empty interpolated string. | Empty-value control. |
+| 54 | Keep Python repr conversion opaque. | Unsupported-conversion control. |
+| 55 | Keep format specifications opaque. | Unsupported-format control. |
+| 56 | Keep debug interpolation opaque. | Debug-field control. |
+| 57 | Keep unresolved interpolations opaque. | Unknown-field control. |
+| 58 | Bound the completed interpolation. | Repeated-value output bound. |
+| 59 | Bound expression input before parsing. | Input-size control. |
+| 60 | Bound nested expression compilation and evaluation. | Depth-budget control. |
 
 The first 26 examples pass. The full 72-example focused matrix has
 30 failures against the original parser, and 20 after these changes.
@@ -64,3 +81,7 @@ Failed plans are cached too, and the existing scan reset clears the cache.
 All 18 selector examples pass, including tuple-index and slice-bound review
 controls. Dictionary selection evaluates each member conservatively, honors
 the last duplicate key, and avoids allocating pair arrays during evaluation.
+
+All 18 interpolation examples pass. Text escapes use the existing Python
+decoder; doubled braces are collapsed before decoding, and only concrete
+string expressions and the string-only !s conversion are accepted.

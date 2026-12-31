@@ -210,19 +210,30 @@ module Noir::PythonRequestKeys
 
   private def compile_interpolation(node, source, budget, depth) : Expression?
     parts = [] of Expression
+    opener = ""
     TS.each_named_arg(node) do |child|
       case TS.python_node_type(child)
       when "string_start"
-        return unless TS.node_text(child, source).matches?(/\A[fF]['"]/)
+        opener = TS.node_text(child, source)
+        return unless opener.matches?(/\A(?:[fF]|[fF][rR]|[rR][fF])['"]/)
       when "string_content"
         text = TS.node_text(child, source)
-        return if text.includes?('\\') || text.includes?('{') || text.includes?('}')
         return unless budget.take
-        parts << Expression.new(ExpressionKind::Literal, text)
+        # Collapse doubled braces before escape decoding: two decoded
+        # Unicode braces are two literal characters, not one escape.
+        text = text.gsub("{{", "{").gsub("}}", "}")
+        parts << Expression.new(ExpressionKind::Literal, TreeSitterPythonRouteExtractor.decode_text_content(text, opener))
       when "interpolation"
-        field = TS.node_text(child, source).match(/\A\{\s*(\w+(?:\.\w+)*)\s*\}\z/) || return
-        return unless budget.take
-        parts << Expression.new(ExpressionKind::Reference, field[1])
+        return if TS.field(child, "format_specifier")
+        if conversion = TS.field(child, "type_conversion")
+          return unless TS.node_text(conversion, source) == "!s"
+        end
+        LibTreeSitter.ts_node_child_count(child).times do |i|
+          token = LibTreeSitter.ts_node_child(child, i.to_u32)
+          return if !LibTreeSitter.ts_node_is_named(token) && TS.python_node_type(token) == "="
+        end
+        expression = TS.field(child, "expression") || return
+        parts << (compile_expression(expression, source, budget, depth + 1) || return)
       end
     end
     Expression.new(ExpressionKind::Concat, parts: parts)

@@ -1070,7 +1070,7 @@ module Noir
         if LibTreeSitter.ts_node_named_child_count(node) == 3
           content = LibTreeSitter.ts_node_named_child(node, 1_u32)
           if Noir::TreeSitter.python_node_type(content) == "string_content"
-            return string_content(Noir::TreeSitter.node_text(content, source), opener)
+            return decode_text_content(Noir::TreeSitter.node_text(content, source), opener)
           end
         end
         decode_string(node, source)
@@ -1381,7 +1381,7 @@ module Noir
     # backslash. Invalid code points must not abort the rest of the scan.
     TEXT_ESCAPE = /\\(?:x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}|[0-7]{1,3}|\r\n|.)/m
 
-    private def string_content(text : String, opener : String) : String
+    def decode_text_content(text : String, opener : String) : String
       return text unless text.includes?('\\')
       return text if opener.includes?('r') || opener.includes?('R')
       text.gsub(TEXT_ESCAPE) do |seq|
@@ -1430,7 +1430,7 @@ module Noir
           when "string_start"
             opener = Noir::TreeSitter.node_text(child, source)
           when "string_content"
-            io << string_content(Noir::TreeSitter.node_text(child, source), opener)
+            io << decode_text_content(Noir::TreeSitter.node_text(child, source), opener)
           when "interpolation"
             # Source text of an interpolation includes the braces
             # (`{VERSION}` / `{user.id}`). A field naming a module
