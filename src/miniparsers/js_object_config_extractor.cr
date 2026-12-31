@@ -186,6 +186,9 @@ module Noir
                case Noir::TreeSitter.node_type(key)
                when "property_identifier", "identifier"
                  Noir::TreeSitter.node_text(key, source)
+               when "number"
+                 raw = Noir::TreeSitter.node_text(key, source)
+                 raw if raw.matches?(/\A(?:0|[1-9][0-9]*)\z/)
                when "string"
                  decode_string(key, source)
                end

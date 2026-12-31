@@ -28,3 +28,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 19 | feat(javascript): share static AST string decoding | 2 AST static string examples passed |
 | 20 | fix(javascript): keep dynamic config strings unresolved | Static config focused examples passed |
 | 21 | fix(javascript): read object keys and values by AST fields | Static config focused examples passed |
+| 22 | fix(javascript): retain canonical numeric object keys | Static config focused examples passed |

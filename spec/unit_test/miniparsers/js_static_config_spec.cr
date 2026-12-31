@@ -6,6 +6,12 @@ private def static_js_config(source : String, keys = ["path"])
 end
 
 describe "JavaScript static configs" do
+  it "recognizes canonical numeric config keys without borrowing their values" do
+    config = static_js_config(%q(const c = { 0: 'zero', 12: 'twelve', path: '/items' };), ["0", "12", "path"])
+    config.string("0").should eq("zero")
+    config.string("12").should eq("twelve")
+  end
+
   it "keeps empty quoted keys distinct from their values and ignores comment extras" do
     config = static_js_config(%q(const c = { '': 'empty', path: /* route */ '/items' };), ["", "path"])
     config.string("").should eq("empty")
