@@ -37,6 +37,21 @@ describe "Ruby input wrappers" do
 end
 
 describe "Ruby input accessor boundaries" do
+  it "ignores comments when validating index and accessor arity" do
+    source = "params[ # key\n:page # done\n]; params.key?( # key\n:sort # done\n)"
+    Noir::RubyRequestExtractor.extract_rack(source).map(&.name).should eq(%w[page sort])
+  end
+
+  it "rejects excessive accessor arguments even with comments" do
+    source = "params.fetch(:ghost, # default\n:default, # extra\n:extra)"
+    Noir::RubyRequestExtractor.extract_rack(source).should be_empty
+  end
+
+  it "preserves index precedence when the same key was first read by a call" do
+    source = "params.fetch(:page); cookies.fetch(:sid); params[:page]; params[:sort]; params.fetch(:page)"
+    Noir::RubyRequestExtractor.extract_rack(source).map(&.name).should eq(%w[page sort sid])
+  end
+
   cases = [
     {"rejects an invalid index arity", "params[:ghost, :extra]", ""},
     {"rejects an invalid membership arity", "params.key?(:ghost, :extra)", ""},

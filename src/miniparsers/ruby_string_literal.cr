@@ -13,7 +13,7 @@ module Noir::RubyStringLiteral
     spans = nil.as(Array(Interpolation)?)
     start = nil.as(Int32?)
     TS.each_named_child(node) do |child|
-      next unless TS.node_type(child) == "interpolation"
+      next unless TS.ruby_node_type(child) == "interpolation"
       offset = start ||= LibTreeSitter.ts_node_start_byte(node).to_i
       (spans ||= [] of Interpolation) << Interpolation.new(
         LibTreeSitter.ts_node_start_byte(child).to_i - offset,
@@ -23,7 +23,7 @@ module Noir::RubyStringLiteral
   end
 
   def static_value(node : Node, source : String) : String?
-    TS.each_named_child(node) { |child| return if TS.node_type(child) == "interpolation" }
+    TS.each_named_child(node) { |child| return if TS.ruby_node_type(child) == "interpolation" }
     decode(TS.node_text(node, source))
   end
 

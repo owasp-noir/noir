@@ -23,6 +23,8 @@ module Noir
 
     @reads = [] of Parameter
     @calls = [] of Parameter
+    @read_keys : Set(Parameter)?
+    @call_keys : Set(Parameter)?
     @descendants = {} of String => Set(String)
     @track_unknown = false
     @track_truth = false
@@ -42,7 +44,8 @@ module Noir
       @track_truth = @track_unknown || source.includes?("||") || source.includes?("&&") || source.includes?(" or ") || source.includes?(" and ") ||
                      source.matches?(/\b(?:if|unless|elsif|while|until)\b|[?!]/)
       TS.parse_ruby(source) { |root| visit(root, source) }
-      @reads.concat(@calls).uniq!
+      @calls.each { |param| @reads << param unless @read_keys.try(&.includes?(param)) }
+      @reads
     end
 
     private def visit(node : Node, source : String) : Nil
@@ -101,6 +104,13 @@ module Noir
       when "element_reference"
         unless RubySourceIndex.write_only?(node)
           if object = TS.field(node, "object")
+            # The usual object[key] needs no cursor or argument recount.
+            if LibTreeSitter.ts_node_named_child_count(node) == 2
+              key = LibTreeSitter.ts_node_named_child(node, 1)
+              add(key, binding(object, source), source, @reads)
+              TS.each_named_child(node) { |child| visit(child, source) }
+              return
+            end
             key = nil.as(Node?)
             count = 0
             dynamic = false
@@ -642,7 +652,10 @@ module Noir
         name = name.lchop("HTTP_").split('_').map(&.capitalize).join('-')
         type = "header"
       end
-      result << Parameter.new(name, type)
+      parameter = Parameter.new(name, type)
+      return if result.last? == parameter
+      seen = result.same?(@calls) ? (@call_keys ||= Set(Parameter).new) : (@read_keys ||= Set(Parameter).new)
+      result << parameter if seen.add?(parameter)
     end
 
     private def binding(node : Node, source : String, known_receiver : String? = nil) : String?
@@ -691,8 +704,13 @@ module Noir
     def self.each_accessor_key(node : Node, method : String, & : Node ->)
       arguments = TS.field(node, "arguments") || return
       unless PLURAL_ACCESSORS.includes?(method)
-        count = TS.named_arg_count(arguments)
+        count = LibTreeSitter.ts_node_named_child_count(arguments).to_i
         valid = method == "fetch" ? count.in?(1, 2) : method == "dig" ? count > 0 : count == 1
+        unless valid
+          # Comments are named children too. Recount only the uncommon shape.
+          count = TS.named_arg_count(arguments)
+          valid = method == "fetch" ? count.in?(1, 2) : method == "dig" ? count > 0 : count == 1
+        end
         unless valid
           dynamic = false
           TS.each_named_arg(arguments) { |key| dynamic ||= TS.ruby_node_type(key) == "splat_argument" }
