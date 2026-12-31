@@ -130,8 +130,9 @@ class Noir::PhpBlockParser
 
   def array_body(span : Span) : Span?
     pos = span.begin
-    pos = skip_blank(pos + 5, span.end) if kw?(pos, "array")
-    if @m[pos]?.in?('[', '(') && close_of(pos) == span.end - 1
+    legacy = kw?(pos, "array")
+    pos = skip_blank(pos + 5, span.end) if legacy
+    if @m[pos]? == (legacy ? '(' : '[') && close_of(pos) == span.end - 1
       (pos + 1)...(span.end - 1)
     end
   end
@@ -139,8 +140,9 @@ class Noir::PhpBlockParser
   def entries(span : Span?) : Array(ArrayEntry)
     if span
       pos = span.begin
-      pos = skip_blank(pos + 5, span.end) if kw?(pos, "array")
-      if @m[pos]?.in?('[', '(') && close_of(pos) == span.end - 1
+      legacy = kw?(pos, "array")
+      pos = skip_blank(pos + 5, span.end) if legacy
+      if @m[pos]? == (legacy ? '(' : '[') && close_of(pos) == span.end - 1
         return array_entries(pos) || [] of ArrayEntry
       end
     end

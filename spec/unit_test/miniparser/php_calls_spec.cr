@@ -191,3 +191,14 @@ describe "PHP call boundary regressions" do
     parser.closure(call.args.last.value).should_not be_nil
   end
 end
+
+describe "PHP call boundary regressions" do
+  it "does not read ordinary grouping as an array" do
+    parser = Noir::PhpBlockParser.new(%q(f((resolve()), array('yes'), ['ok'])), php_mode: true)
+    call = parser.calls.first
+    parser.array_body(call.args.first.value).should be_nil
+    parser.entries(call.args.first.value).should be_empty
+    parser.strings(call.args[1].value).should eq(["yes"])
+    parser.strings(call.args[2].value).should eq(["ok"])
+  end
+end
