@@ -1,0 +1,14 @@
+fixture: fixtures/ruby/webrick_input_control/
+counts: {techs: 1, endpoints: 2}
+endpoints:
+  - url: /copy
+    method: GET
+    params:
+      - {name: page, type: query}
+      - {name: x-trace, type: header}
+  - url: /payload
+    method: POST
+    params:
+      - {name: name, type: json}
+      - {name: mode, type: query}
+      - {name: fallback, type: query}

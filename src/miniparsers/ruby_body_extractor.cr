@@ -26,7 +26,7 @@ module Noir
     end
 
     def extract(source : String) : Array(Parameter)
-      RubyInputExtractor.new({"#{@request}.body" => "raw"}, body: true).extract(source)
+      RubyInputExtractor.new({"#{@request}.body" => "raw_io"}, body: true).extract(source)
     end
   end
 end

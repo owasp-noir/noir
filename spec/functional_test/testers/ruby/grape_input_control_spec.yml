@@ -1,0 +1,8 @@
+fixture: fixtures/ruby/grape_input_control/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: /search
+    method: GET
+    params:
+      - {name: page, type: query}
+      - {name: X-Trace, type: header}
