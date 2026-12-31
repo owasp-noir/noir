@@ -127,8 +127,7 @@ module Analyzer::Crystal
                else               "GET"
                end
 
-      namespace_pieces = pieces.reject { |p| p == action_name || p == resource }
-      namespace_pieces = namespace_pieces.reject { |p| p == parent } if nested
+      namespace_pieces = nested ? pieces[0...-3] : pieces[0...-2]
       parent_pieces = nested ? [parent, ":#{lucky_singularize(parent)}_id"] : [] of String
 
       resource_pieces = case action_name

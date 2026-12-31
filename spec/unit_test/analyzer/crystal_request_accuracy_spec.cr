@@ -387,3 +387,21 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+class LuckyRouteAccuracyHarness < Analyzer::Crystal::Lucky
+  def infer_route(content : String, name : String)
+    infer_lucky_action_route(content, name)
+  end
+
+  def singularize(word : String)
+    lucky_singularize(word)
+  end
+end
+
+describe "Crystal accuracy regressions" do
+  it "retains repeated namespace names in inferred Lucky routes" do
+    harness = LuckyRouteAccuracyHarness.new(create_test_options)
+    harness.infer_route("route do", "Users::Users::Show").should eq({"GET", "/users/users/:user_id"})
+    harness.infer_route("nested_route do", "Teams::Teams::Users::Show").should eq({"GET", "/teams/teams/:team_id/users/:user_id"})
+  end
+end
