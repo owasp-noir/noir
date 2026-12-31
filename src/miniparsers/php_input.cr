@@ -5,7 +5,7 @@ require "../utils/char_offsets"
 # their offsets refer to the same lexer, including switch case bodies.
 module Noir::PhpInput
   # Match a complete PHP string, respecting escapes and the opposite quote.
-  KEY = /'(?:[^'\\]++|\\.)*+'|"(?:[^"\\]++|\\.)*+"/m.source
+  KEY = /[bB]?(?:'(?:[^'\\]++|\\.)*+'|"(?:[^"\\]++|\\.)*+")/m.source
   # Ignore a plain assignment target. Comparisons, array keys (=>), compound
   # assignments and ??= still read the value.
   READ                = /(?!\s*=(?![=>]))/.source
@@ -94,6 +94,7 @@ module Noir::PhpInput
       next if deleted.try(&.[start]?) == stop
       # Slice the key once, without allocating the enclosing quoted token.
       first = match.byte_begin(3)
+      first += 1 if code.byte_at(first).in?(66, 98)
       key = code.byte_slice(first + 1, match.byte_end(3) - first - 2)
       if name = decode_input_name(key, code.byte_at(first) == '\''.ord ? "'" : "\"")
         yield match[1]? || match[2], name
@@ -162,8 +163,9 @@ module Noir::PhpInput
   end
 
   private def literal_input_name(token : String) : String?
-    quote = token.starts_with?("'") ? "'" : "\""
-    decode_input_name(token.byte_slice(1, token.bytesize - 2), quote)
+    first = token.byte_at(0).in?(66, 98) ? 1 : 0
+    quote = token.byte_at(first) == 39 ? "'" : "\""
+    decode_input_name(token.byte_slice(first + 1, token.bytesize - first - 2), quote)
   end
 
   private def decode_input_name(name : String, quote : String) : String?

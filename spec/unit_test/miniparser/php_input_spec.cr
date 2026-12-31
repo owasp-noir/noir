@@ -143,3 +143,11 @@ describe "PHP input expression regressions" do
     ])
   end
 end
+
+describe "PHP input expression regressions" do
+  it "reads binary-prefixed names in superglobals and filters" do
+    PhpInputReader.new.keys(%q($_GET[b'page']; $_POST[B"name"]; filter_input(INPUT_COOKIE, b'sid');)).should eq([
+      {"GET", "page"}, {"POST", "name"}, {"COOKIE", "sid"},
+    ])
+  end
+end
