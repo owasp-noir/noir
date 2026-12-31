@@ -24,3 +24,4 @@ Each round records a distinct change or regression investigation and its passing
 | 16 | Keep accessor matches anchored to their complete receiver. | 11 examples, 0 failures, 0 errors |
 | 17 | Parse escaped delimiters atomically so a quote inside a key cannot end it. | 12 examples, 0 failures, 0 errors |
 | 18 | Decode escaped quote/backslash punctuation without stripping valid key characters. | 13 examples, 0 failures, 0 errors |
+| 19 | Treat literal request-key presence checks as parameter evidence. | 14 examples, 0 failures, 0 errors |

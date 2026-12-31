@@ -92,3 +92,10 @@ describe "Crystal accuracy regressions" do
     reads.map(&.name).should eq ["owner's", %q(a\b)]
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "extracts literal keys from presence checks" do
+    reads = Noir::CrystalRequestExtractor.extract(%q(params.query.has_key?("preview")), {"params.query" => "query"})
+    reads.map(&.name).should eq ["preview"]
+  end
+end
