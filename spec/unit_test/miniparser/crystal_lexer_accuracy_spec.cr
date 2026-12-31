@@ -32,3 +32,11 @@ describe "Crystal accuracy regressions" do
     lines.join.should_not contain("ghost")
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "keeps slashes inside regex character classes in the literal" do
+    source = %q(pattern = /[/]get "\/ghost"/; get "/real")
+    Noir::CrystalLexer.code_position?(source, source.byte_index("get").not_nil!).should be_false
+    Noir::CrystalLexer.code_position?(source, source.byte_index("get", source.byte_index("ghost").not_nil! + 5).not_nil!).should be_true
+  end
+end

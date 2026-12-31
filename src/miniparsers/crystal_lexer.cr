@@ -67,6 +67,8 @@ module Noir::CrystalLexer
     percent_start = quote_start = 0
     pending = nil.as(Array(String)?)
     percent_escaped = false
+    regex_class = false
+    percent_regex = false
     interpolation_depth = 0
     outer_strings = nil.as(Array(OuterString)?)
     last_newline = -1
@@ -82,6 +84,12 @@ module Noir::CrystalLexer
           percent_escaped = false
         elsif byte == '\\'.ord
           percent_escaped = true
+        elsif percent_regex && byte == '['.ord
+          regex_class = true
+        elsif percent_regex && byte == ']'.ord
+          regex_class = false
+        elsif percent_regex && regex_class
+          # A slash in a regex character class does not close the literal.
         elsif percent_open && byte == percent_open
           percent_depth += 1
         elsif byte == percent_close
@@ -156,6 +164,7 @@ module Noir::CrystalLexer
         # Slash-delimited regexes can contain interpolation, parentheses
         # and comment markers. Reuse the non-nesting %r/.../ state.
         percent_start = offset
+        percent_regex = true
         percent_close = byte
         percent_depth = 1
       elsif byte == '%'.ord
@@ -174,6 +183,7 @@ module Noir::CrystalLexer
                    end
           if closer
             percent_start = offset
+            percent_regex = content.byte_at?(offset + 1) == 'r'.ord
             percent_open = opener if opener != closer
             percent_close = closer
             percent_depth = 1
