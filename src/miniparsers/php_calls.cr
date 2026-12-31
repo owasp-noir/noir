@@ -168,10 +168,10 @@ class Noir::PhpBlockParser
   end
 
   def strings(span : Span?) : Array(String)
-    if value = literal(span)
+    if value = static_literal(span)
       [value]
     else
-      entries(span).compact_map { |item| literal(item.value) }
+      entries(span).compact_map { |item| static_literal(item.value) }
     end
   end
 

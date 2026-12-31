@@ -97,3 +97,10 @@ describe "PHP static value regressions" do
     parser.fields(parser.calls.first.argument(0, "value")).should eq({"fixed" => "/ok"})
   end
 end
+
+describe "PHP static value regressions" do
+  it "ignores interpolated list values while keeping escaped dollars" do
+    parser = Noir::PhpBlockParser.new(%q(f(['GET', "$method", "\$static"])), php_mode: true)
+    parser.strings(parser.calls.first.argument(0, "value")).should eq(["GET", "$static"])
+  end
+end
