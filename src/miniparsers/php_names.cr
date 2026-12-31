@@ -48,6 +48,6 @@ module Noir::PhpNames
       mapped = mapped.lchop('\\')
       return rest.empty? ? mapped : "#{mapped}\\#{rest}"
     end
-    namespace ? "#{namespace}\\#{ref}" : ref
+    namespace && !namespace.empty? ? "#{namespace}\\#{ref}" : ref
   end
 end

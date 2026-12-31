@@ -61,3 +61,10 @@ describe "PHP name resolution regression" do
     Noir::PhpNames.qualify("namespace\\Controller", imports, nil).should eq("Controller")
   end
 end
+
+describe "PHP name resolution regression" do
+  it "does not prepend a separator for the global namespace" do
+    Noir::PhpNames.qualify("Controller", {} of String => String, "").should eq("Controller")
+    Noir::PhpNames.qualify("namespace\\Controller", {} of String => String, "").should eq("Controller")
+  end
+end
