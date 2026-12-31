@@ -31,7 +31,8 @@ module Noir
     alias ConfigValue = String | Float64 | Bool | Array(ConfigValue) | Hash(String, ConfigValue)?
 
     # Guards against pathological nesting in generated configs.
-    MAX_VALUE_DEPTH = 12
+    MAX_VALUE_DEPTH    =  12
+    SMALL_OBJECT_BYTES = 256
 
     # A spread or computed key may override any earlier property. Keep the
     # explicit values for consumers that use them as evidence, and track
@@ -136,7 +137,7 @@ module Noir
                      required_keys : Array(String), found : Array(ConfigObject), depth : Int32)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
 
-      if Noir::TreeSitter.node_type(node) == "object" && required_object?(node, source, required_keys)
+      if Noir::TreeSitter.node_type(node) == "object" && required_object_candidate?(node, source, required_keys)
         data = decode_object(node, source, 0)
         if required_keys.all? { |key| data.has_key?(key) }
           found << ConfigObject.new(data, Noir::TreeSitter.node_start_row(node) + 1)
@@ -152,13 +153,13 @@ module Noir
       end
     end
 
-    private def required_object?(node : LibTreeSitter::TSNode, source : String, required_keys : Array(String)) : Bool
+    private def required_object_candidate?(node : LibTreeSitter::TSNode, source : String, required_keys : Array(String)) : Bool
       remaining = required_keys.size
       matched = nil.as(Set(String)?)
       Noir::TreeSitter.each_named_child(node) do |entry|
         key = case Noir::TreeSitter.node_type(entry)
               when "pair"
-                pair_key_value(entry, source)[0]
+                pair_key(entry, source)
               when "shorthand_property_identifier"
                 Noir::TreeSitter.node_text(entry, source)
               when "method_definition"
@@ -174,6 +175,10 @@ module Noir
                 end
               end
         if key && required_keys.includes?(key)
+          # Decode small candidates once instead of scanning every key twice.
+          # The caller still checks the complete decoded shape before yielding.
+          size = LibTreeSitter.ts_node_end_byte(node) - LibTreeSitter.ts_node_start_byte(node)
+          return true if size <= SMALL_OBJECT_BYTES
           seen = matched ||= Set(String).new
           remaining -= 1 if seen.add?(key)
           return true if remaining == 0
@@ -214,18 +219,19 @@ module Noir
           next
         end
         next unless Noir::TreeSitter.node_type(pair) == "pair"
-        key, value = pair_key_value(pair, source)
+        key = pair_key(pair, source)
         unless key
           data.dynamic_key!
           next
         end
+        value = Noir::TreeSitter.field(pair, "value")
         data[key] = value ? decode_value(value, source, depth + 1) : nil
       end
 
       data
     end
 
-    private def pair_key_value(pair : LibTreeSitter::TSNode, source : String) : Tuple(String?, LibTreeSitter::TSNode?)
+    private def pair_key(pair : LibTreeSitter::TSNode, source : String) : String?
       key = Noir::TreeSitter.field(pair, "key")
       name = if key
                case Noir::TreeSitter.node_type(key)
@@ -240,7 +246,7 @@ module Noir
                  Noir::TreeSitter.first_named_arg(key).try { |expression| JSStaticString.value(expression, source) }
                end
              end
-      {name, Noir::TreeSitter.field(pair, "value")}
+      name
     end
 
     private def decode_value(node : LibTreeSitter::TSNode, source : String, depth : Int32) : ConfigValue

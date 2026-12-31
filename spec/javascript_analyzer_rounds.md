@@ -95,3 +95,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 74 | test(javascript): cover vercel request strings | vercel_request_strings functional checks passed |
 | 87 | test(javascript): cover positional regex path params | 1 fixture count check and 3 regex endpoint checks passed |
 | 88 | perf(javascript): use cheap request marker checks | 87 request field and key examples passed |
+| 89 | perf(javascript): reduce config prefilter work | 53 config extractor examples and targeted lint passed |

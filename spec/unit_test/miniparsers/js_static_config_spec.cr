@@ -6,6 +6,11 @@ private def static_js_config(source : String, keys = ["path"])
 end
 
 describe "JavaScript static configs" do
+  it "checks every required key before accepting small candidates and still finds nested routes" do
+    source = "const c = { path: '/ignore', nested: { method: 'GET', path: '/kept' } };"
+    Noir::JSObjectConfigExtractor.extract(source, ["method", "path"]).map(&.string("path")).should eq(["/kept"])
+  end
+
   it "distinguishes final routing strings from values preceding unknown overrides" do
     config = static_js_config("const c = { path: '/old', ...runtime, method: 'GET' };")
     config.string("path").should eq("/old")
