@@ -18,3 +18,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 09 | normalize numeric DTO property keys | Computed, hexadecimal, separated, and exponential numeric keys; 3 examples, 0 failures, 0 errors, 0 pending. |
 | 10 | resolve immutable DTO field keys | Forward constant aliases resolve and cyclic keys terminate; 4 examples, 0 failures, 0 errors, 0 pending. |
 | 11 | require immutable DTO schema bindings | Reassigned schemas stay unresolved and const trivia is accepted; 5 examples, 0 failures, 0 errors, 0 pending. |
+| 12 | unwrap parenthesized DTO types | Named and inline parenthesized annotations preserve fields; 6 examples, 0 failures, 0 errors, 0 pending. |

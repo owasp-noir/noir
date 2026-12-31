@@ -31,4 +31,11 @@ describe "TypeScript DTO accuracy" do
     resolver.fields("Stale", "dto.ts").should be_nil
     resolver.fields("Input", "dto.ts").should eq(["live"])
   end
+
+  it "unwraps parenthesized DTO type aliases and inline annotations" do
+    source = "class Original { id: string } type Input = ((Original));"
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Input", "dto.ts").should eq(["id"])
+    resolver.fields("(({ name: string }))", "dto.ts").should eq(["name"])
+  end
 end

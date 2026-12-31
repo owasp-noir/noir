@@ -264,12 +264,15 @@ module Noir
         shape
       end
 
-      private def type_shape(node : Node) : Shape?
+      private def type_shape(node : Node, depth : Int32 = 0) : Shape?
+        return if depth > 32
         case TreeSitter.node_type(node)
         when "object_type"
           member_shape(node)
+        when "parenthesized_type"
+          TreeSitter.first_named_arg(node).try { |child| type_shape(child, depth + 1) }
         when "type_identifier", "nested_type_identifier", "generic_type"
-          expression(node)
+          expression(node, depth + 1)
         end
       end
 
