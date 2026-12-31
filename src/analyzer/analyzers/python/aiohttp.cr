@@ -187,7 +187,7 @@ module Analyzer::Python
       method_defs = find_class_http_method_defs(Noir::PythonSourceIndex.parse(source), class_index)
       method_defs.each do |method, method_index|
         body = extract_function_body(lines, method_index)
-        request_params = extract_request_params(body, method, "self.request")
+        request_params = extract_request_params(body, method, "self.request", constants: request_key_lookup(path, source))
         emit_endpoint_with_params_and_callees(
           path,
           route_path,
@@ -213,7 +213,7 @@ module Analyzer::Python
                               definition_base_path : ::String,
                               source : ::String)
       function_body = extract_function_body(lines, def_index)
-      request_params = extract_request_params(function_body, method)
+      request_params = extract_request_params(function_body, method, constants: request_key_lookup(path, source))
 
       emit_endpoint_with_params_and_callees(
         path,
@@ -292,7 +292,7 @@ module Analyzer::Python
       return false unless def_index
 
       function_body = extract_function_body(handler_lines, def_index)
-      request_params = extract_request_params(function_body, method)
+      request_params = extract_request_params(function_body, method, constants: request_key_lookup(handler_path, handler_source))
       emit_endpoint_with_params_and_callees(
         path,
         route_path,
@@ -376,7 +376,7 @@ module Analyzer::Python
 
         find_class_http_method_defs(Noir::PythonSourceIndex.parse(source), class_index).each do |method, method_index|
           body = extract_function_body(lines, method_index)
-          request_params = extract_request_params(body, method, "request")
+          request_params = extract_request_params(body, method, "request", constants: request_key_lookup(path, source))
           urls.uniq.each do |url|
             emit_endpoint_with_params_and_callees(path, url, method, method_index, method_index + 1, body, request_params,
               definition_base_path: base_path, source: source, handler: handler_at(lines, method_index, path))
@@ -415,10 +415,28 @@ module Analyzer::Python
     REQUEST_TYPES = {"match_info" => "path", "query" => "query", "headers" => "header", "cookies" => "cookie",
                      "json()" => "json", "post()" => "form", "rel_url.query" => "query"}
 
-    private def extract_request_params(body : ::String, method : ::String, request_expr : ::String = "request") : Array(Param)
+    @request_key_lookups = Hash(::String, Noir::PythonRequestKeys::Lookup).new
+
+    # A handler uses its defining module. Build exports only when a computed
+    # key needs them, and share the lookup across that module's handlers.
+    private def request_key_lookup(path : ::String, source : ::String) : Noir::PythonRequestKeys::Lookup
+      @request_key_lookups[path] ||= begin
+        values = nil.as(Hash(::String, ::String)?)
+        Noir::PythonRequestKeys::Lookup.new do |name|
+          exports = values
+          unless exports
+            exports = Noir::PythonSourceIndex.parse(source).request_key_strings
+            values = exports
+          end
+          exports[name]?
+        end
+      end
+    end
+
+    private def extract_request_params(body : ::String, method : ::String, request_expr : ::String = "request", *, constants : Noir::PythonRequestKeys::Globals? = nil) : Array(Param)
       return [] of Param unless body.includes?(request_expr)
       syntax = Noir::PythonSourceIndex.parse(body)
-      params = Noir::PythonRequestFields.extract(syntax, request_expr, REQUEST_TYPES)
+      params = Noir::PythonRequestFields.extract(syntax, request_expr, REQUEST_TYPES, constants: constants)
       {"json" => "json", "post" => "form"}.each do |name, type|
         next unless syntax.calls.any? { |call| call.receiver == request_expr && call.name == name }
         next if syntax.assignments.any? { |assignment| assignment.receiver == "#{request_expr}.#{name}()" }
