@@ -303,6 +303,11 @@ class Noir::PhpBlockParser
   def key_after(stop : Int32) : String?
     pos = skip_blank(stop, @size)
     return unless @m[pos]? == '[' && (close = close_of(pos))
+    after = skip_blank(close + 1, @size)
+    while @m[after]? == '[' && (nested = close_of(after))
+      after = skip_blank(nested + 1, @size)
+    end
+    return if @m[after]? == '=' && !@m[after + 1]?.in?('=', '>')
     static_literal(skip_blank(pos + 1, close)...trim_blank(pos + 1, close))
   end
 

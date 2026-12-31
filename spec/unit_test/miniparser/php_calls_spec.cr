@@ -254,3 +254,10 @@ describe "PHP complete receiver trivia" do
     parser.calls.first.receiver.should eq("\\Yii::$app->request")
   end
 end
+
+describe "PHP call-result subscript reads" do
+  it "ignores writes while keeping updates, comparisons and object dereferences" do
+    parser = Noir::PhpBlockParser.new(%q(f()['local'] = 1; g()['counter'] += 1; h()['parent']['child'] = 1; j()['object']->value = 1; k()['id'] === 1;), php_mode: true)
+    parser.calls.map { |call| parser.key_after(call.stop) }.should eq([nil, "counter", nil, "object", "id"])
+  end
+end
