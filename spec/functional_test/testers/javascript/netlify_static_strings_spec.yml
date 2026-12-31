@@ -1,0 +1,7 @@
+fixture: fixtures/javascript/netlify_static_strings/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "/api/items"
+    method: "GET"
+    params:
+      - {name: "x-id", type: "header"}

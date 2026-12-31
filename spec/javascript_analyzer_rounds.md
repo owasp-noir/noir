@@ -78,3 +78,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 69 | test(javascript): cover fastify static strings | fastify_static_strings functional checks passed |
 | 70 | test(javascript): cover fastify contract strings | fastify_contract_strings functional checks passed |
 | 71 | test(javascript): cover nextjs method strings | nextjs_method_strings functional checks passed |
+| 72 | test(javascript): cover netlify static strings | netlify_static_strings functional checks passed |
