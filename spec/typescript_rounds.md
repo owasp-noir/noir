@@ -52,3 +52,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 43 | validate DTO metadata wrapper provenance | Opaque wrappers cannot inherit input metadata from discarded arguments; 37 examples, 0 failures, 0 errors, 0 pending. |
 | 44 | scope inline DTO field keys to their module | Inline annotations resolve local constant and enum property keys; 38 examples, 0 failures, 0 errors, 0 pending. |
 | 45 | cache repeated DTO field expansion | Repeated deep DTO lookups allocate under 2 MiB with isolated results; 39 examples, 0 failures, 0 errors, 0 pending. |
+| 46 | reuse parsed inline DTO annotations | Known and opaque inline annotations share bounded parse caches; 40 examples, 0 failures, 0 errors, 0 pending. |

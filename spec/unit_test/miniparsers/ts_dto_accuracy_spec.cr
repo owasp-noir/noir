@@ -310,4 +310,17 @@ describe "TypeScript DTO accuracy" do
     1000.times { resolver.fields("D19", "dto.ts").not_nil!.size.should eq(80) }
     (GC.stats.total_bytes - before).should be < 2 * 1024 * 1024
   end
+
+  it "reuses parsed inline annotations including unresolved dictionary shapes" do
+    resolver = Noir::TsDtoResolver.new { |_| "interface Base { id: string }" }
+    type = "Pick<Base, 'id'>"
+    resolver.fields(type, "dto.ts").should eq(["id"])
+    resolver.field_metadata("Record<string, unknown>", "dto.ts").should be_empty
+    before = GC.stats.total_bytes
+    400.times do
+      resolver.field_metadata(type, "dto.ts").keys.should eq(["id"])
+      resolver.field_metadata("Record<string, unknown>", "dto.ts").should be_empty
+    end
+    (GC.stats.total_bytes - before).should be < 2 * 1024 * 1024
+  end
 end

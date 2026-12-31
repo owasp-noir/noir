@@ -12,6 +12,7 @@ module Noir
 
     CACHE_LIMIT = 512
 
+    @annotations = {} of Symbol => TsDtoModule::Shape?
     @field_cache = {} of Symbol => Array(String)?
     @modules = {} of String => TsDtoModule
     @mutex = Mutex.new
@@ -63,8 +64,12 @@ module Noir
     end
 
     private def annotation_shape(type : String, path : String) : TsDtoModule::Shape?
+      key = {path, type}
+      found, cached = @mutex.synchronize { {@annotations.has_key?(key), @annotations[key]?} }
+      return cached if found
       table = read_module(path)
-      TsDtoModule.parse("type Request = #{type}", "annotation.ts", table.literal_keys, type_names: table.type_names).declarations["Request"]?
+      shape = TsDtoModule.parse("type Request = #{type}", "annotation.ts", table.literal_keys, type_names: table.type_names).declarations["Request"]?
+      @mutex.synchronize { ExtractionResultCache.store_capped(@annotations, key, shape, CACHE_LIMIT) }
     end
 
     private def members_for_symbol(path : String, name : String, active : Set(Symbol), memo : Hash(Symbol, Hash(String, MemberOrigin)), factory : Bool = false) : Hash(String, MemberOrigin)?
