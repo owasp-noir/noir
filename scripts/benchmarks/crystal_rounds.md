@@ -19,3 +19,4 @@ Each round records a distinct change or regression investigation and its passing
 | 11 | Recognize multi-value fetch_all request reads. | 6 examples, 0 failures, 0 errors |
 | 12 | Support getter calls used by Lucky cookies and parameters. | 7 examples, 0 failures, 0 errors |
 | 13 | Support raw-cookie getters without consuming a fallback value as a key. | 8 examples, 0 failures, 0 errors |
+| 14 | Read literal symbol keys for typed framework parameter APIs. | 9 examples, 0 failures, 0 errors |

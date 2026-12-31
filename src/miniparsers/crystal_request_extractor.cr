@@ -5,7 +5,7 @@ module Noir::CrystalRequestExtractor
 
   record Access, name : String, kind : String
 
-  READ = /(\w+(?:\.\w+)*?)\s*(?:\[\s*|\.(?:fetch(?:_all)?|get(?:_raw)?)\s*\(\s*)(?:"([^"]+)"|'([^']+)')(?=\s*(?:\]|\)|,))/
+  READ = /(\w+(?:\.\w+)*?)\s*(?:\[\s*|\.(?:fetch(?:_all)?|get(?:_raw)?)\s*\(\s*)(?:"([^"]+)"|'([^']+)'|:(\w+))(?=\s*(?:\]|\)|,))/
 
   # The adapter supplies its exact request accessors and parameter kinds.
   def extract(source : String, accessors : Hash(String, String)) : Array(Access)
@@ -13,7 +13,7 @@ module Noir::CrystalRequestExtractor
     source.scan(READ) do |match|
       next unless kind = accessors[match[1]]?
       next unless CrystalLexer.code_position?(source, match.byte_begin(1))
-      result << Access.new(match[2]? || match[3], kind)
+      result << Access.new(match[2]? || match[3]? || match[4], kind)
     end
     result
   end

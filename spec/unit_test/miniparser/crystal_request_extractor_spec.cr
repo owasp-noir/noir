@@ -57,3 +57,10 @@ describe "Crystal accuracy regressions" do
     reads.map(&.name).should eq ["session"]
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "extracts symbol keys without colon prefixes" do
+    reads = Noir::CrystalRequestExtractor.extract(%q(params.get(:user_id)), {"params" => "query"})
+    reads.map(&.name).should eq ["user_id"]
+  end
+end
