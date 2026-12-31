@@ -40,3 +40,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 31 | resolve scalar DTO type aliases | Aliased scalar and array schemas resolve with bounded recursion; 25 examples, 0 failures, 0 errors, 0 pending. |
 | 32 | parse complex DTO array schemas with AST | Readonly, parenthesized, and spaced array annotations retain items; 26 examples, 0 failures, 0 errors, 0 pending. |
 | 33 | retain literal DTO scalar schemas | String, numeric, boolean, and aliased literal constraints; 27 examples, 0 failures, 0 errors, 0 pending. |
+| 34 | retain nullable DTO union schemas | Finite unions, widened alternatives, and unknown members stay distinct; 28 examples, 0 failures, 0 errors, 0 pending. |

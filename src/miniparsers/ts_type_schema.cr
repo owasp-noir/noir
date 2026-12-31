@@ -41,6 +41,8 @@ module Noir::TsTypeSchema
       when "number", "unary_expression"
         number = numeric_literal(Noir::TreeSitter.node_text(value, source)) || return
         ParamSchema.new(number.is_a?(Int64) ? "integer" : "number", enum_values: [number] of ParamSchema::Scalar)
+      when "null"
+        ParamSchema.new("null", nullable: true)
       when "true", "false"
         ParamSchema.new("boolean", enum_values: [Noir::TreeSitter.node_type(value) == "true"] of ParamSchema::Scalar)
       end
@@ -51,6 +53,20 @@ module Noir::TsTypeSchema
       resolve.call(Noir::TreeSitter.node_text(node, source))
     when "parenthesized_type", "readonly_type"
       Noir::TreeSitter.first_named_arg(node).try { |child| read(child, source, shadows, depth + 1, &resolve) }
+    when "union_type"
+      choices = [] of ParamSchema
+      nullable = false
+      Noir::TreeSitter.each_named_arg(node) do |part|
+        next if Noir::TreeSitter.node_text(part, source) == "undefined"
+        schema = read(part, source, shadows, depth + 1, &resolve) || return
+        nullable ||= schema.nullable == true || schema.data_type == "null"
+        choices << schema unless schema.data_type == "null"
+      end
+      return ParamSchema.new("null", nullable: true) if choices.empty? && nullable
+      return if choices.empty?
+      kinds = choices.flat_map { |choice| choice.types || [choice.data_type] }.uniq!
+      values = choices.all?(&.enum_values) ? choices.flat_map { |choice| choice.enum_values || [] of ParamSchema::Scalar }.uniq! : nil
+      ParamSchema.new(kinds.first, types: kinds.size > 1 ? kinds : nil, enum_values: values, nullable: nullable ? true : nil)
     when "array_type"
       item = Noir::TreeSitter.first_named_arg(node) || return
       ParamSchema.new("array", items: read(item, source, shadows, depth + 1, &resolve))

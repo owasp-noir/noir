@@ -196,4 +196,14 @@ describe "TypeScript DTO accuracy" do
     metadata["hex"][0].not_nil!.enum_values.should eq([16_i64])
     metadata["enabled"][0].not_nil!.enum_values.should eq([false])
   end
+
+  it "preserves nullable literal unions and widens unconstrained alternatives" do
+    source = %q(class Input { state: 'a' | 'b' | null; widened: 'x' | string; mixed: string | number; unknown: 'x' | External })
+    metadata = Noir::TsDtoResolver.new { |_| source }.field_metadata("Input", "dto.ts")
+    metadata["state"][0].not_nil!.enum_values.should eq(%w[a b])
+    metadata["state"][0].not_nil!.nullable.should be_true
+    metadata["widened"][0].not_nil!.enum_values.should be_nil
+    metadata["mixed"][0].not_nil!.types.should eq(%w[string number])
+    metadata["unknown"][0].should be_nil
+  end
 end

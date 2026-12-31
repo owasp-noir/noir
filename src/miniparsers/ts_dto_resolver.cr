@@ -46,10 +46,8 @@ module Noir
     private def member_schema(type : String?, path : String, depth : Int32 = 0) : ParamSchema?
       return if !type || depth > 8
       type = type.strip
-      item = type.rchop?("[]")
-      return ParamSchema.new("array", items: member_schema(item, path, depth + 1)) if item
       return ParamSchema.new(type) if type.in?("number", "string", "boolean")
-      if !type.matches?(TYPE_NAME) || type.in?("true", "false")
+      if !type.matches?(TYPE_NAME) || type.in?("true", "false", "null")
         return TsTypeSchema.parse(type, read_module(path).type_names) { |name| member_schema(name, path, depth + 1) }
       end
       file, name = local_symbol(path, type, Set(Symbol).new) || return
