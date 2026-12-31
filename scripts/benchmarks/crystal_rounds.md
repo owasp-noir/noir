@@ -69,3 +69,4 @@ Each round records a distinct change or regression investigation and its passing
 | 61 | Resolve quote-safe literal route constants and leave interpolated constant expressions unresolved. | 49 examples, 0 failures, 0 errors |
 | 62 | Support get(PATH) and re-quote resolved constant values without corrupting embedded delimiters. | 50 examples, 0 failures, 0 errors |
 | 63 | Drop constants reassigned to unresolved expressions instead of reporting their stale literal path. | 51 examples, 0 failures, 0 errors |
+| 64 | Support quoted symbols with punctuation without deleting embedded colons. | 52 examples, 0 failures, 0 errors |

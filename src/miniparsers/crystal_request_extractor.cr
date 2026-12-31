@@ -5,7 +5,7 @@ module Noir::CrystalRequestExtractor
 
   record Access, name : String, kind : String
 
-  READ = /(?<![\w.@:$])(\w+(?:\.\w+)*?)\s*(?:\[\s*|\.(?:fetch(?:_all)?|get(?:_raw)?|has_key\?)\s*\(\s*)(?:"((?:[^"\\]++|\\.)+)"|'((?:[^'\\]++|\\.)+)'|:(\w+))(?=\s*(?:\]|\)|,))/
+  READ = /(?<![\w.@:$])(\w+(?:\.\w+)*?)\s*(?:\[\s*|\.(?:fetch(?:_all)?|get(?:_raw)?|has_key\?)\s*\(\s*)(?::?"((?:[^"\\]++|\\.)+)"|'((?:[^'\\]++|\\.)+)'|:(\w+))(?=\s*(?:\]|\)|,))/
 
   # The adapter supplies its exact request accessors and parameter kinds.
   def extract(source : String, accessors : Hash(String, String)) : Array(Access)

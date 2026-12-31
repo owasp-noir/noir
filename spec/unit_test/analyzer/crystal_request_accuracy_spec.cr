@@ -467,3 +467,11 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "reads quoted symbol keys without stripping their punctuation" do
+    analyzer = Analyzer::Crystal::Lucky.new(create_test_options)
+    params = analyzer.line_to_params(%q(params.get(:"user-id") + params.get(:"scope:name")))
+    params.map(&.name).should eq ["user-id", "scope:name"]
+  end
+end
