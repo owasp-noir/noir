@@ -6,6 +6,15 @@ private def static_js_config(source : String, keys = ["path"])
 end
 
 describe "JavaScript static configs" do
+  it "distinguishes final routing strings from values preceding unknown overrides" do
+    config = static_js_config("const c = { path: '/old', ...runtime, method: 'GET' };")
+    config.string("path").should eq("/old")
+    config.resolved_string("path").should be_nil
+    config.resolved_string("method").should eq("GET")
+    config = static_js_config("const c = { ...runtime, path: '/final' };")
+    config.resolved_string("path").should eq("/final")
+  end
+
   it "keeps duplicate requirements and repeated property definitions exact" do
     source = "const c = { path: '/old', path: '/items', method: 'GET' };"
     config = static_js_config(source, ["path", "path", "method"])

@@ -70,6 +70,13 @@ module Noir
         value.is_a?(String) ? value : nil
       end
 
+      # Routing needs a complete final value. A later spread or unknown key
+      # can replace an earlier literal even though it remains useful evidence.
+      def resolved_string(key : String) : String?
+        return if @data.is_a?(ObjectLiteral) && @data.as(ObjectLiteral).uncertain?(key)
+        string(key)
+      end
+
       def bool(key : String) : Bool?
         value = @data[key]?
         value.is_a?(Bool) ? value : nil
