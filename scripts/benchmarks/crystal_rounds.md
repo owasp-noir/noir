@@ -86,3 +86,5 @@ Each round records a distinct change or regression investigation and its passing
 | 78 | Add identical-workload timing/allocation benchmarks and a generous guard against quadratic candidate scans. | 66 examples, 0 failures, 0 errors |
 | 79 | Verify slash regex classes cannot leak their state into a following percent string or route. | 20 examples, 0 failures, 0 errors |
 | 80 | Verify byte-safe nested shard ownership, spec exclusion and Unicode request keys together. | 67 examples, 0 failures, 0 errors |
+
+Follow-up code review fixed paired regex/tab boundaries, consecutive `end` tokens, raw-cookie expectations and repeated heredoc masking, and reduced temporary allocations. Final source validation and full benchmark samples are in [crystal_results.md](crystal_results.md).
