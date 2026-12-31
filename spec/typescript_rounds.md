@@ -63,3 +63,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 54 | collect wide DTO schema fields in one pass | A 1200-field DTO shape allocates under 2 MiB in source order; 48 examples, 0 failures, 0 errors, 0 pending. |
 | 55 | compose DTO schema extensions | Extend and safeExtend accept named and projected field maps; 49 examples, 0 failures, 0 errors, 0 pending. |
 | 56 | combine DTO schema merge operands | Merge, intersection, and alternative chains contribute unique input keys; 50 examples, 0 failures, 0 errors, 0 pending. |
+| 57 | resolve DTO schema union constructors | Named tuples and intersection constructors contribute object variants; 51 examples, 0 failures, 0 errors, 0 pending. |

@@ -419,4 +419,11 @@ describe "TypeScript DTO accuracy" do
     resolver.fields("Input", "dto.ts").should eq(%w[active legacy id name])
     resolver.fields("Base", "dto.ts").should eq(["id"])
   end
+
+  it "reads DTO union tuples and intersection constructors" do
+    source = "const A = z.object({ kind: s, a: s }); const B = z.object({ kind: s, b: s }); const members = [A, B] as const; const Input = z.discriminatedUnion('kind', members); const Both = z.intersection(A, B);"
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Input", "dto.ts").should eq(%w[kind a b])
+    resolver.fields("Both", "dto.ts").should eq(%w[kind a b])
+  end
 end

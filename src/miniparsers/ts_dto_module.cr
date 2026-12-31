@@ -493,13 +493,16 @@ module Noir
         end
       end
 
-      private def static_object(node : Node, depth : Int32 = 0) : Node?
+      private def static_value(node : Node, depth : Int32 = 0) : Node?
         return if depth > 32
         node = TreeSitter.unwrap_expression(node)
-        return node if TreeSitter.node_type(node) == "object"
-        if TreeSitter.node_type(node) == "identifier"
-          @values[text(node)]?.try { |value| static_object(value, depth + 1) }
-        end
+        return node unless TreeSitter.node_type(node) == "identifier"
+        @values[text(node)]?.try { |value| static_value(value, depth + 1) }
+      end
+
+      private def static_object(node : Node) : Node?
+        value = static_value(node) || return
+        value if TreeSitter.node_type(value) == "object"
       end
 
       private def object_keys(obj : Node, depth : Int32 = 0) : Array(String)?
@@ -638,7 +641,7 @@ module Noir
           mapped = mapped_callee(callee)
           if !mapped && (receiver = TreeSitter.field(callee, "object"))
             property = field_text(callee, "property") || return
-            return schema_method(receiver, property, args.first?, depth + 1)
+            return schema_method(receiver, property, args, depth + 1)
           end
           name = mapped || text(callee)
           arg = args.first? || return
@@ -738,8 +741,22 @@ module Noir
         end
       end
 
-      private def schema_method(receiver : Node, property : String, arg : Node?, depth : Int32) : Shape?
+      private def schema_method(receiver : Node, property : String, args : Array(Node), depth : Int32) : Shape?
+        arg = args.first?
         case property
+        when "union", "discriminatedUnion", "intersection"
+          return unless text(receiver) == "z"
+          if property == "intersection"
+            return unless args.size == 2
+            first = expression(args[0], depth + 1) || return
+            other = expression(args[1], depth + 1) || return
+            return first + other
+          end
+          tuple = (property == "discriminatedUnion" ? args[1]? : arg).try { |value| static_value(value) } || return
+          return unless TreeSitter.node_type(tuple) == "array"
+          shape = Shape.new
+          TreeSitter.each_named_arg(tuple) { |item| shape += expression(item, depth + 1) || return }
+          shape
         when "object", "strictObject", "looseObject"
           return unless text(receiver) == "z" && arg
           raw_shape(arg)
