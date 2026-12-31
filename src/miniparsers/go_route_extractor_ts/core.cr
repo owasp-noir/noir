@@ -3537,6 +3537,9 @@ module Noir
           end
         end
         operation = call_basename(function, source)
+        if operation == "string"
+          return builtin_string_call(function, args, source, values, depth)
+        end
         if package = path_library(function, source, operation)
           return path_call(package, operation, args, source, values, depth)
         end

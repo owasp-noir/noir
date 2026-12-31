@@ -76,3 +76,27 @@ describe "Go static string operations" do
     end
   end
 end
+
+describe "Go static path and scalar helpers" do
+  [
+    {31, "reads a basename after trailing slashes", %q(path.Base("/api/items///")), "items"},
+    {32, "cleans a directory name", %q(path.Dir("/api/../v1/items")), "/v1"},
+    {33, "reads only the last extension", %q(path.Ext("/v1/items.tar.gz")), ".gz"},
+    {34, "retains the root basename", %q(path.Base("///")), "/"},
+    {35, "treats a dotfile as an extension", %q(path.Ext("/api/.env")), ".env"},
+    {36, "escapes path segments using Go reserved characters", %q(url.PathEscape("a/b c+@:&=$,;?")), "a%2Fb%20c+@:&=$%2C%3B%3F"},
+    {37, "escapes query components including plus signs", %q(url.QueryEscape("a b+c/é")), "a+b%2Bc%2F%C3%A9"},
+    {38, "formats integer versions", %q(strconv.Itoa(42)), "42"},
+    {39, "formats integers in an explicit base", %q(strconv.FormatInt(255, 16)), "ff"},
+    {40, "keeps the full unsigned range", %q(strconv.FormatUint(18446744073709551615, 16)), "ffffffffffffffff"},
+    {41, "formats signed integer versions", %q(strconv.Itoa(-42)), "-42"},
+    {42, "unwraps a builtin string conversion", %q(string("/api")), "/api"},
+    {43, "converts an integer code point to a string", %q(string(0x754c)), "界"},
+    {44, "converts a literal byte slice", %q(string([]byte{47, 97, 112, 105})), "/api"},
+    {45, "rejects invalid numeric formatting bases", %q(strconv.FormatInt(42, 1)), nil},
+  ].each do |round, description, expression, expected|
+    it "round #{round} #{description}" do
+      static_path_value(expression).should eq(expected)
+    end
+  end
+end

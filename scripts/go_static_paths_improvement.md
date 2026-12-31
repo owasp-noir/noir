@@ -12,5 +12,7 @@ These controlled cases do not estimate precision or recall on arbitrary projects
 
 | 11–30 | Unicode trimming, bounded repetition and replacement, slice joins | Pending replay | 20/20 pass |
 
+| 31–45 | Path components, URL escaping, scalar conversions | Pending replay | 15/15 pass |
+
 The first group fixes four false static values and two missed static values.
 Full validation, benchmark results and review findings are recorded after all rounds.
