@@ -10,6 +10,7 @@ module Noir::CrystalRequestExtractor
   # The adapter supplies its exact request accessors and parameter kinds.
   def extract(source : String, accessors : Hash(String, String)) : Array(Access)
     result = [] of Access
+    return result unless source.includes?('"') || source.includes?('\'') || source.includes?(':')
     source.scan(READ) do |match|
       next unless kind = accessors[match[1]]?
       next unless CrystalLexer.code_position?(source, match.byte_begin(1))

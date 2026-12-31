@@ -99,3 +99,10 @@ describe "Crystal accuracy regressions" do
     reads.map(&.name).should eq ["preview"]
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "skips key-free expressions and rejects dynamic subscripts" do
+    Noir::CrystalRequestExtractor.extract("params.query[name]", {"params.query" => "query"}).should be_empty
+    Noir::CrystalRequestExtractor.extract(%q(params.query["prefix" + name]), {"params.query" => "query"}).should be_empty
+  end
+end
