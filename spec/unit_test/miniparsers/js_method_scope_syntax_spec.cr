@@ -1,0 +1,18 @@
+require "spec"
+require "../../../src/miniparsers/js_request_method_scope"
+require "../../../src/miniparsers/js_request_fields"
+
+private def method_scope_keys(body : String)
+  source = "export default function handler(req, res) { #{body} }"
+  Noir::JSRequestMethodScope.new(source, ["GET", "POST"]).sources("handler.ts")
+    .transform_values { |text| Noir::JSRequestFields.new(text).map(&.name) }
+end
+
+describe "JavaScript method scope syntax" do
+  it "decodes static template and escaped method tests and switch labels" do
+    method_scope_keys(%q(if (req.method === `P\x4fST`) { req.query.post; } else { req.query.get; }))
+      .should eq({"GET" => ["get"], "POST" => ["post"]})
+    method_scope_keys(%q(switch (req.method) { case `G\x45T`: req.query.get; break; case 'POST': req.query.post; break; }))
+      .should eq({"GET" => ["get"], "POST" => ["post"]})
+  end
+end

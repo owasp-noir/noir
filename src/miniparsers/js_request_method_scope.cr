@@ -1,4 +1,5 @@
 require "../ext/tree_sitter/tree_sitter"
+require "./js_static_string"
 
 module Noir
   # The request reads reachable in a Pages Router default handler. Keep the
@@ -163,8 +164,8 @@ module Noir
       return unless text(op).in?("===", "==")
       left = TS.field(node, "left") || return
       right = TS.field(node, "right") || return
-      return unless @method_refs.includes?(text(left)) && TS.node_type(right) == "string"
-      TS.decode_string_literal(right, @source)
+      return unless @method_refs.includes?(text(left))
+      JSStaticString.value(right, @source)
     end
 
     private def read_if(node : Node, method : String) : Nil
@@ -199,7 +200,8 @@ module Noir
       cases = [] of Tuple(Node, String?, Bool)
       TS.each_named_arg(body) do |arm|
         label = TS.field(arm, "value")
-        return if label && TS.node_type(label) != "string"
+        label_value = label.try { |key| JSStaticString.value(key, @source) }
+        return if label && !label_value
         last = nil.as(Node?)
         TS.each_named_arg(arm) do |child|
           # A function declared directly in one arm can be called by another.
@@ -210,7 +212,7 @@ module Noir
           TS.each_named_arg(last) { |child| last = child }
         end
         stops = last.try { |tail| TS.node_type(tail).in?("return_statement", "throw_statement", "break_statement") }
-        cases << {arm, label.try { |key| TS.decode_string_literal(key, @source) }, !!stops}
+        cases << {arm, label_value, !!stops}
       end
       @methods.each do |method|
         entry = cases.index { |(_, label, _)| label == method } || cases.index { |(_, label, _)| label.nil? }
