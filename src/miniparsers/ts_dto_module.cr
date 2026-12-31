@@ -754,6 +754,10 @@ module Noir
           # zod-class declares class members in the object passed to Z.class.
           return unless text(receiver) == "Z" && arg
           raw_shape(arg)
+        when "merge", "and", "or"
+          other = arg.try { |value| expression(value, depth + 1) } || return
+          base = expression(receiver, depth) || return
+          base + other
         when "extend", "safeExtend"
           extra = arg.try { |obj| raw_shape(obj) } || return
           base = expression(receiver, depth) || return

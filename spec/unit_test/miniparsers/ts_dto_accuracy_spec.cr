@@ -412,4 +412,11 @@ describe "TypeScript DTO accuracy" do
     dynamic = "const Base = z.object({ id: s }); const Input = Base.extend(runtime())"
     Noir::TsDtoResolver.new { |_| dynamic }.fields("Input", "dto.ts").should be_nil
   end
+
+  it "combines keys of merged, intersected, and alternative DTO schemas" do
+    source = "const Base = z.object({ id: s }); const Other = z.object({ id: s, name: s }); const Input = Base.merge(Other).and(z.object({ active: s })).or(z.object({ legacy: s }));"
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Input", "dto.ts").should eq(%w[active legacy id name])
+    resolver.fields("Base", "dto.ts").should eq(["id"])
+  end
 end
