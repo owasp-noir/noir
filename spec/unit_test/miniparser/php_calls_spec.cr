@@ -223,3 +223,12 @@ describe "PHP call boundary regressions" do
     parser.fields(0...parser.lexer.masked.size).should eq({"verb" => "POST"})
   end
 end
+
+describe "PHP call boundary regressions" do
+  it "keeps only fields established after an unknown key or spread" do
+    parser = Noir::PhpBlockParser.new(%q(f(['url' => '/stale', ...$options, 'verb' => 'GET'], ['url' => '/old', $key => '/unknown', 'url' => '/sure'])), php_mode: true)
+    call = parser.calls.first
+    parser.fields(call.args[0].value).should eq({"verb" => "GET"})
+    parser.fields(call.args[1].value).should eq({"url" => "/sure"})
+  end
+end

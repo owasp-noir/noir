@@ -178,7 +178,12 @@ class Noir::PhpBlockParser
   def fields(span : Span?) : Hash(String, String)
     result = {} of String => String
     entries(span).each do |entry|
-      key = static_literal(entry.key) || next
+      key = static_literal(entry.key)
+      unless key
+        # An unknown named key or spread may overwrite any earlier field.
+        result.clear if entry.key || text(entry.value).starts_with?("...")
+        next
+      end
       if value = static_literal(entry.value)
         result[key] = value
       else
