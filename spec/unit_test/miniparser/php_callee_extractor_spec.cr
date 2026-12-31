@@ -148,3 +148,10 @@ describe "PHP callee accuracy regressions" do
     Noir::PhpCalleeExtractor.callees_for_body(source, "index.php", 1).map(&.[0]).should eq(["검색Handler", "서비스::실행", "$요청->조회"])
   end
 end
+
+describe "PHP callee accuracy regressions" do
+  it "distinguishes callable references from unpacked invocations" do
+    source = "helper(...);\n$service->run(/* args */ ... );\nHandler::show(...);\nhelper(...$args);"
+    Noir::PhpCalleeExtractor.callees_for_body(source, "index.php", 1).map(&.[0]).should eq(["helper"])
+  end
+end

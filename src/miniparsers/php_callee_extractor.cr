@@ -59,6 +59,7 @@ module Noir::PhpCalleeExtractor
 
     if line.includes?("::") || line.includes?("->")
       line.scan(CLASS_PROPERTY_CALL_REGEX) do |match|
+        next if callable_reference?(line, match.byte_end(0))
         name = normalize_call(match[1])
         next if skip_callee?(name)
 
@@ -67,6 +68,7 @@ module Noir::PhpCalleeExtractor
 
       if line.includes?("->")
         line.scan(OBJECT_CALL_REGEX) do |match|
+          next if callable_reference?(line, match.byte_end(0))
           name = normalize_call(match[1])
           next if skip_callee?(name)
 
@@ -76,6 +78,7 @@ module Noir::PhpCalleeExtractor
 
       if line.includes?("::")
         line.scan(STATIC_CALL_REGEX) do |match|
+          next if callable_reference?(line, match.byte_end(0))
           name = normalize_call(match[1])
           next if skip_callee?(name)
 
@@ -85,6 +88,7 @@ module Noir::PhpCalleeExtractor
 
       if line.includes?("->")
         line.scan(/(?:\A\s*|\)\s*)->\s*([A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*)\s*\(/) do |match|
+          next if callable_reference?(line, match.byte_end(0))
           method = match[1]
           chained = "->#{method}"
           next if skip_callee?(method)
@@ -96,12 +100,26 @@ module Noir::PhpCalleeExtractor
     end
 
     line.scan(BARE_CALL_REGEX) do |match|
+      next if callable_reference?(line, match.byte_end(0))
       name = match[1]
       next if declaration_name?(line, match.begin(1))
       next if skip_callee?(name)
 
       entries << {name, file_path, line_number}
     end
+  end
+
+  private def callable_reference?(line : String, pos : Int32) : Bool
+    bytes = line.to_slice
+    while pos < bytes.size && bytes[pos].unsafe_chr.ascii_whitespace?
+      pos += 1
+    end
+    return false unless bytes[pos]? == 46 && bytes[pos + 1]? == 46 && bytes[pos + 2]? == 46
+    pos += 3
+    while pos < bytes.size && bytes[pos].unsafe_chr.ascii_whitespace?
+      pos += 1
+    end
+    bytes[pos]? == 41
   end
 
   private def declaration_name?(line : String, name_start : Int32?) : Bool
