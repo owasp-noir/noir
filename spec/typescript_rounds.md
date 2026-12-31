@@ -79,3 +79,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 70 | reject mutable contract schema aliases | Contract input schemas follow the same immutable binding rule as paths; 1 examples, 0 failures, 0 errors, 0 pending. |
 | 71 | normalize contract path parameter names | Optional, constrained, composite, and catch-all slots stay out of query inputs; 2 examples, 0 failures, 0 errors, 0 pending. |
 | 72 | reuse contract path slot lookups | Repeated field batches reuse path slots and path setters invalidate the cache; 3 examples, 0 failures, 0 errors, 0 pending. |
+| 73 | exclude inferred DTO callback properties | Generator values and constructor callback defaults are behavior rather than input data; 64 examples, 0 failures, 0 errors, 0 pending. |

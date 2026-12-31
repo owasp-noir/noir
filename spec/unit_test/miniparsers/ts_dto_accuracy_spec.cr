@@ -518,4 +518,9 @@ describe "TypeScript DTO accuracy" do
     factory = "type T = string; const make = <T>() => { class Page { value: T } return Page; }; class Input extends make<number>() {}"
     Noir::TsDtoResolver.new { |_| factory }.field_metadata("Input", "dto.ts")["value"][0].should be_nil
   end
+
+  it "excludes generator fields and inferred constructor callbacks" do
+    source = "class Input { generator = function* () { yield 1 }; own: string; constructor(public callback = () => 1, public value = 42) {} }"
+    Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(%w[own value])
+  end
 end

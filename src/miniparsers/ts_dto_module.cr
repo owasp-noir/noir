@@ -440,7 +440,7 @@ module Noir
           type = TreeSitter.field(member, "type").try { |ann| TreeSitter.first_named_arg(ann) }
           value = TreeSitter.field(member, "value")
           next if type && callable_type?(type)
-          next if value && {"arrow_function", "function_expression"}.includes?(TreeSitter.node_type(TreeSitter.unwrap_expression(value)))
+          next if value && function_value?(value)
           key = TreeSitter.field(member, "name") || next
           next if TreeSitter.node_type(key) == "private_property_identifier"
           name = property_name(key) || return
@@ -484,6 +484,10 @@ module Noir
         {name, value.try { |arg| text(arg).gsub(/\s*\.\s*/, ".") }}
       end
 
+      private def function_value?(node : Node) : Bool
+        TreeSitter.node_type(TreeSitter.unwrap_expression(node)).in?("arrow_function", "function_expression", "generator_function")
+      end
+
       private def callable_type?(node : Node, depth : Int32 = 0) : Bool
         return false if depth > 32
         case TreeSitter.node_type(node)
@@ -519,6 +523,8 @@ module Noir
           name = text(pattern)
           type = TreeSitter.field(param, "type").try { |ann| TreeSitter.first_named_arg(ann) }
           next if type && callable_type?(type)
+          value = TreeSitter.field(param, "value")
+          next if value && function_value?(value)
           shape.fields << name
           required = TreeSitter.node_type(param) == "optional_parameter" ? false : nil
           shape.members[name] = Member.new(type.try { |item| text(item) }, required, nil, @type_parameters.empty? ? nil : @type_parameters)
