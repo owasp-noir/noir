@@ -91,4 +91,12 @@ describe "TypeScript DTO accuracy" do
     resolver.fields("Base", "dto.ts").should eq(%w[id name secret])
     resolver.fields("Omit<Base, never>", "dto.ts").should eq(%w[id name secret])
   end
+
+  it "expands finite Record keys while keeping dictionaries opaque" do
+    source = %q(type Input = Record<'query' | 'sort', string>;)
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Input", "dto.ts").should eq(%w[query sort])
+    resolver.field_metadata("Input", "dto.ts")["query"][0].not_nil!.data_type.should eq("string")
+    resolver.fields("Record<string, unknown>", "dto.ts").should be_nil
+  end
 end

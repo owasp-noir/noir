@@ -489,6 +489,15 @@ module Noir
         name = TreeSitter.field(node, "name") || return
         key = text(name)
         unless @table.type_names.includes?(key)
+          if key == "Record"
+            args = TreeSitter.field(node, "type_arguments") || return
+            parts = [] of Node
+            TreeSitter.each_named_arg(args) { |part| parts << part }
+            return unless parts.size == 2
+            keys = type_keys(parts[0], depth + 1) || return
+            members = keys.to_h { |field_key| {field_key, Member.new(text(parts[1]), nil, nil)} }
+            return Shape.new(keys, members: members)
+          end
           if key.in?("Pick", "Omit")
             args = TreeSitter.field(node, "type_arguments") || return
             parts = [] of Node
