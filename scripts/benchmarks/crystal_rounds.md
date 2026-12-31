@@ -72,3 +72,4 @@ Each round records a distinct change or regression investigation and its passing
 | 64 | Support quoted symbols with punctuation without deleting embedded colons. | 52 examples, 0 failures, 0 errors |
 | 65 | Skip declaration regexes on ordinary body lines and reject method candidates without block boundaries early. | 53 examples, 0 failures, 0 errors |
 | 66 | Keep batched scans for dense expressions and avoid offset/flag arrays for the common single-candidate case. | 54 examples, 0 failures, 0 errors |
+| 67 | Apply the shared multiline lexer to direct callee extraction while preserving physical source rows. | 69 examples, 0 failures, 0 errors |
