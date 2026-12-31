@@ -58,8 +58,7 @@ module Analyzer::Crystal
           last_endpoints = line_endpoints
         end
 
-        param = line_to_param(stripped)
-        unless param.name.empty?
+        line_to_params(stripped).each do |param|
           last_endpoints.each(&.push_param(param))
         end
       end
@@ -89,31 +88,19 @@ module Analyzer::Crystal
       lines.map { |line| line.includes?(".request.") ? line.gsub(receiver, "context.request.") : line }
     end
 
+    HTTP_REQUEST_ACCESSORS = {
+      "context.request.query_params" => "query",
+      "context.request.form_params"  => "form",
+      "context.request.headers"      => "header",
+      "context.request.cookies"      => "cookie",
+    }
+
+    def line_to_params(content : String) : Array(Param)
+      crystal_request_params(content, HTTP_REQUEST_ACCESSORS)
+    end
+
     def line_to_param(content : String) : Param
-      content = Noir::CrystalCalleeExtractor.strip_comment(content)
-
-      # HTTP::Server param accessors all live under `context.request.`;
-      # skip four PCRE2 scans when the prefix is absent.
-      return Param.new("", "", "") unless content.includes?("context.request.")
-
-      if content.includes?("query_params") && (match = content.match(/context\.request\.query_params\[[^\]]*["']([^"'\]]+)["']/)) &&
-         crystal_code_position?(content, match.byte_begin(0))
-        return Param.new(match[1], "", "query")
-      end
-      if content.includes?("form_params") && (match = content.match(/context\.request\.form_params\[[^\]]*["']([^"'\]]+)["']/)) &&
-         crystal_code_position?(content, match.byte_begin(0))
-        return Param.new(match[1], "", "form")
-      end
-      if content.includes?("headers") && (match = content.match(/context\.request\.headers\[[^\]]*["']([^"'\]]+)["']/)) &&
-         crystal_code_position?(content, match.byte_begin(0))
-        return Param.new(match[1], "", "header")
-      end
-      if content.includes?("cookies") && (match = content.match(/context\.request\.cookies\[[^\]]*["']([^"'\]]+)["']/)) &&
-         crystal_code_position?(content, match.byte_begin(0))
-        return Param.new(match[1], "", "cookie")
-      end
-
-      Param.new("", "", "")
+      line_to_params(content).first? || Param.new("", "", "")
     end
 
     # `in_path_case` is only used to gate the unconditional `when` matcher.

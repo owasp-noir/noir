@@ -47,3 +47,13 @@ describe "Crystal accuracy regressions" do
     params.map { |p| {p.name, p.param_type} }.should eq [{"user_id", "path"}, {"user_id", "query"}, {"sid", "cookie"}]
   end
 end
+
+require "../../../src/analyzer/analyzers/crystal/http"
+
+describe "Crystal accuracy regressions" do
+  it "rejects nested computed HTTP keys and reads all literal inputs" do
+    analyzer = Analyzer::Crystal::Http.new(create_test_options)
+    params = analyzer.line_to_params(%q(context.request.query_params[keys["fake"]] + context.request.headers["X-Key"] + context.request.cookies["sid"]))
+    params.map { |p| {p.name, p.param_type} }.should eq [{"X-Key", "header"}, {"sid", "cookie"}]
+  end
+end

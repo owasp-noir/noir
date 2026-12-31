@@ -41,3 +41,4 @@ Each round records a distinct change or regression investigation and its passing
 | 33 | Replace split-based Amber extraction with exact executable accessor matches. | 22 examples, 0 failures, 0 errors |
 | 34 | Read all Grip keys with lexical boundaries, whitespace support and exact receiver checks. | 23 examples, 0 failures, 0 errors |
 | 35 | Read all Lucky inputs while keeping route-bound path getters distinct from query reads. | 24 examples, 0 failures, 0 errors |
+| 36 | Prevent inner expression strings from becoming request keys and retain multiple real reads. | 25 examples, 0 failures, 0 errors |
