@@ -358,7 +358,13 @@ class Noir::PhpBlockParser
           break if first == last
           start = first
         end
-        receiver = text(start...receiver_end)
+        receiver = if (start...receiver_end).any? { |pos| @m[pos].ascii_whitespace? }
+                     String.build(receiver_end - start) do |io|
+                       (start...receiver_end).each { |pos| io << @m[pos] unless @m[pos].ascii_whitespace? }
+                     end
+                   else
+                     text(start...receiver_end)
+                   end
       else
         next if keyword_boundary?(start) && NON_CALLS.includes?(name.downcase)
         # A declaration may return by reference: function &name(...).

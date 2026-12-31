@@ -247,3 +247,10 @@ describe "PHP input expression regressions" do
     parser.static_literal(parser.lexer.masked.size...parser.lexer.masked.size).should be_nil
   end
 end
+
+describe "PHP complete receiver trivia" do
+  it "canonicalizes comments and spacing within property receivers" do
+    parser = Noir::PhpBlockParser.new(%q(\Yii /* framework */ :: $app -> request /* accessor */ -> get('page')), php_mode: true)
+    parser.calls.first.receiver.should eq("\\Yii::$app->request")
+  end
+end
