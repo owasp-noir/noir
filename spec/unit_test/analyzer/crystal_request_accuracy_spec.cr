@@ -250,3 +250,14 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "does not select an arbitrary ambiguous Marten submap" do
+    with_crystal_accuracy_project({
+      "routes.cr" => %(module A\n ROUTES = Marten::Routing::Map.draw do\n path "/a", AHandler\n end\nend\nmodule B\n ROUTES = Marten::Routing::Map.draw do\n path "/b", BHandler\n end\nend\nMarten.routes.draw do\n path "/unknown", ROUTES\nend),
+    }) do |base|
+      endpoints = Analyzer::Crystal::Marten.new(crystal_accuracy_options(base)).analyze
+      endpoints.map(&.url).sort.should eq ["/a", "/b"]
+    end
+  end
+end

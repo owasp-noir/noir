@@ -180,7 +180,7 @@ module Analyzer::Crystal
         if target = resolve_map(entry.target, named_maps, map.project)
           walk_map(target, Noir::URLPath.join(prefix, entry.path), named_maps, visiting)
         else
-          emit_leaf(entry, prefix)
+          emit_leaf(entry, prefix) unless ambiguous_map_reference?(entry.target, named_maps, map.project)
         end
       end
     end
@@ -188,7 +188,18 @@ module Analyzer::Crystal
     private def resolve_map(target : String,
                             named_maps : Hash(Tuple(String, String), MartenRouteMap), project : String) : MartenRouteMap?
       normalized = normalize_absolute_crystal_const(target)
-      named_maps[{project, normalized}]? || named_maps.values.find { |map| map.project == project && map.fqn.ends_with?("::#{normalized}") }
+      if exact = named_maps[{project, normalized}]?
+        return exact
+      end
+      return if target.starts_with?("::")
+      matches = named_maps.values.select { |map| map.project == project && map.fqn.ends_with?("::#{normalized}") }
+      matches.size == 1 ? matches.first : nil
+    end
+
+    private def ambiguous_map_reference?(target : String, named_maps : Hash(Tuple(String, String), MartenRouteMap), project : String) : Bool
+      normalized = normalize_absolute_crystal_const(target)
+      return false if target.starts_with?("::") || named_maps.has_key?({project, normalized})
+      named_maps.values.count { |map| map.project == project && map.fqn.ends_with?("::#{normalized}") } > 1
     end
 
     private def emit_leaf(entry : MartenMapEntry, prefix : String) : Nil
