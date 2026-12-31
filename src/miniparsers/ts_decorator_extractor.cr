@@ -80,10 +80,10 @@ module Noir::TsDecoratorExtractor
       when "method_definition"
         # The JavaScript grammar would nest them in the method instead.
         collect_decorators(member, source, pending)
-        static = LibTreeSitter.ts_node_child_count(member).times.any? do |i|
-          Noir::TreeSitter.node_type(LibTreeSitter.ts_node_child(member, i)) == "static"
+        non_instance = LibTreeSitter.ts_node_child_count(member).times.any? do |i|
+          Noir::TreeSitter.node_type(LibTreeSitter.ts_node_child(member, i)).in?("static", "get", "set")
         end
-        methods << read_method(member, source, pending) unless pending.empty? || static
+        methods << read_method(member, source, pending) unless pending.empty? || non_instance
         pending = [] of Decorator
       else
         pending = [] of Decorator
