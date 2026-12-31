@@ -97,11 +97,13 @@ class Noir::PhpBlockParser
     pos = span.begin
     parts = String::Builder.new
     loop do
-      index = @lexer.spans.bsearch_index { |(_, start, _)| start >= pos } || return
+      token = pos
+      token += 1 if @m[token]?.try(&.downcase(:ascii)) == 'b' && @lexer.source_char(token + 1).in?('\'', '"')
+      index = @lexer.spans.bsearch_index { |(_, start, _)| start >= token } || return
       kind, start, stop = @lexer.spans[index]
-      return unless kind == :string && start == pos && stop <= span.end
-      return literal(span) if start == span.begin && stop == span.end
-      value = literal(start...stop) || return
+      return unless kind == :string && start == token && stop <= span.end
+      return literal(span) if pos == span.begin && stop == span.end
+      value = literal(pos...stop) || return
       return if @lexer.source_char(start) == '"' && PhpString.interpolated?(text(start...stop))
       parts << value
       pos = skip_blank(stop, span.end)

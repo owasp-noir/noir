@@ -83,3 +83,10 @@ describe "PHP static value regressions" do
     parser.calls.first.args.map { |arg| parser.route_literal(arg.value) }.should eq(["/one", "/a/b", nil, nil])
   end
 end
+
+describe "PHP static value regressions" do
+  it "folds binary-prefixed static route tokens" do
+    parser = Noir::PhpBlockParser.new(%q(f(b'/one', B"/two" . b'/three')), php_mode: true)
+    parser.calls.first.args.map { |arg| parser.route_literal(arg.value) }.should eq(["/one", "/two/three"])
+  end
+end
