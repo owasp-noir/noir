@@ -47,6 +47,7 @@ module Noir
           return if pos == last
           byte = bytes[pos]
           pos += 1
+          next if byte == 10
           case byte
           when 'n'.ord then byte = 10_u8
           when 'r'.ord then byte = 13_u8

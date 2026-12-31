@@ -2,6 +2,12 @@ require "spec"
 require "../../../src/utils/js_string_literal"
 
 describe Noir::JSStringLiteral do
+  it "removes escaped line feeds from quoted and template strings" do
+    ["'", "`"].each do |quote|
+      Noir::JSStringLiteral.decode("#{quote}/first\\\n/last#{quote}").should eq("/first/last")
+    end
+  end
+
   it "retains raw line feeds only inside template literals" do
     Noir::JSStringLiteral.decode("`/first\n/last`").should eq("/first\n/last")
     Noir::JSStringLiteral.decode("'/first\n/last'").should be_nil
