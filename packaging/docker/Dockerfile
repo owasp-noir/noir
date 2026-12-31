@@ -21,8 +21,17 @@ COPY --exclude=ext/tree_sitter/runtime --exclude=ext/tree_sitter/grammars src/ s
 # output. Published images keep the default.
 ARG NOIR_BUILD_FLAGS="--release"
 ARG TARGETARCH
+# Plain CI builds use one LLVM module and collect more frequently to keep
+# compiler memory within native ARM runner limits. Explicit release flags
+# retain their existing compilation path.
 RUN --mount=type=cache,id=noir-crystal-${TARGETARCH},target=/root/.cache/crystal,sharing=locked \
-    shards build --local $NOIR_BUILD_FLAGS --no-debug --production --static && \
+    if [ -z "$NOIR_BUILD_FLAGS" ]; then \
+        set -- --single-module; \
+        export GC_MARKERS=2 GC_FREE_SPACE_DIVISOR=16; \
+    else \
+        set --; \
+    fi; \
+    shards build --local "$@" $NOIR_BUILD_FLAGS --no-debug --production --static && \
     strip --strip-unneeded bin/noir
 # Ref: https://crystal-lang.org/reference/1.15/guides/static_linking.html
 
