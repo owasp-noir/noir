@@ -76,3 +76,39 @@ describe "Crystal accuracy regressions" do
     harness.test_resolve_controller_params(inputs, "Users", "create").map(&.name).should eq ["name"]
   end
 end
+
+require "file_utils"
+
+def with_crystal_accuracy_file(content : String, & : String ->)
+  directory = File.join(Dir.current, "tmp", "crystal_accuracy_#{Random.rand(UInt64)}")
+  Dir.mkdir_p(directory)
+  path = File.join(directory, "app.cr")
+  File.write(path, content)
+  yield path
+ensure
+  FileUtils.rm_rf(directory) if directory
+end
+
+describe "Crystal accuracy regressions" do
+  it "connects Amber controller inputs to the matching route action" do
+    with_crystal_accuracy_file(<<-'SOURCE') do |path|
+    require "amber"
+    class Users
+      def show
+        params.query["include"] + request.headers["X-Key"]
+      end
+      def create
+        params.json["name"]
+      end
+    end
+    routes :web do
+      get "/users", Users, :show
+      post "/users", Users, :create
+    end
+    SOURCE
+      endpoints = Analyzer::Crystal::Amber.new(create_test_options).analyze_file(path)
+      endpoints[0].params.map(&.name).should eq ["include", "X-Key"]
+      endpoints[1].params.map(&.name).should eq ["name"]
+    end
+  end
+end

@@ -72,6 +72,7 @@ module Analyzer::Crystal
       source = Noir::CrystalSourceIndex.new(content)
       lines = source.lines
 
+      inputs = crystal_controller_params(source, AMBER_REQUEST_ACCESSORS)
       include_callee = callees_needed?
       actions = include_callee ? collect_controller_actions(source, path) : Hash(String, Array(Noir::CrystalCalleeExtractor::Entry)).new
       last_endpoint = Endpoint.new("", "")
@@ -102,7 +103,7 @@ module Analyzer::Crystal
 
         # `resources`/`resource` macros expand to several RESTful routes.
         if match = stripped.match(RESOURCES_PATTERN)
-          expand_resources(match[1], match[2], match[3], scope_prefix, path, source.rows[index] - 1, actions, include_callee).each do |ep|
+          expand_resources(match[1], match[2], match[3], scope_prefix, path, source.rows[index] - 1, actions, include_callee, inputs).each do |ep|
             endpoints << ep
             last_endpoint = ep
           end
@@ -115,6 +116,9 @@ module Analyzer::Crystal
           details = Details.new(PathInfo.new(path, source.rows[index]))
           endpoint.details = details
           attach_route_callees(endpoint, line, actions) if include_callee
+          if target = extract_route_target(line)
+            resolve_crystal_controller_params(inputs, target[0], target[1]).each { |param| endpoint.push_param(param) }
+          end
           endpoints << endpoint
           last_endpoint = endpoint
         end
@@ -222,7 +226,8 @@ module Analyzer::Crystal
                                  path : String,
                                  index : Int32,
                                  actions : Hash(String, Array(Noir::CrystalCalleeExtractor::Entry)),
-                                 include_callee : Bool) : Array(Endpoint)
+                                 include_callee : Bool,
+                                 inputs : Hash(String, Array(Param))) : Array(Endpoint)
       result = [] of Endpoint
       # `resources "/posts"` and `resources "posts"` both map to `/posts`.
       base = resource.strip.strip("/")
@@ -236,6 +241,7 @@ module Analyzer::Crystal
         url = suffix.empty? ? base_path : Noir::URLPath.join(base_path, suffix)
         endpoint = Endpoint.new(url, method)
         endpoint.details = Details.new(PathInfo.new(path, index + 1))
+        resolve_crystal_controller_params(inputs, controller, action.to_s).each { |param| endpoint.push_param(param) }
         if include_callee
           if callees = actions[controller_action_key(controller, action.to_s)]?
             attach_crystal_callees(endpoint, callees)
