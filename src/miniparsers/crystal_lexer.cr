@@ -10,8 +10,9 @@ module Noir::CrystalLexer
   # physical row numbers without copying the file or storing blank rows.
   def each_statement_line(source : String, & : String, Int32 ->) : Nil
     spans = [] of Tuple(Int32, Int32)
-    walk_code(source, source.bytesize, spans) { }
-    start = span_index = 0
+    openers = [] of Tuple(Int32, Int32)
+    walk_code(source, source.bytesize, spans, heredoc_openers: openers) { }
+    start = span_index = opener_index = 0
     row = 1
     while start < source.bytesize
       finish = source.byte_index('\n', start) || source.bytesize
@@ -24,10 +25,38 @@ module Noir::CrystalLexer
         left = span[1]
         span_index += 1
       end
-      yield source.byte_slice(left, right - left), row if right > left
+      while (opener = openers[opener_index]?) && opener[0] < left
+        opener_index += 1
+      end
+      if right > left
+        if (opener = openers[opener_index]?) && opener[0] < right
+          line, opener_index = without_heredoc_openers(source, left, right, openers, opener_index)
+          yield line, row
+        else
+          yield source.byte_slice(left, right - left), row
+        end
+      end
       row += 1
       start = finish + 1
     end
+  end
+
+  # Reconstructed bodies retain blank physical rows instead of heredoc data.
+  # Replace the opening syntax too, so parsing that body again cannot hide
+  # executable statements after the removed terminator.
+  private def without_heredoc_openers(source : String, left : Int32, right : Int32,
+                                      openers : Array(Tuple(Int32, Int32)), index : Int32) : Tuple(String, Int32)
+    line = String.build do |io|
+      cursor = left
+      while (opener = openers[index]?) && opener[0] < right
+        io << source.byte_slice(cursor, opener[0] - cursor)
+        io << "(nil)"
+        cursor = opener[1]
+        index += 1
+      end
+      io << source.byte_slice(cursor, right - cursor)
+    end
+    {line, index}
   end
 
   private def heredoc_end(source : String, start : Int32, delimiter : String) : Int32
@@ -57,7 +86,7 @@ module Noir::CrystalLexer
 
   # Expose code positions to the statement parser in the same pass that
   # tracks percent strings, interpolation and escaped delimiters.
-  def walk_code(content : String, byte_offset : Int32, multiline : Array(Tuple(Int32, Int32))? = nil, *, include_interpolation : Bool = false, &) : Bool
+  def walk_code(content : String, byte_offset : Int32, multiline : Array(Tuple(Int32, Int32))? = nil, *, include_interpolation : Bool = false, heredoc_openers : Array(Tuple(Int32, Int32))? = nil, &) : Bool
     quote = nil.as(UInt8?)
     triple_quoted = false
     escaped = false
@@ -142,6 +171,7 @@ module Noir::CrystalLexer
         finish = content.byte_index('\n', offset) || byte_offset
         if marker = HEREDOC_OPEN.match(content.byte_slice(offset, finish - offset))
           (pending ||= [] of String) << (marker[1]? || marker[2]? || marker[3])
+          heredoc_openers.try &.push({offset, offset + marker.byte_end(0)})
           offset += marker.byte_end(0)
           next
         end

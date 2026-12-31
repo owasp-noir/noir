@@ -122,7 +122,7 @@ describe Noir::CrystalSourceIndex do
       end
       SOURCE
     index.rows.should eq [1, 2, 6, 7]
-    index.body(0, true).should eq({"  x = <<-end\n\n\n\n  show()", 2})
+    index.body(0, true).should eq({"  x = (nil)\n\n\n\n  show()", 2})
     index.ends[0].should eq 3
   end
 

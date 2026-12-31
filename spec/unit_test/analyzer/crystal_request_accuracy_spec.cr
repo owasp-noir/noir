@@ -754,3 +754,12 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "retains controller inputs after indexed heredoc documentation" do
+    source = Noir::CrystalSourceIndex.new("class Users\n def show\n  docs = <<-TEXT\n  params[\"ghost\"]\n  TEXT\n  params[\"real\"]\n end\nend")
+    harness = CrystalEngineSpecHarness.new(create_test_options)
+    inputs = harness.test_controller_params(source, {"params" => "query"})
+    inputs["Users#show"].map(&.name).should eq ["real"]
+  end
+end

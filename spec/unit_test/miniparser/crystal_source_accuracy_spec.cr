@@ -72,3 +72,10 @@ describe Noir::CrystalSourceIndex do
     source.rows.count(4).should eq 2
   end
 end
+
+describe Noir::CrystalSourceIndex do
+  it "keeps a masked heredoc value unresolved as a literal path" do
+    source = Noir::CrystalSourceIndex.new("PATH = <<-TEXT\n/users\nTEXT\nget PATH do; end")
+    Noir::CrystalSourceIndex.literal_assignment(source.lines.first).should be_nil
+  end
+end
