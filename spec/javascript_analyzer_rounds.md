@@ -87,3 +87,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 79 | test(javascript): cover express numeric keys | express_numeric_keys functional checks passed |
 | 80 | test(javascript): cover koa request strings | koa_request_strings functional checks passed |
 | 81 | test(javascript): cover restify request strings | restify_request_strings functional checks passed |
+| 82 | test(javascript): cover oak request strings | oak_request_strings functional checks passed |
