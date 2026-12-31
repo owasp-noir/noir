@@ -17,10 +17,33 @@ module Noir::TsTypeSchema
     schema
   end
 
+  def self.numeric_literal(raw : String) : (Int64 | Float64)?
+    value = raw.delete('_')
+    sign = value.starts_with?('-') ? -1_i64 : 1_i64
+    value = value.lchop('-').lchop('+')
+    prefix = value.byte_slice(0, Math.min(2, value.bytesize)).downcase
+    base = {"0x" => 16, "0o" => 8, "0b" => 2}[prefix]?
+    return value[2..].to_i64?(base).try { |number| number * sign } if base
+    number = value.to_i64? || value.to_f64? || return
+    return if number.is_a?(Float64) && !number.finite?
+    number * sign
+  end
+
   private def self.read(node : Node, source : String, shadows : Set(String), depth : Int32,
                         &resolve : String -> ParamSchema?) : ParamSchema?
     return if depth > 32
     case Noir::TreeSitter.node_type(node)
+    when "literal_type"
+      value = Noir::TreeSitter.first_named_arg(node) || return
+      case Noir::TreeSitter.node_type(value)
+      when "string"
+        ParamSchema.new("string", enum_values: [Noir::TreeSitter.decode_string_literal(value, source)] of ParamSchema::Scalar)
+      when "number", "unary_expression"
+        number = numeric_literal(Noir::TreeSitter.node_text(value, source)) || return
+        ParamSchema.new(number.is_a?(Int64) ? "integer" : "number", enum_values: [number] of ParamSchema::Scalar)
+      when "true", "false"
+        ParamSchema.new("boolean", enum_values: [Noir::TreeSitter.node_type(value) == "true"] of ParamSchema::Scalar)
+      end
     when "predefined_type"
       kind = Noir::TreeSitter.node_text(node, source)
       ParamSchema.new(kind) if kind.in?("string", "number", "boolean", "object")

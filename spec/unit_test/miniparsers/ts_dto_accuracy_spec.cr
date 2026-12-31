@@ -187,4 +187,13 @@ describe "TypeScript DTO accuracy" do
     metadata["names"][0].not_nil!.items.not_nil!.data_type.should eq("string")
     metadata["counts"][0].not_nil!.items.not_nil!.data_type.should eq("number")
   end
+
+  it "retains literal scalar schemas through type aliases" do
+    source = %q(type State = 'ready'; class Input { state: State; score: -1.5; hex: 0x10; enabled: false })
+    metadata = Noir::TsDtoResolver.new { |_| source }.field_metadata("Input", "dto.ts")
+    metadata["state"][0].not_nil!.enum_values.should eq(["ready"])
+    metadata["score"][0].not_nil!.enum_values.should eq([-1.5])
+    metadata["hex"][0].not_nil!.enum_values.should eq([16_i64])
+    metadata["enabled"][0].not_nil!.enum_values.should eq([false])
+  end
 end

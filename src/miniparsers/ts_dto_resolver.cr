@@ -8,7 +8,7 @@ module Noir
   class TsDtoResolver
     alias Symbol = Tuple(String, String)
 
-    TYPE_NAME = /\A[\w$]+(?:\.[\w$]+)*\z/
+    TYPE_NAME = /\A[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\z/
 
     @modules = {} of String => TsDtoModule
     @mutex = Mutex.new
@@ -49,7 +49,7 @@ module Noir
       item = type.rchop?("[]")
       return ParamSchema.new("array", items: member_schema(item, path, depth + 1)) if item
       return ParamSchema.new(type) if type.in?("number", "string", "boolean")
-      unless type.matches?(TYPE_NAME)
+      if !type.matches?(TYPE_NAME) || type.in?("true", "false")
         return TsTypeSchema.parse(type, read_module(path).type_names) { |name| member_schema(name, path, depth + 1) }
       end
       file, name = local_symbol(path, type, Set(Symbol).new) || return
