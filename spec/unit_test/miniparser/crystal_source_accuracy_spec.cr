@@ -55,3 +55,10 @@ describe "Crystal accuracy regressions" do
     index.rows.should eq [1, 3]
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "preserves comma delimiter text inside wrapped string keys" do
+    index = Noir::CrystalSourceIndex.new("params.query[\n  \"a,)\",\n]")
+    index.lines.first.should eq %q|params.query["a,)"]|
+  end
+end

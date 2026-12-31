@@ -85,7 +85,26 @@ module Noir
     # comma on a wrapped subscript does not become part of the key.
     private def joined(parts : Array(String)) : String
       return parts.first if parts.size == 1
-      CallFold.fold(parts, keep_continuations: false) { |line| line }.reject(&.empty?).join(' ')
+      text = CallFold.fold(parts, keep_continuations: false, drop_commas: false) { |line| line }.reject(&.empty?).join(' ')
+      return text unless text.includes?(',')
+      commas = [] of Int32
+      CrystalLexer.walk_code(text, text.bytesize) do |offset, byte|
+        next unless byte == ','.ord
+        following = offset + 1
+        while (char = text.byte_at?(following)) && char.unsafe_chr.ascii_whitespace?
+          following += 1
+        end
+        commas << offset if text.byte_at?(following).in?(')'.ord, ']'.ord)
+      end
+      return text if commas.empty?
+      String.build do |io|
+        start = 0
+        commas.each do |offset|
+          io << text.byte_slice(start, offset - start)
+          start = offset + 1
+        end
+        io << text.byte_slice(start)
+      end
     end
 
     # Stop at the first executable match. A quoted example can precede
