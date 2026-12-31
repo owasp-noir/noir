@@ -216,3 +216,10 @@ describe "PHP call boundary regressions" do
     parser.fields(0...parser.lexer.masked.size).should eq({"url" => "/new"})
   end
 end
+
+describe "PHP call boundary regressions" do
+  it "drops a literal value overwritten by a dynamic expression" do
+    parser = Noir::PhpBlockParser.new(%q(['url' => '/stale', 'url' => $dynamic, 'verb' => 'POST']), php_mode: true)
+    parser.fields(0...parser.lexer.masked.size).should eq({"verb" => "POST"})
+  end
+end

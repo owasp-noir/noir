@@ -179,8 +179,11 @@ class Noir::PhpBlockParser
     result = {} of String => String
     entries(span).each do |entry|
       key = static_literal(entry.key) || next
-      value = static_literal(entry.value) || next
-      result[key] = value
+      if value = static_literal(entry.value)
+        result[key] = value
+      else
+        result.delete(key)
+      end
     end
     result
   end
