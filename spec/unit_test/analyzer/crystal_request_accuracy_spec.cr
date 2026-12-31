@@ -718,3 +718,17 @@ describe "Crystal accuracy regressions" do
     large_time.should be < small_time * 6.5
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "preserves Unicode project ownership and request keys" do
+    with_crystal_accuracy_project({
+      "앱/shard.yml"           => "dependencies: {kemal: {github: kemalcr/kemal}}\n",
+      "앱/src/app.cr"          => %(get "/검색" do |env|\n env.params.query["검색어"]\nend),
+      "앱/spec/support/app.cr" => %(get "/테스트" do; end),
+    }) do |base|
+      endpoints = Analyzer::Crystal::Kemal.new(crystal_accuracy_options(base)).analyze
+      endpoints.map(&.url).should eq ["/검색"]
+      endpoints.first.params.map(&.name).should eq ["검색어"]
+    end
+  end
+end

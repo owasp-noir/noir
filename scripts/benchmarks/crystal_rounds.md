@@ -85,3 +85,4 @@ Each round records a distinct change or regression investigation and its passing
 | 77 | Detach mutable parameter tags for handler reuse, aliases, resource expansions and copied router routes. | 65 examples, 0 failures, 0 errors |
 | 78 | Add identical-workload timing/allocation benchmarks and a generous guard against quadratic candidate scans. | 66 examples, 0 failures, 0 errors |
 | 79 | Verify slash regex classes cannot leak their state into a following percent string or route. | 20 examples, 0 failures, 0 errors |
+| 80 | Verify byte-safe nested shard ownership, spec exclusion and Unicode request keys together. | 67 examples, 0 failures, 0 errors |
