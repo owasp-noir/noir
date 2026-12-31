@@ -103,3 +103,11 @@ describe "PHP static value regressions" do
     ])
   end
 end
+
+describe "PHP static value regressions" do
+  it "retains empty keys read directly and through presence checks" do
+    PhpInputReader.new.keys(%q($_GET['']; key_exists('', $_POST); filter_input(INPUT_COOKIE, '');)).should eq([
+      {"POST", ""}, {"GET", ""}, {"COOKIE", ""},
+    ])
+  end
+end
