@@ -27,7 +27,7 @@ module Noir::PhpCalleeExtractor
     code_lines(body, php_mode).each_with_index do |line, index|
       scan_line(line, file_path, start_line + index, entries)
     end
-    entries.uniq
+    entries.uniq!
   end
 
   # `content` with `//`, `#` and `/* */` comments (docblocks too) blanked,
