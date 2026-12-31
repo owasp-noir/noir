@@ -45,13 +45,15 @@ describe "Ruby input wrappers" do
     {"parses a body read with readpartial", "JSON.parse(request.body.readpartial(4096))[:name]", "json:name"},
     {"parses a body read with read_nonblock", "JSON.parse(request.body.read_nonblock(4096))[:name]", "json:name"},
     {"parses a body read with sysread", "JSON.parse(request.body.sysread(4096))[:name]", "json:name"},
-    {"parses a String body converted with to_str", "JSON.parse(request.body.to_str)[:name]", "json:name"},
+    {"parses a String body converted with to_str", "JSON.parse(request.body.read.to_str)[:name]", "json:name"},
     {"preserves parsed body provenance through freeze", "data = JSON.parse(request.body.read).freeze; data[:name]", "json:name"},
     {"rejects a nonrequest stream", "JSON.parse(other.body.gets)[:ghost]", ""},
     {"rejects integer body readers", "JSON.parse(request.body.getbyte)[:ghost]", ""},
     {"rejects conversion of raw bytes to a Hash", "JSON.parse(request.body.read.to_h)[:ghost]", ""},
     {"keeps bounded body reads", "JSON.parse(request.body.read(4096))[:name]", "json:name"},
     {"rejects a body string conversion with arguments", "JSON.parse(request.body.to_s(1))[:ghost]", ""},
+    {"rejects a stream description as body bytes", "JSON.parse(request.body.to_s)[:ghost]", ""},
+    {"rejects a stream string coercion as body bytes", "JSON.parse(request.body.to_str)[:ghost]", ""},
   ]
 
   cases.each do |name, source, expected|

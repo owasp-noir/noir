@@ -708,7 +708,9 @@ module Noir
           return nullable ? "raw" : "raw_string"
         end
       elsif method.in?("to_s", "to_str") && simple
-        return "raw_string" if raw_type?(TS.descend { binding(object, source) })
+        type = TS.descend { binding(object, source) }
+        # IO#to_s describes the stream; it does not read its bytes.
+        return "raw_string" if type.in?("raw", "raw_string")
       end
       parser = RubySourceIndex.receiver_name(object, source).lchop("::")
       format = if method.in?("parse", "parse!", "load") && parser == "JSON"
