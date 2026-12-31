@@ -3,7 +3,8 @@
 Base: `c0932b9b6e3e55d3e08ece9abee50c5b56829230` (main).
 
 Each numbered round has a separate commit and focused regression validation.
-The complete suite, CLI build, lint, and performance comparison run before the PR.
+The validation report distinguishes focused checks, CLI snapshots, full-suite
+attempts, and performance measurements. Final-head full CI is required before merge.
 
 | Round | Change | Validation |
 | --- | --- | --- |
@@ -89,3 +90,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 80 | index wide DTO metadata projections | Wide Pick/Omit metadata preserves ordering with indexed key membership; 70 examples, 0 failures, 0 errors, 0 pending. |
 | 81 | flatten variadic DTO tuple item schemas | Unlabeled array and tuple rest elements retain scalar kinds; fixture uses verified Zod APIs; 71 examples, 0 failures, 0 errors, 0 pending. |
 | 82 | add an independent parser test target | The parser suite runs without application setup through just test-typescript; 581 examples, 0 failures, 0 errors, 0 pending. |
+| 83 | record analyzer validation results | Paired six-case benchmarks, scoped fixture comparison, source review, and final parser suite; 581 examples, 0 failures, 0 errors, 0 pending. |
