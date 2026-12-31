@@ -68,7 +68,7 @@ module Analyzer::Crystal
            (request_match = stripped.match(REQUEST_PATH_RE)) && crystal_code_position?(stripped, request_match.byte_begin(0))
           path_cases << {source.ends[index]? || index, source.depths[index]}
         end
-        in_path_case = path_cases.last?.try { |scope| scope[1] == source.depths[index] } || false
+        in_path_case = path_cases.last?.try { |path_scope| path_scope[1] == source.depths[index] } || false
         last_endpoints.clear if in_path_case && stripped.matches?(PATH_BRANCH_RE)
         line_endpoints = line_to_endpoints(stripped, in_path_case)
         line_endpoints.select! { |endpoint| valid_crystal_route_path?(endpoint.url) }

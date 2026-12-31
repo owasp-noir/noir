@@ -120,8 +120,8 @@ module Analyzer::Crystal
     private def crystal_spec_path?(path : String) : Bool
       return true if File.basename(path).ends_with?("_spec.cr")
       expanded_path = Noir::PathScope.expand(path)
-      if root = nearest_crystal_manifest_root(expanded_path)
-        relative = expanded_path.byte_slice(root.bytesize).lchop('/')
+      if owning_root = nearest_crystal_manifest_root(expanded_path)
+        relative = expanded_path.byte_slice(owning_root.bytesize).lchop('/')
         return true if relative.starts_with?("spec/")
       end
 

@@ -240,7 +240,8 @@ module Analyzer::Crystal
     private def collect_handler_actions(source : Noir::CrystalSourceIndex, path : String) : Hash(HandlerActionKey, HandlerAction)
       actions = Hash(HandlerActionKey, HandlerAction).new
       Noir::CrystalDefinitionIndex.new(source).entries.each do |entry|
-        next unless entry.kind == "class" && !entry.class_method && HTTP_HANDLER_METHODS.includes?(entry.name)
+        next if entry.kind != "class" || entry.class_method
+        next unless HTTP_HANDLER_METHODS.includes?(entry.name)
         next unless body = source.body(entry.index)
         params = crystal_request_params(body[0], MARTEN_REQUEST_ACCESSORS)
         callees = include_callee? ? Noir::CrystalCalleeExtractor.callees_for_body(body[0], path, body[1]) : [] of Noir::CrystalCalleeExtractor::Entry

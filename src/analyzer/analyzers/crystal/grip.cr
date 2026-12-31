@@ -210,7 +210,7 @@ module Analyzer::Crystal
       return Endpoint.new("", "") unless call
       verb, literal = call
       path = normalize_crystal_interpolation(literal)
-      return Endpoint.new("", "") unless valid_crystal_route_path?(path) || !scopes.empty?
+      return Endpoint.new("", "") if scopes.empty? && !valid_crystal_route_path?(path)
       prefix = scopes.reduce("") { |acc, scope| Noir::URLPath.join(acc, scope) }
       Endpoint.new(Noir::URLPath.join(prefix, path), verb.upcase)
     end
@@ -219,7 +219,7 @@ module Analyzer::Crystal
       call = Noir::CrystalSourceIndex.literal_call(content, GRIP_WS_METHODS)
       return Endpoint.new("", "") unless call
       path = normalize_crystal_interpolation(call[1])
-      return Endpoint.new("", "") unless valid_crystal_route_path?(path) || !scopes.empty?
+      return Endpoint.new("", "") if scopes.empty? && !valid_crystal_route_path?(path)
       prefix = scopes.reduce("") { |acc, scope| Noir::URLPath.join(acc, scope) }
       endpoint = Endpoint.new(Noir::URLPath.join(prefix, path), "GET")
       endpoint.protocol = "ws"

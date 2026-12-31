@@ -564,3 +564,23 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "shares unconditional HTTP handler inputs across all of its routes" do
+    with_crystal_accuracy_file(<<-'SOURCE') do |path|
+    HTTP::Server.new do |context|
+      context.request.headers["X-Shared"]
+      if context.request.path == "/one"
+        context.request.query_params["only_one"]
+      elsif context.request.path == "/two"
+        context.request.query_params["only_two"]
+      end
+      context.request.cookies["session"]
+    end
+    SOURCE
+      endpoints = Analyzer::Crystal::Http.new(create_test_options).analyze_file(path)
+      endpoints[0].params.map(&.name).should eq ["only_one", "X-Shared", "session"]
+      endpoints[1].params.map(&.name).should eq ["only_two", "X-Shared", "session"]
+    end
+  end
+end
