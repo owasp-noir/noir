@@ -155,3 +155,12 @@ describe "PHP callee accuracy regressions" do
     Noir::PhpCalleeExtractor.callees_for_body(source, "index.php", 1).map(&.[0]).should eq(["helper"])
   end
 end
+
+describe "PHP callee accuracy regressions" do
+  it "counts CRLF and bare CR line boundaries once" do
+    source = "one();\rtwo();\r\nthree();\nfour();"
+    Noir::PhpCalleeExtractor.callees_for_body(source, "index.php", 10).map { |name, _, line| {name, line} }.should eq([
+      {"one", 10}, {"two", 11}, {"three", 12}, {"four", 13},
+    ])
+  end
+end

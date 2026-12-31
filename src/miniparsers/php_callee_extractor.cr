@@ -49,7 +49,7 @@ module Noir::PhpCalleeExtractor
       end
       i += 1
     end
-    masked.join.split('\n')
+    masked.join.split(/\r\n|\r|\n/)
   end
 
   private def scan_line(line : String, file_path : String, line_number : Int32, entries : Array(Entry))
