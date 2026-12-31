@@ -129,3 +129,39 @@ describe "Go static format operations" do
     end
   end
 end
+
+describe "Go static expression budgets and byte slices" do
+  it "round 66 bounds concatenation before allocating the result" do
+    static_path_value(%q(strings.Repeat("a", 40000) + strings.Repeat("b", 40000))).should be_nil
+  end
+
+  it "round 67 bounds seeded wrapper expansion" do
+    source = %(package app\nfunc setup() { r.GET(wrap("#{"a" * 40000}"), h) })
+    seed = {"wrap()" => "/#{"b" * 40000}\u0000"}
+    Noir::TreeSitterGoRouteExtractor.extract_routes(source, string_seed: seed).should be_empty
+  end
+
+  it "round 68 bounds Sprint before concatenating static arguments" do
+    static_path_value(%q(fmt.Sprint(strings.Repeat("a", 40000), strings.Repeat("b", 40000)))).should be_nil
+  end
+
+  it "round 69 bounds single-element joins" do
+    static_path_value(%(strings.Join([]string{"#{"a" * 70000}"}, "/"))).should be_nil
+  end
+
+  it "round 70 bounds path joins before cleaning" do
+    static_path_value(%q(path.Join(strings.Repeat("a", 40000), strings.Repeat("b", 40000)))).should be_nil
+  end
+
+  [
+    {71, "supports omitted slice bounds", %q("/api/items"[:4]), "/api"},
+    {72, "uses byte offsets in Unicode slices", %q("/é/items"[3:]), "/items"},
+    {73, "rejects negative string slice bounds", %q("/api"[-1:]), nil},
+    {74, "rejects string slices past the end", %q("/api"[:8]), nil},
+    {75, "rejects reversed string slice bounds", %q("/api"[3:1]), nil},
+  ].each do |round, description, expression, expected|
+    it "round #{round} #{description}" do
+      static_path_value(expression).should eq(expected)
+    end
+  end
+end

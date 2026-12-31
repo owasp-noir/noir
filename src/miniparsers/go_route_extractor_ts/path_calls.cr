@@ -103,7 +103,9 @@ module Noir::TreeSitterGoRouteExtractor
     when {"fmt", "Sprint"}
       parts.join unless parts.empty?
     when {"path", "Join"}
+      return if parts.sum(0_i64, &.bytesize) > MAX_STATIC_STRING_BYTES
       joined = parts.reject!(&.empty?).join('/')
+      return if joined.bytesize > MAX_STATIC_STRING_BYTES
       joined.empty? ? joined : Path.posix(joined).normalize.to_s
     when {"path", "Clean"}
       return unless parts.size == 1
@@ -143,6 +145,23 @@ module Noir::TreeSitterGoRouteExtractor
     when {"strings", "ToUpper"}, {"strings", "ToTitle"}
       parts[0].upcase if parts.size == 1 && parts[0].ascii_only?
     end
+  end
+
+  private def static_string_slice(node, source, values, depth) : String?
+    return if PathAST.field(node, "capacity")
+    operand = PathAST.field(node, "operand") || return
+    value = string_expr_text(operand, source, values, depth + 1) || return
+    start = PathAST.field(node, "start")
+    stop = PathAST.field(node, "end")
+    from = start ? (static_integer(start, source) || return) : 0_i64
+    upto = stop ? (static_integer(stop, source) || return) : value.bytesize.to_i64
+    return unless 0 <= from <= upto <= value.bytesize
+    value.byte_slice(from.to_i, (upto - from).to_i)
+  end
+
+  private def string_slice_type?(literal, source) : Bool
+    type = PathAST.field(literal, "type")
+    !type.nil? && PathAST.node_type(type) == "slice_type" && Noir::GoBinding.node_field(type, "element", source) == "string"
   end
 
   private def strconv_call(name, args, source) : String?
@@ -274,14 +293,13 @@ module Noir::TreeSitterGoRouteExtractor
     PathAST.each_named_arg(args) do |arg|
       unless first
         separator = string_expr_text(arg, source, values, depth + 1) || return
-        return if parts.size > 1 && separator.bytesize.to_i64 * (parts.size - 1) + parts.sum(0_i64, &.bytesize) > 65536
+        return if separator.bytesize.to_i64 * {parts.size - 1, 0}.max + parts.sum(0_i64, &.bytesize) > MAX_STATIC_STRING_BYTES
         return parts.join(separator)
       end
       first = false
       literal = PathAST.unwrap_expression(arg)
       return unless PathAST.node_type(literal) == "composite_literal"
-      type = PathAST.field(literal, "type") || return
-      return unless PathAST.node_type(type) == "slice_type" && Noir::GoBinding.node_field(type, "element", source) == "string"
+      return unless string_slice_type?(literal, source)
       body = PathAST.field(literal, "body") || return
       PathAST.each_named_arg(body) do |item|
         return unless PathAST.node_type(item) == "literal_element"

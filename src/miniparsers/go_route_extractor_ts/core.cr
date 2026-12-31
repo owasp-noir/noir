@@ -3498,6 +3498,7 @@ module Noir
         left_text = string_expr_text(left, source, values, depth + 1, partial)
         right_text = string_expr_text(right, source, values, depth + 1)
         if left_text && right_text
+          return if left_text.bytesize.to_i64 + right_text.bytesize > MAX_STATIC_STRING_BYTES
           "#{left_text}#{right_text}"
         elsif partial && right_text && right_text.starts_with?('/') && unresolved_operand?(left, source, values, depth + 1)
           # Only when nothing on the left resolves: `"/a/" + id + "/b"`
@@ -3514,6 +3515,8 @@ module Noir
         # Another package's constant (`config.ApiUri`), when the analyzer
         # seeded it (see `extract_string_exports`).
         values[Noir::TreeSitter.node_text(node, source)]?
+      when "slice_expression"
+        static_string_slice(node, source, values, depth)
       when "call_expression"
         # A one-string-argument wrapper whose definition the analyzer
         # seeded as a template (`conf.BaseUri("/s")` -> `/s`).
@@ -3550,10 +3553,13 @@ module Noir
           arg = a
           count += 1
         end
-        return template if count == 0 && !template.includes?(WRAPPER_ARG)
+        return template if count == 0 && !template.includes?(WRAPPER_ARG) && template.bytesize <= MAX_STATIC_STRING_BYTES
         return unless count == 1 && arg
         value = string_expr_text(arg, source, values, depth + 1)
-        value ? template.sub(WRAPPER_ARG, value) : nil
+        return unless value
+        return template unless template.includes?(WRAPPER_ARG)
+        return if template.bytesize.to_i64 + value.bytesize - WRAPPER_ARG.bytesize > MAX_STATIC_STRING_BYTES
+        template.sub(WRAPPER_ARG, value)
       end
     end
 
