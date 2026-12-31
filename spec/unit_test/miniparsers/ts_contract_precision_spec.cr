@@ -15,4 +15,16 @@ describe "TypeScript contract input precision" do
     route.add_fields(["id"], "header")
     route.params.should eq([{"q", "query"}, {"id", "header"}])
   end
+
+  it "reuses path slot lookups and invalidates them when mounted paths change" do
+    route = Noir::TSContractExtractor::Route.new("GET", "/items/:id?", 1)
+    names = ["id"]
+    route.add_fields(names, "query")
+    before = GC.stats.total_bytes
+    2000.times { route.add_fields(names, "query") }
+    (GC.stats.total_bytes - before).should be < 128 * 1024
+    route.path = "/items/:other?"
+    route.add_fields(%w[id other], "query")
+    route.params.should eq([{"id", "query"}])
+  end
 end

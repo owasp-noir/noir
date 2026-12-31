@@ -78,3 +78,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 69 | keep generic DTO aliases opaque without substitution | Generic aliases and arrow factories cannot borrow unrelated module types; 63 examples, 0 failures, 0 errors, 0 pending. |
 | 70 | reject mutable contract schema aliases | Contract input schemas follow the same immutable binding rule as paths; 1 examples, 0 failures, 0 errors, 0 pending. |
 | 71 | normalize contract path parameter names | Optional, constrained, composite, and catch-all slots stay out of query inputs; 2 examples, 0 failures, 0 errors, 0 pending. |
+| 72 | reuse contract path slot lookups | Repeated field batches reuse path slots and path setters invalidate the cache; 3 examples, 0 failures, 0 errors, 0 pending. |

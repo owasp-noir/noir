@@ -26,7 +26,8 @@ module Noir
     extend self
 
     class Route
-      property path : String
+      getter path : String
+      @path_names : Set(String)?
       getter method : String
       # 1-based.
       getter line : Int32
@@ -34,6 +35,11 @@ module Noir
       getter params = [] of Tuple(String, String)
 
       def initialize(@method : String, @path : String, @line : Int32)
+      end
+
+      def path=(value : String) : String
+        @path_names = nil
+        @path = value
       end
 
       def add_fields(names : Array(String), type : String)
@@ -60,6 +66,9 @@ module Noir
       end
 
       private def path_param_names : Set(String)
+        if cached = @path_names
+          return cached
+        end
         names = Set(String).new
         @path.split('/').each do |segment|
           if segment.starts_with?(':') || segment.starts_with?('*')
@@ -68,7 +77,7 @@ module Noir
             names << URLPath.template_name(segment[1..-2]).lstrip('+')
           end
         end
-        names
+        @path_names = names
       end
     end
 
