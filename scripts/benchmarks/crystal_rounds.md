@@ -53,3 +53,4 @@ Each round records a distinct change or regression investigation and its passing
 | 45 | Resolve unique relative handler namespaces while keeping absolute references exact. | 33 examples, 0 failures, 0 errors |
 | 46 | Scope map and handler names to the nearest framework shard; cache project keys without intermediate arrays. | 34 examples, 0 failures, 0 errors |
 | 47 | Avoid arbitrary suffix resolution and false leaf endpoints for ambiguous map references. | 35 examples, 0 failures, 0 errors |
+| 48 | Verify an absolute map name cannot silently bind to a nested namesake. | 36 examples, 0 failures, 0 errors |

@@ -261,3 +261,14 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "keeps absolute Marten submap references rooted" do
+    with_crystal_accuracy_project({
+      "routes.cr" => %(module A\n ROUTES = Marten::Routing::Map.draw do\n path "/a", AHandler\n end\nend\nMarten.routes.draw do\n path "/root", ::ROUTES\nend),
+    }) do |base|
+      endpoints = Analyzer::Crystal::Marten.new(crystal_accuracy_options(base)).analyze
+      endpoints.map(&.url).sort.should eq ["/a", "/root"]
+    end
+  end
+end
