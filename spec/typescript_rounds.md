@@ -27,3 +27,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 18 | select DTO fields with Pick | Literal unions select known keys and dynamic masks stay opaque; 12 examples, 0 failures, 0 errors, 0 pending. |
 | 19 | omit selected DTO utility fields | Composed key projections preserve the original DTO shape; 13 examples, 0 failures, 0 errors, 0 pending. |
 | 20 | expand finite Record DTO keys | Literal Record keys expand while open dictionaries remain unresolved; 14 examples, 0 failures, 0 errors, 0 pending. |
+| 21 | preserve Partial DTO field presence | Partial retains known fields and marks direct members optional; 15 examples, 0 failures, 0 errors, 0 pending. |

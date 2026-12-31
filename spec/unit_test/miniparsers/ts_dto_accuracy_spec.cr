@@ -99,4 +99,11 @@ describe "TypeScript DTO accuracy" do
     resolver.field_metadata("Input", "dto.ts")["query"][0].not_nil!.data_type.should eq("string")
     resolver.fields("Record<string, unknown>", "dto.ts").should be_nil
   end
+
+  it "preserves optional presence in Partial DTO utilities" do
+    source = "type Input = Partial<{ id: string; active: boolean }>;"
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Input", "dto.ts").should eq(%w[id active])
+    resolver.field_metadata("Input", "dto.ts").values.map(&.[1]).should eq([false, false])
+  end
 end

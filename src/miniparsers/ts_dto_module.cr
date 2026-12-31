@@ -8,7 +8,7 @@ module Noir
   class TsDtoModule
     alias Node = LibTreeSitter::TSNode
     record Base, name : String, pick : Array(String)? = nil, omit : Array(String) = [] of String,
-      factory : Bool = false, fallback : Shape? = nil
+      factory : Bool = false, fallback : Shape? = nil, required : Bool? = nil
     # A wrapper must return its first argument's schema, or z.object of
     # that argument when the caller passed a raw shape.
     record Wrapper, name : String, raw_shape : Bool
@@ -16,6 +16,11 @@ module Noir
     record Shape, fields = [] of String, bases = [] of Base, wrappers = [] of Wrapper, members = {} of String => Member do
       def +(other : Shape) : Shape
         Shape.new(fields | other.fields, bases | other.bases, wrappers | other.wrappers, members.merge(other.members))
+      end
+
+      def with_required(required : Bool) : Shape
+        Shape.new(fields, bases.map(&.copy_with(required: required)), wrappers,
+          members.transform_values(&.copy_with(required: required)))
       end
 
       def select_keys(keys : Array(String), pick : Bool) : Shape
@@ -489,6 +494,11 @@ module Noir
         name = TreeSitter.field(node, "name") || return
         key = text(name)
         unless @table.type_names.includes?(key)
+          if key == "Partial"
+            args = TreeSitter.field(node, "type_arguments") || return
+            item = TreeSitter.first_named_arg(args) || return
+            return type_shape(item, depth + 1).try &.with_required(false)
+          end
           if key == "Record"
             args = TreeSitter.field(node, "type_arguments") || return
             parts = [] of Node
