@@ -2,6 +2,12 @@ require "spec"
 require "../../../src/utils/js_string_literal"
 
 describe Noir::JSStringLiteral do
+  it "rejects invalid UTF-8 values on ordinary and escaped paths" do
+    Noir::JSStringLiteral.decode(String.new(Bytes[39, 255, 39])).should be_nil
+    Noir::JSStringLiteral.decode(String.new(Bytes[39, 92, 39, 255, 39])).should be_nil
+    Noir::JSStringLiteral.decode("'é'").should eq("é")
+  end
+
   it "normalizes raw template CR and CRLF line endings to line feeds" do
     Noir::JSStringLiteral.decode("`a\rb\r\nc`").should eq("a\nb\nc")
     Noir::JSStringLiteral.decode("`a\\`b\rc`").should eq("a`b\nc")

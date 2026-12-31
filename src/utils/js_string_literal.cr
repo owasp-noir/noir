@@ -15,7 +15,8 @@ module Noir
         return if quote == '`'.ord && byte == '$'.ord && bytes[pos + 1] == '{'.ord
         pos += 1
       end
-      source.byte_slice(1, source.bytesize - 2)
+      value = source.byte_slice(1, source.bytesize - 2)
+      value if value.valid_encoding?
     end
 
     private def self.hex(bytes : Bytes, pos : Int32, width : Int32, last : Int32) : Int32?
@@ -110,7 +111,8 @@ module Noir
         end
         io.write_byte(byte)
       end
-      io.to_s
+      value = io.to_s
+      value if value.valid_encoding?
     end
   end
 end
