@@ -901,10 +901,30 @@ module Noir
     # The class body is a `class_body` named child (not exposed as a
     # `body` field by this grammar version).
     private def class_body(decl : LibTreeSitter::TSNode) : LibTreeSitter::TSNode?
+      if Noir::TreeSitter.node_type?(decl, "call_expression")
+        Noir::TreeSitter.each_named_arg(decl) do |suffix|
+          next unless Noir::TreeSitter.node_type?(suffix, "call_suffix")
+          Noir::TreeSitter.each_named_arg(suffix) do |part|
+            next unless Noir::TreeSitter.node_type?(part, "annotated_lambda")
+            Noir::TreeSitter.each_named_arg(part) do |body|
+              next unless Noir::TreeSitter.node_type?(body, "lambda_literal")
+              Noir::TreeSitter.each_named_arg(body) do |statements|
+                return statements if Noir::TreeSitter.node_type?(statements, "statements")
+              end
+            end
+          end
+        end
+        return
+      end
       count = LibTreeSitter.ts_node_named_child_count(decl)
       count.times do |i|
         child = LibTreeSitter.ts_node_named_child(decl, i.to_u32)
         return child if Noir::TreeSitter.kotlin_node_type(child) == "class_body"
+        if Noir::TreeSitter.node_type?(decl, "infix_expression") && Noir::TreeSitter.node_type?(child, "lambda_literal")
+          Noir::TreeSitter.each_named_arg(child) do |body|
+            return body if Noir::TreeSitter.node_type?(body, "statements")
+          end
+        end
       end
       nil
     end
@@ -1005,6 +1025,10 @@ module Noir
       Noir::TreeSitter.each_named_child(parent) do |sibling|
         if seen
           result = sibling if Noir::TreeSitter.kotlin_node_type(sibling) == "parenthesized_expression"
+          if Noir::TreeSitter.node_type?(sibling, "infix_expression")
+            first = Noir::TreeSitter.first_named_arg(sibling)
+            result = first if first && Noir::TreeSitter.node_type?(first, "parenthesized_expression")
+          end
           break
         end
         seen = true if sibling == ann_node

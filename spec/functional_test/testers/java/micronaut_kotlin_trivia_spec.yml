@@ -1,0 +1,7 @@
+fixture: fixtures/java/micronaut_kotlin_trivia/
+counts: {techs: 1, endpoints: 1}
+endpoints:
+  - url: "/api/live"
+    method: "GET"
+    params:
+      - {name: "page", type: "query"}

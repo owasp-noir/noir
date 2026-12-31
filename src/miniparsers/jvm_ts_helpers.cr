@@ -397,6 +397,14 @@ module Noir
       # `type_identifier`. Nested `object_declaration` / `interface_declaration`
       # follow the same shape.
       private def type_identifier_text(decl : LibTreeSitter::TSNode, source : String) : String
+        if Noir::TreeSitter.node_type?(decl, "call_expression")
+          if name = Noir::TreeSitter.first_named_arg(decl)
+            return Noir::TreeSitter.node_text(name, source) if Noir::TreeSitter.node_type?(name, "simple_identifier")
+          end
+        end
+        if Noir::TreeSitter.node_type?(decl, "infix_expression") && class_infix?(decl, source)
+          return Noir::TreeSitter.node_text(LibTreeSitter.ts_node_named_child(decl, 1_u32), source)
+        end
         count = LibTreeSitter.ts_node_named_child_count(decl)
         count.times do |i|
           child = LibTreeSitter.ts_node_named_child(decl, i.to_u32)
@@ -436,6 +444,27 @@ module Noir
           Noir::TreeSitter.node_type(body) == "lambda_literal"
       end
 
+      # `@A("/x") class Api { ... }` may become an annotation followed by
+      # the infix expression `("/x") class Api { ... }`. Keep the class call
+      # only when the middle token is the class keyword and it has a body.
+      private def split_annotated_class(node, source, depth = 0) : LibTreeSitter::TSNode?
+        return if depth > Noir::TreeSitter::MAX_AST_DEPTH
+        Noir::TreeSitter.each_named_arg(node) do |child|
+          if Noir::TreeSitter.node_type?(child, "prefix_expression")
+            return split_annotated_class(child, source, depth + 1)
+          end
+          next unless Noir::TreeSitter.node_type?(child, "infix_expression") && Noir::TreeSitter.named_arg_count(child) == 3
+          keyword = LibTreeSitter.ts_node_named_child(child, 1_u32)
+          target = LibTreeSitter.ts_node_named_child(child, 2_u32)
+          next unless Noir::TreeSitter.node_type?(keyword, "simple_identifier") && Noir::TreeSitter.node_text(keyword, source) == "class"
+          next unless Noir::TreeSitter.node_type?(target, "call_expression")
+          first = Noir::TreeSitter.first_named_arg(target)
+          next unless first && Noir::TreeSitter.node_type?(first, "simple_identifier")
+          return target
+        end
+        nil
+      end
+
       private def leaf_type_name(node : LibTreeSitter::TSNode, source : String) : String
         case Noir::TreeSitter.node_type(node)
         when "type_identifier"
@@ -456,6 +485,41 @@ module Noir
 
     KOTLIN_EXPRESSION_DEPTH =   64
     KOTLIN_EXPRESSION_SIZE  = 4096
+
+    # Use identifier nodes when trivia changes a qualified constant's
+    # spelling. Whitespace inside a backtick identifier is part of its name.
+    def self.kotlin_constant_reference(node : LibTreeSitter::TSNode, source : String) : String?
+      text = Noir::TreeSitter.node_text(node, source)
+      return if text.bytesize > KOTLIN_EXPRESSION_SIZE
+      return text unless text.matches?(/[\s\/`?]/)
+      String.build do |io|
+        return unless append_kotlin_reference(node, source, io, 0)
+      end
+    end
+
+    private def self.append_kotlin_reference(node, source, io, depth) : Bool
+      return false if depth > KOTLIN_EXPRESSION_DEPTH
+      case Noir::TreeSitter.kotlin_node_type(node)
+      when "simple_identifier", "type_identifier"
+        io << Noir::TreeSitter.node_text(node, source).strip('`')
+        true
+      when "navigation_expression"
+        owner = Noir::TreeSitter.first_named_arg(node)
+        return false unless owner && append_kotlin_reference(owner, source, io, depth + 1)
+        Noir::TreeSitter.each_named_arg(node) do |suffix|
+          next if suffix.id == owner.id
+          return false unless Noir::TreeSitter.node_type?(suffix, "navigation_suffix")
+          return false if Noir::TreeSitter.node_text(suffix, source).lstrip.starts_with?("?.")
+          name = Noir::TreeSitter.first_named_arg(suffix)
+          return false unless name && Noir::TreeSitter.node_type?(name, "simple_identifier")
+          io << '.'
+          return false unless append_kotlin_reference(name, source, io, depth + 1)
+        end
+        true
+      else
+        false
+      end
+    end
 
     def self.kotlin_array_constructor?(node : LibTreeSitter::TSNode, source : String) : Bool
       first = Noir::TreeSitter.first_named_child(node)
@@ -506,7 +570,7 @@ module Noir
         when "simple_identifier"
           KotlinStringLiteral.render(local_string_constants[Noir::TreeSitter.node_text(node, source)]?)
         when "navigation_expression"
-          text = Noir::TreeSitter.node_text(node, source)
+          text = JvmTsHelpers.kotlin_constant_reference(node, source) || return
           KotlinStringLiteral.render(local_string_constants[text]? || string_constants[text]?)
         when "parenthesized_expression"
           Noir::TreeSitter.each_named_arg(node) do |child|

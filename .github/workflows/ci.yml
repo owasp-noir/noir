@@ -417,7 +417,7 @@ jobs:
           fi
       - name: Restore spec binary
         id: spec-cache
-        if: github.event_name != 'workflow_dispatch' && steps.inputs.outputs.image != ''
+        if: matrix.crystal-version != '1.21.0' && github.event_name != 'workflow_dispatch' && steps.inputs.outputs.image != ''
         uses: actions/cache/restore@v6
         with:
           path: bin/noir_spec
@@ -501,13 +501,14 @@ jobs:
       - name: Build the spec binary
         id: spec-build
         # A single LLVM module keeps peak memory down. Keep the CLI
-        # and helpers on incremental compilation.
+        # and helpers on incremental compilation. Crystal 1.21 uses the
+        # repository's smaller suite groups below instead.
         # Match the constrained compiler profile used by test-low-memory.
         env:
           GC_INITIAL_HEAP_SIZE: "2G"
           GC_FREE_SPACE_DIVISOR: "32"
           GC_MARKERS: "2"
-        if: steps.spec-cache.outputs.cache-hit != 'true'
+        if: matrix.crystal-version != '1.21.0' && steps.spec-cache.outputs.cache-hit != 'true'
         # `--no-export-dynamic` is load-bearing, not tidiness. Crystal passes
         # `-rdynamic` so backtraces can symbolize, which exports every Crystal
         # symbol into `.dynsym`. For this binary that was 133,142 entries in
@@ -529,6 +530,7 @@ jobs:
       # Guards the above: if `.dynsym` grows back, the suite starts failing at
       # exec with a message that looks like anything but its cause.
       - name: Check the spec binary's dynamic symbol count
+        if: matrix.crystal-version != '1.21.0'
         run: |
           count=$(readelf --dyn-syms bin/noir_spec | grep -c '^ *[0-9]*:' || true)
           echo "dynamic symbols: $count"
@@ -556,7 +558,9 @@ jobs:
       # groups and validates reports. The second checks cross-group state
       # in default and random order. A lone leg must cover both checks.
       - name: Run the suite
+        id: suite
         env:
+          SPEC_CRYSTAL_VERSION: ${{ matrix.crystal-version }}
           SPEC_MODE: >-
             ${{ (github.event_name == 'workflow_dispatch' || strategy.job-total == 1) && 'full'
             || strategy.job-index == 0 && 'split' || 'order' }}
@@ -574,7 +578,25 @@ jobs:
           fi
           # The top-level spec frame has outgrown the Linux default stack.
           ulimit -s 65536
-          bash scripts/ci_specs.sh ./bin/noir_spec "$SPEC_MODE"
+          if [[ "$SPEC_CRYSTAL_VERSION" == 1.21.0 ]]; then
+            # Preserve every example while bounding the older compiler's
+            # module size. The other matrix leg checks shared suite state.
+            GC_MARKERS=2 NOIR_SPEC_JOBS=1 python3 scripts/low_memory_specs.py
+          else
+            bash scripts/ci_specs.sh ./bin/noir_spec "$SPEC_MODE"
+          fi
+      - name: Check grouped spec binaries' dynamic symbol counts
+        if: matrix.crystal-version == '1.21.0'
+        run: |
+          for binary in bin/noir_{cli,runner,core}_spec; do
+            test -x "$binary"
+            count=$(readelf --dyn-syms "$binary" | grep -c '^ *[0-9]*:' || true)
+            echo "$binary dynamic symbols: $count"
+            if [ "$count" -gt 2000 ]; then
+              echo "::error::$binary exports $count dynamic symbols; --no-export-dynamic is not taking effect"
+              exit 1
+            fi
+          done
       # The JSON report schema against real scans of every fixture language.
       # The unit spec checks each model field by field; this checks the values
       # analyzers actually emit. It runs after the suite, and whatever its
@@ -589,6 +611,7 @@ jobs:
           scripts/validate_report_schema.sh
       - name: Save spec binary
         if: >-
+          matrix.crystal-version != '1.21.0' &&
           github.ref == 'refs/heads/main' && github.event_name == 'push' &&
           steps.spec-build.outcome == 'success' && steps.spec-cache.outputs.cache-primary-key != ''
         uses: actions/cache/save@v6
@@ -607,11 +630,13 @@ jobs:
         # From main only (a push or a manual run there), and only once both
         # programs were built: a key is written once, so a save after one
         # build would leave the other out for good. `always()` keeps two fresh
-        # builds when an example fails. Skipped when the restore step already
-        # hit this exact key.
+        # shared builds when an example fails. The grouped leg saves after
+        # every group succeeds. Skip an exact compiler-cache hit.
         if: >-
           always() && github.ref == 'refs/heads/main' &&
-          steps.spec-build.outcome == 'success' && steps.app-build.outcome == 'success' &&
+          (steps.spec-build.outcome == 'success' ||
+          (matrix.crystal-version == '1.21.0' && steps.suite.outcome == 'success')) &&
+          steps.app-build.outcome == 'success' &&
           steps.crystal-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
