@@ -251,4 +251,3 @@ allocations fell substantially; a few allocation rows increased slightly.
 These synthetic results do not establish whole-scan speedups or universal
 memory savings. Shared-host and collector variance remain relevant even with
 CPU affinity. All timed runs passed their full semantic checks.
-
