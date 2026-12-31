@@ -30,16 +30,48 @@ module Noir
       nil
     end
 
-    # Metadata from an explicit field declaration. Mapped and inherited
-    # shapes can still contribute names through #fields.
+    alias MemberOrigin = Tuple(TsDtoModule::Member, String)
+
+    # Preserve each member's declaring module when following inherited types.
     def field_metadata(type : String, path : String) : Hash(String, {ParamSchema?, Bool?})
       result = {} of String => {ParamSchema?, Bool?}
       return result unless type.matches?(TYPE_NAME)
-      file, symbol = local_symbol(path, type, Set(Symbol).new) || return result
-      shape = read_module(file).declarations[symbol]? || return result
-      shape.members.each do |name, member|
+      members = members_for_symbol(path, type, Set(Symbol).new) || return result
+      members.each do |name, (member, file)|
         result[name] = {member_schema(member.enum_name || member.type, file), member.required}
       end
+      result
+    end
+
+    private def members_for_symbol(path : String, name : String, active : Set(Symbol), factory : Bool = false) : Hash(String, MemberOrigin)?
+      file, local = local_symbol(path, name, Set(Symbol).new) || return
+      key = {file, factory ? "#{local}()" : local}
+      return if active.size >= 64 || !active.add?(key)
+      begin
+        table = read_module(file)
+        shape = (factory ? table.factories : table.declarations)[local]? || return
+        members_for_shape(shape, file, active)
+      ensure
+        active.delete(key)
+      end
+    end
+
+    private def members_for_shape(shape : TsDtoModule::Shape, file : String, active : Set(Symbol)) : Hash(String, MemberOrigin)?
+      result = {} of String => MemberOrigin
+      shape.bases.each do |base|
+        inherited = members_for_symbol(file, base.name, active, base.factory)
+        if !inherited && (fallback = base.fallback)
+          inherited = members_for_shape(fallback, file, active)
+        end
+        return unless inherited
+        inherited.each do |name, (member, origin)|
+          next if base.pick.try { |keys| !keys.includes?(name) } || base.omit.includes?(name)
+          required = base.required
+          member = member.copy_with(required: required) unless required.nil?
+          result[name] = {member, origin}
+        end
+      end
+      shape.members.each { |name, member| result[name] = {member, file} }
       result
     end
 

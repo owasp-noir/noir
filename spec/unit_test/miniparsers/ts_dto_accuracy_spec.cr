@@ -224,4 +224,14 @@ describe "TypeScript DTO accuracy" do
     metadata["nullable"][0].not_nil!.items.not_nil!.data_type.should eq("string")
     metadata["nullable"][0].not_nil!.items.not_nil!.nullable.should be_true
   end
+
+  it "retains inherited schemas while honoring projections and overrides" do
+    source = %q(enum Role { Reader = 'read' } class Base { role: Role; active?: boolean; id: number } class Input extends Base { id: string } class Selected extends PickType(Input, ['id', 'role']) {})
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    metadata = resolver.field_metadata("Input", "dto.ts")
+    metadata["role"][0].not_nil!.enum_values.should eq(["read"])
+    metadata["active"][1].should be_false
+    metadata["id"][0].not_nil!.data_type.should eq("string")
+    resolver.field_metadata("Selected", "dto.ts").keys.should eq(%w[role id])
+  end
 end
