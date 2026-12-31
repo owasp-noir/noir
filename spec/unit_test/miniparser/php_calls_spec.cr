@@ -232,3 +232,10 @@ describe "PHP call boundary regressions" do
     parser.fields(call.args[1].value).should eq({"url" => "/sure"})
   end
 end
+
+describe "PHP call boundary regressions" do
+  it "does not mistake a static or nested property for a local router" do
+    parser = Noir::PhpBlockParser.new(%q(Config::$app->get('/x'); $container->app->post('/y'); $this->request->get('q');), php_mode: true)
+    parser.calls.map(&.receiver).should eq(["Config::$app", "$container->app", "$this->request"])
+  end
+end

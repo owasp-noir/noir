@@ -339,8 +339,17 @@ class Noir::PhpBlockParser
           start -= 1
         end
         start -= 1 if start > 0 && @m[start - 1] == '$'
-        if start >= 7 && @m[start - 1] == '>' && text((start - 7)...start) == "$this->"
-          start -= 7
+        loop do
+          before_receiver = trim_blank(0, start)
+          previous_op = member_operator(before_receiver) || break
+          last = trim_blank(0, before_receiver - previous_op.bytesize)
+          first = last
+          while first > 0 && (ident_char?(@m[first - 1]) || @m[first - 1] == '\\')
+            first -= 1
+          end
+          first -= 1 if first > 0 && @m[first - 1] == '$'
+          break if first == last
+          start = first
         end
         receiver = text(start...receiver_end)
       else
