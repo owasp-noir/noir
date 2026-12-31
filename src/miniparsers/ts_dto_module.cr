@@ -489,13 +489,13 @@ module Noir
         name = TreeSitter.field(node, "name") || return
         key = text(name)
         unless @table.type_names.includes?(key)
-          if key == "Pick"
+          if key.in?("Pick", "Omit")
             args = TreeSitter.field(node, "type_arguments") || return
             parts = [] of Node
             TreeSitter.each_named_arg(args) { |part| parts << part }
             return unless parts.size == 2
             keys = type_keys(parts[1], depth + 1) || return
-            return type_shape(parts[0], depth + 1).try &.select_keys(keys, true)
+            return type_shape(parts[0], depth + 1).try &.select_keys(keys, key == "Pick")
           end
           if key.in?("Array", "ReadonlyArray", "Readonly")
             args = TreeSitter.field(node, "type_arguments") || return

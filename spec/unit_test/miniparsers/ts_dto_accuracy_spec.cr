@@ -83,4 +83,12 @@ describe "TypeScript DTO accuracy" do
     resolver.fields("Pick<Base, never>", "dto.ts").should eq([] of String)
     resolver.fields("Pick<Base, Dynamic>", "dto.ts").should be_nil
   end
+
+  it "composes Omit with Pick without changing the source shape" do
+    source = %q(interface Base { id: string; name: string; secret: string } type Input = Omit<Pick<Base, 'id' | 'name'>, 'name'>;)
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Input", "dto.ts").should eq(["id"])
+    resolver.fields("Base", "dto.ts").should eq(%w[id name secret])
+    resolver.fields("Omit<Base, never>", "dto.ts").should eq(%w[id name secret])
+  end
 end
