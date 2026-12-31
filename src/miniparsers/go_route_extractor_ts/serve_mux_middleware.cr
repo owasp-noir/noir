@@ -9,7 +9,7 @@ module Noir::TreeSitterGoRouteExtractor
     @functions = [] of Tuple(Range(Int32, Int32), Uses)
 
     def initialize(source : String, file : String)
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         Noir::TreeSitter.each_named_child(root) do |decl|
           next unless Noir::TreeSitter.node_type(decl).in?("function_declaration", "method_declaration")
           body = Noir::TreeSitter.field(decl, "body") || next

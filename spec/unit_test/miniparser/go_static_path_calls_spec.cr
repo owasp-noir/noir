@@ -165,3 +165,44 @@ describe "Go static expression budgets and byte slices" do
     end
   end
 end
+
+private def static_path_allocations(size)
+  source = String.build do |io|
+    io << "package app\nimport \"path\"\nimport \"strings\"\nfunc setup() {\n"
+    size.times { |i| io << "r.GET(path.Join(\"/api\", strings.ToLower(\"ITEMS#{i}\")), h)\n" }
+    io << "}\n"
+  end
+  Noir::TreeSitterGoRouteExtractor.extract_routes(source)
+  3.times.min_of do
+    GC.collect
+    before = GC.stats.total_bytes
+    Noir::TreeSitterGoRouteExtractor.extract_routes(source).size.should eq(size)
+    GC.stats.total_bytes - before
+  end
+end
+
+describe "Go static helper scope and scaling" do
+  it "round 76 rejects grouped package variables with library names" do
+    static_path_value(%q(fmt.Sprintf("/%s", "ghost")), "", "var ( fmt formatter )").should be_nil
+  end
+
+  it "round 77 preserves parameter shadows of library imports" do
+    source = %q(package app; import "path"; func setup(path custom) { r.GET(path.Join("/api", "ghost"), h) })
+    Noir::TreeSitterGoRouteExtractor.extract_routes(source).should be_empty
+  end
+
+  it "round 78 rejects a shadowed builtin string conversion" do
+    static_path_value(%q(string("/ghost")), "", "func string(v interface{}) interface{} { return v }").should be_nil
+  end
+
+  it "round 79 resolves forward dependencies inside commented string slices" do
+    source = %q(package app; var result = strings.Join([] /* segments */ string{base, "items"}, "/"); const base = "/v1")
+    Noir::TreeSitterGoRouteExtractor.extract_string_values(source)["result"]?.should eq("/v1/items")
+  end
+
+  it "round 80 keeps helper metadata allocations linear in route count" do
+    small = static_path_allocations(100)
+    large = static_path_allocations(800)
+    large.should be < small * 18
+  end
+end

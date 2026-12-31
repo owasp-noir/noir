@@ -52,7 +52,7 @@ module Noir
     # "ProfileReq"}`, the qualifier empty for a same-package request type.
     def extract_gf_controller_requests(source : String) : Array(Tuple(String, String, String))
       results = [] of Tuple(String, String, String)
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         Noir::TreeSitter.each_named_child(root) do |decl|
           next unless Noir::TreeSitter.node_type(decl) == "method_declaration"
           receiver = Noir::TreeSitter.field(decl, "receiver")
@@ -75,7 +75,7 @@ module Noir
     # IHelloV1 { return &ControllerV1{} }`): name -> the struct's type name.
     def extract_gf_constructor_types(source : String) : Hash(String, String)
       results = Hash(String, String).new
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         Noir::TreeSitter.each_named_child(root) do |decl|
           next unless Noir::TreeSitter.node_type(decl) == "function_declaration"
           name = Noir::TreeSitter.field(decl, "name")
@@ -107,7 +107,7 @@ module Noir
     # `extract_gf_bind_sites`); otherwise the bare tag path stands.
     def extract_gf_meta_routes(source : String) : Array(GfMetaRoute)
       results = [] of GfMetaRoute
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         Noir::TreeSitter.walk(root) do |node|
           next unless Noir::TreeSitter.node_type(node) == "type_spec"
           type_node = Noir::TreeSitter.field(node, "type")

@@ -22,7 +22,7 @@ module Noir
     def extract_beego_routes(source : String,
                              controller_methods : Hash(String, Array(String)) = Hash(String, Array(String)).new) : Array(Route)
       routes = [] of Route
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         string_values = collect_string_values(root, source)
         var_types = collect_controller_var_types(root, source)
         Noir::TreeSitter.walk(root) do |node|

@@ -215,7 +215,7 @@ module Noir::TreeSitterGoRouteExtractor
   # with its literal tail.
   def chi_mount_prefix(source : String, row : Int32, values : Hash(String, String)) : String?
     prefix = nil
-    Noir::TreeSitter.parse_go(source) do |root|
+    parse_path_source(source) do |root|
       LexicalAST.walk(root) do |call|
         next if prefix
         next unless LexicalAST.node_type(call) == "call_expression"

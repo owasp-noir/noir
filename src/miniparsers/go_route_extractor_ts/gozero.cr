@@ -24,7 +24,7 @@ module Noir
     # expression for callee wiring.
     def extract_gozero_routes(source : String) : Array(Route)
       results = [] of Route
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         group_prefixes = collect_gozero_group_prefixes(root, source)
 
         Noir::TreeSitter.walk(root) do |node|

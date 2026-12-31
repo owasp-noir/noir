@@ -34,7 +34,7 @@ module Noir
 
     def extract_go_restful_routes(source : String) : Array(RestfulRoute)
       results = [] of RestfulRoute
-      Noir::TreeSitter.parse_go(source) do |root|
+      parse_path_source(source) do |root|
         # Pass 1: map each WebService variable to its `Path("/prefix")`. The
         # call may be chained (`ws.Path("/x").Consumes(...).Produces(...)`),
         # but the `Path` selector's operand is still the bare ws identifier.

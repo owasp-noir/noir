@@ -22,7 +22,7 @@ module Noir
       other_use = false
       sources.each do |source|
         next unless source.includes?(name)
-        Noir::TreeSitter.parse_go(source) do |root|
+        parse_path_source(source) do |root|
           Noir::TreeSitter.walk(root) do |node|
             next unless Noir::TreeSitter.node_type(node) == "identifier" && Noir::TreeSitter.node_text(node, source) == name
             if spec = package_var_spec(node)

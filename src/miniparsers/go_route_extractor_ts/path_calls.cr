@@ -15,44 +15,91 @@ module Noir::TreeSitterGoRouteExtractor
   }
   PATH_OPERATION_NAMES = PATH_OPERATIONS.values.flatten.to_set
 
-  record PathLibraries, aliases : Hash(String, String), hidden : Set(String), dots : Set(String), names : Set(String)
-  @@path_libraries = Hash(UInt64, PathLibraries).new
-  @@path_libraries_mutex = Mutex.new
-  Noir::ExtractionResultCache.register_clearer { @@path_libraries_mutex.synchronize { @@path_libraries.clear } }
+  record PathLibraries, aliases : Hash(String, String), hidden : Set(String), dots : Set(String), names : Set(String), locals : Set(String), complete : Bool
+
+  # Borrowed nodes and their derived metadata live only for this callback.
+  # Holding the source itself also makes identity checks safe across GC reuse.
+  class PathCallScope
+    getter source : String, root : LibTreeSitter::TSNode
+    property libraries : PathLibraries?
+
+    def initialize(@source, @root)
+    end
+  end
+
+  private def parse_path_source(source, & : LibTreeSitter::TSNode ->)
+    PathAST.parse_go(source) do |root|
+      fiber = Fiber.current
+      previous = fiber.noir_go_path_scope
+      fiber.noir_go_path_scope = PathCallScope.new(source, root) unless previous && previous.source.same?(source)
+      begin
+        yield root
+      ensure
+        fiber.noir_go_path_scope = previous
+      end
+    end
+  end
 
   private def path_libraries(function, source)
-    key = Noir::ExtractionResultCache.source_fingerprint(source)
-    Noir::ExtractionResultCache.fetch(@@path_libraries, key, @@path_libraries_mutex) do
-      root = tree_root(function)
-      aliases = Noir::GoCalleeExtractor.extract_import_aliases(root, source)
-      hidden = Set(String).new
-      dots = Set(String).new
-      names = Set(String).new
-      PathAST.each_named_child(root) do |decl|
-        case PathAST.node_type(decl)
-        when "import_declaration"
-          PathAST.walk(decl) do |spec|
-            next unless PathAST.node_type(spec) == "import_spec"
-            name = Noir::GoBinding.node_field(spec, "name", source)
-            path = PathAST.field(spec, "path").try { |node| decode_string_literal(node, source) }
-            next unless path
-            hidden << path.rpartition('/').last if name && name != path.rpartition('/').last
-            dots << path if name == "."
-          end
-        when "function_declaration", "type_declaration", "var_declaration", "const_declaration"
-          if PathAST.node_type(decl) == "function_declaration"
-            names << Noir::GoBinding.node_field(decl, "name", source)
-          else
-            PathAST.each_named_child(decl) do |spec|
-              PathAST.each_named_child(spec) do |id|
-                names << PathAST.node_text(id, source) if PathAST.node_type(id).in?("identifier", "type_identifier") && PathAST.field(spec, "type").try(&.id) != id.id
-              end
-            end
-          end
+    if (scope = Fiber.current.noir_go_path_scope) && scope.source.same?(source)
+      return scope.libraries ||= read_path_libraries(scope.root, source)
+    end
+    read_path_libraries(tree_root(function), source)
+  end
+
+  private def path_declared_names(node, source, names)
+    case PathAST.go_node_type(node)
+    when "function_declaration", "type_spec", "type_alias"
+      names << Noir::GoBinding.node_field(node, "name", source)
+    when "var_spec", "const_spec"
+      PathAST.each_named_child(node) do |id|
+        names << PathAST.node_text(id, source) if PathAST.go_node_type(id) == "identifier"
+      end
+    when "var_declaration", "const_declaration", "type_declaration", "var_spec_list"
+      PathAST.each_named_child(node) { |child| path_declared_names(child, source, names) }
+    end
+  end
+
+  private def read_path_libraries(root, source)
+    aliases = Noir::GoCalleeExtractor.extract_import_aliases(root, source)
+    hidden = Set(String).new
+    dots = Set(String).new
+    names = Set(String).new
+    locals = Set(String).new
+    PathAST.each_named_child(root) do |decl|
+      if PathAST.go_node_type(decl) == "import_declaration"
+        PathAST.walk(decl) do |spec|
+          next unless PathAST.go_node_type(spec) == "import_spec"
+          name = Noir::GoBinding.node_field(spec, "name", source)
+          path = PathAST.field(spec, "path").try { |node| decode_string_literal(node, source) }
+          next unless path
+          hidden << path.rpartition('/').last unless name.empty? || name == path.rpartition('/').last
+          dots << path if name == "."
+        end
+      else
+        path_declared_names(decl, source, names)
+      end
+    end
+    cutoffs = Fiber.current.noir_ts_walk_cutoffs
+    PathAST.walk(root) do |node|
+      case PathAST.go_node_type(node)
+      when "parameter_declaration", "variadic_parameter_declaration", "var_spec", "const_spec"
+        PathAST.each_named_child(node) do |id|
+          locals << PathAST.node_text(id, source) if PathAST.go_node_type(id) == "identifier"
+        end
+      when "short_var_declaration", "range_clause", "receive_statement", "type_switch_statement"
+        left = PathAST.field(node, "left") || PathAST.field(node, "alias")
+        next unless left
+        PathAST.each_named_arg(left) do |id|
+          locals << PathAST.node_text(id, source) if PathAST.go_node_type(id) == "identifier"
         end
       end
-      PathLibraries.new(aliases, hidden, dots, names)
     end
+    PathLibraries.new(aliases, hidden, dots, names, locals, cutoffs == Fiber.current.noir_ts_walk_cutoffs)
+  end
+
+  private def path_name_shadowed?(node, name, source, libraries)
+    libraries.names.includes?(name) || ((!libraries.complete || libraries.locals.includes?(name)) && !lexical_binding(node, name, source).nil?)
   end
 
   private def path_operation?(package, name)
@@ -66,7 +113,7 @@ module Noir::TreeSitterGoRouteExtractor
     libraries = path_libraries(function, source)
     receiver = PathAST.field(function, "operand")
     if receiver.nil?
-      return if lexical_binding(function, name, source) || libraries.names.includes?(name)
+      return if path_name_shadowed?(function, name, source, libraries)
       candidates = libraries.dots.select { |package| path_operation?(package, name) }
       return candidates.first if candidates.size == 1
       return if candidates.size > 1
@@ -80,7 +127,7 @@ module Noir::TreeSitterGoRouteExtractor
     package = imported || qualifier
     package = "net/url" if !imported && qualifier == "url"
     return unless path_operation?(package, name)
-    return if lexical_binding(receiver, qualifier, source) || libraries.names.includes?(qualifier)
+    return if path_name_shadowed?(receiver, qualifier, source, libraries)
     package
   end
 
@@ -192,7 +239,7 @@ module Noir::TreeSitterGoRouteExtractor
 
   private def builtin_string_call(function, args, source, values, depth) : String?
     return unless PathAST.node_type(function) == "identifier" && PathAST.node_text(function, source) == "string"
-    return if lexical_binding(function, "string", source) || path_libraries(function, source).names.includes?("string")
+    return if path_name_shadowed?(function, "string", source, path_libraries(function, source))
     return unless PathAST.named_arg_count(args) == 1
     arg = PathAST.first_named_arg(args) || return
     if value = string_expr_text(arg, source, values, depth + 1)
@@ -309,4 +356,8 @@ module Noir::TreeSitterGoRouteExtractor
     end
     nil
   end
+end
+
+class Fiber
+  property noir_go_path_scope : Noir::TreeSitterGoRouteExtractor::PathCallScope?
 end
