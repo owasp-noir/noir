@@ -38,10 +38,12 @@ module Noir
     getter factories = {} of String => Shape
     getter wrappers = {} of String => Bool
     getter enums = {} of String => Array(ParamSchema::Scalar)
+    getter type_names = Set(String).new
     getter stars = [] of String
 
-    def self.parse(source : String, path : String, literal_keys : Hash(String, String) = {} of String => String) : self
+    def self.parse(source : String, path : String, literal_keys : Hash(String, String) = {} of String => String, *, type_names : Set(String) = Set(String).new) : self
       table = new
+      table.type_names.concat(type_names)
       typescript = File.extname(path).downcase.in?(".ts", ".cts", ".mts")
       TreeSitter.parse(source, typescript ? LibTreeSitter.tree_sitter_typescript : LibTreeSitter.tree_sitter_tsx) do |root|
         Reader.new(source, table, literal_keys).read(root)
@@ -70,6 +72,7 @@ module Noir
         TreeSitter.each_named_arg(root) do |statement|
           read_import(statement) if TreeSitter.node_type(statement) == "import_statement"
         end
+        index_type_names(root)
         read_literal_keys(root)
         values = {} of String => Node
         TreeSitter.each_named_arg(root) do |statement|
@@ -117,6 +120,17 @@ module Noir
           end
         end
         values.each { |name, value| expression(value).try { |shape| @table.declarations[name] = shape } }
+      end
+
+      private def index_type_names(root : Node) : Nil
+        @table.type_names.concat(@table.imports.keys)
+        TreeSitter.each_named_arg(root) do |statement|
+          node = TreeSitter.field(statement, "declaration") || statement
+          field_text(node, "name").try { |name| @table.type_names << name }
+          if TreeSitter.node_type(node).in?("lexical_declaration", "variable_declaration")
+            TreeSitter.each_named_arg(node) { |decl| field_text(decl, "name").try { |name| @table.type_names << name } }
+          end
+        end
       end
 
       private def read_literal_keys(root : Node) : Nil
@@ -432,7 +446,7 @@ module Noir
         when "identifier", "type_identifier", "nested_type_identifier", "member_expression"
           Shape.new(bases: [Base.new(text(node))])
         when "generic_type"
-          TreeSitter.field(node, "name").try { |name| expression(name, depth + 1) }
+          generic_shape(node, depth + 1)
         when "call_expression"
           callee = TreeSitter.field(node, "function") || return
           args = [] of Node
@@ -469,6 +483,19 @@ module Noir
             shape.try { |input| input + Shape.new(wrappers: [Wrapper.new(name, raw_shape)]) }
           end
         end
+      end
+
+      private def generic_shape(node : Node, depth : Int32) : Shape?
+        name = TreeSitter.field(node, "name") || return
+        key = text(name)
+        unless @table.type_names.includes?(key)
+          if key.in?("Array", "ReadonlyArray")
+            args = TreeSitter.field(node, "type_arguments") || return
+            item = TreeSitter.first_named_arg(args) || return
+            return type_shape(item, depth + 1)
+          end
+        end
+        expression(name, depth + 1)
       end
 
       private def schema_method(receiver : Node, property : String, arg : Node?, depth : Int32) : Shape?

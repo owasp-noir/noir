@@ -22,3 +22,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 13 | resolve DTO intersection shapes | Every intersection operand must resolve; ambiguous unions stay opaque; 7 examples, 0 failures, 0 errors, 0 pending. |
 | 14 | expand readonly DTO array item shapes | Readonly and parenthesized item arrays preserve known object fields; 8 examples, 0 failures, 0 errors, 0 pending. |
 | 15 | hoist DTO import bindings | Mapped-type aliases resolve regardless of import declaration order; 9 examples, 0 failures, 0 errors, 0 pending. |
+| 16 | expand generic DTO array types | Array wrappers honor local type shadowing in inline annotations; 10 examples, 0 failures, 0 errors, 0 pending. |

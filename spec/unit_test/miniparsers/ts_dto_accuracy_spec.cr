@@ -59,4 +59,13 @@ describe "TypeScript DTO accuracy" do
     source = %q(class Input extends Select(Base, ['id']) {} import { PickType as Select } from '@nestjs/mapped-types'; class Base { id: string; secret: string; })
     Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(["id"])
   end
+
+  it "expands generic DTO arrays without confusing locally declared Array types" do
+    source = "interface Item { id: string } type Input = ReadonlyArray<Item>;"
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Input", "dto.ts").should eq(["id"])
+    resolver.fields("Array<Item>", "dto.ts").should eq(["id"])
+    shadowed = Noir::TsDtoResolver.new { |_| "interface Array<T> { own: string } interface Item { wrong: string }" }
+    shadowed.fields("Array<Item>", "dto.ts").should eq(["own"])
+  end
 end

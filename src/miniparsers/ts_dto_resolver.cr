@@ -23,7 +23,7 @@ module Noir
 
       # Parse a complex annotation with the same rules as a named type alias.
       # In particular, a union of two generic types is not its first member.
-      shape = TsDtoModule.parse("type Request = #{type}", "annotation.ts").declarations["Request"]? || return
+      shape = TsDtoModule.parse("type Request = #{type}", "annotation.ts", type_names: read_module(path).type_names).declarations["Request"]? || return
       fields_for_shape(shape, path, active, memo)
     rescue
       nil
