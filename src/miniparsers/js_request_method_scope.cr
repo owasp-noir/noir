@@ -136,8 +136,17 @@ module Noir
     # comparison a test of a local value, not of the incoming HTTP verb.
     private def request_reassigned?(body : Node, request : String) : Bool
       reassigned = false
+      aliases = Set{request}
       TS.walk(body) do |node|
-        next unless TS.node_type(node).in?("assignment_expression", "augmented_assignment_expression", "update_expression")
+        kind = TS.node_type(node)
+        if kind.in?("variable_declarator", "assignment_expression")
+          name = TS.field(node, kind == "variable_declarator" ? "name" : "left")
+          value = TS.field(node, kind == "variable_declarator" ? "value" : "right").try { |expr| TS.unwrap_expression(expr) }
+          if name && value && TS.node_type(name) == "identifier" && TS.node_type(value) == "identifier" && aliases.includes?(text(value))
+            aliases << text(name)
+          end
+        end
+        next unless kind.in?("assignment_expression", "augmented_assignment_expression", "update_expression")
         target = TS.field(node, "left") || TS.field(node, "argument") || next
         target = TS.unwrap_expression(target)
         case TS.node_type(target)
@@ -145,9 +154,9 @@ module Noir
           reassigned = true if text(target) == request
         when "member_expression"
           object = TS.field(target, "object").try { |expr| TS.unwrap_expression(expr) }
-          reassigned = true if object && text(object) == request && TS.field(target, "property").try { |key| text(key) == "method" }
+          reassigned = true if object && aliases.includes?(text(object)) && TS.field(target, "property").try { |key| text(key) == "method" }
         when "subscript_expression"
-          if TS.field(target, "object").try { |obj| text(TS.unwrap_expression(obj)) == request }
+          if TS.field(target, "object").try { |obj| aliases.includes?(text(TS.unwrap_expression(obj))) }
             key = TS.field(target, "index").try { |index| JSStaticString.value(index, @source) }
             reassigned = true if !key || key == "method"
           end

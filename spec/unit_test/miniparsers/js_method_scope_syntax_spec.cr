@@ -9,6 +9,14 @@ private def method_scope_keys(body : String)
 end
 
 describe "JavaScript method scope syntax" do
+  it "keeps overwritten method branches reachable through local request aliases" do
+    check = "if (req.method === 'POST') { req.query.post; } else { req.query.get; }"
+    method_scope_keys("const alias = req; const copy = alias; copy.method = 'POST'; #{check}")
+      .should eq({"GET" => ["post", "get"], "POST" => ["post", "get"]})
+    method_scope_keys("let alias; alias = req; alias['method'] = 'POST'; #{check}")
+      .should eq({"GET" => ["post", "get"], "POST" => ["post", "get"]})
+  end
+
   it "preserves large literal-only header handlers and still resolves Unicode constants" do
     source = "export default function handler(req) { #{"req.headers['x-id'];" * 1000} }"
     scopes = Noir::JSRequestMethodScope.new(source, ["GET", "POST"]).sources("handler.ts")
