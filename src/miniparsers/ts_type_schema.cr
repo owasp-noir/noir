@@ -29,6 +29,17 @@ module Noir::TsTypeSchema
     number * sign
   end
 
+  private def self.merge(choices : Array(ParamSchema), nullable : Bool = false, depth : Int32 = 0) : ParamSchema?
+    return if choices.empty? || depth > 32
+    kinds = choices.flat_map { |choice| choice.types || [choice.data_type] }.uniq!
+    values = choices.all?(&.enum_values) ? choices.flat_map { |choice| choice.enum_values || [] of ParamSchema::Scalar }.uniq! : nil
+    arrays = choices.select { |choice| choice.data_type == "array" }
+    items = arrays.compact_map(&.items)
+    item_schema = merge(items, items.any?(&.nullable.==(true)), depth + 1) if items.size == arrays.size
+    ParamSchema.new(kinds.first, types: kinds.size > 1 ? kinds : nil, enum_values: values,
+      nullable: nullable ? true : nil, items: item_schema)
+  end
+
   private def self.read(node : Node, source : String, shadows : Set(String), depth : Int32,
                         &resolve : String -> ParamSchema?) : ParamSchema?
     return if depth > 32
@@ -64,9 +75,7 @@ module Noir::TsTypeSchema
       end
       return ParamSchema.new("null", nullable: true) if choices.empty? && nullable
       return if choices.empty?
-      kinds = choices.flat_map { |choice| choice.types || [choice.data_type] }.uniq!
-      values = choices.all?(&.enum_values) ? choices.flat_map { |choice| choice.enum_values || [] of ParamSchema::Scalar }.uniq! : nil
-      ParamSchema.new(kinds.first, types: kinds.size > 1 ? kinds : nil, enum_values: values, nullable: nullable ? true : nil)
+      merge(choices, nullable)
     when "array_type"
       item = Noir::TreeSitter.first_named_arg(node) || return
       ParamSchema.new("array", items: read(item, source, shadows, depth + 1, &resolve))
