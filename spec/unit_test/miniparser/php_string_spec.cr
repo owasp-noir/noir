@@ -15,3 +15,10 @@ describe Noir::PhpString do
     Noir::PhpString.decode(%q(\\n), '"').should eq(%q(\n))
   end
 end
+
+describe Noir::PhpString do
+  it "consumes at most three octal digits with PHP byte overflow" do
+    Noir::PhpString.decode(%q(/\141\12\400\7777), '"').should eq("/a\n\0" + String.new(Bytes[255]) + "7")
+    Noir::PhpString.decode(%q(\141), '\'').should eq(%q(\141))
+  end
+end

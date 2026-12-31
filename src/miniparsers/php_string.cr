@@ -30,6 +30,17 @@ module Noir::PhpString
               next
             end
           end
+          if quote == '"' && 48 <= following <= 55
+            stop = i + 1
+            number = 0
+            while stop < value.bytesize && stop < i + 4 && 48 <= value.byte_at(stop) <= 55
+              number = number * 8 + value.byte_at(stop) - 48
+              stop += 1
+            end
+            io.write_byte((number & 255).to_u8)
+            i = stop
+            next
+          end
           # Other double-quoted escape forms are handled here.
         end
         io.write_byte(byte)
