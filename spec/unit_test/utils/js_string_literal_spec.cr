@@ -2,6 +2,10 @@ require "spec"
 require "../../../src/utils/js_string_literal"
 
 describe Noir::JSStringLiteral do
+  it "decodes newline carriage return and tab escapes as their runtime values" do
+    Noir::JSStringLiteral.decode(%q('a\nb\rc\td')).should eq("a\nb\rc\td")
+  end
+
   it "retains JavaScript identity escapes without accepting unfinished numeric escapes" do
     Noir::JSStringLiteral.decode(%q('/\api\z')).should eq("/apiz")
     Noir::JSStringLiteral.decode(%q('/\é')).should eq("/é")

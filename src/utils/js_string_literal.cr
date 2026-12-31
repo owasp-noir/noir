@@ -32,7 +32,13 @@ module Noir
           return if pos == last
           byte = bytes[pos]
           pos += 1
-          return if byte.unsafe_chr.ascii_number? || byte.unsafe_chr.in?('x', 'u', 'n', 'r', 't', 'b', 'f', 'v')
+          case byte
+          when 'n'.ord then byte = 10_u8
+          when 'r'.ord then byte = 13_u8
+          when 't'.ord then byte = 9_u8
+          else
+            return if byte.unsafe_chr.ascii_number? || byte.unsafe_chr.in?('x', 'u', 'b', 'f', 'v')
+          end
         end
         io.write_byte(byte)
       end
