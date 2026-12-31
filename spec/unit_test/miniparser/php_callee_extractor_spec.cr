@@ -141,3 +141,10 @@ describe "PHP callee accuracy regressions" do
     Noir::PhpCalleeExtractor.callees_for_body(source, "index.php", 3).map(&.[0]).should eq(["$request?->query", "Container::$request?->header"])
   end
 end
+
+describe "PHP callee accuracy regressions" do
+  it "does not shorten Unicode function, class and method names" do
+    source = "검색Handler();\n서비스::실행();\n$요청->조회();"
+    Noir::PhpCalleeExtractor.callees_for_body(source, "index.php", 1).map(&.[0]).should eq(["검색Handler", "서비스::실행", "$요청->조회"])
+  end
+end

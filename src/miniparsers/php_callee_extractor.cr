@@ -14,10 +14,10 @@ module Noir::PhpCalleeExtractor
     "static", "switch", "throw", "trait", "try", "unset", "use", "while",
   }
 
-  CLASS_PROPERTY_CALL_REGEX = /(\\?[A-Za-z_]\w*(?:\\[A-Za-z_]\w*)*::\$\w+(?:\s*\??->\s*[A-Za-z_]\w*\s*(?:\(\s*\))?)*\s*\??->\s*[A-Za-z_]\w*)\s*\(/
-  OBJECT_CALL_REGEX         = /(?<!:)(\$[A-Za-z_]\w*(?:\s*\??->\s*[A-Za-z_]\w*\s*(?:\(\s*\))?)*\s*\??->\s*[A-Za-z_]\w*)\s*\(/
-  STATIC_CALL_REGEX         = /(\\?[A-Za-z_]\w*(?:\\[A-Za-z_]\w*)*(?:::[A-Za-z_]\w*)+)\s*\(/
-  BARE_CALL_REGEX           = /(?<![>\w:$\\])(\\?[A-Za-z_]\w*(?:\\[A-Za-z_]\w*)*)\s*\(/
+  CLASS_PROPERTY_CALL_REGEX = /(\\?[A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*(?:\\[A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*)*::\$[\w\x{80}-\x{10ffff}]+(?:\s*\??->\s*[A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*\s*(?:\(\s*\))?)*\s*\??->\s*[A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*)\s*\(/
+  OBJECT_CALL_REGEX         = /(?<!:)(\$[A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*(?:\s*\??->\s*[A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*\s*(?:\(\s*\))?)*\s*\??->\s*[A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*)\s*\(/
+  STATIC_CALL_REGEX         = /(\\?[A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*(?:\\[A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*)*(?:::[A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*)+)\s*\(/
+  BARE_CALL_REGEX           = /(?<![>\w\x{80}-\x{10ffff}:$\\])(\\?[A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*(?:\\[A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*)*)\s*\(/
 
   # `body` is a fragment of PHP code (a method or closure body) unless
   # `php_mode` is false, for a whole file that may open with markup.
@@ -84,7 +84,7 @@ module Noir::PhpCalleeExtractor
       end
 
       if line.includes?("->")
-        line.scan(/(?:\A\s*|\)\s*)->\s*([A-Za-z_]\w*)\s*\(/) do |match|
+        line.scan(/(?:\A\s*|\)\s*)->\s*([A-Za-z_\x{80}-\x{10ffff}][\w\x{80}-\x{10ffff}]*)\s*\(/) do |match|
           method = match[1]
           chained = "->#{method}"
           next if skip_callee?(method)
