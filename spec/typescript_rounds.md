@@ -88,3 +88,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 79 | respect JavaScript numeric key precision | Unsafe integer keys stay opaque and numeric literals follow JavaScript rounding; 69 examples, 0 failures, 0 errors, 0 pending. |
 | 80 | index wide DTO metadata projections | Wide Pick/Omit metadata preserves ordering with indexed key membership; 70 examples, 0 failures, 0 errors, 0 pending. |
 | 81 | flatten variadic DTO tuple item schemas | Unlabeled array and tuple rest elements retain scalar kinds; fixture uses verified Zod APIs; 71 examples, 0 failures, 0 errors, 0 pending. |
+| 82 | add an independent parser test target | The parser suite runs without application setup through just test-typescript; 581 examples, 0 failures, 0 errors, 0 pending. |

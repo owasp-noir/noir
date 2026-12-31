@@ -1,4 +1,4 @@
-require "../../spec_helper"
+require "spec"
 require "../../../src/miniparsers/ts_contract_extractor"
 
 describe Noir::TSContractExtractor do
