@@ -9,6 +9,7 @@ module Noir::RubyRequestExtractor
 
   RACK_HELPERS     = %w[param params headers cookies request]
   RACK_COLLECTIONS = COLLECTIONS.merge({"request.params" => "query", "request.cookies" => "cookie"})
+  RACK_INPUT_ROOTS = (RACK_COLLECTIONS.keys.map(&.partition('.').first) + ["request", "HTTP_"]).uniq!
 
   RACK_BINDINGS = RACK_COLLECTIONS.merge({"request.env" => "rack_env", "request.body" => "raw_io"}).transform_keys { |name| "self.#{name}" }
 
@@ -22,6 +23,8 @@ module Noir::RubyRequestExtractor
   # Sinatra and Padrino expose instance methods even when a local
   # shadows the implicit receiver. Roda and WEBrick use block arguments.
   def extract_rack(source : String, shadowed : Array(String)? = nil) : Array(Parameter)
+    # Irrelevant handlers need no fingerprint, context hash or cache entry.
+    return [] of Parameter unless RACK_INPUT_ROOTS.any? { |root| source.includes?(root) }
     extract_inputs(source, RACK_COLLECTIONS, shadowed, "request", true, RACK_HELPERS, true)
   end
 

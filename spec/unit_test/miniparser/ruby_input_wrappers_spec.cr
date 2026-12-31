@@ -2,6 +2,34 @@ require "spec"
 require "../../../src/miniparsers/ruby_request_extractor"
 require "../../../src/miniparsers/hanami_action_extractor"
 
+describe "Ruby Rack candidate filtering" do
+  it "returns independently owned results for unrelated handlers" do
+    source = "logger.info('done'); service.call(:item)"
+    first = Noir::RubyRequestExtractor.extract_rack(source)
+    first << Noir::RubyRequestExtractor::Parameter.new("ghost", "query")
+    Noir::RubyRequestExtractor.extract_rack(source).should be_empty
+  end
+
+  it "keeps every request input root eligible" do
+    cases = [
+      {"param[:page]", "query:page"},
+      {"params[:page]", "query:page"},
+      {"headers['Accept']", "header:Accept"},
+      {"cookies[:sid]", "cookie:sid"},
+      {"JSON.parse(request.body.read)[:name]", "json:name"},
+      {"self.request.env['HTTP_X_TRACE']", "header:X-Trace"},
+    ]
+    cases.each do |source, expected|
+      Noir::RubyRequestExtractor.extract_rack(source).map { |param| "#{param.type}:#{param.name}" }.should eq([expected])
+    end
+  end
+
+  it "does not infer inputs from root substrings alone" do
+    source = "parametric[:ghost]; myheaders[:ghost]; logger.info('cookies[:ghost]')"
+    Noir::RubyRequestExtractor.extract_rack(source).should be_empty
+  end
+end
+
 describe "Ruby input helper contexts" do
   it "isolates helper and local collection cache contexts" do
     source = "if false; params = other; end; params[:local]; self.params[:helper]"
