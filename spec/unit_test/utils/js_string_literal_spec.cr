@@ -2,6 +2,13 @@ require "spec"
 require "../../../src/utils/js_string_literal"
 
 describe Noir::JSStringLiteral do
+  it "combines surrogate pairs before constructing UTF-8 output" do
+    Noir::JSStringLiteral.decode(%q('/\uD83D\uDE80')).should eq("/🚀")
+    [%q('\ud800\u0061'), %q('\ud800x'), %q('\udc00\ud800')].each do |source|
+      Noir::JSStringLiteral.decode(source).should be_nil
+    end
+  end
+
   it "decodes fixed width Unicode literals and rejects truncated units" do
     Noir::JSStringLiteral.decode(%q('/\uD56D\uBAA9')).should eq("/항목")
     Noir::JSStringLiteral.decode(%q('\u0061')).should eq("a")

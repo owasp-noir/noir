@@ -54,7 +54,15 @@ module Noir
           when 'u'.ord
             value = hex(bytes, pos, 4, last) || return
             pos += 4
-            return if (0xd800..0xdfff).includes?(value)
+            if (0xd800..0xdbff).includes?(value)
+              return unless pos + 6 <= last && bytes[pos] == '\\'.ord && bytes[pos + 1] == 'u'.ord
+              low = hex(bytes, pos + 2, 4, last) || return
+              return unless (0xdc00..0xdfff).includes?(low)
+              value = 0x10000 + (value - 0xd800) * 1024 + low - 0xdc00
+              pos += 6
+            elsif (0xdc00..0xdfff).includes?(value)
+              return
+            end
             io << value.chr
             next
           when 'x'.ord
