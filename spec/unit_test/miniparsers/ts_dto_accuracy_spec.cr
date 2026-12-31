@@ -257,4 +257,12 @@ describe "TypeScript DTO accuracy" do
     selected["id"][1].should be_false
     resolver.field_metadata("{ active?: boolean }", "dto.ts")["active"][1].should be_false
   end
+
+  it "carries Nest mapped presence through inherited DTO members" do
+    source = "class Base { id: string; optional?: number } class Input extends PartialType(Base) {} class RequiredInput extends RequiredType(Input) {}"
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.field_metadata("Input", "dto.ts").values.map(&.[1]).should eq([false, false])
+    resolver.field_metadata("RequiredInput", "dto.ts").values.map(&.[1]).should eq([true, true])
+    resolver.field_metadata("Base", "dto.ts")["id"][1].should be_nil
+  end
 end

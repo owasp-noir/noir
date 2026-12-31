@@ -542,7 +542,9 @@ module Noir
               keys << TreeSitter.decode_string_literal(key, @source)
             end
             expression(arg, depth + 1).try &.select_keys(keys, name == "PickType")
-          when "PartialType", "RequiredType", "createZodDto"
+          when "PartialType", "RequiredType"
+            expression(arg, depth + 1).try &.with_required(mapped == "RequiredType")
+          when "createZodDto"
             expression(arg, depth + 1)
           else
             raw_shape = TreeSitter.node_type(arg) == "object"
