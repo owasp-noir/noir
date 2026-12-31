@@ -1,4 +1,5 @@
 require "../ext/tree_sitter/tree_sitter"
+require "./kotlin_escape"
 
 module Noir::KotlinStringLiteral
   extend self
@@ -30,7 +31,7 @@ module Noir::KotlinStringLiteral
             escape.in?("\\$", "\\u0024") ? LITERAL_DOLLAR : escape
           end
         end
-        return {Noir::TreeSitter.unescape(text), i + width}
+        return {Noir::KotlinEscape.decode(text), i + width}
       end
       i += 1
     end

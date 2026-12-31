@@ -17,6 +17,7 @@
 #   tree-sitter-elixir      v0.3.5 (elixir-lang/tree-sitter-elixir)
 
 require "../../miniparsers/extraction_result_cache"
+require "../../utils/kotlin_escape"
 
 class Fiber
   # Descent depth of the tree-sitter walk on this fiber's stack, see
@@ -707,7 +708,7 @@ module Noir::TreeSitter
   def self.kotlin_string_content(content : LibTreeSitter::TSNode, literal : LibTreeSitter::TSNode, source : String) : String
     text = node_text(content, source)
     return text if source.byte_slice?(LibTreeSitter.ts_node_start_byte(literal).to_i, 3) == %(""")
-    unescape(text)
+    Noir::KotlinEscape.decode(text)
   end
 
   # A string literal's `string_fragment` and decoded `escape_sequence` text,

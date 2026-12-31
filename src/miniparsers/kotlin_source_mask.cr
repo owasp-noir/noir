@@ -51,6 +51,7 @@ module Noir
     SINGLE_QUOTE = '\''.ord.to_u8
     BACKSLASH    = '\\'.ord.to_u8
     NEWLINE      = '\n'.ord.to_u8
+    CARRIAGE     = '\r'.ord.to_u8
     SPACE        = ' '.ord.to_u8
     DOLLAR       = '$'.ord.to_u8
     OPEN_BRACE   = '{'.ord.to_u8
@@ -64,21 +65,28 @@ module Noir
 
     private def blank(io : IO, byte : UInt8)
       return if continuation?(byte)
-      io.write_byte(byte == NEWLINE ? NEWLINE : SPACE)
+      io.write_byte(byte == NEWLINE || byte == CARRIAGE ? byte : SPACE)
     end
 
     private BLANK_RUN = (" " * 1024).to_slice
 
     # A line comment needs no further tokenization. Write its spaces in
     # chunks, counting only leading UTF-8 bytes to preserve character offsets.
-    private def blank_line(io : IO, bytes : Bytes)
+    private def blank_line(io : IO, bytes : Bytes, start : Int32) : Int32
       count = 0
-      bytes.each { |byte| count += 1 unless continuation?(byte) }
+      finish = start
+      while finish < bytes.size
+        byte = bytes[finish]
+        break if byte == NEWLINE || byte == CARRIAGE
+        count += 1 unless continuation?(byte)
+        finish += 1
+      end
       while count >= BLANK_RUN.size
         io.write(BLANK_RUN)
         count -= BLANK_RUN.size
       end
       io.write(BLANK_RUN[0, count])
+      finish
     end
 
     private def mask(source : String, mask_strings : Bool, include_template_code : Bool = false) : String
@@ -101,7 +109,7 @@ module Noir
 
           case mode
           when :block_comment
-            if byte == NEWLINE
+            if byte == NEWLINE || byte == CARRIAGE
               io.write_byte(byte)
               i += 1
             elsif i + 1 < bytes.size && byte == SLASH && bytes[i + 1] == STAR
@@ -164,9 +172,7 @@ module Noir
             end
           else
             if i + 1 < bytes.size && byte == SLASH && bytes[i + 1] == SLASH
-              finish = source.byte_index(NEWLINE, i + 2) || bytes.size
-              blank_line(io, bytes[i...finish])
-              i = finish
+              i = blank_line(io, bytes, i)
             elsif i + 1 < bytes.size && byte == SLASH && bytes[i + 1] == STAR
               io.write_byte(SPACE)
               io.write_byte(SPACE)
