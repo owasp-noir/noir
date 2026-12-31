@@ -469,4 +469,11 @@ describe "TypeScript DTO accuracy" do
     source = "function keep(schema) { const unrelated = settings.schema; return schema; } const Input = keep(z.object({ id: s }));"
     Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(["id"])
   end
+
+  it "does not confuse asynchronous factories with immediate DTO values" do
+    wrapper = "const keep = async schema => schema; const Input = keep(z.object({ wrong: s }));"
+    Noir::TsDtoResolver.new { |_| wrapper }.fields("Input", "dto.ts").should be_nil
+    factory = "async function make() { class Page { wrong: string } return Page; } class Input extends make() {}"
+    Noir::TsDtoResolver.new { |_| factory }.fields("Input", "dto.ts").should be_nil
+  end
 end

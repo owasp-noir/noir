@@ -70,3 +70,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 61 | prove concise DTO schema wrapper arrows | Single-parameter arrows preserve schema and raw-shape wrapper inputs; 55 examples, 0 failures, 0 errors, 0 pending. |
 | 62 | unwrap DTO wrapper and factory results | Assertions and parentheses preserve wrapper results and returned classes; 56 examples, 0 failures, 0 errors, 0 pending. |
 | 63 | reject reassigned DTO wrapper parameters | Initializer assignments cannot prove transparent schema wrappers; 57 examples, 0 failures, 0 errors, 0 pending. |
+| 64 | reject asynchronous DTO factory guesses | Promises are not immediate schema values or constructable DTO classes; 58 examples, 0 failures, 0 errors, 0 pending. |

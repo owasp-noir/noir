@@ -271,6 +271,7 @@ module Noir
       # that class proves the shape. Factory arguments configure defaults,
       # they are not themselves DTOs.
       private def record_class_factory(name : String, fn : Node) : Nil
+        return if child_token?(fn, "async")
         body = TreeSitter.field(fn, "body") || return
         return unless TreeSitter.node_type(body) == "statement_block"
         return unless TreeSitter.named_arg_count(body) == 2
@@ -644,6 +645,7 @@ module Noir
       # is its schema parameter (possibly refined). Arbitrary calls can
       # replace the entire shape.
       private def record_wrapper(local : String, fn : Node) : Nil
+        return if child_token?(fn, "async")
         name = if params = TreeSitter.field(fn, "parameters")
                  param = TreeSitter.first_named_arg(params) || return
                  field_text(param, "pattern")
