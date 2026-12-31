@@ -157,4 +157,11 @@ describe "TypeScript DTO accuracy" do
     bad = "enum Mode { First = runtime(), Second } class Input { mode: Mode }"
     Noir::TsDtoResolver.new { |_| bad }.field_metadata("Input", "dto.ts")["mode"][0].should be_nil
   end
+
+  it "resolves earlier enum member references without copying duplicate values" do
+    source = %q(enum Key { Id = 'x-id', Alias = Id } enum Slot { First = 7, Alias = Slot.First } class Input { [Key.Alias]: string; [Slot.Alias]: number; key: Key })
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Input", "dto.ts").should eq(%w[x-id 7 key])
+    resolver.field_metadata("Input", "dto.ts")["key"][0].not_nil!.enum_values.should eq(["x-id"])
+  end
 end

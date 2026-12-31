@@ -218,25 +218,34 @@ module Noir
       private def enum_keys(node : Node, name : String)
         body = TreeSitter.field(node, "body") || return
         values = [] of ParamSchema::Scalar
+        known = {} of String => ParamSchema::Scalar
         complete = true
         next_number = 0_i64.as(Int64?)
         TreeSitter.each_named_arg(body) do |member|
-          key = field_text(member, "name")
+          key_node = TreeSitter.field(member, "name") || member
+          key = property_name(key_node) || return
           value = TreeSitter.field(member, "value")
-          if key && value && TreeSitter.node_type(value) == "string"
-            literal = TreeSitter.decode_string_literal(value, @source)
-            @literal_keys["#{name}.#{key}"] = literal
-            values << literal
-            next_number = nil
-          elsif number = value ? text(value).to_i64? : next_number
-            values << number
-            next_number = number == Int64::MAX ? nil : number + 1
+          resolved = if value
+                       raw = text(value)
+                       if TreeSitter.node_type(value) == "string"
+                         TreeSitter.decode_string_literal(value, @source)
+                       else
+                         raw.to_i64? || known[raw.lchop("#{name}.")]?
+                       end
+                     else
+                       next_number
+                     end
+          if resolved
+            known[key] = resolved
+            values << resolved
+            @literal_keys["#{name}.#{key}"] = resolved.to_s
+            next_number = resolved.is_a?(Int64) && resolved < Int64::MAX ? resolved + 1 : nil
           else
             complete = false
             next_number = nil
           end
         end
-        @table.enums[name] = values if complete && values.present?
+        @table.enums[name] = values.uniq if complete && values.present?
       end
 
       # Only a single local class followed by an unconditional return of
