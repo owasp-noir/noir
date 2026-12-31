@@ -27,3 +27,13 @@ describe "Crystal accuracy regressions" do
     params.map { |p| {p.name, p.param_type} }.should eq [{"q", "query"}, {"name", "json"}]
   end
 end
+
+require "../../../src/analyzer/analyzers/crystal/grip"
+
+describe "Crystal accuracy regressions" do
+  it "returns all Grip parameter kinds without quoted ghosts" do
+    analyzer = Analyzer::Crystal::Grip.new(create_test_options)
+    params = analyzer.line_to_params(%q(note = %q{context.fetch_headers["fake"]}; context.fetch_query_params [ "q" ] + context.fetch_headers["X-Key"]))
+    params.map { |p| {p.name, p.param_type} }.should eq [{"q", "query"}, {"X-Key", "header"}]
+  end
+end
