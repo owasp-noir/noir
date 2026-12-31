@@ -45,3 +45,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 36 | retain DTO tuple item schemas | Readonly tuple labels, optional slots, and rest items describe arrays; 30 examples, 0 failures, 0 errors, 0 pending. |
 | 37 | retain inherited DTO field metadata | Inherited enums, optional fields, projections, and overrides retain origin; 31 examples, 0 failures, 0 errors, 0 pending. |
 | 38 | memoize inherited DTO metadata expansion | Eighteen inheritance diamonds keep allocations below 3 MiB; 32 examples, 0 failures, 0 errors, 0 pending. |
+| 39 | retain inline DTO annotation metadata | Inline objects and composed utility annotations keep field schemas; 33 examples, 0 failures, 0 errors, 0 pending. |

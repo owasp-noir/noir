@@ -24,7 +24,7 @@ module Noir
 
       # Parse a complex annotation with the same rules as a named type alias.
       # In particular, a union of two generic types is not its first member.
-      shape = TsDtoModule.parse("type Request = #{type}", "annotation.ts", type_names: read_module(path).type_names).declarations["Request"]? || return
+      shape = annotation_shape(type, path) || return
       fields_for_shape(shape, path, active, memo)
     rescue
       nil
@@ -35,12 +35,23 @@ module Noir
     # Preserve each member's declaring module when following inherited types.
     def field_metadata(type : String, path : String) : Hash(String, {ParamSchema?, Bool?})
       result = {} of String => {ParamSchema?, Bool?}
-      return result unless type.matches?(TYPE_NAME)
-      members = members_for_symbol(path, type, Set(Symbol).new, {} of Symbol => Hash(String, MemberOrigin)) || return result
+      type = type.strip
+      active = Set(Symbol).new
+      memo = {} of Symbol => Hash(String, MemberOrigin)
+      members = if type.matches?(TYPE_NAME)
+                  members_for_symbol(path, type, active, memo)
+                elsif shape = annotation_shape(type, path)
+                  members_for_shape(shape, path, active, memo)
+                end
+      return result unless members
       members.each do |name, (member, file)|
         result[name] = {member_schema(member.enum_name || member.type, file), member.required}
       end
       result
+    end
+
+    private def annotation_shape(type : String, path : String) : TsDtoModule::Shape?
+      TsDtoModule.parse("type Request = #{type}", "annotation.ts", type_names: read_module(path).type_names).declarations["Request"]?
     end
 
     private def members_for_symbol(path : String, name : String, active : Set(Symbol), memo : Hash(Symbol, Hash(String, MemberOrigin)), factory : Bool = false) : Hash(String, MemberOrigin)?

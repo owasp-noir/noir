@@ -248,4 +248,13 @@ describe "TypeScript DTO accuracy" do
     resolver.field_metadata("D18", "dto.ts").keys.should eq(["id"])
     (GC.stats.total_bytes - before).should be < 3 * 1024 * 1024
   end
+
+  it "retains metadata of inline object and utility annotations" do
+    resolver = Noir::TsDtoResolver.new { |_| "interface Base { id: string; secret: string }" }
+    selected = resolver.field_metadata("Partial<Pick<Base, 'id'>>", "dto.ts")
+    selected.keys.should eq(["id"])
+    selected["id"][0].not_nil!.data_type.should eq("string")
+    selected["id"][1].should be_false
+    resolver.field_metadata("{ active?: boolean }", "dto.ts")["active"][1].should be_false
+  end
 end
