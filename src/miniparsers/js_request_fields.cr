@@ -69,9 +69,19 @@ module Noir
       byte.unsafe_chr.ascii_alphanumeric? || byte.unsafe_chr.in?('_', '$') || byte >= 128
     end
 
+    private def unicode_space_width(bytes, pos)
+      case bytes[pos]?
+      when 0xc2
+        2 if bytes[pos + 1]? == 0xa0
+      when 0xef
+        3 if bytes[pos + 1]? == 0xbb && bytes[pos + 2]? == 0xbf
+      end || 0
+    end
+
     private def identifier_end(pos)
       bytes = @code.to_slice
       while pos < bytes.size && identifier_byte?(bytes[pos])
+        break if bytes[pos] >= 128 && unicode_space_width(bytes, pos) > 0
         pos += 1
       end
       pos
@@ -79,8 +89,14 @@ module Noir
 
     private def skip_space(pos, source = @code)
       bytes = source.to_slice
-      while pos < bytes.size && bytes[pos].unsafe_chr.ascii_whitespace?
-        pos += 1
+      while pos < bytes.size
+        if bytes[pos].unsafe_chr.ascii_whitespace?
+          pos += 1
+        elsif bytes[pos] >= 128 && (width = unicode_space_width(bytes, pos)) > 0
+          pos += width
+        else
+          break
+        end
       end
       pos
     end
@@ -94,7 +110,7 @@ module Noir
       # count, keeping one argument on the ordinary member-read call path.
       deletion = 0
       while pos < bytes.size
-        while pos < bytes.size && !identifier_byte?(bytes[pos])
+        while pos < bytes.size && (!identifier_byte?(bytes[pos]) || (bytes[pos] >= 128 && unicode_space_width(bytes, pos) > 0))
           if deletion > 0
             if bytes[pos] == '('.ord
               deletion += 1

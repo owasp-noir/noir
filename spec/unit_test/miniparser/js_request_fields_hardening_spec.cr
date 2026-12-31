@@ -6,6 +6,13 @@ private def hardened_js_reads(source : String)
 end
 
 describe "JavaScript request field syntax" do
+  it "accepts nonbreaking spaces and byte order marks between request syntax tokens" do
+    ["\u00a0", "\ufeff"].each do |space|
+      hardened_js_reads("req#{space}.#{space}query#{space}.#{space}term; req.headers[#{space}'x-id'#{space}];")
+        .should eq([{"query", "term"}, {"header", "x-id"}])
+    end
+  end
+
   it "unwraps grouped numeric keys and const assertions without evaluating expressions" do
     hardened_js_reads("req.query[((0))]; req.body[(12 as const)]; req.query[(1, 2)]; req.query[(1) + 2];")
       .should eq([{"query", "0"}, {"json", "12"}])
