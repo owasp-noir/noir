@@ -727,3 +727,18 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "resolves repeated Marten map and handler references consistently" do
+    routes = (1..500).map { |i| %(path "/r#{i}", API::ROUTES) }.join('\n')
+    with_crystal_accuracy_project({
+      "routes.cr" => "module API\nROUTES = Marten::Routing::Map.draw do\n path \"/users\", Users\nend\nend\nMarten.routes.draw do\n#{routes}\nend",
+      "users.cr"  => %(module API\nclass Users < Marten::Handler\n def post\n request.data["name"]\n end\nend\nend),
+    }) do |base|
+      endpoints = Analyzer::Crystal::Marten.new(crystal_accuracy_options(base)).analyze
+      endpoints.size.should eq 500
+      endpoints.all? { |endpoint| endpoint.method == "POST" && endpoint.params.map(&.name) == ["name"] }.should be_true
+      endpoints.last.url.should eq "/r500/users"
+    end
+  end
+end

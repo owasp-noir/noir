@@ -17,8 +17,14 @@ module Analyzer::Crystal
     record HandlerAction, params : Array(Param), callees : Array(Noir::CrystalCalleeExtractor::Entry)
     @handler_actions = Hash(HandlerActionKey, HandlerAction).new
     @handler_methods = {} of Tuple(String, String) => Array(String)
+    @handler_name_cache = {} of Tuple(String, String) => String
+    @map_resolutions = {} of Tuple(String, String) => MapResolution
 
-    HTTP_HANDLER_METHODS     = %w[get post put patch delete head options]
+    HTTP_HANDLER_METHODS = {
+      "get" => "GET", "post" => "POST", "put" => "PUT", "patch" => "PATCH",
+      "delete" => "DELETE", "head" => "HEAD", "options" => "OPTIONS",
+    }
+    DEFAULT_HANDLER_METHODS  = ["get"]
     MARTEN_REQUEST_ACCESSORS = {
       "params"               => "path",
       "request.query_params" => "query",
@@ -36,12 +42,16 @@ module Analyzer::Crystal
     # (`Auth::ROUTES = Marten::Routing::Map.draw`, fqn `Auth::ROUTES`).
     record MartenRouteMap, fqn : String, project : String, entries : Array(MartenMapEntry)
 
+    record MapResolution, map : MartenRouteMap?, ambiguous : Bool
+
     MAIN_MAP_FQN = "__main__"
 
     def analyze
       collect_public_dir_endpoints
       @handler_actions.clear
       @handler_methods.clear
+      @handler_name_cache.clear
+      @map_resolutions.clear
 
       # Marten splits routing across files: a main `Marten.routes.draw`
       # mounts per-app sub-maps (`path "/auth", Auth::ROUTES`) whose own
@@ -187,21 +197,27 @@ module Analyzer::Crystal
       end
     end
 
-    private def resolve_map(target : String,
-                            named_maps : Hash(Tuple(String, String), MartenRouteMap), project : String) : MartenRouteMap?
-      normalized = normalize_absolute_crystal_const(target)
-      if exact = named_maps[{project, normalized}]?
-        return exact
+    private def map_resolution(target : String, named_maps : Hash(Tuple(String, String), MartenRouteMap), project : String) : MapResolution
+      key = {project, target}
+      @map_resolutions[key] ||= begin
+        normalized = normalize_absolute_crystal_const(target)
+        if exact = named_maps[{project, normalized}]?
+          MapResolution.new(exact, false)
+        elsif target.starts_with?("::")
+          MapResolution.new(nil, false)
+        else
+          matches = named_maps.values.select { |map| map.project == project && map.fqn.ends_with?("::#{normalized}") }
+          MapResolution.new(matches.size == 1 ? matches.first : nil, matches.size > 1)
+        end
       end
-      return if target.starts_with?("::")
-      matches = named_maps.values.select { |map| map.project == project && map.fqn.ends_with?("::#{normalized}") }
-      matches.size == 1 ? matches.first : nil
+    end
+
+    private def resolve_map(target : String, named_maps : Hash(Tuple(String, String), MartenRouteMap), project : String) : MartenRouteMap?
+      map_resolution(target, named_maps, project).map
     end
 
     private def ambiguous_map_reference?(target : String, named_maps : Hash(Tuple(String, String), MartenRouteMap), project : String) : Bool
-      normalized = normalize_absolute_crystal_const(target)
-      return false if target.starts_with?("::") || named_maps.has_key?({project, normalized})
-      named_maps.values.count { |map| map.project == project && map.fqn.ends_with?("::#{normalized}") } > 1
+      map_resolution(target, named_maps, project).ambiguous
     end
 
     private def emit_leaf(entry : MartenMapEntry, prefix : String) : Nil
@@ -210,9 +226,9 @@ module Analyzer::Crystal
 
       base = crystal_project_key_for(entry.file)
       handler = resolve_handler_name(base, entry.target)
-      methods = @handler_methods[{base, handler}]? || ["get"]
+      methods = @handler_methods[{base, handler}]? || DEFAULT_HANDLER_METHODS
       methods.each do |method|
-        endpoint = Endpoint.new(url, method.upcase)
+        endpoint = Endpoint.new(url, HTTP_HANDLER_METHODS[method])
         endpoint.details = Details.new(PathInfo.new(entry.file, entry.line))
         if action = @handler_actions[handler_action_key(base, handler, method)]?
           action.params.each { |param| endpoint.push_param(detached_crystal_param(param)) }
@@ -223,10 +239,15 @@ module Analyzer::Crystal
     end
 
     private def resolve_handler_name(base : String, target : String) : String
-      normalized = normalize_absolute_crystal_const(target)
-      return normalized if @handler_methods.has_key?({base, normalized}) || target.starts_with?("::")
-      matches = @handler_methods.keys.select { |key| key[0] == base && key[1].ends_with?("::#{normalized}") }
-      matches.size == 1 ? matches.first[1] : normalized
+      @handler_name_cache[{base, target}] ||= begin
+        normalized = normalize_absolute_crystal_const(target)
+        if @handler_methods.has_key?({base, normalized}) || target.starts_with?("::")
+          normalized
+        else
+          matches = @handler_methods.keys.select { |key| key[0] == base && key[1].ends_with?("::#{normalized}") }
+          matches.size == 1 ? matches.first[1] : normalized
+        end
+      end
     end
 
     private def include_callee? : Bool
@@ -241,7 +262,7 @@ module Analyzer::Crystal
       actions = Hash(HandlerActionKey, HandlerAction).new
       Noir::CrystalDefinitionIndex.new(source).entries.each do |entry|
         next if entry.kind != "class" || entry.class_method
-        next unless HTTP_HANDLER_METHODS.includes?(entry.name)
+        next unless HTTP_HANDLER_METHODS.has_key?(entry.name)
         next unless body = source.body(entry.index)
         params = crystal_request_params(body[0], MARTEN_REQUEST_ACCESSORS)
         callees = include_callee? ? Noir::CrystalCalleeExtractor.callees_for_body(body[0], path, body[1]) : [] of Noir::CrystalCalleeExtractor::Entry
