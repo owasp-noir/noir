@@ -666,3 +666,17 @@ describe "Crystal accuracy regressions" do
     grip.find! { |e| e.url == "/api/v1/:id" }.params.map(&.name).should eq ["id", "name", "Authorization", "session_id"]
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "attributes unconditional inputs across the HTTP integration fixture" do
+    path = File.join(Dir.current, "spec/functional_test/fixtures/crystal/http/src/testapp.cr")
+    endpoints = Analyzer::Crystal::Http.new(create_test_options).analyze_file(path)
+    endpoints.size.should eq 8
+    endpoints.each do |endpoint|
+      endpoint.params.map(&.name).should contain("after_case")
+      endpoint.params.map(&.name).should contain("page")
+      endpoint.params.map(&.name).should_not contain("fallback")
+      endpoint.params.map(&.name).should_not contain("prefix")
+    end
+  end
+end

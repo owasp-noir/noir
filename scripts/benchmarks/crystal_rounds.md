@@ -81,3 +81,4 @@ Each round records a distinct change or regression investigation and its passing
 | 73 | Verify resource action filters, scoped paths and per-action parameter attribution together. | 61 examples, 0 failures, 0 errors |
 | 74 | Add an end-to-end fixture combining real receivers, constants, router quotes, dense inputs and inert documentation. | 62 examples, 0 failures, 0 errors |
 | 75 | Add independently derived controller input expectations to existing functional and callee fixtures. | 63 examples, 0 failures, 0 errors |
+| 76 | Assert fixture-declared Marten POST/PUT/DELETE handlers and common HTTP inputs; keep regex/fallback branch inputs out of named routes. | 64 examples, 0 failures, 0 errors |
