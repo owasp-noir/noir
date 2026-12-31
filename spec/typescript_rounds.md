@@ -8,3 +8,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | Round | Change | Validation |
 | --- | --- | --- |
 | 01 | normalize DTO grammar extensions | Uppercase TS/MTS/CTS casts retain DTO fields; 1 examples, 0 failures, 0 errors, 0 pending. |
+| 02 | exclude static controller methods | Static methods are absent from controller prototypes; 1 examples, 0 failures, 0 errors, 0 pending. |
