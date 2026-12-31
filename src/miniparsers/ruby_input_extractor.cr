@@ -428,6 +428,10 @@ module Noir
       !!(type && type != UNKNOWN && type != FALSEY && type != TRUTHY)
     end
 
+    private def raw_type?(type : String?) : Bool
+      type.in?("raw", "raw_io", "raw_string")
+    end
+
     private def truth(name : String) : Bool?
       type = @bindings[name]?
       value = state_truth(type)
@@ -438,8 +442,9 @@ module Noir
     private def state_truth(type : String?) : Bool?
       return false if type == FALSEY
       return true if type == TRUTHY
-      # JSON can decode to false or nil. Request collections are truthy.
-      true if input_type?(type) && type != "json"
+      # Parsed JSON and nullable raw reads can be falsey. Rack streams and
+      # completed String reads are truthy, including empty strings.
+      true if input_type?(type) && !type.in?("json", "raw")
     end
 
     private def truth(node : Node, source : String) : Bool?
@@ -664,7 +669,8 @@ module Noir
     end
 
     private def add(key : Node, type : String?, source : String, result : Array(Parameter)) : Nil
-      return unless type && type != "raw"
+      return unless type
+      return if raw_type?(type)
       name = RubySourceIndex.literal(key, source) || return
       return if name.empty?
       if type == "rack_env"
@@ -694,11 +700,16 @@ module Noir
       simple = !TS.field(node, "block") && (arguments.nil? || TS.named_arg_count(arguments) == 0)
       if simple && (IDENTITY_WRAPPERS.includes?(method) || HASH_WRAPPERS.includes?(method))
         type = TS.descend { binding(object, source) }
-        return type if IDENTITY_WRAPPERS.includes?(method) || type != "raw"
+        return type if IDENTITY_WRAPPERS.includes?(method) || !raw_type?(type)
       end
       return unless @body
-      if RAW_READERS.includes?(method) || (method.in?("to_s", "to_str") && simple)
-        return "raw" if TS.descend { binding(object, source) } == "raw"
+      if RAW_READERS.includes?(method)
+        if raw_type?(TS.descend { binding(object, source) })
+          nullable = method.in?("gets", "read_nonblock") || (method == "read" && arguments && TS.named_arg_count(arguments) > 0)
+          return nullable ? "raw" : "raw_string"
+        end
+      elsif method.in?("to_s", "to_str") && simple
+        return "raw_string" if raw_type?(TS.descend { binding(object, source) })
       end
       parser = RubySourceIndex.receiver_name(object, source).lchop("::")
       format = if method.in?("parse", "parse!", "load") && parser == "JSON"
@@ -711,7 +722,7 @@ module Noir
       return unless format
       arguments = TS.field(node, "arguments") || return
       argument = TS.first_named_arg(arguments) || return
-      format if TS.descend { binding(argument, source) } == "raw"
+      format if raw_type?(TS.descend { binding(argument, source) })
     end
 
     private def identity_receiver(node : Node, source : String) : Node?

@@ -11,3 +11,4 @@ endpoints:
     params:
       - {name: name, type: json}
       - {name: mode, type: query}
+      - {name: fallback, type: query}

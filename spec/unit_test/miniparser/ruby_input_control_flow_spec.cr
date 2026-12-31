@@ -50,3 +50,31 @@ describe "Ruby input control flow" do
     end
   end
 end
+
+describe "Ruby raw body condition review" do
+  it "isolates nullable body and stream cache contexts" do
+    source = "if req.body; JSON.parse(req.body)[:name]; else; req.query[:fallback]; end"
+    collections = {"req.query" => "query"}
+    Noir::RubyRequestExtractor.extract(source, collections, body_request: "req").map(&.name).sort!.should eq(%w[fallback name])
+    Noir::RubyRequestExtractor.extract(source, collections, body_request: "req", body_stream: true).map(&.name).should eq(["name"])
+    Noir::RubyRequestExtractor.extract(source, collections, body_request: "req").map(&.name).sort!.should eq(%w[fallback name])
+  end
+
+  cases = [
+    {"keeps an EOF fallback reachable", "chunk = request.body.gets; if chunk; JSON.parse(chunk)[:name]; else; params[:fallback]; end", "json:name query:fallback"},
+    {"keeps an until body reachable at EOF", "chunk = request.body.gets; until chunk; params[:fallback]; break; end", "query:fallback"},
+    {"keeps a logical raw-body guard uncertain", "chunk = request.body.gets; if chunk && params; JSON.parse(chunk)[:name]; else; cookies[:fallback]; end", "cookie:fallback json:name"},
+    {"preserves a guaranteed Rack input default", "io = request.body; io ||= other; JSON.parse(io.read)[:name]", "json:name"},
+  ]
+  cases.each do |name, source, expected|
+    it name do
+      Noir::RubyRequestExtractor.extract_rack(source).map { |param| "#{param.type}:#{param.name}" }.sort!.should eq(expected.split)
+    end
+  end
+
+  it "keeps a missing WEBrick body fallback reachable" do
+    source = "if req.body; JSON.parse(req.body)[:name]; else; req.query[:fallback]; end"
+    params = Noir::RubyRequestExtractor.extract(source, {"req.query" => "query"}, body_request: "req")
+    params.map { |param| "#{param.type}:#{param.name}" }.sort!.should eq(%w[json:name query:fallback])
+  end
+end

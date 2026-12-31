@@ -14,8 +14,12 @@ end
 server.mount_proc('/payload') do |req, res|
   case req.request_method
   when 'POST'
-    fields = JSON.parse(req.body.to_str).freeze
-    fields.fetch('name')
+    if req.body
+      fields = JSON.parse(req.body.to_str).freeze
+      fields.fetch('name')
+    else
+      req.query['fallback']
+    end
     begin
       query = req.query
     end until true
