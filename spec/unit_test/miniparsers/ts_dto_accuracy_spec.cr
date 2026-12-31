@@ -323,4 +323,15 @@ describe "TypeScript DTO accuracy" do
     end
     (GC.stats.total_bytes - before).should be < 2 * 1024 * 1024
   end
+
+  it "isolates returned DTO schemas from the parsed module tables" do
+    source = %q(enum Role { Reader = 'read', Writer = 'write' } class Input { role: Role; roles: Role[] })
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    metadata = resolver.field_metadata("Input", "dto.ts")
+    metadata["role"][0].not_nil!.enum_values.not_nil!.clear
+    metadata["roles"][0].not_nil!.items.not_nil!.enum_values.not_nil!.clear
+    fresh = resolver.field_metadata("Input", "dto.ts")
+    fresh["role"][0].not_nil!.enum_values.should eq(%w[read write])
+    fresh["roles"][0].not_nil!.items.not_nil!.enum_values.should eq(%w[read write])
+  end
 end

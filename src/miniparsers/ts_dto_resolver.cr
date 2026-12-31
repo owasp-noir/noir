@@ -58,7 +58,7 @@ module Noir
                 end
       return result unless members
       members.each do |name, (member, file)|
-        result[name] = {member_schema(member.enum_name || member.type, file), member.required}
+        result[name] = {member_schema(member.enum_name || member.type, file).try(&.detached_copy), member.required}
       end
       result
     end
