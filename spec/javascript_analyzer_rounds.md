@@ -80,3 +80,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 71 | test(javascript): cover nextjs method strings | nextjs_method_strings functional checks passed |
 | 72 | test(javascript): cover netlify static strings | netlify_static_strings functional checks passed |
 | 73 | fix(javascript): align Fetch query key decoding | 23 HTTP and Fetch extractor examples passed |
+| 75 | test(javascript): cover cloudflare request strings | cloudflare_request_strings functional checks passed |
