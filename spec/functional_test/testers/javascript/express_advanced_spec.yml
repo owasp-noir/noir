@@ -38,8 +38,11 @@ endpoints:
       - {name: "id", type: "path"}
       - {name: "filter", type: "query"}
   # Regex routes: the RegExp literal's pattern, delimiters and anchors gone
+  # The unnamed capture is read through req.params[0].
   - url: "/regex-(\\d+)"
     method: "GET"
+    params:
+      - {name: "0", type: "path"}
   # Array of paths (NOW WORKING)
   - url: "/array-a"
     method: "GET"
