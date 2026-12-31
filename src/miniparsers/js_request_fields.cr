@@ -73,6 +73,14 @@ module Noir
       case bytes[pos]?
       when 0xc2
         2 if bytes[pos + 1]? == 0xa0
+      when 0xe1
+        3 if bytes[pos + 1]? == 0x9a && bytes[pos + 2]? == 0x80
+      when 0xe2
+        second = bytes[pos + 1]?
+        third = bytes[pos + 2]?
+        3 if (second == 0x80 && third && ((0x80..0x8a).includes?(third) || third.in?(0xa8, 0xa9, 0xaf))) || (second == 0x81 && third == 0x9f)
+      when 0xe3
+        3 if bytes[pos + 1]? == 0x80 && bytes[pos + 2]? == 0x80
       when 0xef
         3 if bytes[pos + 1]? == 0xbb && bytes[pos + 2]? == 0xbf
       end || 0
@@ -114,11 +122,12 @@ module Noir
           if deletion > 0
             if bytes[pos] == '('.ord
               deletion += 1
-            elsif !bytes[pos].unsafe_chr.ascii_whitespace?
+            elsif !bytes[pos].unsafe_chr.ascii_whitespace? && unicode_space_width(bytes, pos) == 0
               deletion = 0
             end
           end
-          pos += 1
+          width = bytes[pos] >= 128 ? unicode_space_width(bytes, pos) : 0
+          pos += width > 0 ? width : 1
         end
         break if pos == bytes.size
         start = pos

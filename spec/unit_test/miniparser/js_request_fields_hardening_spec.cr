@@ -6,6 +6,14 @@ private def hardened_js_reads(source : String)
 end
 
 describe "JavaScript request field syntax" do
+  it "handles every ECMAScript Unicode separator around reads and deletes" do
+    spaces = ["\u1680", "\u2000", "\u200a", "\u2028", "\u2029", "\u202f", "\u205f", "\u3000"]
+    spaces.each do |space|
+      hardened_js_reads("delete#{space}req.query.removed; req#{space}.query#{space}.real;")
+        .should eq([{"query", "real"}])
+    end
+  end
+
   it "accepts nonbreaking spaces and byte order marks between request syntax tokens" do
     ["\u00a0", "\ufeff"].each do |space|
       hardened_js_reads("req#{space}.#{space}query#{space}.#{space}term; req.headers[#{space}'x-id'#{space}];")
