@@ -24,4 +24,11 @@ describe "TypeScript DTO accuracy" do
     Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(%w[x-id 42])
     Noir::TsDtoResolver.new { |_| "const a = b; const b = a; class Input { [a]: string }" }.fields("Input", "dto.ts").should be_nil
   end
+
+  it "uses const tokens and rejects reassigned schema bindings" do
+    source = "let Stale = z.object({ wrong: z.string() }); Stale = dynamic(); const\tkey = 'live'; class Input { [key]: string }"
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Stale", "dto.ts").should be_nil
+    resolver.fields("Input", "dto.ts").should eq(["live"])
+  end
 end

@@ -101,6 +101,7 @@ module Noir
               record_class_factory(name, node)
             end
           when "lexical_declaration", "variable_declaration"
+            next unless child_token?(node, "const")
             TreeSitter.each_named_arg(node) do |decl|
               local = field_text(decl, "name") || next
               value = TreeSitter.field(decl, "value") || next
@@ -120,7 +121,7 @@ module Noir
         constants = {} of String => Node
         TreeSitter.each_named_arg(root) do |statement|
           node = TreeSitter.field(statement, "declaration") || statement
-          next unless TreeSitter.node_type(node) == "lexical_declaration" && text(node).starts_with?("const ")
+          next unless TreeSitter.node_type(node) == "lexical_declaration" && child_token?(node, "const")
           TreeSitter.each_named_arg(node) do |decl|
             name = TreeSitter.field(decl, "name") || next
             value = TreeSitter.field(decl, "value") || next
