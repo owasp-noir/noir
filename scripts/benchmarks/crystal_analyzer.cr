@@ -27,3 +27,7 @@ end
 
 source = (1..1000).map { |i| %(get "/r#{i}" do |env|\n  puts(1)\nend) }.join('\n')
 measure("index_1000_routes", 20) { Noir::CrystalSourceIndex.new(source).lines.size }
+
+measure("simple_literal", 10000) do
+  Noir::CrystalSourceIndex.literal_call(%q(get "/users" do |env|), names).try(&.[1].bytesize) || 0
+end

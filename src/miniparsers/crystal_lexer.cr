@@ -230,6 +230,35 @@ module Noir::CrystalLexer
     result
   end
 
+  # A compact code-range cursor for monotonically increasing candidate offsets.
+  class CodeCursor
+    @ranges = [] of Tuple(Int32, Int32)
+    @index = 0
+
+    def initialize(source : String)
+      start = finish = -1
+      CrystalLexer.walk_code(source, source.bytesize, include_interpolation: true) do |offset, _|
+        if offset == finish
+          finish += 1
+        else
+          @ranges << {start, finish} if start >= 0
+          start = offset
+          finish = offset + 1
+        end
+      end
+      @ranges << {start, finish} if start >= 0
+    end
+
+    def code?(offset : Int32) : Bool
+      while range = @ranges[@index]?
+        return false if offset < range[0]
+        return true if offset < range[1]
+        @index += 1
+      end
+      false
+    end
+  end
+
   private def triple_quote?(source : String, offset : Int32) : Bool
     source.byte_at?(offset + 1) == '"'.ord && source.byte_at?(offset + 2) == '"'.ord
   end

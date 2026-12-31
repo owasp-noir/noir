@@ -64,3 +64,20 @@ describe "Crystal accuracy regressions" do
     Noir::CrystalLexer.code_position?(source, source.byte_index("get").not_nil!).should be_true
   end
 end
+
+describe Noir::CrystalLexer::CodeCursor do
+  it "classifies ordered byte positions across comments, literals and interpolation" do
+    source = %q(note = "한글 #{params["inside"]}"; params["outside"] # params["comment"])
+    cursor = Noir::CrystalLexer::CodeCursor.new(source)
+    offsets = source.scan(/params/).map(&.byte_begin(0))
+    offsets.map { |offset| cursor.code?(offset) }.should eq [true, true, false]
+    cursor.code?(source.bytesize).should be_false
+  end
+
+  it "keeps documented receivers inert and accepts the following executable receiver" do
+    source = "note = <<-TEXT\nparams[\"fake\"]\nTEXT\nparams[\"real\"]"
+    cursor = Noir::CrystalLexer::CodeCursor.new(source)
+    offsets = source.scan(/params/).map(&.byte_begin(0))
+    offsets.map { |offset| cursor.code?(offset) }.should eq [false, true]
+  end
+end

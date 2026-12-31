@@ -556,9 +556,11 @@ module Analyzer::Crystal
     end
 
     protected def crystal_request_params(content : String, accessors : Hash(String, String)) : Array(Param)
-      Noir::CrystalRequestExtractor.extract(content, accessors).map do |access|
-        Param.new(access.name, "", access.kind)
+      params = [] of Param
+      Noir::CrystalRequestExtractor.each_access(content, accessors) do |name, kind|
+        params << Param.new(name, "", kind)
       end
+      params
     end
 
     SIMPLE_METHODS = %w[get post put delete patch head options ws]

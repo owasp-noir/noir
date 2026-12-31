@@ -72,13 +72,22 @@ module Noir
 
     def self.literal_call(text : String, names : Array(String)) : Tuple(String, String)?
       return unless text.includes?('"') || text.includes?('\'')
-      matches = text.scan(CALL).select { |match| names.includes?(match[1]) }
-      executable = matches.size > 1 ? CrystalLexer.code_positions(text, matches.map(&.byte_begin(1))) : nil
-      matches.each_with_index do |match, index|
-        next unless executable ? executable[index] : CrystalLexer.code_position?(text, match.byte_begin(1))
+      cursor = nil.as(CrystalLexer::CodeCursor?)
+      inspected = false
+      text.scan(CALL) do |match|
+        offset = match.byte_begin(1)
+        executable = if inspected
+                       (cursor ||= CrystalLexer::CodeCursor.new(text)).code?(offset)
+                     else
+                       inspected = true
+                       CrystalLexer.code_position?(text, offset)
+                     end
+        next unless executable
+        verb = match[1]
+        next unless names.includes?(verb)
         literal = match[2]? || match[3]
         literal = literal.gsub(/\\(["'\\])/, "\\1") if literal.includes?('\\')
-        return {match[1], literal}
+        return {verb, literal}
       end
       nil
     end
@@ -93,13 +102,24 @@ module Noir
 
     def self.receiver_literal_call(text : String, names : Array(String), receivers : Set(String)) : Tuple(String, String, String)?
       return if receivers.empty? || (!text.includes?('"') && !text.includes?('\''))
-      matches = text.scan(RECEIVER_CALL).select { |match| receivers.includes?(match[1]) && names.includes?(match[2]) }
-      executable = matches.size > 1 ? CrystalLexer.code_positions(text, matches.map(&.byte_begin(1))) : nil
-      matches.each_with_index do |match, index|
-        next unless executable ? executable[index] : CrystalLexer.code_position?(text, match.byte_begin(1))
+      cursor = nil.as(CrystalLexer::CodeCursor?)
+      inspected = false
+      text.scan(RECEIVER_CALL) do |match|
+        offset = match.byte_begin(1)
+        executable = if inspected
+                       (cursor ||= CrystalLexer::CodeCursor.new(text)).code?(offset)
+                     else
+                       inspected = true
+                       CrystalLexer.code_position?(text, offset)
+                     end
+        next unless executable
+        receiver = match[1]
+        next unless receivers.includes?(receiver)
+        verb = match[2]
+        next unless names.includes?(verb)
         literal = match[3]? || match[4]
         literal = literal.gsub(/\\(["'\\])/, "\\1") if literal.includes?('\\')
-        return {match[1], match[2], literal}
+        return {receiver, verb, literal}
       end
       nil
     end

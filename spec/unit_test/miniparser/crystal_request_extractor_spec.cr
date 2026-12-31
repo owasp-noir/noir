@@ -115,3 +115,14 @@ describe "Crystal accuracy regressions" do
     reads.last.name.should eq "q200"
   end
 end
+
+describe Noir::CrystalRequestExtractor do
+  it "streams each input in source order without requiring an Access array" do
+    source = %q(note = %q{params["fake"]}; params["first"]; headers["X-Key"]; params[:last])
+    inputs = [] of Tuple(String, String)
+    Noir::CrystalRequestExtractor.each_access(source, {"params" => "query", "headers" => "header"}) do |name, kind|
+      inputs << {name, kind}
+    end
+    inputs.should eq [{"first", "query"}, {"X-Key", "header"}, {"last", "query"}]
+  end
+end
