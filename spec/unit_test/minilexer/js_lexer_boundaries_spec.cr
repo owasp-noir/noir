@@ -2,6 +2,12 @@ require "spec"
 require "../../../src/minilexers/js_lexer"
 
 describe "JavaScript lexer source boundaries" do
+  it "decodes static template tokens and keeps escaped interpolation literal" do
+    tokens = Noir::JSLexer.new(%q(app.get(`/\u0061pi/\${fixed}`, handler))).tokenize
+    tokens.find!(&.type.==(:string)).value.should eq("/api/${fixed}")
+    tokens = Noir::JSLexer.new(%q(app.get(`/\x61pi`, handler))).tokenize
+    tokens.find!(&.type.==(:template_literal)).value.should eq("/api")
+  end
   it "decodes numeric and identity escapes in quoted route tokens without moving positions" do
     ["", "한 "].each do |prefix|
       source = prefix + %q(app.get('/\x61pi/\uD83D\uDE80/\q', handler);)

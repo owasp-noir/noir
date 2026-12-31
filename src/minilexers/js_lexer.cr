@@ -310,6 +310,15 @@ module Noir
       # The scanner already visited the body. Slice it once instead of
       # emitting it character by character in a second full pass.
       template_value = token_text(start + 1, body_end)
+      if template_value.includes?('\\') || template_value.includes?('\r')
+        if decoded = JSStringLiteral.decode(token_text(start, stop))
+          @position = stop
+          @current_char = @position < @size ? char_at(@position) : '\0'
+          kind = decoded.includes?("${") ? :string : :template_literal
+          add_token(kind, decoded, start)
+          return
+        end
+      end
       template_value = template_value.gsub(/\\([`\\])/, "\\1") if template_value.includes?('\\')
       @position = stop
       @current_char = @position < @size ? char_at(@position) : '\0'
