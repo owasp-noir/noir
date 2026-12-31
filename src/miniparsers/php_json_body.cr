@@ -198,7 +198,11 @@ class Noir::PhpJsonBody
 
   private def mentions?(span : Span?, name : String) : Bool
     return false unless span
-    names = @captures[span.begin] ||= @masked[span].join.scan(/\$(\w+)/).map(&.[1]).to_set
+    names = @captures[span.begin] ||= begin
+      captured = Set(String).new
+      @parser.each_declared_variable(span) { |variable| captured << variable }
+      captured
+    end
     names.includes?(name)
   end
 

@@ -273,3 +273,9 @@ describe "PHP JSON flow regressions" do
     php_body_keys(%q($s = fopen('php://input', 'rb'); echo json_decode(fread($s, 4096))->chunk; echo json_decode(fgets(stream: $s))->line; echo json_decode(fread($other, 10))->wrong;)).should eq(%w[chunk line])
   end
 end
+
+describe "PHP JSON flow regressions" do
+  it "captures Unicode body variables and respects Unicode parameters" do
+    php_body_keys(%q($본문 = json_decode(file_get_contents('php://input')); $fn = function () use ($본문) { echo $본문->captured; }; $arrow = fn ($본문) => $본문->shadowed; $good = fn () => $본문->implicit;)).should eq(%w[captured implicit])
+  end
+end
