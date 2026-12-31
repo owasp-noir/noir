@@ -1,0 +1,220 @@
+# Owned syntax plans for request keys. No tree-sitter node or evaluated
+# binding survives parsing. A plan can be reused across scopes and scans.
+module Noir::PythonRequestKeys
+  enum ExpressionKind
+    Literal
+    Reference
+    Concat
+    Join
+    Call
+  end
+
+  class Expression
+    getter kind : ExpressionKind, text : String, parts : Array(Expression)
+    getter keywords : Array(String?)?
+
+    def initialize(@kind, @text = "", @parts = [] of Expression, @keywords = nil)
+    end
+  end
+
+  class ExpressionBudget
+    @remaining = 128
+
+    def take : Bool
+      @remaining -= 1
+      @remaining >= 0
+    end
+  end
+
+  private MAX_PLANS = 128
+  private REFERENCE = /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/
+  private RESERVED  = Set{
+    "False", "None", "True", "and", "as", "assert", "async", "await",
+    "break", "class", "continue", "def", "del", "elif", "else", "except",
+    "finally", "for", "from", "global", "if", "import", "in", "is", "lambda",
+    "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield",
+  }
+  private RESERVED_COMPONENT = Regex.new("(?:\\A|\\.)(?:#{RESERVED.join('|')})(?:\\.|\\z)")
+  @@expression_plans = {} of String => Expression?
+  @@expression_mutex = Mutex.new
+  ExtractionResultCache.register_clearer do
+    @@expression_mutex.synchronize { @@expression_plans.clear }
+    nil
+  end
+
+  private def plain_reference?(text : String) : Bool
+    return false unless text.matches?(REFERENCE)
+    !RESERVED.includes?(text) && (!text.includes?('.') || !text.matches?(RESERVED_COMPONENT))
+  end
+
+  private def expression_plan(text : String) : Expression?
+    @@expression_mutex.synchronize do
+      return @@expression_plans[text] if @@expression_plans.has_key?(text)
+    end
+    source = "(#{text})"
+    plan = TS.parse_python(source) do |root|
+      next if TS.node_has_error?(root) || TS.named_arg_count(root) != 1
+      statement = TS.first_named_arg(root) || next
+      node = TS.first_named_arg(statement) || next
+      compile_expression(node, source, ExpressionBudget.new, 0)
+    end
+    @@expression_mutex.synchronize do
+      ExtractionResultCache.store_capped(@@expression_plans, text, plan, MAX_PLANS)
+    end
+  end
+
+  private def reference_name(node : Node, source : String, depth = 0) : String?
+    return if depth > 16
+    node = TS.unwrap_expression(node)
+    case TS.python_node_type(node)
+    when "identifier"
+      TS.node_text(node, source)
+    when "attribute"
+      owner = TS.field(node, "object") || return
+      name = TS.field(node, "attribute") || return
+      head = reference_name(owner, source, depth + 1) || return
+      "#{head}.#{TS.node_text(name, source)}"
+    end
+  end
+
+  private def compile_expression(node : Node, source : String, budget : ExpressionBudget, depth : Int32) : Expression?
+    return if depth > 16 || !budget.take
+    node = TS.unwrap_expression(node)
+    kind = TS.python_node_type(node)
+    case kind
+    when "identifier", "attribute"
+      name = reference_name(node, source) || return
+      Expression.new(ExpressionKind::Reference, name)
+    when "string"
+      if literal = TreeSitterPythonRouteExtractor.string_literal(node, source)
+        Expression.new(ExpressionKind::Literal, literal)
+      else
+        compile_interpolation(node, source, budget, depth)
+      end
+    when "binary_operator", "concatenated_string"
+      if kind == "binary_operator"
+        op = TS.field(node, "operator") || return
+        return unless TS.node_text(op, source) == "+"
+      end
+      parts = [] of Expression
+      TS.each_named_arg(node) do |part|
+        parts << (compile_expression(part, source, budget, depth + 1) || return)
+      end
+      Expression.new(ExpressionKind::Concat, parts: parts)
+    when "call"
+      compile_call(node, source, budget, depth)
+    end
+  end
+
+  private def compile_call(node, source, budget, depth) : Expression?
+    callee = TS.field(node, "function") || return
+    args = TS.field(node, "arguments") || return
+    if TS.python_node_type(callee) == "attribute" &&
+       TS.field(callee, "attribute").try { |name| TS.node_text(name, source) == "join" }
+      receiver = TS.field(callee, "object") || return
+      separator = compile_expression(receiver, source, budget, depth + 1) || return
+      if TS.named_arg_count(args) == 1 && (sequence = TS.first_named_arg(args))
+        sequence = TS.unwrap_expression(sequence)
+        if TS.python_node_type(sequence).in?("list", "tuple")
+          parts = [separator] of Expression
+          TS.each_named_arg(sequence) do |part|
+            parts << (compile_expression(part, source, budget, depth + 1) || return)
+          end
+          return Expression.new(ExpressionKind::Join, parts: parts)
+        end
+      end
+    end
+    name = reference_name(callee, source) || return
+    parts = [] of Expression
+    keywords = [] of String?
+    saw_keyword = false
+    TS.each_named_arg(args) do |arg|
+      keyword = nil
+      if TS.python_node_type(arg) == "keyword_argument"
+        saw_keyword = true
+        key = TS.field(arg, "name") || return
+        keyword = TS.node_text(key, source)
+        arg = TS.field(arg, "value") || return
+      elsif saw_keyword
+        return
+      end
+      parts << (compile_expression(arg, source, budget, depth + 1) || return)
+      keywords << keyword
+    end
+    Expression.new(ExpressionKind::Call, name, parts, keywords)
+  end
+
+  private def compile_interpolation(node, source, budget, depth) : Expression?
+    parts = [] of Expression
+    TS.each_named_arg(node) do |child|
+      case TS.python_node_type(child)
+      when "string_start"
+        return unless TS.node_text(child, source).matches?(/\A[fF]['"]/)
+      when "string_content"
+        text = TS.node_text(child, source)
+        return if text.includes?('\\') || text.includes?('{') || text.includes?('}')
+        return unless budget.take
+        parts << Expression.new(ExpressionKind::Literal, text)
+      when "interpolation"
+        field = TS.node_text(child, source).match(/\A\{\s*(\w+(?:\.\w+)*)\s*\}\z/) || return
+        return unless budget.take
+        parts << Expression.new(ExpressionKind::Reference, field[1])
+      end
+    end
+    Expression.new(ExpressionKind::Concat, parts: parts)
+  end
+
+  private def bounded(value : String?) : String?
+    value if value && value.bytesize <= MAX_SIZE
+  end
+
+  private def evaluate_plan(plan : Expression, lookup : Lookup, functions : Functions?, depth = 0) : String?
+    return if depth > 16
+    case plan.kind
+    when .literal?
+      bounded(plan.text)
+    when .reference?
+      bounded(lookup.call(plan.text))
+    when .concat?
+      buffer = String::Builder.new
+      plan.parts.each do |part|
+        value = evaluate_plan(part, lookup, functions, depth + 1) || return
+        return if buffer.bytesize + value.bytesize > MAX_SIZE
+        buffer << value
+      end
+      buffer.to_s
+    when .join?
+      separator = evaluate_plan(plan.parts.first, lookup, nil, depth + 1) || return
+      buffer = String::Builder.new
+      plan.parts.each_with_index do |part, i|
+        next if i.zero?
+        value = evaluate_plan(part, lookup, nil, depth + 1) || return
+        return if buffer.bytesize + (i == 1 ? 0 : separator.bytesize) + value.bytesize > MAX_SIZE
+        buffer << separator unless i == 1
+        buffer << value
+      end
+      buffer.to_s
+    when .call?
+      evaluate_helper(plan, lookup, functions, depth) if functions
+    end
+  end
+
+  private def evaluate_helper(plan, lookup, functions, depth) : String?
+    fn = functions.call(plan.text) || return
+    return unless plan.parts.size == fn.params.size
+    values = {} of String => String
+    plan.parts.each_with_index do |part, i|
+      if key = plan.keywords.try(&.[i]?)
+        return unless fn.params.includes?(key)
+      else
+        key = fn.params[i]
+      end
+      return if values.has_key?(key)
+      values[key] = evaluate_plan(part, lookup, nil, depth + 1) || return
+    end
+    lookup_local = Lookup.new do |key|
+      values.has_key?(key.partition('.')[0]) ? values[key]? : global(fn.globals, key)
+    end
+    resolve(fn.expression, lookup_local)
+  end
+end
