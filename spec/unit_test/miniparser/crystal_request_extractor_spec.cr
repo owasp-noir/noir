@@ -78,3 +78,10 @@ describe "Crystal accuracy regressions" do
     reads.map(&.name).should eq ["real"]
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "captures escaped quotes without truncating the key" do
+    reads = Noir::CrystalRequestExtractor.extract(%q(params.query["a\"b"]), {"params.query" => "query"})
+    reads.map(&.name).should eq [%q(a\"b)]
+  end
+end
