@@ -68,3 +68,10 @@ describe "PHP name resolution regression" do
     Noir::PhpNames.qualify("namespace\\Controller", {} of String => String, "").should eq("Controller")
   end
 end
+
+describe "PHP import grammar regressions" do
+  it "resolves Unicode names and aliases in plain and grouped imports" do
+    imports = Noir::PhpNames.imports(%q(<?php use 앱\제어기 as 페이지; use 앱\{다음};))
+    imports.should eq({"페이지" => "앱\\제어기", "다음" => "앱\\다음"})
+  end
+end
