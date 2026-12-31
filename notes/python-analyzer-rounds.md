@@ -1,12 +1,14 @@
 # Python analyzer accuracy and resource rounds
 
-Base: `c0932b9b6`, fetched from `origin/main` before branching to
-`fix/python-analyzer-accuracy-performance`.
+Base: `c0932b9b6e3e55d3e08ece9abee50c5b56829230`, fetched from
+`origin/main` before branching to `fix/python-analyzer-accuracy-performance`.
+Rebased onto the subsequent Rust-only main commit
+`a290141b619ca026f102537d8973f9b450ba5d68` before publication.
 
 A round is one separately checked behavior or resource investigation.
 Related rounds share implementation commits and focused test builds.
-Only fixed examples written for these checks are executed by a Python oracle;
-the analyzer does not execute scanned Python code.
+The CPython oracle evaluates fixed expressions authored in the check script.
+The analyzer uses static source analysis.
 
 | Round | Investigation | Evidence |
 | --- | --- | --- |
@@ -82,31 +84,95 @@ the analyzer does not execute scanned Python code.
 | 70 | Respect a local binding that hides a helper. | Local-shadowing control. |
 | 71 | Do not recursively invoke helper arguments. | Nested-helper control. |
 | 72 | Do not execute recursive helper returns. | Recursive-return control. |
-
 | 73 | Resolve named-separator module constants. | Source-index module key regression. |
 | 74 | Propagate literal selectors through request events. | Module and direct dictionary selections reach their request fields. |
 | 75 | Preserve request-local bindings when sharing expression plans. | Handler shadowing and reassignment controls. |
+| 76 | Compare the Flask scanner with fixed CPython expression results. | 82 explicit GET declarations, 81 inputs: FP 1 to 0, FN 72 to 0. |
+| 77 | Compare aiohttp and supply constants from each handler's defining module. | 82 explicit GET declarations, 81 inputs: FP 1 to 0, FN 78 to 0; five adapter scope controls pass. |
+| 78 | Measure repeated expressions against the original implementation. | Eight measured alternating pairs; concatenation time falls 96.9%, join time 97.1%. |
+| 79 | Measure cache churn and bound retained syntax. | Unique-expression allocation falls 4.8%; 128 entries and 8,192 retained nodes cap the cache; large flat expressions remain supported. |
+| 80 | Review scope, ownership, literals and whole-project compatibility. | Fixed physical-newline, namespace-as-scalar and future-local shadowing defects; complete suite and publication checks recorded below. |
 
-The first 26 examples pass. The full 72-example focused matrix has
-30 failures against the original parser, and 20 after these changes.
-The shared plan cache retains at most 128 expression texts and stores no
-lookup results or borrowed AST nodes. The cache retains at most 8,192 syntax nodes across its entries. The resolver
-caps expression input and resolved output at 4,096 bytes, with a 16-level
-compilation and evaluation depth limit.
-Failed plans are cached too, and the existing scan reset clears the cache.
+## Accuracy and validation
 
-All 18 selector examples pass, including tuple-index and slice-bound review
-controls. Dictionary selection evaluates each member conservatively, honors
-the last duplicate key, and avoids allocating pair arrays during evaluation.
+The original 72-example focused matrix failed 30 examples on the original
+parser. The final change adds 90 unit examples, including additional scope,
+precision, cache and adapter controls. The broader parser group passes
+815 examples and the aiohttp adapter group passes five.
 
-All 18 interpolation examples pass. Text escapes use the existing Python
-decoder; doubled braces are collapsed before decoding, and only concrete
-string expressions and the string-only !s conversion are accepted.
+`scripts/check_python_key_expressions.py` generates fixed examples in
+Flask and aiohttp syntax. CPython supplies the concrete string keys. A
+namespace-plus-string control raises before a request read and must produce
+no parameter. Scores cover the explicit GET declarations and query inputs
+in these examples; implicit framework routes are outside this comparison.
+Each key appears as a subscript, a getter argument and an assigned value.
+The checked-in YAML fixtures and fresh generated sources agree.
 
-The 12 helper validation examples pass. All 74 focused examples now pass;
-the original 72-example matrix had 30 failures on the unchanged base parser.
+| Scan | Routes TP / FP / FN, base and final | Base fields TP / FP / FN | Final fields TP / FP / FN |
+| --- | --- | --- | --- |
+| Flask | 82 / 0 / 0 | 9 / 1 / 72 | 81 / 0 / 0 |
+| aiohttp | 82 / 0 / 0 | 3 / 1 / 78 | 81 / 0 / 0 |
 
-The broader Python parser group passes 811 examples. Cache controls cover
-1,000 distinct expressions, worker-local lookups, scan reset, and a valid
-200-element join. Cache accounting evicts old plans to admit large valid
-expressions; leaf plans share empty storage.
+The first core-only CLI restored all Flask inputs and 42 aiohttp inputs.
+The aiohttp module lookup restored the remaining 39. Its exports are lazy
+and shared per defining file. Local parameters and future local writes
+hide those globals. Imported handlers use their own module's source.
+
+The complete pre-escape-guard suite ran 16,758 unit and 48,287 functional
+examples. Functional examples all pass. One C# DTO timing guard exceeded
+its threshold in the unit run and passed when rerun independently. The
+last literal-escape guard is covered by the complete affected parser
+group (815 examples), the five adapter examples, and final CLI checks.
+The final CLI repeats the zero-FP/zero-FN oracle results, rejects an
+unsupported named-Unicode key, and finds 136 Crystal smoke-test endpoints
+without errors. Formatting and lint pass across 2,646 files before the
+Rust-only rebase. Final PR CI results will be
+recorded on the pull request.
+
+## Expression ownership and limits
+
+Plans retain owned strings and immutable syntax structure. Each evaluation
+uses the caller's current lookup and helper resolver. The cache retains at
+most 128 expression texts and 8,192 syntax nodes, with eviction under its
+mutex. Failed plans are cached and the shared scan reset clears them.
+Leaf plans share empty storage. No native AST node or per-call resolved
+binding is retained. Input and resolved output are limited to 4,096 bytes;
+compilation and evaluation retain a 16-level depth limit. Large valid flat expressions
+can displace older cache entries.
+
+Only resolved text values are used as keys. Bytes, unknown values, arbitrary
+calls, unpacked joins, unsupported formatting and non-string namespaces
+remain unresolved. Named Unicode escapes and unrepresentable code points
+also stop literal expression plans. Helper calls retain their existing
+single-call boundary.
+Physical CRLF and CR source newlines normalize before escape decoding, so
+an explicit backslash-r still denotes CR. Byte fixtures opt out of Git's
+line-ending conversion.
+
+## Performance
+
+Compile the same `scripts/benchmark_python_key_expressions.cr` on both
+revisions using Crystal 1.22.0, `--release --no-debug` and
+`--link-flags=-Wl,--no-export-dynamic`. Run fresh processes pinned to CPU 0.
+After one warm-up pair, measure eight alternating base/final pairs, with
+10,000 resolutions per workload and three samples per process. The table
+reports the median of process medians. Successful resolution counts match
+for both implementations. Allocations are GC-managed bytes, excluding
+prebuilt inputs and process startup.
+
+| Workload | Base ms | Final ms | Base allocated bytes | Final allocated bytes |
+| --- | ---: | ---: | ---: | ---: |
+| concat | 206.85 | 6.41 | 12,961,704 | 4,162,952 |
+| join | 228.51 | 6.74 | 8,162,456 | 2,080,728 |
+| unknown | 103.03 | 3.09 | 1,760,824 | 240 |
+| reference | 0.99 | 1.46 | 0 | 0 |
+| unique | 195.43 | 202.98 | 13,120,592 | 12,485,712 |
+
+Repeated concatenation and join are faster in all eight pairs and allocate
+67.9% and 74.5% fewer bytes respectively. Unique expressions allocate 4.8%
+fewer bytes, with a 3.9% higher elapsed-time median in this run (six of eight
+pairs are slower). Bare references allocate zero bytes in both versions;
+their median rises by 0.47 ms per 10,000 resolutions, with five of eight
+pairs slower. Reference and unique timings vary, and these measurements
+establish no speedup for those workloads. These measurements cover the
+request-key resolver; whole-scan runtime includes detection and other work.
