@@ -287,13 +287,8 @@ module Analyzer::Crystal
         last_endpoint = nil if line.matches?(DEF_LINE_RE)
 
         # Parse params
-        param = line_to_param(line, param_receiver)
-        unless param.name.empty?
-          if le = last_endpoint
-            unless le.method.empty?
-              le.push_param(param)
-            end
-          end
+        if le = last_endpoint
+          line_to_params(line, param_receiver).each { |param| le.push_param(param) } unless le.method.empty?
         end
       end
 
@@ -360,31 +355,28 @@ module Analyzer::Crystal
 
     # `receiver` is the route block's argument name: Kemal passes the
     # context under whatever name the block gives it.
+    KEMAL_REQUEST_ACCESSORS = {
+      "env.params.query"    => "query",
+      "env.params.json"     => "json",
+      "env.params.body"     => "form",
+      "env.request.headers" => "header",
+      "env.request.cookies" => "cookie",
+      "cookies"             => "cookie",
+    }
+
+    def line_to_params(content : String, receiver : String = "env") : Array(Param)
+      accessors = if receiver == "env"
+                    KEMAL_REQUEST_ACCESSORS
+                  else
+                    KEMAL_REQUEST_ACCESSORS.to_h do |name, kind|
+                      {name.starts_with?("env.") ? "#{receiver}#{name[3..]}" : name, kind}
+                    end
+                  end
+      crystal_request_params(content, accessors)
+    end
+
     def line_to_param(content : String, receiver : String = "env") : Param
-      content = Noir::CrystalCalleeExtractor.strip_comment(content)
-
-      if content.includes?(".params.") || content.includes?(".request.")
-        content.scan(PARAM_INDEX_RE) do |match|
-          next unless match[1] == receiver && crystal_code_position?(content, match.byte_begin(1))
-          return Param.new(match[4]? || match[5], "", PARAM_TYPES[match[2]? || match[3]])
-        end
-
-        if content.includes?(".fetch")
-          content.scan(PARAM_FETCH_RE) do |match|
-            next unless match[1] == receiver && crystal_code_position?(content, match.byte_begin(1))
-            return Param.new(match[3], "", PARAM_TYPES[match[2]])
-          end
-        end
-      end
-
-      if content.includes?("cookies.get_raw(")
-        content.scan(COOKIE_RAW_RE) do |match|
-          next unless crystal_code_position?(content, match.byte_begin(0))
-          return Param.new(match[1]? || match[2], "", "cookie")
-        end
-      end
-
-      Param.new("", "", "")
+      line_to_params(content, receiver).first? || Param.new("", "", "")
     end
 
     # Kemal's `query` route DSL (RFC 10008, kemalcr/kemal#769) is
