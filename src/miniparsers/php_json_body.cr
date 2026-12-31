@@ -29,7 +29,7 @@ class Noir::PhpJsonBody
 
   # The first four captures match PhpInput's JSON access pattern. A closing
   # parenthesis instead of a variable can be an inline json_decode(...)[key].
-  EVENT = /(?:(?<!\$)\$([\w\x{80}-\x{10ffff}]+)|\))\s*(?:#{JSON_ACCESS}|(=(?![=>])\s*))|(?<!\$)\b(?i:(unset|array_key_exists|key_exists|property_exists))\s*\(/
+  EVENT = /(?:(?<!\$)\$([\w\x{80}-\x{10ffff}]+)|\))\s*(?:#{JSON_ACCESS}|(=(?![=>])\s*))|(?<!\$)\b(?i:(unset|fclose|array_key_exists|key_exists|property_exists))\s*\(/
 
   getter positions = [] of Int32
   @calls = {} of Int32 => Call
@@ -101,6 +101,13 @@ class Noir::PhpJsonBody
               assign(variable, target.end...target.end, locals, target.begin)
             else
               targets << target.begin
+            end
+          end
+        elsif function.compare("fclose", case_insensitive: true) == 0
+          call = @parser.calls.bsearch { |candidate| candidate.start >= pos }
+          if call && call.start == pos && @parser.function_start(call) && (arg = call.argument(0, "stream"))
+            if variable = @parser.simple_variable(@parser.ungroup(arg))
+              assign(variable, call.stop...call.stop, locals, pos)
             end
           end
         elsif name = checked_key(pos, locals)

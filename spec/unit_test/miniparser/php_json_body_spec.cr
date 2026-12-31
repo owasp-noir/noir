@@ -246,3 +246,9 @@ describe "PHP JSON flow regressions" do
     php_body_keys(%q($bad = fopen('php://input', 'wb'); echo json_decode(stream_get_contents($bad))->wrong; $good = fopen('php://input', 'rb'); echo json_decode(stream_get_contents($good))->id;)).should eq(["id"])
   end
 end
+
+describe "PHP JSON flow regressions" do
+  it "does not keep reading a closed request handle" do
+    php_body_keys(%q($stream = fopen('php://input', 'r'); echo json_decode(stream_get_contents($stream))->before; fclose($stream); echo json_decode(stream_get_contents($stream))->after;)).should eq(["before"])
+  end
+end
