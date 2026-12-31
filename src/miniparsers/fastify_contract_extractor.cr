@@ -1,4 +1,5 @@
 require "../ext/tree_sitter/tree_sitter"
+require "./js_static_string"
 
 module Noir::FastifyContractExtractor
   alias Node = LibTreeSitter::TSNode
@@ -55,6 +56,7 @@ module Noir::FastifyContractExtractor
         return static_string(value, depth + 1)
       end
       if node_type(node) == "template_string"
+        return value if value = literal(node)
         return String.build do |io|
           TreeSitter.each_named_child(node) do |child|
             case node_type(child)
@@ -373,15 +375,7 @@ module Noir::FastifyContractExtractor
     end
 
     private def literal(node : Node) : String?
-      node = unwrap(node)
-      case node_type(node)
-      when "string"
-        raw = text(node)
-        raw.size == 2 ? "" : TreeSitter.decode_string_literal(node, @source)
-      when "template_string"
-        raw = text(node)
-        raw[1...-1] unless raw.includes?("${")
-      end
+      JSStaticString.value(node, @source)
     end
 
     private def unwrap(node : Node) : Node
