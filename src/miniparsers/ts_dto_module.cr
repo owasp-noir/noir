@@ -68,6 +68,7 @@ module Noir
       @type_values = {} of String => Node
       @type_parameters = Set(String).new
       @local_values = Set(String).new
+      @invalid_declarations = Set(String).new
       @raw_shapes = {} of Pointer(Void) => Shape
       @active_raw_shapes = Set(Pointer(Void)).new
       @mask_flags = {} of Pointer(Void) => Hash(String, Bool)
@@ -126,9 +127,14 @@ module Noir
             next
           when "class_declaration", "abstract_class_declaration", "interface_declaration", "class"
             if name
-              class_shape(node).try do |shape|
-                previous = @table.declarations[name]?
-                @table.declarations[name] = previous ? previous + shape : shape
+              if shape = class_shape(node)
+                unless @invalid_declarations.includes?(name)
+                  previous = @table.declarations[name]?
+                  @table.declarations[name] = previous ? previous + shape : shape
+                end
+              else
+                @invalid_declarations << name
+                @table.declarations.delete(name)
               end
             end
           when "type_alias_declaration"

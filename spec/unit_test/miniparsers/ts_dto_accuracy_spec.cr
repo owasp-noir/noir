@@ -533,4 +533,12 @@ describe "TypeScript DTO accuracy" do
     resolver.fields("Input", "dto.ts").should eq(["active"])
     resolver.field_metadata("Input", "dto.ts")["active"][0].not_nil!.data_type.should eq("boolean")
   end
+
+  it "keeps reopened dictionary interfaces opaque in every declaration order" do
+    ["interface Input { id: string } interface Input { [key: string]: unknown }", "interface Input { [key: string]: unknown } interface Input { id: string }"].each do |source|
+      resolver = Noir::TsDtoResolver.new { |_| source }
+      resolver.fields("Input", "dto.ts").should be_nil
+      resolver.field_metadata("Input", "dto.ts").should be_empty
+    end
+  end
 end
