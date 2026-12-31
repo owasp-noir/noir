@@ -54,4 +54,9 @@ describe "TypeScript DTO accuracy" do
     resolver.fields("readonly { name: string }[]", "dto.ts").should eq(["name"])
     resolver.fields("string[]", "dto.ts").should be_nil
   end
+
+  it "resolves hoisted mapped-type imports after a class declaration" do
+    source = %q(class Input extends Select(Base, ['id']) {} import { PickType as Select } from '@nestjs/mapped-types'; class Base { id: string; secret: string; })
+    Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(["id"])
+  end
 end

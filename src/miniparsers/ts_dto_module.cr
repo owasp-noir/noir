@@ -67,12 +67,14 @@ module Noir
       end
 
       def read(root : Node) : Nil
+        TreeSitter.each_named_arg(root) do |statement|
+          read_import(statement) if TreeSitter.node_type(statement) == "import_statement"
+        end
         read_literal_keys(root)
         values = {} of String => Node
         TreeSitter.each_named_arg(root) do |statement|
           case TreeSitter.node_type(statement)
           when "import_statement"
-            read_import(statement)
             next
           when "export_statement"
             read_exports(statement)
