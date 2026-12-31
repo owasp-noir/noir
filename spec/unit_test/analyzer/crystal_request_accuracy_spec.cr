@@ -350,3 +350,21 @@ describe "Crystal accuracy regressions" do
     analyzer.line_to_websocket(%q(ws("/chat's", Chat)), [] of String).url.should eq "/chat's"
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "rejects HTTP request receiver suffixes as route evidence" do
+    with_crystal_accuracy_file(<<-'SOURCE') do |path|
+    HTTP::Server.new do |context|
+      if othercontext.request.path == "/fake"
+        "x"
+      end
+      if context.request.path == "/real"
+        "ok"
+      end
+    end
+    SOURCE
+      endpoints = Analyzer::Crystal::Http.new(create_test_options).analyze_file(path)
+      endpoints.map(&.url).should eq ["/real"]
+    end
+  end
+end

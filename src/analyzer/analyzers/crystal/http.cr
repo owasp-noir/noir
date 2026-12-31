@@ -6,11 +6,11 @@ module Analyzer::Crystal
 
     # Precompiled regexes (avoid repeated compilation of interpolated literals inside
     # the per-line hot path; mirrors the VERB_ROUTE_PATTERNS approach in grip.cr).
-    METHOD_THEN_PATH_RE = /context\.request\.method\s*(?:==|===)\s*["'](GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)["']\s*&&\s*.*context\.request\.path\s*(?:==|===)\s*["']([^"']+?)["']/
-    PATH_THEN_METHOD_RE = /context\.request\.path\s*(?:==|===)\s*["']([^"']+?)["']\s*&&\s*.*context\.request\.method\s*(?:==|===)\s*["'](GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)["']/
+    METHOD_THEN_PATH_RE = /(?<![\w.@:])context\.request\.method\s*(?:==|===)\s*["'](GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)["']\s*&&\s*.*(?<![\w.@:])context\.request\.path\s*(?:==|===)\s*["']([^"']+?)["']/
+    PATH_THEN_METHOD_RE = /(?<![\w.@:])context\.request\.path\s*(?:==|===)\s*["']([^"']+?)["']\s*&&\s*.*(?<![\w.@:])context\.request\.method\s*(?:==|===)\s*["'](GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)["']/
     # An exact compare only: `path.starts_with?("/api/")` guards a subtree
     # and `includes?` a substring, neither of which is a route.
-    PATH_COMPARE_RE = /context\.request\.path\s*(?:==|===)\s*["']([^"']+?)["']/
+    PATH_COMPARE_RE = /(?<![\w.@:])context\.request\.path\s*(?:==|===)\s*["']([^"']+?)["']/
     WHEN_RE         = /(?:^|[^.\w])when\s+((?:"[^"]*"|'[^']*')(?:\s*,\s*(?:"[^"]*"|'[^']*'))*)(?=\s*(?:,|;|then\b|$))/
     WHEN_LITERAL_RE = /"([^"]*)"|'([^']*)'/
     PATH_CASE_RE    = /(?:^\s*|[=(]\s*|\breturn\s+)(case)\b.*\brequest\.path\b/
