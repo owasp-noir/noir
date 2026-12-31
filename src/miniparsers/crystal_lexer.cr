@@ -129,7 +129,7 @@ module Noir::CrystalLexer
       elsif byte.in?('"'.ord, '\''.ord, '`'.ord)
         quote_start = offset if interpolation_depth == 0
         quote = byte
-      elsif multiline && byte == '<'.ord && content.byte_at?(offset + 1) == '<'.ord && content.byte_at?(offset + 2) == '-'.ord
+      elsif byte == '<'.ord && content.byte_at?(offset + 1) == '<'.ord && content.byte_at?(offset + 2) == '-'.ord
         # Limit UTF-8 validation by the regex engine to this row.
         finish = content.byte_index('\n', offset) || byte_offset
         if marker = HEREDOC_OPEN.match(content.byte_slice(offset, finish - offset))
@@ -137,11 +137,12 @@ module Noir::CrystalLexer
           offset += marker.byte_end(0)
           next
         end
-      elsif multiline && byte == '\n'.ord && (delimiters = pending)
+      elsif byte == '\n'.ord && (delimiters = pending)
         delimiters.each do |delimiter|
           start = offset + 1
           finish = heredoc_end(content, start, delimiter)
-          multiline << {start, finish} if interpolation_depth == 0 && finish > start
+          multiline.try &.push({start, finish}) if interpolation_depth == 0 && finish > start
+          return false if byte_offset < finish
           offset = finish
           break if offset == byte_offset
         end

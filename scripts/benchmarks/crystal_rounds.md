@@ -7,3 +7,4 @@ Each round records a distinct change or regression investigation and its passing
 | Round | Change | Verification |
 | --- | --- | --- |
 | 01 | Exclude comments from executable positions and resume on the following row. | 14 examples, 0 failures, 0 errors |
+| 02 | Apply heredoc masking to point queries as well as statement enumeration. | 15 examples, 0 failures, 0 errors |

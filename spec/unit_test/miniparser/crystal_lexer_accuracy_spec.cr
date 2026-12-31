@@ -8,3 +8,11 @@ describe "Crystal accuracy regressions" do
     Noir::CrystalLexer.code_position?(source, source.byte_index("get", source.byte_index('\n').not_nil!).not_nil!).should be_true
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "excludes heredoc text from executable positions" do
+    source = "note = <<-TEXT\nget \"/ghost\"\nTEXT\nget \"/real\""
+    Noir::CrystalLexer.code_position?(source, source.byte_index("get").not_nil!).should be_false
+    Noir::CrystalLexer.code_position?(source, source.rindex("get").not_nil!).should be_true
+  end
+end
