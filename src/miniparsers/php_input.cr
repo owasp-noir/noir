@@ -18,16 +18,6 @@ module Noir::PhpInput
   FILTER_NAME_RE      = /\bfilter_(?:input|has_var)\b/i
   FILTER_TYPE         = /\\?INPUT_(GET|POST|SERVER|COOKIE)/.source
   ARRAY_TYPE_RE       = /\A#{FILTER_TYPE}\z/
-  # The key must occupy the entire argument. PHP 8 allows the two
-  # named arguments in either order.
-  FILTER_READ_RE = /
-    (?<![\w$\\])\\?(?i:filter_input|filter_has_var)\s*\(\s*
-    (?:
-      (?:(?:input_)?type\s*:\s*)?#{FILTER_TYPE}\s*,\s*(?:var_name\s*:\s*)?(#{KEY})
-      |
-      var_name\s*:\s*(#{KEY})\s*,\s*(?:input_)?type\s*:\s*#{FILTER_TYPE}
-    )\s*(?=[,)])
-  /x
 
   # A dynamic property or static field can have a superglobal's spelling.
   private def member_access?(masked : Array(Char), pos : Int32) : Bool
@@ -110,12 +100,13 @@ module Noir::PhpInput
       end
     end
     return unless has_calls && code.matches?(FILTER_NAME_RE)
-    input_matches(code, FILTER_READ_RE, offset) do |m, pos, _|
-      next unless lexer.in_code?(pos)
-      next if member_access?(masked, pos)
-      if name = literal_input_name(m[2]? || m[3])
-        yield m[1]? || m[4], name
-      end
+    input_matches(code, FILTER_NAME_RE, offset) do |_, start, _|
+      next unless lexer.in_code?(start)
+      next if member_access?(masked, start)
+      tree = parser ||= Noir::PhpBlockParser.new(lexer)
+      call = tree.calls.bsearch { |candidate| candidate.start >= start }
+      next unless call && call.start == start && tree.function_start(call)
+      input_call_keys(tree, call) { |source, name| yield source, name }
     end
   end
 
@@ -149,6 +140,12 @@ module Noir::PhpInput
         if name = input_literal(parser, entry.key)
           yield source[1], name
         end
+      end
+    elsif call.name.downcase.in?("filter_input", "filter_has_var")
+      type = call.argument(0, "type", "input_type") || return
+      source = ARRAY_TYPE_RE.match(parser.text(type)) || return
+      if name = input_literal(parser, call.argument(1, "var_name"))
+        yield source[1], name
       end
     else
       array = call.argument(1, "array") || return

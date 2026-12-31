@@ -119,3 +119,11 @@ describe "PHP input expression regressions" do
     ])
   end
 end
+
+describe "PHP input expression regressions" do
+  it "resolves filter names across reordered optional arguments" do
+    PhpInputReader.new.keys(%q(filter_input(var_name: 'page', filter: FILTER_VALIDATE_INT, type: INPUT_GET); filter_has_var(var_name: 'sid', input_type: INPUT_COOKIE);)).should eq([
+      {"GET", "page"}, {"COOKIE", "sid"},
+    ])
+  end
+end
