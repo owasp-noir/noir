@@ -251,6 +251,11 @@ _test-group TAG: spec-build
     ulimit -s 65520 2>/dev/null || true
     exec ./bin/noir_spec --tag {{quote(TAG)}}
 
+# Run the TypeScript parser suite without loading the application or CLI specs.
+[group('development')]
+test-typescript:
+    scripts/compile_gate.sh crystal spec spec/unit_test/miniparser/ts_*_spec.cr spec/unit_test/miniparsers/ts_*_spec.cr {{linux_link_flags}}
+
 # Run unit tests only.
 [group('development')]
 test-unit: (_test-group "~functional")

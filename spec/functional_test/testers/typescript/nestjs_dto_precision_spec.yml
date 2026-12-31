@@ -1,0 +1,19 @@
+fixture: fixtures/typescript/nestjs_dto_precision/
+counts: {techs: 1, endpoints: 3}
+endpoints:
+  - url: /precision/search
+    method: GET
+    params:
+      - {name: state, type: query}
+      - {name: x-id, type: query}
+      - {name: tags, type: query}
+  - url: /precision/create
+    method: POST
+    params:
+      - {name: name, type: body}
+      - {name: active, type: body}
+  - url: /precision/cursor
+    method: GET
+    params:
+      - {name: cursor, type: query}
+      - {name: role, type: query}

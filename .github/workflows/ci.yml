@@ -292,12 +292,10 @@ jobs:
             noir-action:ci
           labels: ${{ steps.meta.outputs.labels }}
           platforms: ${{ matrix.arch }}
-          # A plain build, not `--release`: the release compile was ~13 of
-          # this job's ~14 minutes, and what this job proves (the Dockerfile
-          # builds and links statically on both arches) does not depend on
-          # optimizer output. publish-ghcr.yml builds the release image every
-          # night, so a release-only break surfaces there.
-          build-args: NOIR_BUILD_FLAGS=
+          # A plain build with one LLVM module lowers compiler memory.
+          # These checks cover static linking and the image entrypoint.
+          # Nightly publishing retains the Dockerfile's release default.
+          build-args: NOIR_BUILD_FLAGS=--single-module
           # Read publish-ghcr.yml's layers and write none. GitHub scopes its
           # Actions cache per ref, so a pull request can only read entries
           # written on its own branch or on main, and this job does not run on
@@ -504,8 +502,11 @@ jobs:
         id: spec-build
         # A single LLVM module keeps peak memory down. Keep the CLI
         # and helpers on incremental compilation.
+        # Match the constrained compiler profile used by test-low-memory.
         env:
-          GC_FREE_SPACE_DIVISOR: "8"
+          GC_INITIAL_HEAP_SIZE: "2G"
+          GC_FREE_SPACE_DIVISOR: "32"
+          GC_MARKERS: "2"
         if: steps.spec-cache.outputs.cache-hit != 'true'
         # `--no-export-dynamic` is load-bearing, not tidiness. Crystal passes
         # `-rdynamic` so backtraces can symbolize, which exports every Crystal
@@ -522,11 +523,6 @@ jobs:
         # of `--export-dynamic` / `--no-export-dynamic`, so appending it here
         # cancels the one Crystal adds. Nothing dlopens this binary.
         run: |
-          # Use the existing low-memory profile for the older compiler after
-          # repeated full-suite codegen stalls on hosted runners.
-          if [[ "${{ matrix.crystal-version }}" == "1.21.0" ]]; then
-            export GC_FREE_SPACE_DIVISOR=32 GC_MARKERS=2
-          fi
           mkdir -p bin
           crystal build spec/suite.cr -o bin/noir_spec --stats --no-debug --single-module \
             --link-flags="-Wl,--no-export-dynamic"

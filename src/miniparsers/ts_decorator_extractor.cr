@@ -80,7 +80,7 @@ module Noir::TsDecoratorExtractor
       when "method_definition"
         # The JavaScript grammar would nest them in the method instead.
         collect_decorators(member, source, pending)
-        methods << read_method(member, source, pending) unless pending.empty?
+        methods << read_method(member, source, pending) if !pending.empty? && instance_method?(member, source)
         pending = [] of Decorator
       else
         pending = [] of Decorator
@@ -89,6 +89,14 @@ module Noir::TsDecoratorExtractor
 
     name = Noir::TreeSitter.field(node, "name").try { |n| Noir::TreeSitter.node_text(n, source) } || ""
     ClassDecl.new(name, decorators, methods, Noir::TreeSitter.node_start_row(node), Noir::TreeSitter.node_end_row(node), superclass(node, source))
+  end
+
+  private def self.instance_method?(node : LibTreeSitter::TSNode, source : String) : Bool
+    name = Noir::TreeSitter.field(node, "name") || return false
+    return false if Noir::TreeSitter.node_type(name) == "private_property_identifier" || method_name(node, source) == "constructor"
+    LibTreeSitter.ts_node_child_count(node).times.none? do |i|
+      Noir::TreeSitter.node_type(LibTreeSitter.ts_node_child(node, i)).in?("static", "get", "set")
+    end
   end
 
   private def self.superclass(node : LibTreeSitter::TSNode, source : String) : String?
@@ -103,8 +111,18 @@ module Noir::TsDecoratorExtractor
     nil
   end
 
+  private def self.method_name(node : LibTreeSitter::TSNode, source : String) : String
+    key = Noir::TreeSitter.field(node, "name") || return ""
+    if Noir::TreeSitter.node_type(key) == "computed_property_name"
+      value = Noir::TreeSitter.first_named_arg(key)
+      key = value if value && Noir::TreeSitter.node_type(value) == "string"
+    end
+    return Noir::TreeSitter.decode_string_literal(key, source) if Noir::TreeSitter.node_type(key) == "string"
+    Noir::TreeSitter.node_text(key, source)
+  end
+
   private def self.read_method(node : LibTreeSitter::TSNode, source : String, decorators : Array(Decorator)) : Method
-    name = Noir::TreeSitter.field(node, "name").try { |n| Noir::TreeSitter.node_text(n, source) } || ""
+    name = method_name(node, source)
     params = [] of Parameter
     Noir::TreeSitter.field(node, "parameters").try do |list|
       Noir::TreeSitter.each_named_child(list) do |param|
@@ -145,12 +163,13 @@ module Noir::TsDecoratorExtractor
   private def self.decorator(node : LibTreeSitter::TSNode, source : String) : Decorator
     text = Noir::TreeSitter.node_text(node, source)
     row = Noir::TreeSitter.node_start_row(node)
-    expr = Noir::TreeSitter.first_named_arg(node)
+    expr = Noir::TreeSitter.first_named_arg(node).try { |value| Noir::TreeSitter.unwrap_expression(value) }
     if expr && Noir::TreeSitter.node_type(expr) == "call_expression" && (callee = Noir::TreeSitter.field(expr, "function"))
       args = [] of String
       Noir::TreeSitter.field(expr, "arguments").try do |list|
         Noir::TreeSitter.each_named_arg(list) { |arg| args << Noir::TreeSitter.node_text(arg, source) }
       end
+      callee = Noir::TreeSitter.unwrap_expression(callee)
       Decorator.new(Noir::TreeSitter.node_text(callee, source), text, args, true, row)
     else
       Decorator.new(expr.try { |e| Noir::TreeSitter.node_text(e, source) } || "", text, [] of String, false, row)

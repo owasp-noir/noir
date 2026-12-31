@@ -26,7 +26,8 @@ module Noir
     extend self
 
     class Route
-      property path : String
+      getter path : String
+      @path_names : Set(String)?
       getter method : String
       # 1-based.
       getter line : Int32
@@ -36,9 +37,14 @@ module Noir
       def initialize(@method : String, @path : String, @line : Int32)
       end
 
+      def path=(value : String) : String
+        @path_names = nil
+        @path = value
+      end
+
       def add_fields(names : Array(String), type : String)
         return if names.empty?
-        path_names = path_param_names if type.in?("query", "json") && (@path.includes?(':') || @path.includes?('{'))
+        path_names = path_param_names if type.in?("query", "json") && (@path.includes?(':') || @path.includes?('{') || @path.includes?('*'))
         # Avoid a temporary hash table for the small field sets typical
         # of headers and URL parameters. Bound both sides of the scan.
         if names.size <= 4 && @params.size <= 8
@@ -60,13 +66,18 @@ module Noir
       end
 
       private def path_param_names : Set(String)
-        @path.split('/').compact_map do |segment|
-          if segment.starts_with?(':')
-            segment[1..]
+        if cached = @path_names
+          return cached
+        end
+        names = Set(String).new
+        @path.split('/').each do |segment|
+          if segment.starts_with?(':') || segment.starts_with?('*')
+            URLPath.each_name(segment, URLPath::COLON_OR_STAR) { |name| names << name }
           elsif segment.starts_with?('{') && segment.ends_with?('}')
-            segment[1..-2]
+            names << URLPath.template_name(segment[1..-2]).lstrip('+')
           end
-        end.to_set
+        end
+        @path_names = names
       end
     end
 
@@ -948,7 +959,7 @@ module Noir
       # Copies keep a caller's merge/pick from changing another route.
       name = text(node, ctx)
       decl = ctx.visible_decl(node, name) || return [] of String
-      if ctx.effect_bindings && !ctx.constants.includes?(name) && !ctx.grammar.type(decl).in?("class_declaration", "abstract_class_declaration")
+      if !ctx.constants.includes?(name) && !ctx.grammar.type(decl).in?("class_declaration", "abstract_class_declaration")
         return [] of String
       end
       if cached = ctx.schema_cache[decl.id]?

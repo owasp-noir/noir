@@ -1,4 +1,5 @@
 require "./ts_dto_module"
+require "./ts_type_schema"
 require "./js_handler_resolver"
 
 module Noir
@@ -6,9 +7,17 @@ module Noir
   # across scan workers, while recursion guards belong to one lookup.
   class TsDtoResolver
     alias Symbol = Tuple(String, String)
+    alias MemberOrigin = Tuple(TsDtoModule::Member, String)
 
-    TYPE_NAME = /\A[\w$]+(?:\.[\w$]+)*\z/
+    TYPE_NAME = /\A[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\z/
 
+    CACHE_LIMIT = 512
+
+    @member_cache = {} of Symbol => Hash(String, MemberOrigin)?
+    @schemas = {} of Symbol => ParamSchema?
+    @annotations = {} of Symbol => TsDtoModule::Shape?
+    @field_cache = {} of Symbol => Array(String)?
+    @module_locks = {} of String => Mutex
     @modules = {} of String => TsDtoModule
     @mutex = Mutex.new
 
@@ -17,57 +26,158 @@ module Noir
 
     def fields(type : String, path : String) : Array(String)?
       type = type.strip
+      key = {path, type}
+      found, cached = @mutex.synchronize { {@field_cache.has_key?(key), @field_cache[key]?} }
+      return cached.try(&.dup) if found
+      value = resolve_fields(type, path)
+      stored = @mutex.synchronize { ExtractionResultCache.store_capped(@field_cache, key, value, CACHE_LIMIT) }
+      stored.try(&.dup)
+    end
+
+    private def resolve_fields(type : String, path : String) : Array(String)?
       active = Set(Symbol).new
       memo = {} of Symbol => Array(String)
       return expand(path, type, active, memo) if type.matches?(TYPE_NAME)
 
       # Parse a complex annotation with the same rules as a named type alias.
       # In particular, a union of two generic types is not its first member.
-      shape = TsDtoModule.parse("type Request = #{type}", "annotation.ts").declarations["Request"]? || return
+      shape = annotation_shape(type, path) || return
       fields_for_shape(shape, path, active, memo)
     rescue
       nil
     end
 
-    # Metadata from an explicit field declaration. Mapped and inherited
-    # shapes can still contribute names through #fields.
+    # Preserve each member's declaring module when following inherited types.
     def field_metadata(type : String, path : String) : Hash(String, {ParamSchema?, Bool?})
       result = {} of String => {ParamSchema?, Bool?}
-      return result unless type.matches?(TYPE_NAME)
-      file, symbol = local_symbol(path, type, Set(Symbol).new) || return result
-      shape = read_module(file).declarations[symbol]? || return result
-      shape.members.each do |name, member|
-        result[name] = {member_schema(member.enum_name || member.type, file), member.required}
+      type = type.strip
+      key = {path, type}
+      found, members = @mutex.synchronize { {@member_cache.has_key?(key), @member_cache[key]?} }
+      unless found
+        resolved = resolve_members(type, path)
+        members = @mutex.synchronize { ExtractionResultCache.store_capped(@member_cache, key, resolved, CACHE_LIMIT) }
+      end
+      return result unless members
+      members.each do |name, (member, file)|
+        result[name] = {member_schema(member.enum_name || member.type, file, shadows: member.enum_name ? nil : member.shadows).try(&.detached_copy), member.required}
       end
       result
     end
 
-    private def member_schema(type : String?, path : String, depth : Int32 = 0) : ParamSchema?
-      return if !type || depth > 8
+    private def resolve_members(type : String, path : String) : Hash(String, MemberOrigin)?
+      active = Set(Symbol).new
+      memo = {} of Symbol => Hash(String, MemberOrigin)
+      if type.matches?(TYPE_NAME)
+        members_for_symbol(path, type, active, memo)
+      elsif shape = annotation_shape(type, path)
+        members_for_shape(shape, path, active, memo)
+      end
+    end
+
+    private def annotation_shape(type : String, path : String) : TsDtoModule::Shape?
+      key = {path, type}
+      found, cached = @mutex.synchronize { {@annotations.has_key?(key), @annotations[key]?} }
+      return cached if found
+      table = read_module(path)
+      shape = TsDtoModule.parse("type Request = #{type}", "annotation.ts", table.literal_keys, type_names: table.type_names, key_sets: table.key_sets).declarations["Request"]?
+      @mutex.synchronize { ExtractionResultCache.store_capped(@annotations, key, shape, CACHE_LIMIT) }
+    end
+
+    private def members_for_symbol(path : String, name : String, active : Set(Symbol), memo : Hash(Symbol, Hash(String, MemberOrigin)), factory : Bool = false) : Hash(String, MemberOrigin)?
+      file, local = local_symbol(path, name, Set(Symbol).new) || return
+      key = {file, factory ? "#{local}()" : local}
+      if cached = memo[key]?
+        return cached
+      end
+      return if active.size >= 64 || !active.add?(key)
+      begin
+        table = read_module(file)
+        shape = (factory ? table.factories : table.declarations)[local]? || return
+        members = members_for_shape(shape, file, active, memo) || return
+        memo[key] = members
+      ensure
+        active.delete(key)
+      end
+    end
+
+    private def members_for_shape(shape : TsDtoModule::Shape, file : String, active : Set(Symbol), memo : Hash(Symbol, Hash(String, MemberOrigin))) : Hash(String, MemberOrigin)?
+      return unless wrappers_resolved?(shape, file)
+      result = {} of String => MemberOrigin
+      shape.bases.each do |base|
+        inherited = members_for_symbol(file, base.name, active, memo, base.factory)
+        if !inherited && (fallback = base.fallback)
+          inherited = members_for_shape(fallback, file, active, memo)
+        end
+        return unless inherited
+        inherited.each do |name, (member, origin)|
+          next if base.pick.try { |keys| !keys.includes?(name) } || base.omit.includes?(name)
+          required = base.required
+          member = member.copy_with(required: required) unless required.nil?
+          result[name] = {member, origin}
+        end
+      end
+      shape.members.each { |name, member| result[name] = {member, file} }
+      result
+    end
+
+    private def member_schema(type : String?, path : String, depth : Int32 = 0, shadows : Set(String)? = nil) : ParamSchema?
+      return unless type
+      return if shadows.try(&.includes?(type.strip))
+      return read_member_schema(type, path, depth, shadows) if depth > 0 || shadows
       type = type.strip
-      item = type.rchop?("[]") || type.match(/\A(?:Readonly)?Array<(.+)>\z/).try(&.[1])
-      return ParamSchema.new("array", items: member_schema(item, path, depth + 1)) if item
+      key = {path, type}
+      found, cached = @mutex.synchronize { {@schemas.has_key?(key), @schemas[key]?} }
+      return cached if found
+      schema = read_member_schema(type, path, depth)
+      @mutex.synchronize { ExtractionResultCache.store_capped(@schemas, key, schema, CACHE_LIMIT) }
+    end
+
+    private def read_member_schema(type : String, path : String, depth : Int32, shadows : Set(String)? = nil) : ParamSchema?
+      return if depth > 8
+      type = type.strip
       return ParamSchema.new(type) if type.in?("number", "string", "boolean")
-      return unless type.matches?(TYPE_NAME)
+      if !type.matches?(TYPE_NAME) || type.in?("true", "false", "null")
+        names = read_module(path).type_names
+        names = names | shadows if shadows
+        return TsTypeSchema.parse(type, names) { |name| member_schema(name, path, depth + 1, shadows) }
+      end
       file, name = local_symbol(path, type, Set(Symbol).new) || return
-      values = read_module(file).enums[name]? || return
-      kind = if values.all?(String)
-               "string"
-             elsif values.all?(Int64)
-               "integer"
-             end
-      ParamSchema.new(kind, enum_values: values) if kind
+      table = read_module(file)
+      if target = table.aliases[name]?
+        return if table.generic_aliases.includes?(name)
+        return member_schema(target, file, depth + 1)
+      end
+      values = table.enums[name]? || return
+      kinds = values.map do |value|
+        case value
+        when String  then "string"
+        when Int64   then "integer"
+        when Float64 then "number"
+        else              return
+        end
+      end.uniq!
+      kinds = ["number"] if kinds.all?(&.in?("integer", "number")) && kinds.includes?("number")
+      ParamSchema.new(kinds.first, enum_values: values, types: kinds.size > 1 ? kinds : nil)
     end
 
     private def read_module(path : String) : TsDtoModule
       cached = @mutex.synchronize { @modules[path]? }
       return cached if cached
-      parsed = begin
-        TsDtoModule.parse(@read.call(path), path, @literal_keys)
-      rescue
-        TsDtoModule.new
+      lock = @mutex.synchronize { @module_locks[path] ||= Mutex.new }
+      lock.synchronize do
+        cached = @mutex.synchronize { @modules[path]? }
+        return cached if cached
+        parsed = begin
+          TsDtoModule.parse(@read.call(path), path, @literal_keys)
+        rescue
+          TsDtoModule.new
+        end
+        @mutex.synchronize do
+          @modules[path] = parsed
+          @module_locks.delete(path)
+        end
+        parsed
       end
-      @mutex.synchronize { @modules[path] = parsed }
     end
 
     private def expand(path : String, name : String, active : Set(Symbol), memo : Hash(Symbol, Array(String)), factory : Bool = false) : Array(String)?
@@ -87,11 +197,16 @@ module Noir
       end
     end
 
-    private def fields_for_shape(shape : TsDtoModule::Shape, file : String, active : Set(Symbol), memo : Hash(Symbol, Array(String))) : Array(String)?
+    private def wrappers_resolved?(shape : TsDtoModule::Shape, file : String) : Bool
       shape.wrappers.each do |wrapper|
-        target, fn = local_symbol(file, wrapper.name, Set(Symbol).new) || return
-        return unless read_module(target).wrappers[fn]? == wrapper.raw_shape
+        target, fn = local_symbol(file, wrapper.name, Set(Symbol).new) || return false
+        return false unless read_module(target).wrappers[fn]? == wrapper.raw_shape
       end
+      true
+    end
+
+    private def fields_for_shape(shape : TsDtoModule::Shape, file : String, active : Set(Symbol), memo : Hash(Symbol, Array(String))) : Array(String)?
+      return unless wrappers_resolved?(shape, file)
       fields = shape.fields.dup
       shape.bases.each do |base|
         inherited = expand(file, base.name, active, memo, base.factory)
@@ -109,7 +224,7 @@ module Noir
 
     private def local_symbol(path : String, name : String, visited : Set(Symbol)) : Symbol?
       table = read_module(path)
-      return {path, name} if table.declarations.has_key?(name) || table.factories.has_key?(name) || table.wrappers.has_key?(name) || table.enums.has_key?(name)
+      return {path, name} if table.declarations.has_key?(name) || table.aliases.has_key?(name) || table.factories.has_key?(name) || table.wrappers.has_key?(name) || table.enums.has_key?(name)
       root, _, member = name.partition('.')
       binding = table.imports[root]? || return
       target = binding.source.try { |src| JSHandlerResolver.resolve_specifier(path, src) } || return
