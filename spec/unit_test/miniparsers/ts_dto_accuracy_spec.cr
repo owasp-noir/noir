@@ -234,4 +234,18 @@ describe "TypeScript DTO accuracy" do
     metadata["id"][0].not_nil!.data_type.should eq("string")
     resolver.field_metadata("Selected", "dto.ts").keys.should eq(%w[role id])
   end
+
+  it "bounds allocations across repeated metadata inheritance diamonds" do
+    source = String.build do |io|
+      io << "interface D0 { id: string }"
+      18.times do |i|
+        io << "interface L#{i} extends D#{i} {} interface R#{i} extends D#{i} {} type D#{i + 1} = L#{i} & R#{i};"
+      end
+    end
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("D18", "dto.ts").should eq(["id"])
+    before = GC.stats.total_bytes
+    resolver.field_metadata("D18", "dto.ts").keys.should eq(["id"])
+    (GC.stats.total_bytes - before).should be < 3 * 1024 * 1024
+  end
 end

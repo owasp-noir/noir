@@ -36,32 +36,36 @@ module Noir
     def field_metadata(type : String, path : String) : Hash(String, {ParamSchema?, Bool?})
       result = {} of String => {ParamSchema?, Bool?}
       return result unless type.matches?(TYPE_NAME)
-      members = members_for_symbol(path, type, Set(Symbol).new) || return result
+      members = members_for_symbol(path, type, Set(Symbol).new, {} of Symbol => Hash(String, MemberOrigin)) || return result
       members.each do |name, (member, file)|
         result[name] = {member_schema(member.enum_name || member.type, file), member.required}
       end
       result
     end
 
-    private def members_for_symbol(path : String, name : String, active : Set(Symbol), factory : Bool = false) : Hash(String, MemberOrigin)?
+    private def members_for_symbol(path : String, name : String, active : Set(Symbol), memo : Hash(Symbol, Hash(String, MemberOrigin)), factory : Bool = false) : Hash(String, MemberOrigin)?
       file, local = local_symbol(path, name, Set(Symbol).new) || return
       key = {file, factory ? "#{local}()" : local}
+      if cached = memo[key]?
+        return cached
+      end
       return if active.size >= 64 || !active.add?(key)
       begin
         table = read_module(file)
         shape = (factory ? table.factories : table.declarations)[local]? || return
-        members_for_shape(shape, file, active)
+        members = members_for_shape(shape, file, active, memo) || return
+        memo[key] = members
       ensure
         active.delete(key)
       end
     end
 
-    private def members_for_shape(shape : TsDtoModule::Shape, file : String, active : Set(Symbol)) : Hash(String, MemberOrigin)?
+    private def members_for_shape(shape : TsDtoModule::Shape, file : String, active : Set(Symbol), memo : Hash(Symbol, Hash(String, MemberOrigin))) : Hash(String, MemberOrigin)?
       result = {} of String => MemberOrigin
       shape.bases.each do |base|
-        inherited = members_for_symbol(file, base.name, active, base.factory)
+        inherited = members_for_symbol(file, base.name, active, memo, base.factory)
         if !inherited && (fallback = base.fallback)
-          inherited = members_for_shape(fallback, file, active)
+          inherited = members_for_shape(fallback, file, active, memo)
         end
         return unless inherited
         inherited.each do |name, (member, origin)|
