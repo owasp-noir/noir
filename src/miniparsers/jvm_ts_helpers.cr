@@ -397,6 +397,14 @@ module Noir
       # `type_identifier`. Nested `object_declaration` / `interface_declaration`
       # follow the same shape.
       private def type_identifier_text(decl : LibTreeSitter::TSNode, source : String) : String
+        if Noir::TreeSitter.node_type?(decl, "call_expression")
+          if name = Noir::TreeSitter.first_named_arg(decl)
+            return Noir::TreeSitter.node_text(name, source) if Noir::TreeSitter.node_type?(name, "simple_identifier")
+          end
+        end
+        if Noir::TreeSitter.node_type?(decl, "infix_expression") && class_infix?(decl, source)
+          return Noir::TreeSitter.node_text(LibTreeSitter.ts_node_named_child(decl, 1_u32), source)
+        end
         count = LibTreeSitter.ts_node_named_child_count(decl)
         count.times do |i|
           child = LibTreeSitter.ts_node_named_child(decl, i.to_u32)
@@ -434,6 +442,27 @@ module Noir
           Noir::TreeSitter.node_text(keyword, source) == "class" &&
           Noir::TreeSitter.node_type(name) == "simple_identifier" &&
           Noir::TreeSitter.node_type(body) == "lambda_literal"
+      end
+
+      # `@A("/x") class Api { ... }` may become an annotation followed by
+      # the infix expression `("/x") class Api { ... }`. Keep the class call
+      # only when the middle token is the class keyword and it has a body.
+      private def split_annotated_class(node, source, depth = 0) : LibTreeSitter::TSNode?
+        return if depth > Noir::TreeSitter::MAX_AST_DEPTH
+        Noir::TreeSitter.each_named_arg(node) do |child|
+          if Noir::TreeSitter.node_type?(child, "prefix_expression")
+            return split_annotated_class(child, source, depth + 1)
+          end
+          next unless Noir::TreeSitter.node_type?(child, "infix_expression") && Noir::TreeSitter.named_arg_count(child) == 3
+          keyword = LibTreeSitter.ts_node_named_child(child, 1_u32)
+          target = LibTreeSitter.ts_node_named_child(child, 2_u32)
+          next unless Noir::TreeSitter.node_type?(keyword, "simple_identifier") && Noir::TreeSitter.node_text(keyword, source) == "class"
+          next unless Noir::TreeSitter.node_type?(target, "call_expression")
+          first = Noir::TreeSitter.first_named_arg(target)
+          next unless first && Noir::TreeSitter.node_type?(first, "simple_identifier")
+          return target
+        end
+        nil
       end
 
       private def leaf_type_name(node : LibTreeSitter::TSNode, source : String) : String

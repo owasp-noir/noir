@@ -434,7 +434,15 @@ module Noir
           strays = [] of ResourceAnnotation
           each_annotated_class(child, source, depth + 1, &block)
         when "prefix_expression"
-          if prefix_expression_has_annotation?(child)
+          if infix = split_annotated_class(child, source) || infix_class_expression(child, source)
+            annotations = strays
+            each_stray_annotation(child, source) do |name, args, line|
+              annotations << {simple_annotation_name(name), args, line}
+            end
+            block.call(infix, annotations)
+            strays = [] of ResourceAnnotation
+            each_annotated_class(infix, source, depth + 1, &block)
+          elsif prefix_expression_has_annotation?(child)
             line = Noir::TreeSitter.node_start_row(child)
             collect_stray_annotations(child, source).each { |(name, args)| strays << {name, args, line} }
           else
