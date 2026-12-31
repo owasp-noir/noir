@@ -129,7 +129,7 @@ module Noir
                      required_keys : Array(String), found : Array(ConfigObject), depth : Int32)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
 
-      if Noir::TreeSitter.node_type(node) == "object"
+      if Noir::TreeSitter.node_type(node) == "object" && required_object?(node, source, required_keys)
         data = decode_object(node, source, 0)
         if required_keys.all? { |key| data.has_key?(key) }
           found << ConfigObject.new(data, Noir::TreeSitter.node_start_row(node) + 1)
@@ -143,6 +143,32 @@ module Noir
       Noir::TreeSitter.each_named_child(node) do |child|
         walk(child, source, required_keys, found, depth + 1)
       end
+    end
+
+    private def required_object?(node : LibTreeSitter::TSNode, source : String, required_keys : Array(String)) : Bool
+      missing = required_keys.to_set
+      Noir::TreeSitter.each_named_child(node) do |entry|
+        key = case Noir::TreeSitter.node_type(entry)
+              when "pair"
+                pair_key_value(entry, source)[0]
+              when "shorthand_property_identifier"
+                Noir::TreeSitter.node_text(entry, source)
+              when "method_definition"
+                name = Noir::TreeSitter.field(entry, "name")
+                if name
+                  if Noir::TreeSitter.node_type(name) == "computed_property_name"
+                    Noir::TreeSitter.first_named_arg(name).try { |expression| JSStaticString.value(expression, source) }
+                  elsif Noir::TreeSitter.node_type(name) == "string"
+                    decode_string(name, source)
+                  else
+                    Noir::TreeSitter.node_text(name, source)
+                  end
+                end
+              end
+        missing.delete(key) if key
+        return true if missing.empty?
+      end
+      false
     end
 
     private def decode_object(node : LibTreeSitter::TSNode, source : String, depth : Int32) : Hash(String, ConfigValue)

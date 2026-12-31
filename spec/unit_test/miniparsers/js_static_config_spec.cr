@@ -6,6 +6,12 @@ private def static_js_config(source : String, keys = ["path"])
 end
 
 describe "JavaScript static configs" do
+  it "finds nested route configs inside large unrelated object values" do
+    noise = (0...200).map { |i| "k#{i}: { deep: { value: [1, 2, 3] } }" }.join(',')
+    source = "const c = { #{noise}, nested: { path: '/kept' } };"
+    Noir::JSObjectConfigExtractor.extract(source, ["path"]).map(&.string("path")).should eq(["/kept"])
+  end
+
   it "tracks computed methods as overrides instead of unrelated textual keys" do
     config = static_js_config(%q(const c = { path: '/items', auth: false, [dynamic]() {} };))
     config.possibly_enabled?("auth").should be_true
