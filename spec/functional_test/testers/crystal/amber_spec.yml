@@ -3,19 +3,33 @@ counts: {techs: 1, endpoints: 17}
 endpoints:
   - url: "/"
     method: "GET"
+    params:
+      - {name: "x-api-key", type: "header"}
   - url: "/after-string-marker"
     method: "GET"
+    params:
+      - {name: "x-api-key", type: "header"}
   - url: "/users"
     method: "POST"
+    params:
+      - {name: "username", type: "json"}
+      - {name: "email", type: "json"}
   - url: "/posts/:id"
     method: "GET"
     params:
       - {name: "id", type: "path"}
+      - {name: "session", type: "cookie"}
   - url: "/search"
     method: "GET"
+    params:
+      - {name: "q", type: "query"}
+      - {name: "limit", type: "query"}
   - url: "/upload"
     method: "POST"
   # WebSocket endpoint
+    params:
+      - {name: "file", type: "form"}
+      - {name: "content-type", type: "header"}
   - url: "/socket"
     method: "GET"
   - url: "/test.html"

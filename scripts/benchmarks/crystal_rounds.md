@@ -80,3 +80,4 @@ Each round records a distinct change or regression investigation and its passing
 | 72 | Verify PUT/PATCH/DELETE/HEAD/OPTIONS inputs remain separate and class methods do not become handlers. | 60 examples, 0 failures, 0 errors |
 | 73 | Verify resource action filters, scoped paths and per-action parameter attribution together. | 61 examples, 0 failures, 0 errors |
 | 74 | Add an end-to-end fixture combining real receivers, constants, router quotes, dense inputs and inert documentation. | 62 examples, 0 failures, 0 errors |
+| 75 | Add independently derived controller input expectations to existing functional and callee fixtures. | 63 examples, 0 failures, 0 errors |

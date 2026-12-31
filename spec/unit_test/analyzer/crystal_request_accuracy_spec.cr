@@ -654,3 +654,15 @@ describe "Crystal accuracy regressions" do
     endpoints.flat_map(&.params).map(&.name).should eq ["q", "page", "name", "X-Key", "sid"]
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "matches the declared inputs of the existing Amber and Grip integration fixtures" do
+    base = File.join(Dir.current, "spec/functional_test/fixtures/crystal")
+    amber = Analyzer::Crystal::Amber.new(create_test_options).analyze_file(File.join(base, "amber/src/testapp.cr"))
+    amber.find! { |e| e.url == "/users" }.params.map(&.name).should eq ["username", "email"]
+    amber.find! { |e| e.url == "/upload" }.params.map(&.name).should eq ["file", "content-type"]
+    grip = Analyzer::Crystal::Grip.new(create_test_options).analyze_file(File.join(base, "grip/src/testapp.cr"))
+    grip.size.should eq 7
+    grip.find! { |e| e.url == "/api/v1/:id" }.params.map(&.name).should eq ["id", "name", "Authorization", "session_id"]
+  end
+end
