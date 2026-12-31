@@ -20,7 +20,7 @@ module Noir
     end
 
     def sources(path : String) : Hash(String, String)
-      bracket_keys = @source.matches?(/\b(?:headers|cookies)\s*(?:\?\.)?\s*\[\s*[A-Za-z_$]/)
+      bracket_keys = @source.includes?('[') && @source.matches?(/\b(?:headers|cookies)\b/)
       methods_checked = @source.includes?("method")
       return @methods.to_h { |method| {method, @source} } unless bracket_keys || methods_checked
 
@@ -83,8 +83,12 @@ module Noir
         parent = TS.parent(node)
         if parent && TS.node_type(parent) == "subscript_expression" && TS.field(parent, "index").try(&.id) == node.id
           object = TS.field(parent, "object") || next
-          property = TS.field(object, "property")
-          uses << {name, node} if property && text(property).in?("headers", "cookies")
+          property = if TS.node_type(object) == "member_expression"
+                       TS.field(object, "property").try { |key| text(key) }
+                     elsif TS.node_type(object) == "subscript_expression"
+                       TS.field(object, "index").try { |key| JSStaticString.value(key, @source) }
+                     end
+          uses << {name, node} if property.in?("headers", "cookies")
         else
           literals.delete(name)
         end

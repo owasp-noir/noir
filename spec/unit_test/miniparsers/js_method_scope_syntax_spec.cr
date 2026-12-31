@@ -9,6 +9,13 @@ private def method_scope_keys(body : String)
 end
 
 describe "JavaScript method scope syntax" do
+  it "resolves constants on quoted header and cookie containers" do
+    source = %q(const TOKEN = 'x-id'; const SESSION = 'sid'; export default function handler(req) { req['headers'][TOKEN]; req[`cookies`][SESSION]; })
+    scoped = Noir::JSRequestMethodScope.new(source, ["GET"]).sources("handler.ts")["GET"]
+    Noir::JSRequestFields.new(scoped).map { |field| {field.type, field.name, field.unresolved} }
+      .should eq([{"header", "x-id", false}, {"cookie", "sid", false}])
+  end
+
   it "resolves escaped and static template header constants without guessing dynamic values" do
     source = %q(const TOKEN = `x-\u0069d`; export default function handler(req) { req.headers[TOKEN]; })
     scoped = Noir::JSRequestMethodScope.new(source, ["GET"]).sources("handler.ts")["GET"]
