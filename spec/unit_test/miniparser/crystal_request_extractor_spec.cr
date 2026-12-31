@@ -22,3 +22,10 @@ describe "Crystal accuracy regressions" do
     reads.map(&.name).should eq ["page"]
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "skips documentation and percent strings before a real read" do
+    reads = Noir::CrystalRequestExtractor.extract(%q(note = %q{params.query["fake"]}; params.query["real"]), {"params.query" => "query"})
+    reads.map(&.name).should eq ["real"]
+  end
+end

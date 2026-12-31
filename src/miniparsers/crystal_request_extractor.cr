@@ -1,3 +1,5 @@
+require "./crystal_lexer"
+
 module Noir::CrystalRequestExtractor
   extend self
 
@@ -10,6 +12,7 @@ module Noir::CrystalRequestExtractor
     result = [] of Access
     source.scan(READ) do |match|
       next unless kind = accessors[match[1]]?
+      next unless CrystalLexer.code_position?(source, match.byte_begin(1))
       result << Access.new(match[2]? || match[3], kind)
     end
     result

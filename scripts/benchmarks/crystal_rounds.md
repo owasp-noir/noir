@@ -14,3 +14,4 @@ Each round records a distinct change or regression investigation and its passing
 | 06 | Add a shared extractor that returns every literal request key in source order. | 1 examples, 0 failures, 0 errors |
 | 07 | Read both quote styles without deleting quote characters from keys. | 2 examples, 0 failures, 0 errors |
 | 08 | Accept formatter whitespace and physical line breaks around literal keys. | 3 examples, 0 failures, 0 errors |
+| 09 | Require executable accessor positions so a documented key cannot replace a real key. | 4 examples, 0 failures, 0 errors |
