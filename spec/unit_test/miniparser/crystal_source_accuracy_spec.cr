@@ -47,3 +47,11 @@ describe "Crystal accuracy regressions" do
     index.lines.any? { |line| line.starts_with?(%q(get "/after")) }.should be_true
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "folds logical or continuations with their physical start row" do
+    index = Noir::CrystalSourceIndex.new("value = first ||\n  second\nnext_call()")
+    index.lines.should eq ["value = first || second", "next_call()"]
+    index.rows.should eq [1, 3]
+  end
+end

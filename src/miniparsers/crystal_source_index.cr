@@ -54,7 +54,7 @@ module Noir
         # A case used as a call argument has its own statement block.
         depth = 0 if depth > 0 && tail.includes?("case") && code_match(tail, /\(\s*case\b(?![!?:])/)
         if pending.size < MAX_STATEMENT_LINES
-          next if depth > 0 || tail.ends_with?(',') || tail.ends_with?("&&")
+          next if depth > 0 || tail.ends_with?(',') || tail.ends_with?("&&") || tail.ends_with?("||")
         end
         depth = 0
         statement(joined(pending), first)
