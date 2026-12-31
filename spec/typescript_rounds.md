@@ -20,3 +20,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 11 | require immutable DTO schema bindings | Reassigned schemas stay unresolved and const trivia is accepted; 5 examples, 0 failures, 0 errors, 0 pending. |
 | 12 | unwrap parenthesized DTO types | Named and inline parenthesized annotations preserve fields; 6 examples, 0 failures, 0 errors, 0 pending. |
 | 13 | resolve DTO intersection shapes | Every intersection operand must resolve; ambiguous unions stay opaque; 7 examples, 0 failures, 0 errors, 0 pending. |
+| 14 | expand readonly DTO array item shapes | Readonly and parenthesized item arrays preserve known object fields; 8 examples, 0 failures, 0 errors, 0 pending. |

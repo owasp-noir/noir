@@ -46,4 +46,12 @@ describe "TypeScript DTO accuracy" do
     resolver.fields("Unknown", "dto.ts").should be_nil
     resolver.fields("Base | { other: string }", "dto.ts").should be_nil
   end
+
+  it "expands item fields of readonly DTO array aliases" do
+    source = "interface Item { id: string } type Input = readonly (Item)[];"
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Input", "dto.ts").should eq(["id"])
+    resolver.fields("readonly { name: string }[]", "dto.ts").should eq(["name"])
+    resolver.fields("string[]", "dto.ts").should be_nil
+  end
 end

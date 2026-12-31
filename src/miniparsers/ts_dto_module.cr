@@ -269,7 +269,7 @@ module Noir
         case TreeSitter.node_type(node)
         when "object_type"
           member_shape(node)
-        when "parenthesized_type"
+        when "parenthesized_type", "array_type", "readonly_type"
           TreeSitter.first_named_arg(node).try { |child| type_shape(child, depth + 1) }
         when "intersection_type"
           shape = Shape.new
