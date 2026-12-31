@@ -9,3 +9,4 @@ Focused checks run during development; full build, suite and lint run before the
 | --- | --- | --- |
 | 1 | Add a strict shared static string decoder | Static string unit spec |
 | 2 | fix(javascript): decode escaped string delimiters | 2 static string examples passed |
+| 3 | fix(javascript): preserve identity escape values | 3 static string examples passed |

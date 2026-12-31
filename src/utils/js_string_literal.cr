@@ -32,7 +32,7 @@ module Noir
           return if pos == last
           byte = bytes[pos]
           pos += 1
-          return unless byte.unsafe_chr.in?('\\', '\'', '"', '`', '$', '/')
+          return if byte.unsafe_chr.ascii_number? || byte.unsafe_chr.in?('x', 'u', 'n', 'r', 't', 'b', 'f', 'v')
         end
         io.write_byte(byte)
       end
