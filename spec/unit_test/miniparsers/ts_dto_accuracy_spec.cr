@@ -353,4 +353,20 @@ describe "TypeScript DTO accuracy" do
     1000.times { resolver.field_metadata("D19", "dto.ts")["active"][1].should be_false }
     (GC.stats.total_bytes - before).should be < 2 * 1024 * 1024
   end
+
+  it "coalesces concurrent module reads including unreadable modules" do
+    [false, true].each do |unreadable|
+      reads = 0
+      resolver = Noir::TsDtoResolver.new do |_|
+        reads += 1
+        Fiber.yield
+        raise IO::Error.new("unreadable") if unreadable
+        "class Input { id: string }"
+      end
+      done = Channel(Array(String)?).new
+      12.times { spawn { done.send(resolver.fields("Input", "dto.ts")) } }
+      12.times { done.receive.should eq(unreadable ? nil : ["id"]) }
+      reads.should eq(1)
+    end
+  end
 end

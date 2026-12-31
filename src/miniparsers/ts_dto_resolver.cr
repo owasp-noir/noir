@@ -17,6 +17,7 @@ module Noir
     @schemas = {} of Symbol => ParamSchema?
     @annotations = {} of Symbol => TsDtoModule::Shape?
     @field_cache = {} of Symbol => Array(String)?
+    @module_locks = {} of String => Mutex
     @modules = {} of String => TsDtoModule
     @mutex = Mutex.new
 
@@ -158,12 +159,21 @@ module Noir
     private def read_module(path : String) : TsDtoModule
       cached = @mutex.synchronize { @modules[path]? }
       return cached if cached
-      parsed = begin
-        TsDtoModule.parse(@read.call(path), path, @literal_keys)
-      rescue
-        TsDtoModule.new
+      lock = @mutex.synchronize { @module_locks[path] ||= Mutex.new }
+      lock.synchronize do
+        cached = @mutex.synchronize { @modules[path]? }
+        return cached if cached
+        parsed = begin
+          TsDtoModule.parse(@read.call(path), path, @literal_keys)
+        rescue
+          TsDtoModule.new
+        end
+        @mutex.synchronize do
+          @modules[path] = parsed
+          @module_locks.delete(path)
+        end
+        parsed
       end
-      @mutex.synchronize { @modules[path] = parsed }
     end
 
     private def expand(path : String, name : String, active : Set(Symbol), memo : Hash(Symbol, Array(String)), factory : Bool = false) : Array(String)?
