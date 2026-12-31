@@ -152,7 +152,7 @@ module Noir::PhpInput
       end
     else
       array = call.argument(1, "array") || return
-      source = INPUT_ARRAY_RE.match(parser.text(array)) || return
+      source = INPUT_ARRAY_RE.match(parser.text(parser.ungroup(array))) || return
       if name = input_literal(parser, call.argument(0, "key"))
         yield source[1]? || source[2], name
       end

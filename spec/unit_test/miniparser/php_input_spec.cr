@@ -111,3 +111,11 @@ describe "PHP static value regressions" do
     ])
   end
 end
+
+describe "PHP input expression regressions" do
+  it "reads presence checks on grouped superglobal roots" do
+    PhpInputReader.new.keys(%q(key_exists('page', ($_GET)); array_key_exists(array: (($_POST)), key: 'name');)).should eq([
+      {"GET", "page"}, {"POST", "name"},
+    ])
+  end
+end
