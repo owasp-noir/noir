@@ -489,6 +489,14 @@ module Noir
         name = TreeSitter.field(node, "name") || return
         key = text(name)
         unless @table.type_names.includes?(key)
+          if key == "Pick"
+            args = TreeSitter.field(node, "type_arguments") || return
+            parts = [] of Node
+            TreeSitter.each_named_arg(args) { |part| parts << part }
+            return unless parts.size == 2
+            keys = type_keys(parts[1], depth + 1) || return
+            return type_shape(parts[0], depth + 1).try &.select_keys(keys, true)
+          end
           if key.in?("Array", "ReadonlyArray", "Readonly")
             args = TreeSitter.field(node, "type_arguments") || return
             item = TreeSitter.first_named_arg(args) || return
@@ -496,6 +504,23 @@ module Noir
           end
         end
         expression(name, depth + 1)
+      end
+
+      private def type_keys(node : Node, depth : Int32) : Array(String)?
+        return if depth > 32
+        case TreeSitter.node_type(node)
+        when "literal_type"
+          key = TreeSitter.first_named_arg(node).try { |value| property_name(value) } || return
+          [key]
+        when "union_type"
+          keys = [] of String
+          TreeSitter.each_named_arg(node) { |part| keys.concat(type_keys(part, depth + 1) || return) }
+          keys.uniq
+        when "parenthesized_type"
+          TreeSitter.first_named_arg(node).try { |part| type_keys(part, depth + 1) }
+        when "predefined_type"
+          [] of String if text(node) == "never"
+        end
       end
 
       private def schema_method(receiver : Node, property : String, arg : Node?, depth : Int32) : Shape?

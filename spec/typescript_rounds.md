@@ -24,3 +24,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 15 | hoist DTO import bindings | Mapped-type aliases resolve regardless of import declaration order; 9 examples, 0 failures, 0 errors, 0 pending. |
 | 16 | expand generic DTO array types | Array wrappers honor local type shadowing in inline annotations; 10 examples, 0 failures, 0 errors, 0 pending. |
 | 17 | expand readonly DTO utility types | Readonly changes mutability without hiding request data; 11 examples, 0 failures, 0 errors, 0 pending. |
+| 18 | select DTO fields with Pick | Literal unions select known keys and dynamic masks stay opaque; 12 examples, 0 failures, 0 errors, 0 pending. |

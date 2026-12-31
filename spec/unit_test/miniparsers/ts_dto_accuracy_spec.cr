@@ -75,4 +75,12 @@ describe "TypeScript DTO accuracy" do
     resolver.fields("Input", "dto.ts").should eq(%w[id name])
     resolver.fields("Readonly<{ query?: string }>", "dto.ts").should eq(["query"])
   end
+
+  it "selects exact DTO keys with the Pick utility" do
+    source = %q(interface Base { id: string; name: string; secret: string } type Input = Pick<Base, 'id' | 'name'>;)
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Input", "dto.ts").should eq(%w[id name])
+    resolver.fields("Pick<Base, never>", "dto.ts").should eq([] of String)
+    resolver.fields("Pick<Base, Dynamic>", "dto.ts").should be_nil
+  end
 end
