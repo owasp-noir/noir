@@ -30,3 +30,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 21 | fix(javascript): read object keys and values by AST fields | Static config focused examples passed |
 | 22 | fix(javascript): retain canonical numeric object keys | Static config focused examples passed |
 | 23 | fix(javascript): resolve static computed config keys | 4 static config examples passed |
+| 24 | fix(javascript): track computed method config overrides | 5 static config examples passed |

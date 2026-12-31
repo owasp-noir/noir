@@ -162,8 +162,17 @@ module Noir
         # `"GET /hi"(req, res) { … }`: method shorthand, value unknown.
         if Noir::TreeSitter.node_type(pair) == "method_definition"
           if name = Noir::TreeSitter.field(pair, "name")
-            key = Noir::TreeSitter.node_type(name) == "string" ? (decode_string(name, source) || "") : Noir::TreeSitter.node_text(name, source)
-            data[key] = nil unless key.empty?
+            if Noir::TreeSitter.node_type(name) == "computed_property_name"
+              key = Noir::TreeSitter.first_named_arg(name).try { |expression| JSStaticString.value(expression, source) }
+              if key
+                data[key] = nil
+              else
+                data.dynamic_key!
+              end
+            else
+              key = Noir::TreeSitter.node_type(name) == "string" ? decode_string(name, source) : Noir::TreeSitter.node_text(name, source)
+              data[key] = nil if key
+            end
           end
           next
         end
