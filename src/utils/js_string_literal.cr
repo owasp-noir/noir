@@ -10,11 +10,33 @@ module Noir
       pos = 1
       while pos < bytes.size - 1
         byte = bytes[pos]
-        return if byte == quote || byte == '\\'.ord || byte.in?(10, 13)
+        return if byte == quote || byte.in?(10, 13)
+        return escaped(source, pos, quote) if byte == '\\'.ord
         return if quote == '`'.ord && byte == '$'.ord && bytes[pos + 1] == '{'.ord
         pos += 1
       end
       source.byte_slice(1, source.bytesize - 2)
+    end
+
+    private def self.escaped(source : String, pos : Int32, quote : UInt8) : String?
+      bytes = source.to_slice
+      last = bytes.size - 1
+      io = String::Builder.new
+      io.write(bytes[1...pos])
+      while pos < last
+        byte = bytes[pos]
+        pos += 1
+        return if byte == quote || byte.in?(10, 13)
+        return if quote == '`'.ord && byte == '$'.ord && bytes[pos] == '{'.ord
+        if byte == '\\'.ord
+          return if pos == last
+          byte = bytes[pos]
+          pos += 1
+          return unless byte.unsafe_chr.in?('\\', '\'', '"', '`', '$', '/')
+        end
+        io.write_byte(byte)
+      end
+      io.to_s
     end
   end
 end
