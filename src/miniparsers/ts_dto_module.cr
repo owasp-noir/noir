@@ -69,7 +69,7 @@ module Noir
 
       # These operations preserve the keys of the input object, including
       # pipe, whose right-hand schema describes the *output* of the first.
-      INPUT_KEYS = %w[meta describe refine superRefine pipe transform default optional nullable partial required strict passthrough strip readonly]
+      INPUT_KEYS = %w[meta describe refine superRefine pipe transform default prefault catch optional nonoptional nullable partial required strict loose passthrough strip readonly brand catchall check overwrite]
 
       def initialize(@source : String, @table : TsDtoModule, literal_keys : Hash(String, String))
         @literal_keys = @table.literal_keys
@@ -614,7 +614,7 @@ module Noir
         receiver = TreeSitter.field(callee, "object") || return false
         property = field_text(callee, "property") || return false
         return zod_namespace?(receiver) if property.in?("object", "strictObject", "looseObject")
-        property.in?("extend", "safeExtend", "merge", "pick", "omit", "partial", "required", "strict", "passthrough", "strip", "readonly", "describe") && object_schema?(receiver, depth + 1)
+        property.in?("extend", "safeExtend", "merge", "pick", "omit", "partial", "required", "strict", "loose", "passthrough", "strip", "readonly", "describe", "meta", "catchall") && object_schema?(receiver, depth + 1)
       end
 
       # A local validator wrapper is transparent only when its sole result

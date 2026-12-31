@@ -444,4 +444,8 @@ describe "TypeScript DTO accuracy" do
       Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should be_nil
     end
   end
+  it "keeps input fields through Zod metadata and presence combinators" do
+    source = "const Input = z.object({ id: s }).brand<'Tag'>().prefault({ id: 'x' }).catch({ id: 'fallback' }).nonoptional().loose().catchall(s).check(validate).overwrite(value => value);"
+    Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(["id"])
+  end
 end
