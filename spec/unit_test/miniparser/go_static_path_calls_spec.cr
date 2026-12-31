@@ -100,3 +100,32 @@ describe "Go static path and scalar helpers" do
     end
   end
 end
+
+describe "Go static format operations" do
+  [
+    {46, "formats a segment without requiring a slash", %q(fmt.Sprintf("v%02d", 3)), "v03"},
+    {47, "keeps Sprint without arguments empty", %q(fmt.Sprint()), ""},
+    {48, "prints mixed strings and integers", %q(fmt.Sprint("/v", 2, "/items")), "/v2/items"},
+    {49, "prints boolean segments", %q(fmt.Sprint("/enabled/", true)), "/enabled/true"},
+    {50, "separates consecutive non-string Sprint arguments", %q(fmt.Sprint(1, 2, "/v", 3, 4)), "1 2/v3 4"},
+    {51, "formats a negative decimal", %q(fmt.Sprintf("/v%d", -42)), "/v-42"},
+    {52, "pads after the negative sign", %q(fmt.Sprintf("/v%05d", -42)), "/v-0042"},
+    {53, "quotes ASCII strings with Go escapes", %q(fmt.Sprintf("/%q", "a\n\"b")), "/\"a\\n\\\"b\""},
+    {54, "hex encodes string bytes", %q(fmt.Sprintf("/%x", "é")), "/c3a9"},
+    {55, "hex encodes string bytes in uppercase", %q(fmt.Sprintf("/%X", "é")), "/C3A9"},
+    {56, "spaces hexadecimal byte pairs", %q(fmt.Sprintf("/% x", "ab")), "/61 62"},
+    {57, "left aligns format fields", %q(fmt.Sprintf("/%-4s/", "x")), "/x   /"},
+    {58, "includes a requested positive sign", %q(fmt.Sprintf("/%+d", 2)), "/+2"},
+    {59, "includes a requested sign space", %q(fmt.Sprintf("/% d", 2)), "/ 2"},
+    {60, "counts string precision in Unicode code points", %q(fmt.Sprintf("/%.2s", "é界x")), "/é界"},
+    {61, "pads integer precision with zeroes", %q(fmt.Sprintf("/%.4d", 12)), "/0012"},
+    {62, "keeps alternate hexadecimal prefixes", %q(fmt.Sprintf("/%#x", 255)), "/0xff"},
+    {63, "formats a Unicode code point", %q(fmt.Sprintf("/%c", 0x754c)), "/界"},
+    {64, "keeps an escaped percent without value slots", %q(fmt.Sprintf("/100%%")), "/100%"},
+    {65, "rejects unsupported format verbs", %q(fmt.Sprintf("/%z", "ghost")), nil},
+  ].each do |round, description, expression, expected|
+    it "round #{round} #{description}" do
+      static_path_value(expression).should eq(expected)
+    end
+  end
+end

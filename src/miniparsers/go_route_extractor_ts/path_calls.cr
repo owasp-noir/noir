@@ -86,6 +86,7 @@ module Noir::TreeSitterGoRouteExtractor
 
   private def path_call(package, name, args, source, values, depth) : String?
     return sprintf_format(args, source, values, depth) if package == "fmt" && name == "Sprintf"
+    return sprint_format(args, source, values, depth) if package == "fmt" && name == "Sprint"
     return strconv_call(name, args, source) if package == "strconv"
     if package == "strings" && name == "Join"
       return string_slice_join(args, source, values, depth)
@@ -289,84 +290,5 @@ module Noir::TreeSitterGoRouteExtractor
       end
     end
     nil
-  end
-
-  # Only fold formats with a known representation. In particular, Go
-  # prints diagnostics for wrong argument types and missing arguments.
-  # Limit padding and output size for generated source.
-  SPRINTF_VERB = /\G%([#+\- 0]*)([0-9]*)(\.[0-9]+)?(?:\[([0-9]+)\])?([vTtbcdoOqxXeEfFgGspU])/
-
-  private def sprintf_format(args, source, values, depth) : String?
-    nodes = [] of LibTreeSitter::TSNode
-    PathAST.each_named_arg(args) { |arg| nodes << arg }
-    format_node = nodes.shift? || return
-    format = string_expr_text(format_node, source, values, depth + 1)
-    return unless format && format.bytesize <= 65536 && format.includes?('/') && format.valid_encoding?
-    seen = Hash(String, Int32).new
-    slot = 0
-    indexed = false
-    offset = 0
-    String.build do |io|
-      while start = format.byte_index('%', offset)
-        io << format.byte_slice(offset, start - offset)
-        if format.to_slice[start + 1]? == '%'.ord
-          io << '%'
-          offset = start + 2
-          next
-        end
-        match = SPRINTF_VERB.match_at_byte_index(format, start) || return
-        if index = match[4]?
-          number = index.to_i? || return
-          return unless number > 0
-          slot = number - 1
-          indexed = true
-        end
-        node = nodes[slot]? || return
-        width = match[2].empty? ? 0 : (match[2].to_i? || return)
-        return if width > 256
-        value = sprintf_slot(node, match[5], source, values, depth, seen) || return
-        unless value.includes?(UNREAD_PREFIX)
-          return if match[3]? || !match[1].in?("", "0")
-          value = value.rjust(width, match[1].empty? ? ' ' : '0') if width > 0
-        end
-        io << value
-        return if io.bytesize > 65536
-        slot += 1
-        offset = match.byte_end(0)
-      end
-      return unless indexed || slot == nodes.size
-      io << format.byte_slice(offset)
-      return if io.bytesize > 65536
-    end
-  end
-
-  private def sprintf_slot(node, verb, source, values, depth, seen) : String?
-    node = PathAST.unwrap_expression(node)
-    if text = string_expr_text(node, source, values, depth + 1)
-      return text if verb.in?("s", "v")
-      return
-    end
-    case PathAST.node_type(node)
-    when "int_literal"
-      base = case verb
-             when "v", "d" then 10
-             when "x", "X" then 16
-             when "b"      then 2
-             when "o"      then 8
-             else               return
-             end
-      literal = PathAST.node_text(node, source)
-      number = literal.to_i64?(underscore: true, prefix: true, leading_zero_is_octal: literal.bytesize > 1) || return
-      return number.to_s(base, upcase: verb == "X")
-    when "true", "false"
-      return PathAST.node_text(node, source) if verb.in?("t", "v")
-      return
-    when "float_literal", "imaginary_literal", "rune_literal", "nil"
-      return
-    end
-    name = safe_placeholder(placeholder_name(node, source))
-    n = seen[name]?
-    seen[name] = (n || 0) + 1
-    "{#{n ? "#{name}#{n + 1}" : name}}#{UNREAD_PREFIX}"
   end
 end

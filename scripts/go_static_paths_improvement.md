@@ -14,5 +14,7 @@ These controlled cases do not estimate precision or recall on arbitrary projects
 
 | 31–45 | Path components, URL escaping, scalar conversions | Pending replay | 15/15 pass |
 
+| 46–65 | Go format fragments, scalar spacing, padding, precision and quoting | Pending replay | 20/20 pass |
+
 The first group fixes four false static values and two missed static values.
 Full validation, benchmark results and review findings are recorded after all rounds.
