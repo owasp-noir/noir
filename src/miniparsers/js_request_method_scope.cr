@@ -20,7 +20,9 @@ module Noir
     end
 
     def sources(path : String) : Hash(String, String)
-      bracket_keys = @source.includes?('[') && @source.matches?(/\b(?:headers|cookies)\b/)
+      # Literal-only indexes need no module-constant resolution. Keep a
+      # broad non-ASCII branch so Unicode binding names reach the AST too.
+      bracket_keys = @source.matches?(/\[\s*(?:[A-Za-z_$]|[^\x00-\x7f])/) && @source.matches?(/\b(?:headers|cookies)\b/)
       methods_checked = @source.includes?("method")
       return @methods.to_h { |method| {method, @source} } unless bracket_keys || methods_checked
 
