@@ -455,4 +455,11 @@ describe "TypeScript DTO accuracy" do
     raw = "const make = fields => z.object(fields); const fields = { id: s }; const Input = make(fields);"
     Noir::TsDtoResolver.new { |_| raw }.fields("Input", "dto.ts").should eq(["id"])
   end
+
+  it "unwraps asserted wrapper results and returned class factories" do
+    source = "const keep = (schema: S) => (((schema as S).refine(validate))); const Input = keep(z.object({ id: s })); function make() { class Page { page: number } return (Page as typeof Page); } class Paged extends make() {}"
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Input", "dto.ts").should eq(["id"])
+    resolver.fields("Paged", "dto.ts").should eq(["page"])
+  end
 end

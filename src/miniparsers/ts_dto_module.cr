@@ -279,7 +279,7 @@ module Noir
         local = field_text(decl, "name") || return
         TreeSitter.each_named_arg(body) do |stmt|
           next unless TreeSitter.node_type(stmt) == "return_statement"
-          result = TreeSitter.first_named_arg(stmt) || return
+          result = TreeSitter.first_named_arg(stmt).try { |value| TreeSitter.unwrap_expression(value) } || return
           next unless TreeSitter.node_type(result) == "identifier" && text(result) == local
           shape = class_shape(decl) || return
           # A parameter can hide a module-level base of the same name.
@@ -644,13 +644,15 @@ module Noir
           result = found || return
         end
         raw_shape = false
-        while TreeSitter.node_type(result) == "call_expression"
-          callee = TreeSitter.field(result, "function") || return
+        loop do
+          result = TreeSitter.unwrap_expression(result)
+          break unless TreeSitter.node_type(result) == "call_expression"
+          callee = TreeSitter.field(result, "function").try { |value| TreeSitter.unwrap_expression(value) } || return
           receiver = TreeSitter.field(callee, "object") || return
           property = field_text(callee, "property")
           if property == "object" && zod_namespace?(receiver)
             args = TreeSitter.field(result, "arguments") || return
-            result = TreeSitter.first_named_arg(args) || return
+            result = TreeSitter.first_named_arg(args).try { |value| TreeSitter.unwrap_expression(value) } || return
             raw_shape = true
             break
           end

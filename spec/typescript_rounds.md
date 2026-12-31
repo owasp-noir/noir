@@ -68,3 +68,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 59 | bind DTO schema constructors to Zod imports | Aliased and CommonJS Zod namespaces resolve without local lookalikes; 53 examples, 0 failures, 0 errors, 0 pending. |
 | 60 | preserve DTO fields through Zod combinators | Input-preserving metadata, presence, and validation combinators retain keys; 54 examples, 0 failures, 0 errors, 0 pending. |
 | 61 | prove concise DTO schema wrapper arrows | Single-parameter arrows preserve schema and raw-shape wrapper inputs; 55 examples, 0 failures, 0 errors, 0 pending. |
+| 62 | unwrap DTO wrapper and factory results | Assertions and parentheses preserve wrapper results and returned classes; 56 examples, 0 failures, 0 errors, 0 pending. |
