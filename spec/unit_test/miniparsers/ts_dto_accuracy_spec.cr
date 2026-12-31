@@ -130,4 +130,9 @@ describe "TypeScript DTO accuracy" do
     metadata["count"][0].not_nil!.data_type.should eq("number")
     metadata["count"][1].should be_false
   end
+
+  it "excludes callable member types and asserted function initializers" do
+    source = "class Input { callback?: (() => void) | undefined; fn = (() => 1) as Fn; callable: { (x: string): void }; own: string; constructor(public cb: () => void, public live: string) {} }"
+    Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(%w[own live])
+  end
 end

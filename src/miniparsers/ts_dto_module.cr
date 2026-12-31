@@ -323,8 +323,8 @@ module Noir
           next if private_or_static?(member)
           type = TreeSitter.field(member, "type").try { |ann| TreeSitter.first_named_arg(ann) }
           value = TreeSitter.field(member, "value")
-          next if type && TreeSitter.node_type(type) == "function_type"
-          next if value && {"arrow_function", "function_expression"}.includes?(TreeSitter.node_type(value))
+          next if type && callable_type?(type)
+          next if value && {"arrow_function", "function_expression"}.includes?(TreeSitter.node_type(TreeSitter.unwrap_expression(value)))
           key = TreeSitter.field(member, "name") || next
           next if TreeSitter.node_type(key) == "private_property_identifier"
           name = property_name(key) || return
@@ -344,6 +344,31 @@ module Noir
         shape
       end
 
+      private def callable_type?(node : Node, depth : Int32 = 0) : Bool
+        return false if depth > 32
+        case TreeSitter.node_type(node)
+        when "function_type", "constructor_type"
+          true
+        when "parenthesized_type"
+          TreeSitter.first_named_arg(node).try { |child| callable_type?(child, depth + 1) } || false
+        when "object_type"
+          TreeSitter.each_named_arg(node) do |child|
+            return true if TreeSitter.node_type(child).in?("call_signature", "construct_signature")
+          end
+          false
+        when "union_type"
+          found = false
+          TreeSitter.each_named_arg(node) do |part|
+            next if text(part).in?("null", "undefined")
+            return false unless callable_type?(part, depth + 1)
+            found = true
+          end
+          found
+        else
+          false
+        end
+      end
+
       private def constructor_fields(method : Node, shape : Shape)
         params = TreeSitter.field(method, "parameters") || return
         TreeSitter.each_named_arg(params) do |param|
@@ -352,8 +377,9 @@ module Noir
           pattern = TreeSitter.field(param, "pattern") || next
           next unless TreeSitter.node_type(pattern) == "identifier"
           name = text(pattern)
-          shape.fields << name
           type = TreeSitter.field(param, "type").try { |ann| TreeSitter.first_named_arg(ann) }
+          next if type && callable_type?(type)
+          shape.fields << name
           required = TreeSitter.node_type(param) == "optional_parameter" ? false : nil
           shape.members[name] = Member.new(type.try { |item| text(item) }, required, nil)
         end
