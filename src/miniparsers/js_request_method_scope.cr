@@ -157,7 +157,14 @@ module Noir
           @method_refs << text(name)
         elsif text(value) == request && TS.node_type(name) == "object_pattern"
           TS.each_named_child(name) do |key|
-            @method_refs << "method" if TS.node_type(key) == "shorthand_property_identifier_pattern" && text(key) == "method"
+            if TS.node_type(key) == "shorthand_property_identifier_pattern" && text(key) == "method"
+              @method_refs << "method"
+            elsif TS.node_type(key) == "pair_pattern"
+              property = TS.field(key, "key") || next
+              name = TS.node_type(property) == "property_identifier" ? text(property) : JSStaticString.value(property, @source)
+              local = TS.field(key, "value") || next
+              @method_refs << text(local) if name == "method" && TS.node_type(local) == "identifier"
+            end
           end
         end
       end
