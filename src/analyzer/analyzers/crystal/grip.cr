@@ -29,6 +29,7 @@ module Analyzer::Crystal
       source = Noir::CrystalSourceIndex.new(read_file_content(path))
       lines = source.lines
 
+      inputs = crystal_controller_params(source, GRIP_REQUEST_ACCESSORS)
       include_callee = callees_needed?
       actions = include_callee ? collect_controller_actions(source, path) : Hash(String, Array(Noir::CrystalCalleeExtractor::Entry)).new
       last_endpoint = Endpoint.new("", "")
@@ -53,6 +54,9 @@ module Analyzer::Crystal
         unless endpoint.method.empty?
           endpoint.details = Details.new(PathInfo.new(path, source.rows[index]))
           attach_route_callees(endpoint, line, actions) if include_callee
+          if target = extract_route_target(line)
+            resolve_crystal_controller_params(inputs, target[0], target[1]).each { |param| endpoint.push_param(param) }
+          end
           endpoints << endpoint
           last_endpoint = endpoint
         end
@@ -67,6 +71,9 @@ module Analyzer::Crystal
         unless ws_endpoint.url.empty?
           ws_endpoint.details = Details.new(PathInfo.new(path, source.rows[index]))
           attach_websocket_callees(ws_endpoint, line, actions) if include_callee
+          if target = extract_websocket_target(line)
+            resolve_crystal_controller_params(inputs, target[0], target[1]).each { |param| ws_endpoint.push_param(param) }
+          end
           endpoints << ws_endpoint
         end
       end

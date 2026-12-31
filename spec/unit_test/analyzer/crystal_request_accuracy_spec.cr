@@ -112,3 +112,24 @@ describe "Crystal accuracy regressions" do
     end
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "connects Grip controller inputs to their selected actions" do
+    with_crystal_accuracy_file(<<-'SOURCE') do |path|
+    class Users
+      def get(context)
+        context.fetch_query_params["page"]
+      end
+      def create(context)
+        context.fetch_json_params["name"]
+      end
+    end
+    get "/users", Users
+    post "/users", Users, as: :create
+    SOURCE
+      endpoints = Analyzer::Crystal::Grip.new(create_test_options).analyze_file(path)
+      endpoints[0].params.map(&.name).should eq ["page"]
+      endpoints[1].params.map(&.name).should eq ["name"]
+    end
+  end
+end

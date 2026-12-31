@@ -45,3 +45,4 @@ Each round records a distinct change or regression investigation and its passing
 | 37 | Introduce a framework-neutral declaration index for controller method ownership and bodies. | 14 examples, 0 failures, 0 errors |
 | 38 | Index request inputs by qualified controller and action, rejecting ambiguous suffix matches. | 26 examples, 0 failures, 0 errors |
 | 39 | Resolve Amber route/resource inputs from their exact controller action bodies. | 27 examples, 0 failures, 0 errors |
+| 40 | Attach default and explicitly named Grip action inputs, including websocket handlers. | 28 examples, 0 failures, 0 errors |
