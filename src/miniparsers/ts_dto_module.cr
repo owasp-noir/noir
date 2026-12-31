@@ -62,6 +62,8 @@ module Noir
     private class Reader
       @literal_keys : Hash(String, String)
       @values = {} of String => Node
+      @object_keys = {} of Pointer(Void) => Array(String)
+      @active_objects = Set(Pointer(Void)).new
 
       # These operations preserve the keys of the input object, including
       # pipe, whose right-hand schema describes the *output* of the first.
@@ -498,14 +500,28 @@ module Noir
         end
       end
 
-      private def object_keys(obj : Node) : Array(String)?
+      private def object_keys(obj : Node, depth : Int32 = 0) : Array(String)?
+        return if depth > 32
         obj = static_object(obj) || return
-        keys = [] of String
-        TreeSitter.each_named_arg(obj) do |pair|
-          key = TreeSitter.field(pair, "key") || pair
-          keys << (property_name(key) || return)
+        if cached = @object_keys[obj.id]?
+          return cached
         end
-        keys
+        return unless @active_objects.add?(obj.id)
+        begin
+          keys = [] of String
+          TreeSitter.each_named_arg(obj) do |pair|
+            if TreeSitter.node_type(pair) == "spread_element"
+              source = TreeSitter.first_named_arg(pair) || return
+              keys.concat(object_keys(source, depth + 1) || return)
+            else
+              key = TreeSitter.field(pair, "key") || pair
+              keys << (property_name(key) || return)
+            end
+          end
+          @object_keys[obj.id] = keys.uniq!
+        ensure
+          @active_objects.delete(obj.id)
+        end
       end
 
       # A local validator wrapper is transparent only when its sole result

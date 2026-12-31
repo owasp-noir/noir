@@ -377,4 +377,13 @@ describe "TypeScript DTO accuracy" do
     dynamic = "let fields = { stale: s }; fields = runtime(); const Input = z.object(fields)"
     Noir::TsDtoResolver.new { |_| dynamic }.fields("Input", "dto.ts").should be_nil
   end
+
+  it "expands raw DTO shape spreads with bounded repeated fanout" do
+    source = "const s0 = { first: s };" + (0...14).map { |i| "const s#{i + 1} = { ...s#{i}, ...s#{i}, ...s#{i} };" }.join + "const Input = z.object({ ...s14, last: s });"
+    before = GC.stats.total_bytes
+    Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(%w[first last])
+    (GC.stats.total_bytes - before).should be < 2 * 1024 * 1024
+    cycle = "const shape = { ...shape, own: s }; const Input = z.object(shape)"
+    Noir::TsDtoResolver.new { |_| cycle }.fields("Input", "dto.ts").should be_nil
+  end
 end
