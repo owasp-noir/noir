@@ -1382,6 +1382,9 @@ module Noir
     TEXT_ESCAPE = /\\(?:x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}|[0-7]{1,3}|\r\n|.)/m
 
     def decode_text_content(text : String, opener : String) : String
+      # Python normalizes physical newlines before decoding literals,
+      # including raw strings. An explicit \\r escape still denotes CR.
+      text = text.gsub(/\r\n?/, "\n") if text.includes?('\r')
       return text unless text.includes?('\\')
       return text if opener.includes?('r') || opener.includes?('R')
       text.gsub(TEXT_ESCAPE) do |seq|

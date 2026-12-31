@@ -48,4 +48,11 @@ describe "Python concrete f-string keys" do
   it "bounds nested interpolation expressions" do
     interpolation_key("f'{#{"'a' + (" * 20}'z'#{")" * 20}}'").should be_nil
   end
+
+  it "normalizes physical newlines before decoding explicit escapes" do
+    interpolation_key("f'''line\r\n{NAME}'''", {"NAME" => "page"}).should eq("line\npage")
+    interpolation_key("rf'''line\r{NAME}'''", {"NAME" => "page"}).should eq("line\npage")
+    interpolation_key(%q(f'\r{NAME}'), {"NAME" => "page"}).should eq("\rpage")
+    interpolation_key(%q(f'\x7b\x7b{NAME}'), {"NAME" => "page"}).should eq("{{page")
+  end
 end
