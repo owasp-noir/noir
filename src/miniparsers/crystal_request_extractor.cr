@@ -13,7 +13,9 @@ module Noir::CrystalRequestExtractor
     source.scan(READ) do |match|
       next unless kind = accessors[match[1]]?
       next unless CrystalLexer.code_position?(source, match.byte_begin(1))
-      result << Access.new(match[2]? || match[3]? || match[4], kind)
+      name = match[2]? || match[3]? || match[4]
+      next if name.includes?("\#{")
+      result << Access.new(name, kind)
     end
     result
   end

@@ -64,3 +64,10 @@ describe "Crystal accuracy regressions" do
     reads.map(&.name).should eq ["user_id"]
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "does not emit interpolated keys as literal parameters" do
+    reads = Noir::CrystalRequestExtractor.extract(%q(params.query["#{dynamic}"] + params.query["fixed"]), {"params.query" => "query"})
+    reads.map(&.name).should eq ["fixed"]
+  end
+end
