@@ -8,4 +8,9 @@ describe "TypeScript DTO accuracy" do
       Noir::TsDtoResolver.new { |_| source }.fields("Input", path).should eq(["id"])
     end
   end
+
+  it "reads computed literal DTO keys without losing neighboring fields" do
+    source = %q(class Input { ['x-id']: string; [('x-tag' as const)]: string; own: number; })
+    Noir::TsDtoResolver.new { |_| source }.fields("Input", "dto.ts").should eq(%w[x-id x-tag own])
+  end
 end

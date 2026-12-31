@@ -315,7 +315,10 @@ module Noir
         when "string"
           TreeSitter.decode_string_literal(key, @source)
         when "computed_property_name"
-          TreeSitter.first_named_arg(key).try { |expr| @literal_keys[text(expr)]? }
+          TreeSitter.first_named_arg(key).try do |expr|
+            expr = TreeSitter.unwrap_expression(expr)
+            TreeSitter.node_type(expr) == "string" ? TreeSitter.decode_string_literal(expr, @source) : @literal_keys[text(expr)]?
+          end
         end
       end
 

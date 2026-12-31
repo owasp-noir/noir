@@ -14,3 +14,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 05 | exclude runtime private controller methods | Private slots are distinct from erased TypeScript accessibility; 4 examples, 0 failures, 0 errors, 0 pending. |
 | 06 | unwrap parenthesized decorator expressions | Parenthesized class and route decorator calls resolve; 5 examples, 0 failures, 0 errors, 0 pending. |
 | 07 | decode literal controller method names | Quoted and computed string handler names retain their runtime keys; 6 examples, 0 failures, 0 errors, 0 pending. |
+| 08 | read computed literal DTO fields | Literal and asserted property keys resolve before neighboring fields; 2 examples, 0 failures, 0 errors, 0 pending. |
