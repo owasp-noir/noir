@@ -209,3 +209,10 @@ describe "PHP call boundary regressions" do
     parser.calls.first.args.map { |arg| parser.strings(arg.value) }.should eq([["GET"], ["POST"], [] of String])
   end
 end
+
+describe "PHP call boundary regressions" do
+  it "keeps PHP's last value for duplicate literal array keys" do
+    parser = Noir::PhpBlockParser.new(%q(['url' => '/old', 'url' => '/new']), php_mode: true)
+    parser.fields(0...parser.lexer.masked.size).should eq({"url" => "/new"})
+  end
+end

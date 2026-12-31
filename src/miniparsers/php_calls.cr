@@ -180,7 +180,7 @@ class Noir::PhpBlockParser
     entries(span).each do |entry|
       key = static_literal(entry.key) || next
       value = static_literal(entry.value) || next
-      result[key] ||= value
+      result[key] = value
     end
     result
   end
