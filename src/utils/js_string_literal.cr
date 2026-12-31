@@ -3,19 +3,23 @@ module Noir
   # incomplete literals have no statically known string value.
   module JSStringLiteral
     def self.decode(source : String) : String?
-      return if source.bytesize < 2
-      bytes = source.to_slice
+      decode(source.to_slice)
+    end
+
+    # A view of an AST node avoids copying its quoted source before decoding.
+    def self.decode(bytes : Bytes) : String?
+      return if bytes.size < 2
       quote = bytes[0]
       return unless quote.unsafe_chr.in?('\'', '"', '`') && bytes[-1] == quote
       pos = 1
       while pos < bytes.size - 1
         byte = bytes[pos]
         return if byte == quote || (quote != '`'.ord && byte.in?(10, 13))
-        return escaped(source, pos, quote) if byte == '\\'.ord || byte == 13
+        return escaped(bytes, pos, quote) if byte == '\\'.ord || byte == 13
         return if quote == '`'.ord && byte == '$'.ord && bytes[pos + 1] == '{'.ord
         pos += 1
       end
-      value = source.byte_slice(1, source.bytesize - 2)
+      value = String.new(bytes[1, bytes.size - 2])
       value if value.valid_encoding?
     end
 
@@ -34,8 +38,7 @@ module Noir
       value
     end
 
-    private def self.escaped(source : String, pos : Int32, quote : UInt8) : String?
-      bytes = source.to_slice
+    private def self.escaped(bytes : Bytes, pos : Int32, quote : UInt8) : String?
       last = bytes.size - 1
       io = String::Builder.new
       io.write(bytes[1...pos])

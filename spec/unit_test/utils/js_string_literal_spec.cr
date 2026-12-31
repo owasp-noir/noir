@@ -2,6 +2,13 @@ require "spec"
 require "../../../src/utils/js_string_literal"
 
 describe Noir::JSStringLiteral do
+  it "decodes a bounded byte view without including neighboring source" do
+    source = "before '/\\u0061/한글' after"
+    start = source.byte_index('\'').not_nil!
+    size = source.bytesize - start - " after".bytesize
+    Noir::JSStringLiteral.decode(source.to_slice[start, size]).should eq("/a/한글")
+  end
+
   it "copies long UTF-8 spans between escapes without changing delimiters" do
     span = "항목" * 10_000
     Noir::JSStringLiteral.decode("'#{span}\\x2f#{span}\\u0061'").should eq("#{span}/#{span}a")
