@@ -21,3 +21,4 @@ Each round records a distinct change or regression investigation and its passing
 | 13 | Support raw-cookie getters without consuming a fallback value as a key. | 8 examples, 0 failures, 0 errors |
 | 14 | Read literal symbol keys for typed framework parameter APIs. | 9 examples, 0 failures, 0 errors |
 | 15 | Reject computed interpolation keys instead of reporting expression text as a parameter. | 10 examples, 0 failures, 0 errors |
+| 16 | Keep accessor matches anchored to their complete receiver. | 11 examples, 0 failures, 0 errors |

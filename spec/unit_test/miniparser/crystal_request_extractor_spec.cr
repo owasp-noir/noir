@@ -71,3 +71,10 @@ describe "Crystal accuracy regressions" do
     reads.map(&.name).should eq ["fixed"]
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "rejects instance variables and unrelated receiver chains" do
+    reads = Noir::CrystalRequestExtractor.extract(%q(@params.query["fake"] + other.params.query["other"] + params.query["real"]), {"params.query" => "query"})
+    reads.map(&.name).should eq ["real"]
+  end
+end
