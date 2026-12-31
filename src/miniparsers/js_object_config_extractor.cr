@@ -1,4 +1,5 @@
 require "../ext/tree_sitter/tree_sitter"
+require "./js_static_string"
 
 module Noir
   # Extracts declarative object-literal configs out of JS/TS sources.
@@ -161,7 +162,7 @@ module Noir
         # `"GET /hi"(req, res) { … }`: method shorthand, value unknown.
         if Noir::TreeSitter.node_type(pair) == "method_definition"
           if name = Noir::TreeSitter.field(pair, "name")
-            key = Noir::TreeSitter.node_type(name) == "string" ? decode_string(name, source) : Noir::TreeSitter.node_text(name, source)
+            key = Noir::TreeSitter.node_type(name) == "string" ? (decode_string(name, source) || "") : Noir::TreeSitter.node_text(name, source)
             data[key] = nil unless key.empty?
           end
           next
@@ -195,7 +196,7 @@ module Noir
           end
         when "string"
           if key.empty?
-            key = decode_string(child, source)
+            key = decode_string(child, source) || ""
           else
             value = child if value.nil?
           end
@@ -236,25 +237,8 @@ module Noir
       # through to nil. The key is still recorded, so `has_key?` sees it.
     end
 
-    # tree-sitter-javascript exposes string contents as `string_fragment`
-    # children; joining them keeps simple literals exact without choking
-    # on escapes or interpolation.
-    private def decode_string(node : LibTreeSitter::TSNode, source : String) : String
-      buf = String.build do |io|
-        Noir::TreeSitter.each_named_child(node) do |child|
-          type = Noir::TreeSitter.node_type(child)
-          io << Noir::TreeSitter.node_text(child, source) if type == "string_fragment" || type == "template_string_fragment"
-          io << Noir::TreeSitter.unescape(Noir::TreeSitter.node_text(child, source)) if type == "escape_sequence"
-        end
-      end
-      return buf unless buf.empty?
-
-      raw = Noir::TreeSitter.node_text(node, source)
-      if raw.size >= 2 && (raw[0] == '\'' || raw[0] == '"' || raw[0] == '`') && raw[0] == raw[-1]
-        raw[1..-2]
-      else
-        raw
-      end
+    private def decode_string(node : LibTreeSitter::TSNode, source : String) : String?
+      JSStaticString.value(node, source)
     end
   end
 end

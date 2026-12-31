@@ -26,3 +26,4 @@ Focused checks run during development; full build, suite and lint run before the
 | 17 | perf(javascript): copy escaped literal spans in batches | 17 static string examples passed |
 | 18 | perf(javascript): decode AST literal byte views directly | 18 static string examples passed |
 | 19 | feat(javascript): share static AST string decoding | 2 AST static string examples passed |
+| 20 | fix(javascript): keep dynamic config strings unresolved | Static config focused examples passed |
