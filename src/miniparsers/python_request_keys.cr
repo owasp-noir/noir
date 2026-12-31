@@ -19,7 +19,7 @@ module Noir::PythonRequestKeys
   MAX_SIZE = 4096
 
   def expression?(kind : String) : Bool
-    kind.in?("identifier", "attribute", "binary_operator", "string", "concatenated_string", "call")
+    kind.in?("identifier", "attribute", "binary_operator", "string", "concatenated_string", "call", "subscript")
   end
 
   # Accept only plain, synchronous helpers consisting of a single return.

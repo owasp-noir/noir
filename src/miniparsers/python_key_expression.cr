@@ -7,6 +7,11 @@ module Noir::PythonRequestKeys
     Concat
     Join
     Call
+    Sequence
+    Dictionary
+    Index
+    MappingKey
+    Slice
   end
 
   class Expression
@@ -23,6 +28,22 @@ module Noir::PythonRequestKeys
     def take : Bool
       @remaining -= 1
       @remaining >= 0
+    end
+  end
+
+  class IndexExpression < Expression
+    getter index : Int32
+
+    def initialize(@index, target : Expression)
+      super(ExpressionKind::Index, parts: [target] of Expression)
+    end
+  end
+
+  class SliceExpression < Expression
+    getter first : Int32?, last : Int32?
+
+    def initialize(@first, @last, target : Expression)
+      super(ExpressionKind::Slice, parts: [target] of Expression)
     end
   end
 
@@ -103,7 +124,50 @@ module Noir::PythonRequestKeys
       Expression.new(ExpressionKind::Concat, parts: parts)
     when "call"
       compile_call(node, source, budget, depth)
+    when "list", "tuple", "dictionary"
+      parts = [] of Expression
+      TS.each_named_arg(node) do |part|
+        if kind == "dictionary"
+          return unless TS.python_node_type(part) == "pair"
+          key = TS.field(part, "key") || return
+          value = TS.field(part, "value") || return
+          parts << (compile_expression(key, source, budget, depth + 1) || return)
+          parts << (compile_expression(value, source, budget, depth + 1) || return)
+        else
+          parts << (compile_expression(part, source, budget, depth + 1) || return)
+        end
+      end
+      Expression.new(kind == "dictionary" ? ExpressionKind::Dictionary : ExpressionKind::Sequence, parts: parts)
+    when "subscript"
+      compile_selector(node, source, budget, depth)
     end
+  end
+
+  private def compile_selector(node, source, budget, depth) : Expression?
+    return unless TS.named_arg_count(node) == 2
+    # Even one index followed by a comma denotes a tuple in Python.
+    LibTreeSitter.ts_node_child_count(node).times do |i|
+      child = LibTreeSitter.ts_node_child(node, i.to_u32)
+      return if !LibTreeSitter.ts_node_is_named(child) && TS.python_node_type(child) == ","
+    end
+    target = compile_expression(TS.field(node, "value") || return, source, budget, depth + 1) || return
+    subscript = TS.unwrap_expression(TS.field(node, "subscript") || return)
+    if target.kind.dictionary?
+      key = compile_expression(subscript, source, budget, depth + 1) || return
+      return Expression.new(ExpressionKind::MappingKey, parts: [target, key] of Expression)
+    end
+    if TS.python_node_type(subscript) == "slice"
+      bounds = TS.node_text(subscript, source).match(/\A\s*([+-]?\d+)?\s*:\s*([+-]?\d+)?\s*\z/) || return
+      first = bounds[1]?.try(&.to_i?)
+      last = bounds[2]?.try(&.to_i?)
+      return if (bounds[1]? && first.nil?) || (bounds[2]? && last.nil?)
+      return SliceExpression.new(first, last, target)
+    end
+    return unless TS.python_node_type(subscript).in?("integer", "unary_operator")
+    text = TS.node_text(subscript, source).gsub(/\s+/, "")
+    return unless text.matches?(/\A[+-]?\d+\z/)
+    index = text.to_i? || return
+    IndexExpression.new(index, target)
   end
 
   private def compile_call(node, source, budget, depth) : Expression?
@@ -196,6 +260,48 @@ module Noir::PythonRequestKeys
       buffer.to_s
     when .call?
       evaluate_helper(plan, lookup, functions, depth) if functions
+    when .index?
+      evaluate_index(plan.as(IndexExpression), lookup, functions, depth)
+    when .mapping_key?
+      key = evaluate_plan(plan.parts[1], lookup, functions, depth + 1) || return
+      value = nil
+      pairs = plan.parts.first.parts
+      i = 0
+      while i < pairs.size
+        name = evaluate_plan(pairs[i], lookup, functions, depth + 1) || return
+        item = evaluate_plan(pairs[i + 1], lookup, functions, depth + 1) || return
+        value = item if name == key
+        i += 2
+      end
+      value
+    when .slice?
+      slice = plan.as(SliceExpression)
+      value = evaluate_plan(plan.parts.first, lookup, functions, depth + 1) || return
+      size = value.size
+      first = slice_bound(slice.first || 0, size)
+      last = slice_bound(slice.last || size, size)
+      value[first, Math.max(last - first, 0)]
+    end
+  end
+
+  private def slice_bound(index : Int32, size : Int32) : Int32
+    index < 0 ? Math.max(size + index, 0) : Math.min(index, size)
+  end
+
+  private def evaluate_index(plan : IndexExpression, lookup, functions, depth) : String?
+    target = plan.parts.first
+    if target.kind.sequence?
+      index = plan.index < 0 ? target.parts.size + plan.index : plan.index
+      return unless 0 <= index < target.parts.size
+      result = nil
+      target.parts.each_with_index do |part, i|
+        value = evaluate_plan(part, lookup, functions, depth + 1) || return
+        result = value if i == index
+      end
+      result
+    else
+      value = evaluate_plan(target, lookup, functions, depth + 1) || return
+      value[plan.index]?.try(&.to_s)
     end
   end
 

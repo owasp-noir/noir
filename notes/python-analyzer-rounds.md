@@ -37,9 +37,30 @@ the analyzer does not execute scanned Python code.
 | 25 | Bound a symbol-supplied separator. | Oversized-separator regression. |
 | 26 | Check total join size before appending. | Combined-output bound. |
 
+| 27 | Select one character from a concrete string. | Positive index regression. |
+| 28 | Index Unicode strings by characters. | Korean character selection. |
+| 29 | Select a character with a negative index. | Negative-index regression. |
+| 30 | Select a fully known tuple element. | Tuple-selector regression. |
+| 31 | Select a fully known list element. | List-selector regression. |
+| 32 | Select a string-keyed literal dictionary value. | Dictionary-selector regression. |
+| 33 | Honor the last duplicate dictionary key. | Duplicate-key regression. |
+| 34 | Slice a known string with an omitted start. | Prefix-slice regression. |
+| 35 | Slice with a negative start and omitted stop. | Suffix-slice regression. |
+| 36 | Slice Unicode strings by characters. | Unicode slice regression. |
+| 37 | Reject an out-of-range character index. | Bounds rejection. |
+| 38 | Do not partially resolve a dictionary with unknown values. | Unknown-value rejection. |
+| 39 | Reject a runtime-computed numeric index. | Unknown-index rejection. |
+| 40 | Do not assume a runtime collection is a literal. | Unknown-collection rejection. |
+| 41 | Do not coerce floating-point indices. | Float-index rejection. |
+| 42 | Keep boolean indexing outside the supported subset. | Boolean-index rejection. |
+
 The first 26 examples pass. The full 72-example focused matrix has
 30 failures against the original parser, and 20 after these changes.
 The shared plan cache retains at most 128 expression texts and stores no
 lookup results or borrowed AST nodes. Compilation uses a 128-node and
 16-level budget; input and resolved output remain limited to 4,096 bytes.
 Failed plans are cached too, and the existing scan reset clears the cache.
+
+All 18 selector examples pass, including tuple-index and slice-bound review
+controls. Dictionary selection evaluates each member conservatively, honors
+the last duplicate key, and avoids allocating pair arrays during evaluation.
