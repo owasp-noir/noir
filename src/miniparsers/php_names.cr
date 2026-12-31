@@ -10,7 +10,7 @@ module Noir::PhpNames
     content = PhpLexer.new(content, php_mode: !content.includes?("<?")).masked.join
 
     # Plain imports: `use App\Http\Controllers\FooController;` (optional alias).
-    content.scan(/(?:\A|[;\n{])\s*use\s+([^;{}]+);/) do |declaration|
+    content.scan(/(?:\A|(?<=[;\n{]))\s*use\s+([^;{}]+);/) do |declaration|
       declaration[1].split(',').each do |entry|
         next unless match = entry.strip.match(/\A([A-Za-z_\\][\w\\]*)(?:\s+as\s+([A-Za-z_]\w*))?\z/)
         fqcn = match[1]
@@ -20,7 +20,7 @@ module Noir::PhpNames
     end
 
     # Grouped imports: `use App\Http\Controllers\{FooController, BarController as Bar};`
-    content.scan(/(?:\A|[;\n{])\s*use\s+([A-Za-z_\\][\w\\]*\\)\{([^}]+)\}/) do |match|
+    content.scan(/(?:\A|(?<=[;\n{]))\s*use\s+([A-Za-z_\\][\w\\]*\\)\{([^}]+)\}/) do |match|
       prefix = match[1]
       match[2].split(',').each do |entry|
         item = entry.strip
