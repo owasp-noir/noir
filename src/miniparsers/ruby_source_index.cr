@@ -237,12 +237,12 @@ module Noir
 
     # Normalize wrapped receiver chains without touching literal contents.
     def self.receiver_name(node : LibTreeSitter::TSNode, source : String, *, explicit_calls : Bool = false) : String
-      if TS.node_type(node) == "parenthesized_statements" && (inner = wrapped_expression(node))
-        if TS.node_type(inner).in?("identifier", "constant", "self", "scope_resolution", "call", "parenthesized_statements")
+      if TS.ruby_node_type(node) == "parenthesized_statements" && (inner = wrapped_expression(node))
+        if TS.ruby_node_type(inner).in?("identifier", "constant", "self", "scope_resolution", "call", "parenthesized_statements")
           return TS.descend { receiver_name(inner, source, explicit_calls: explicit_calls) } || TS.node_text(node, source)
         end
       end
-      if TS.node_type(node) == "call" && !TS.field(node, "block")
+      if TS.ruby_node_type(node) == "call" && !TS.field(node, "block")
         arguments = TS.field(node, "arguments")
         if arguments.nil? || TS.named_arg_count(arguments) == 0
           if receiver = TS.field(node, "receiver")
@@ -259,7 +259,7 @@ module Noir
       inner = nil.as(LibTreeSitter::TSNode?)
       count = 0
       TS.each_named_child(node) do |child|
-        next if TS.node_type(child) == "comment"
+        next if TS.ruby_node_type(child) == "comment"
         inner = child
         count += 1
       end
@@ -272,12 +272,12 @@ module Noir
     def self.write_only?(node : LibTreeSitter::TSNode) : Bool
       target = node
       parent = TS.parent(target)
-      while parent && TS.node_type(parent).in?("left_assignment_list", "rest_assignment")
+      while parent && TS.ruby_node_type(parent).in?("left_assignment_list", "rest_assignment")
         target = parent
         parent = TS.parent(target)
       end
       return false unless parent
-      field = case TS.node_type(parent)
+      field = case TS.ruby_node_type(parent)
               when "assignment" then "left"
               when "for"        then "pattern"
               else                   return false
@@ -286,22 +286,22 @@ module Noir
     end
 
     def self.literal(node : LibTreeSitter::TSNode, source : String) : String?
-      kind = TS.node_type(node)
+      kind = TS.ruby_node_type(node)
       case kind
       when "string", "delimited_symbol"
         RubyStringLiteral.static_value(node, source)
       when "chained_string"
         String.build do |io|
           TS.each_named_child(node) do |part|
-            next if TS.node_type(part) == "comment"
-            return unless TS.node_type(part) == "string"
+            next if TS.ruby_node_type(part) == "comment"
+            return unless TS.ruby_node_type(part) == "string"
             io << (RubyStringLiteral.static_value(part, source) || return)
           end
         end
       when "simple_symbol"
         TS.node_text(node, source).lchop(':')
       when "bare_symbol", "bare_string", "hash_key_symbol"
-        TS.each_named_child(node) { |child| return if TS.node_type(child) == "interpolation" }
+        TS.each_named_child(node) { |child| return if TS.ruby_node_type(child) == "interpolation" }
         TS.node_text(node, source)
       end
     end
