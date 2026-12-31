@@ -86,7 +86,7 @@ module Noir::CrystalLexer
           percent_escaped = true
         elsif percent_regex && byte == '['.ord
           regex_class = true
-        elsif percent_regex && byte == ']'.ord
+        elsif percent_regex && regex_class && byte == ']'.ord
           regex_class = false
         elsif percent_regex && regex_class
           # A slash in a regex character class does not close the literal.

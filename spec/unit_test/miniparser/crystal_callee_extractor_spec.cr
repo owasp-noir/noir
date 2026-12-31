@@ -143,12 +143,12 @@ end
 
 describe "Crystal accuracy regressions" do
   it "keeps heredoc and multiline documentation out of raw callee bodies" do
-    body = <<-'SOURCE'
-    note = <<-TEXT
-      Ghost.call()
-    TEXT
-    real_call()
-    SOURCE
+    body = <<-SOURCE
+      note = <<-TEXT
+        Ghost.call()
+      TEXT
+      real_call()
+      SOURCE
     entries = Noir::CrystalCalleeExtractor.callees_for_body(body, "app.cr", 10)
     entries.map { |name, _, line| {name, line} }.should eq [{"real_call", 13}]
   end

@@ -40,9 +40,9 @@ describe "Crystal HTTP case path aliases", tags: "functional" do
       endpoint.params.map(&.name).sort!.should eq((["filter", "sort"] + shared_params.map(&.name)).sort)
     end
     after_heredoc = tester.endpoints.find! { |ep| ep.url == "/after-heredoc" && ep.method == "GET" }
-    after_heredoc.params.map(&.name).sort.should eq(shared_params.map(&.name).sort)
+    after_heredoc.params.map(&.name).sort!.should eq(shared_params.map(&.name).sort!)
     ["/guide", "/docs"].each do |url|
-      tester.endpoints.find! { |ep| ep.url == url && ep.method == "GET" }.params.map(&.name).sort.should eq(shared_params.map(&.name).sort)
+      tester.endpoints.find! { |ep| ep.url == url && ep.method == "GET" }.params.map(&.name).sort!.should eq(shared_params.map(&.name).sort!)
     end
   end
 end

@@ -44,7 +44,7 @@ describe "Crystal accuracy regressions" do
   it "recovers later routes after an oversized unclosed expression" do
     text = "broken(\n" + "value\n" * 260 + %q(get "/after" do; show(); end)
     index = Noir::CrystalSourceIndex.new(text)
-    index.lines.any? { |line| line.starts_with?(%q(get "/after")) }.should be_true
+    index.lines.any?(&.starts_with?("get \"/after\"")).should be_true
   end
 end
 
@@ -59,6 +59,6 @@ end
 describe "Crystal accuracy regressions" do
   it "preserves comma delimiter text inside wrapped string keys" do
     index = Noir::CrystalSourceIndex.new("params.query[\n  \"a,)\",\n]")
-    index.lines.first.should eq %q|params.query["a,)"]|
+    index.lines.first.should eq "params.query[\"a,)\"]"
   end
 end

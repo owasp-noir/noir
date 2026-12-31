@@ -17,7 +17,7 @@ module Noir
           scopes.pop
         end
         content = line.lstrip
-        declaration = content.match(NAMESPACE) if content.starts_with?("class ") || content.starts_with?("module ") || content.starts_with?("struct ") || content.starts_with?("abstract ")
+        declaration = content.match(NAMESPACE) if content.starts_with?("class") || content.starts_with?("module") || content.starts_with?("struct") || content.starts_with?("abstract")
         if declaration
           name = declaration[2]
           if name.starts_with?("::")

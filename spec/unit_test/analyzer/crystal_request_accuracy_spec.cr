@@ -61,16 +61,16 @@ end
 describe "Crystal accuracy regressions" do
   it "keeps controller request keys attached to their own action" do
     harness = CrystalEngineSpecHarness.new(create_test_options)
-    source = Noir::CrystalSourceIndex.new(<<-'SOURCE')
-    class Users
-      def show
-        params.query["q"]
+    source = Noir::CrystalSourceIndex.new(<<-SOURCE)
+      class Users
+        def show
+          params.query["q"]
+        end
+        def create
+          params.body["name"]
+        end
       end
-      def create
-        params.body["name"]
-      end
-    end
-    SOURCE
+      SOURCE
     inputs = harness.test_controller_params(source, {"params.query" => "query", "params.body" => "form"})
     harness.test_resolve_controller_params(inputs, "Users", "show").map(&.name).should eq ["q"]
     harness.test_resolve_controller_params(inputs, "Users", "create").map(&.name).should eq ["name"]
@@ -91,21 +91,21 @@ end
 
 describe "Crystal accuracy regressions" do
   it "connects Amber controller inputs to the matching route action" do
-    with_crystal_accuracy_file(<<-'SOURCE') do |path|
-    require "amber"
-    class Users
-      def show
-        params.query["include"] + request.headers["X-Key"]
+    with_crystal_accuracy_file(<<-SOURCE) do |path|
+      require "amber"
+      class Users
+        def show
+          params.query["include"] + request.headers["X-Key"]
+        end
+        def create
+          params.json["name"]
+        end
       end
-      def create
-        params.json["name"]
+      routes :web do
+        get "/users", Users, :show
+        post "/users", Users, :create
       end
-    end
-    routes :web do
-      get "/users", Users, :show
-      post "/users", Users, :create
-    end
-    SOURCE
+      SOURCE
       endpoints = Analyzer::Crystal::Amber.new(create_test_options).analyze_file(path)
       endpoints[0].params.map(&.name).should eq ["include", "X-Key"]
       endpoints[1].params.map(&.name).should eq ["name"]
@@ -115,18 +115,18 @@ end
 
 describe "Crystal accuracy regressions" do
   it "connects Grip controller inputs to their selected actions" do
-    with_crystal_accuracy_file(<<-'SOURCE') do |path|
-    class Users
-      def get(context)
-        context.fetch_query_params["page"]
+    with_crystal_accuracy_file(<<-SOURCE) do |path|
+      class Users
+        def get(context)
+          context.fetch_query_params["page"]
+        end
+        def create(context)
+          context.fetch_json_params["name"]
+        end
       end
-      def create(context)
-        context.fetch_json_params["name"]
-      end
-    end
-    get "/users", Users
-    post "/users", Users, as: :create
-    SOURCE
+      get "/users", Users
+      post "/users", Users, as: :create
+      SOURCE
       endpoints = Analyzer::Crystal::Grip.new(create_test_options).analyze_file(path)
       endpoints[0].params.map(&.name).should eq ["page"]
       endpoints[1].params.map(&.name).should eq ["name"]
@@ -136,15 +136,15 @@ end
 
 describe "Crystal accuracy regressions" do
   it "does not leak Kemal reads beyond the route block" do
-    with_crystal_accuracy_file(<<-'SOURCE') do |path|
-    get "/users" do |env|
-      env.params.query["page"]
-    end
-    env.params.query["outside"]
-    def helper(env)
-      env.params.query["helper"]
-    end
-    SOURCE
+    with_crystal_accuracy_file(<<-SOURCE) do |path|
+      get "/users" do |env|
+        env.params.query["page"]
+      end
+      env.params.query["outside"]
+      def helper(env)
+        env.params.query["helper"]
+      end
+      SOURCE
       endpoints = Analyzer::Crystal::Kemal.new(create_test_options).analyze_file(path)
       endpoints.first.params.map(&.name).should eq ["page"]
     end
@@ -153,16 +153,16 @@ end
 
 describe "Crystal accuracy regressions" do
   it "keeps Lucky helper reads out of the preceding action" do
-    with_crystal_accuracy_file(<<-'SOURCE') do |path|
-    class Users::Index
-      get "/users" do
-        params.from_query["page"]
+    with_crystal_accuracy_file(<<-SOURCE) do |path|
+      class Users::Index
+        get "/users" do
+          params.from_query["page"]
+        end
+        def helper
+          params.from_query["outside"]
+        end
       end
-      def helper
-        params.from_query["outside"]
-      end
-    end
-    SOURCE
+      SOURCE
       endpoints = Analyzer::Crystal::Lucky.new(create_test_options).analyze_file(path)
       endpoints.first.params.map(&.name).should eq ["page"]
     end
@@ -244,7 +244,7 @@ describe "Crystal accuracy regressions" do
       "two/users.cr"  => %(class Users < Marten::Handler\n def get\n request.query_params["two"]\n end\nend),
     }) do |base|
       endpoints = Analyzer::Crystal::Marten.new(crystal_accuracy_options(base)).analyze
-      endpoints.map { |e| {e.method, e.url, e.params.map(&.name)} }.sort_by(&.[1]).should eq [
+      endpoints.map { |e| {e.method, e.url, e.params.map(&.name)} }.sort_by!(&.[1]).should eq [
         {"POST", "/one/login", ["one"]}, {"GET", "/two/signup", ["two"]},
       ]
     end
@@ -257,7 +257,7 @@ describe "Crystal accuracy regressions" do
       "routes.cr" => %(module A\n ROUTES = Marten::Routing::Map.draw do\n path "/a", AHandler\n end\nend\nmodule B\n ROUTES = Marten::Routing::Map.draw do\n path "/b", BHandler\n end\nend\nMarten.routes.draw do\n path "/unknown", ROUTES\nend),
     }) do |base|
       endpoints = Analyzer::Crystal::Marten.new(crystal_accuracy_options(base)).analyze
-      endpoints.map(&.url).sort.should eq ["/a", "/b"]
+      endpoints.map(&.url).sort!.should eq ["/a", "/b"]
     end
   end
 end
@@ -268,7 +268,7 @@ describe "Crystal accuracy regressions" do
       "routes.cr" => %(module A\n ROUTES = Marten::Routing::Map.draw do\n path "/a", AHandler\n end\nend\nMarten.routes.draw do\n path "/root", ::ROUTES\nend),
     }) do |base|
       endpoints = Analyzer::Crystal::Marten.new(crystal_accuracy_options(base)).analyze
-      endpoints.map(&.url).sort.should eq ["/a", "/root"]
+      endpoints.map(&.url).sort!.should eq ["/a", "/root"]
     end
   end
 end
@@ -353,16 +353,16 @@ end
 
 describe "Crystal accuracy regressions" do
   it "rejects HTTP request receiver suffixes as route evidence" do
-    with_crystal_accuracy_file(<<-'SOURCE') do |path|
-    HTTP::Server.new do |context|
-      if othercontext.request.path == "/fake"
-        "x"
+    with_crystal_accuracy_file(<<-SOURCE) do |path|
+      HTTP::Server.new do |context|
+        if othercontext.request.path == "/fake"
+          "x"
+        end
+        if context.request.path == "/real"
+          "ok"
+        end
       end
-      if context.request.path == "/real"
-        "ok"
-      end
-    end
-    SOURCE
+      SOURCE
       endpoints = Analyzer::Crystal::Http.new(create_test_options).analyze_file(path)
       endpoints.map(&.url).should eq ["/real"]
     end
@@ -371,17 +371,17 @@ end
 
 describe "Crystal accuracy regressions" do
   it "preserves explicitly dispatched HTTP server methods" do
-    with_crystal_accuracy_file(<<-'SOURCE') do |path|
-    HTTP::Server.new do |context|
-      if context.request.method == "TRACE" && context.request.path == "/trace"
-        "trace"
-      elsif context.request.method == "CONNECT" && context.request.path == "/connect"
-        "connect"
-      elsif context.request.method == "QUERY" && context.request.path == "/search"
-        "query"
+    with_crystal_accuracy_file(<<-SOURCE) do |path|
+      HTTP::Server.new do |context|
+        if context.request.method == "TRACE" && context.request.path == "/trace"
+          "trace"
+        elsif context.request.method == "CONNECT" && context.request.path == "/connect"
+          "connect"
+        elsif context.request.method == "QUERY" && context.request.path == "/search"
+          "query"
+        end
       end
-    end
-    SOURCE
+      SOURCE
       endpoints = Analyzer::Crystal::Http.new(create_test_options).analyze_file(path)
       endpoints.map(&.method).should eq ["TRACE", "CONNECT", "QUERY"]
     end
@@ -428,12 +428,12 @@ end
 
 describe "Crystal accuracy regressions" do
   it "keeps apostrophes in literal route constants" do
-    with_crystal_accuracy_file(<<-'SOURCE') do |path|
-    PATH = "/owner's"
-    get PATH do
-      "ok"
-    end
-    SOURCE
+    with_crystal_accuracy_file(<<-SOURCE) do |path|
+      PATH = "/owner's"
+      get PATH do
+        "ok"
+      end
+      SOURCE
       endpoints = Analyzer::Crystal::Kemal.new(create_test_options).analyze_file(path)
       endpoints.map(&.url).should eq ["/owner's"]
     end
@@ -442,12 +442,7 @@ end
 
 describe "Crystal accuracy regressions" do
   it "expands parenthesized constants with escaped literal punctuation" do
-    with_crystal_accuracy_file(<<-'SOURCE') do |path|
-    PATH = "/owner\"s"
-    get(PATH) do
-      "ok"
-    end
-    SOURCE
+    with_crystal_accuracy_file("PATH = \"/owner\\\"s\"\nget(PATH) do\n  \"ok\"\nend") do |path|
       endpoints = Analyzer::Crystal::Kemal.new(create_test_options).analyze_file(path)
       endpoints.map(&.url).should eq [%q(/owner"s)]
     end
@@ -456,13 +451,13 @@ end
 
 describe "Crystal accuracy regressions" do
   it "does not reuse a route constant after an unresolved reassignment" do
-    with_crystal_accuracy_file(<<-'SOURCE') do |path|
-    PATH = "/old"
-    PATH = prefix + suffix
-    get PATH do
-      "ok"
-    end
-    SOURCE
+    with_crystal_accuracy_file(<<-SOURCE) do |path|
+      PATH = "/old"
+      PATH = prefix + suffix
+      get PATH do
+        "ok"
+      end
+      SOURCE
       Analyzer::Crystal::Kemal.new(create_test_options).analyze_file(path).should be_empty
     end
   end
@@ -494,17 +489,17 @@ end
 
 describe "Crystal accuracy regressions" do
   it "keeps Amber route slots distinct from explicit query keys of the same name" do
-    with_crystal_accuracy_file(<<-'SOURCE') do |path|
-    require "amber"
-    class Posts
-      def show
-        params["id"] + params.query["id"] + params["filter"]
+    with_crystal_accuracy_file(<<-SOURCE) do |path|
+      require "amber"
+      class Posts
+        def show
+          params["id"] + params.query["id"] + params["filter"]
+        end
       end
-    end
-    routes :web do
-      get "/posts/:id", Posts, :show
-    end
-    SOURCE
+      routes :web do
+        get "/posts/:id", Posts, :show
+      end
+      SOURCE
       endpoint = Analyzer::Crystal::Amber.new(create_test_options).analyze_file(path).first
       endpoint.params.map { |p| {p.name, p.param_type} }.should eq [{"id", "path"}, {"id", "query"}, {"filter", "query"}]
     end
@@ -522,22 +517,22 @@ end
 
 describe "Crystal accuracy regressions" do
   it "bounds Amber and Grip inline request attribution to their own routes" do
-    with_crystal_accuracy_file(<<-'SOURCE') do |path|
-    require "amber"
-    get "/amber" do
-      params.query["inside"]
-    end
-    params.query["outside"]
-    SOURCE
+    with_crystal_accuracy_file(<<-SOURCE) do |path|
+      require "amber"
+      get "/amber" do
+        params.query["inside"]
+      end
+      params.query["outside"]
+      SOURCE
       endpoint = Analyzer::Crystal::Amber.new(create_test_options).analyze_file(path).first
       endpoint.params.map(&.name).should eq ["inside"]
     end
-    with_crystal_accuracy_file(<<-'SOURCE') do |path|
-    get "/grip" do
-      context.fetch_query_params["inside"]
-    end
-    context.fetch_query_params["outside"]
-    SOURCE
+    with_crystal_accuracy_file(<<-SOURCE) do |path|
+      get "/grip" do
+        context.fetch_query_params["inside"]
+      end
+      context.fetch_query_params["outside"]
+      SOURCE
       endpoint = Analyzer::Crystal::Grip.new(create_test_options).analyze_file(path).first
       endpoint.params.map(&.name).should eq ["inside"]
     end
@@ -546,19 +541,19 @@ end
 
 describe "Crystal accuracy regressions" do
   it "ends HTTP branch inputs without losing reads after nested guards" do
-    with_crystal_accuracy_file(<<-'SOURCE') do |path|
-    HTTP::Server.new do |context|
-      if context.request.path == "/users"
-        if enabled
-          log()
+    with_crystal_accuracy_file(<<-SOURCE) do |path|
+      HTTP::Server.new do |context|
+        if context.request.path == "/users"
+          if enabled
+            log()
+          end
+          context.request.query_params["inside"]
+        else
+          context.request.query_params["fallback"]
         end
-        context.request.query_params["inside"]
-      else
-        context.request.query_params["fallback"]
+        context.request.query_params["outside"]
       end
-      context.request.query_params["outside"]
-    end
-    SOURCE
+      SOURCE
       endpoint = Analyzer::Crystal::Http.new(create_test_options).analyze_file(path).first
       endpoint.params.map(&.name).should eq ["inside", "outside"]
     end
@@ -567,17 +562,17 @@ end
 
 describe "Crystal accuracy regressions" do
   it "shares unconditional HTTP handler inputs across all of its routes" do
-    with_crystal_accuracy_file(<<-'SOURCE') do |path|
-    HTTP::Server.new do |context|
-      context.request.headers["X-Shared"]
-      if context.request.path == "/one"
-        context.request.query_params["only_one"]
-      elsif context.request.path == "/two"
-        context.request.query_params["only_two"]
+    with_crystal_accuracy_file(<<-SOURCE) do |path|
+      HTTP::Server.new do |context|
+        context.request.headers["X-Shared"]
+        if context.request.path == "/one"
+          context.request.query_params["only_one"]
+        elsif context.request.path == "/two"
+          context.request.query_params["only_two"]
+        end
+        context.request.cookies["session"]
       end
-      context.request.cookies["session"]
-    end
-    SOURCE
+      SOURCE
       endpoints = Analyzer::Crystal::Http.new(create_test_options).analyze_file(path)
       endpoints[0].params.map(&.name).should eq ["only_one", "X-Shared", "session"]
       endpoints[1].params.map(&.name).should eq ["only_two", "X-Shared", "session"]
@@ -589,55 +584,55 @@ describe "Crystal accuracy regressions" do
   it "keeps every Marten mutating and metadata method separate" do
     with_crystal_accuracy_project({
       "routes.cr" => %(Marten.routes.draw do\n path "/items", Items\nend),
-      "items.cr"  => <<-'SOURCE',
-    class Items < Marten::Handler
-      def put
-        request.data["put_name"]
-      end
-      def patch
-        request.data["patch_name"]
-      end
-      def delete
-        request.headers["X-Delete"]
-      end
-      def head
-        request.headers["X-Head"]
-      end
-      def options
-        request.headers["X-Options"]
-      end
-      def self.get
-        request.query_params["class_ghost"]
-      end
-    end
-    SOURCE
+      "items.cr"  => <<-SOURCE,
+        class Items < Marten::Handler
+          def put
+            request.data["put_name"]
+          end
+          def patch
+            request.data["patch_name"]
+          end
+          def delete
+            request.headers["X-Delete"]
+          end
+          def head
+            request.headers["X-Head"]
+          end
+          def options
+            request.headers["X-Options"]
+          end
+          def self.get
+            request.query_params["class_ghost"]
+          end
+        end
+        SOURCE
     }) do |base|
       endpoints = Analyzer::Crystal::Marten.new(crystal_accuracy_options(base)).analyze
       endpoints.map(&.method).should eq %w[PUT PATCH DELETE HEAD OPTIONS]
-      endpoints.map { |e| e.params.first.name }.should eq ["put_name", "patch_name", "X-Delete", "X-Head", "X-Options"]
+      endpoints.map(&.params.first.name).should eq ["put_name", "patch_name", "X-Delete", "X-Head", "X-Options"]
     end
   end
 end
 
 describe "Crystal accuracy regressions" do
   it "maps only selected Amber resource actions to their own inputs" do
-    with_crystal_accuracy_file(<<-'SOURCE') do |path|
-    require "amber"
-    class Posts
-      def show
-        params["id"] + params.query["include"]
+    with_crystal_accuracy_file(<<-SOURCE) do |path|
+      require "amber"
+      class Posts
+        def show
+          params["id"] + params.query["include"]
+        end
+        def update
+          params["id"] + params.json["title"]
+        end
       end
-      def update
-        params["id"] + params.json["title"]
+      routes :web, "/api" do
+        resources "/posts", Posts, only: [:show, :update]
       end
-    end
-    routes :web, "/api" do
-      resources "/posts", Posts, only: [:show, :update]
-    end
-    SOURCE
+      SOURCE
       endpoints = Analyzer::Crystal::Amber.new(create_test_options).analyze_file(path)
       endpoints.map(&.method).should eq %w[GET PUT PATCH]
-      endpoints.map(&.url).uniq.should eq ["/api/posts/:id"]
+      endpoints.map(&.url).uniq!.should eq ["/api/posts/:id"]
       endpoints[0].params.map(&.name).should eq ["id", "include"]
       endpoints[1].params.map(&.name).should eq ["id", "title"]
       endpoints[2].params.map(&.name).should eq ["id", "title"]
@@ -691,14 +686,14 @@ describe "Crystal accuracy regressions" do
       endpoints.first.params.first.tags << Tag.new("first-route", "", "spec")
       endpoints.last.params.first.tags.should be_empty
     end
-    with_crystal_accuracy_file(<<-'SOURCE') do |path|
-    HTTP::Server.new do |context|
-      case context.request.path
-      when "/one", "/two"
-        context.request.query_params["q"]
+    with_crystal_accuracy_file(<<-SOURCE) do |path|
+      HTTP::Server.new do |context|
+        case context.request.path
+        when "/one", "/two"
+          context.request.query_params["q"]
+        end
       end
-    end
-    SOURCE
+      SOURCE
       endpoints = Analyzer::Crystal::Http.new(create_test_options).analyze_file(path)
       endpoints.first.params.first.tags << Tag.new("first-route", "", "spec")
       endpoints.last.params.first.tags.should be_empty
@@ -713,8 +708,8 @@ describe "Crystal accuracy regressions" do
     names = ["get"]
     Noir::CrystalSourceIndex.literal_call(small, names)
     Noir::CrystalSourceIndex.literal_call(large, names)
-    small_time = (1..3).map { measure_without_gc { 50.times { Noir::CrystalSourceIndex.literal_call(small, names) } } }.min
-    large_time = (1..3).map { measure_without_gc { 50.times { Noir::CrystalSourceIndex.literal_call(large, names) } } }.min
+    small_time = (1..3).min_of { measure_without_gc { 50.times { Noir::CrystalSourceIndex.literal_call(small, names) } } }
+    large_time = (1..3).min_of { measure_without_gc { 50.times { Noir::CrystalSourceIndex.literal_call(large, names) } } }
     large_time.should be < small_time * 6.5
   end
 end

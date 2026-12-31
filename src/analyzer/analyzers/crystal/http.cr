@@ -88,7 +88,7 @@ module Analyzer::Crystal
         end
 
         line_to_params(stripped).each do |param|
-          last_endpoints.each { |endpoint| endpoint.push_param(detached_crystal_param(param)) }
+          last_endpoints.each(&.push_param(detached_crystal_param(param)))
           if last_endpoints.empty? && (scope = handler_scopes.last?) && source.depths[index] == scope.depth + 1
             scope.params << param
           end

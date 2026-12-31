@@ -13,7 +13,7 @@ describe "Crystal accuracy regressions" do
   it "excludes heredoc text from executable positions" do
     source = "note = <<-TEXT\nget \"/ghost\"\nTEXT\nget \"/real\""
     Noir::CrystalLexer.code_position?(source, source.byte_index("get").not_nil!).should be_false
-    Noir::CrystalLexer.code_position?(source, source.rindex("get").not_nil!).should be_true
+    Noir::CrystalLexer.code_position?(source, source.rindex!("get")).should be_true
   end
 end
 
@@ -55,5 +55,12 @@ describe "Crystal accuracy regressions" do
     offset = source.byte_index("get").not_nil!
     Noir::CrystalLexer.code_position?(source, offset).should be_true
     Noir::CrystalLexer.code_positions(source, [offset]).should eq [true]
+  end
+end
+
+describe "Crystal accuracy regressions" do
+  it "closes bracket-delimited percent regexes before later routes" do
+    source = %q(pattern = %r[abc]; get "/real")
+    Noir::CrystalLexer.code_position?(source, source.byte_index("get").not_nil!).should be_true
   end
 end
