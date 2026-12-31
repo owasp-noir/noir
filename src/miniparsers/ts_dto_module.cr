@@ -271,6 +271,10 @@ module Noir
           member_shape(node)
         when "parenthesized_type"
           TreeSitter.first_named_arg(node).try { |child| type_shape(child, depth + 1) }
+        when "intersection_type"
+          shape = Shape.new
+          TreeSitter.each_named_arg(node) { |part| shape += type_shape(part, depth + 1) || return }
+          shape
         when "type_identifier", "nested_type_identifier", "generic_type"
           expression(node, depth + 1)
         end

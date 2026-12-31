@@ -38,4 +38,12 @@ describe "TypeScript DTO accuracy" do
     resolver.fields("Input", "dto.ts").should eq(["id"])
     resolver.fields("(({ name: string }))", "dto.ts").should eq(["name"])
   end
+
+  it "combines every known DTO intersection operand" do
+    source = "interface Base { id: string } type Input = Base & { name: string }; type Unknown = Base & External;"
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Input", "dto.ts").should eq(%w[name id])
+    resolver.fields("Unknown", "dto.ts").should be_nil
+    resolver.fields("Base | { other: string }", "dto.ts").should be_nil
+  end
 end
