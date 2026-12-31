@@ -102,3 +102,12 @@ describe "PHP import grammar regressions" do
     Noir::PhpNames.qualify("NAMESPACE\\Controller", {} of String => String, "App").should eq("App\\Controller")
   end
 end
+
+describe "PHP alias byte identity" do
+  it "folds ASCII letters without folding non-ASCII class names" do
+    imports = {"Äpi" => "Vendor\\Original"}
+    Noir::PhpNames.qualify("äpi", imports, "App").should eq("App\\äpi")
+    Noir::PhpNames.qualify("ÄPI", imports, "App").should eq("Vendor\\Original")
+    Noir::PhpNames.qualify("äpi", imports, nil).should eq("äpi")
+  end
+end

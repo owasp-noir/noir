@@ -107,7 +107,7 @@ module Noir::PhpNames
       return namespace && !namespace.empty? ? "#{namespace}\\#{local}" : local
     end
     head, _, rest = ref.partition('\\')
-    if mapped = imports[head]? || imports.find { |key, _| key.compare(head, case_insensitive: true) == 0 }.try(&.[1])
+    if mapped = imports[head]? || imports.find { |key, _| key.compare(head, case_insensitive: true, options: :ascii) == 0 }.try(&.[1])
       mapped = mapped.lchop('\\')
       return rest.empty? ? mapped : "#{mapped}\\#{rest}"
     end
