@@ -6,6 +6,11 @@ private def hardened_js_reads(source : String)
 end
 
 describe "JavaScript request field syntax" do
+  it "retains ordered Hono reader fields while sharing reader property names" do
+    hardened_js_reads("c.req.query('q'); c.req.queries('tags'); c.req.header('x-id'); c.req.param('id'); c.req.valid('json').title;")
+      .should eq([{"query", "q"}, {"query", "tags"}, {"header", "x-id"}, {"path", "id"}, {"json", "title"}])
+  end
+
   it "shares repeated signed cookie and raw header groups without changing kinds" do
     hardened_js_reads("req.signedCookies.sid; req.signedCookies.sid; req.raw.headers['x-id']; ctx.request.query.page;")
       .should eq([{"cookie", "sid"}, {"header", "x-id"}, {"query", "page"}])

@@ -511,6 +511,9 @@ module Noir
         when "signedCookies".to_slice then return {"signedCookies", pos}
         when "raw".to_slice           then return {"raw", pos}
         when "request".to_slice       then return {"request", pos}
+        when "queries".to_slice       then return {"queries", pos}
+        when "param".to_slice         then return {"param", pos}
+        when "valid".to_slice         then return {"valid", pos}
         when "params".to_slice        then return {"params", pos}
         end
       end
@@ -559,7 +562,7 @@ module Noir
       # Hono contexts can have any name. Use the same static-property reader
       # for dotted, bracket and optional access, rather than a second grammar.
       if prop == "req"
-        method, pos = property_at(pos) || return
+        method, pos = property_at(pos, group: true) || return
         case method
         when "query", "queries" then accessor("query", pos, whole: true, deletion: deletion)
         when "header"           then accessor("header", pos, whole: true, deletion: deletion)
