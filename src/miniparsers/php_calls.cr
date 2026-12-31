@@ -93,7 +93,7 @@ class Noir::PhpBlockParser
   end
 
   def static_literal(span : Span?) : String?
-    return unless span
+    return unless span && span.end >= span.begin + 2
     first = span.begin
     first += 1 if @m[first]?.try(&.downcase(:ascii)) == 'b'
     return if @lexer.source_char(first) == '"' && PhpString.interpolated?(text(span))

@@ -239,3 +239,11 @@ describe "PHP call boundary regressions" do
     parser.calls.map(&.receiver).should eq(["Config::$app", "$container->app", "$this->request"])
   end
 end
+
+describe "PHP input expression regressions" do
+  it "does not raise for a missing value at the end of a configuration array" do
+    parser = Noir::PhpBlockParser.new(%q(['url' => ]), php_mode: true)
+    parser.fields(0...parser.lexer.masked.size).should be_empty
+    parser.static_literal(parser.lexer.masked.size...parser.lexer.masked.size).should be_nil
+  end
+end
