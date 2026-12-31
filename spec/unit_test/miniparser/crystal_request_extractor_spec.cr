@@ -36,3 +36,10 @@ describe "Crystal accuracy regressions" do
     reads.map(&.name).should eq ["page"]
   end
 end
+
+describe "Crystal accuracy regressions" do
+  it "extracts fetch_all query keys" do
+    reads = Noir::CrystalRequestExtractor.extract(%q(params.query.fetch_all("tag")), {"params.query" => "query"})
+    reads.map(&.name).should eq ["tag"]
+  end
+end
