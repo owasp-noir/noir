@@ -63,7 +63,7 @@ module Noir::PhpString
           if quote == '"' && following == 120
             stop = i + 2
             number = 0
-            while stop < value.bytesize && stop < i + 4 && (digit = value.byte_at(stop).unsafe_chr.to_i?(16))
+            while stop < value.bytesize && stop < i + 4 && (digit = hex_digit(value.byte_at(stop)))
               number = number * 16 + digit
               stop += 1
             end
@@ -74,22 +74,31 @@ module Noir::PhpString
             end
           end
           if quote == '"' && following == 117 && value.byte_at?(i + 2) == 123
-            if stop = value.byte_index('}', i + 3)
-              digits = value.byte_slice(i + 3, stop - i - 3)
-              if digits.matches?(/\A[0-9a-fA-F]+\z/) && (number = digits.to_i?(16))
-                if 0 <= number <= 0x10ffff && !((0xd800..0xdfff).includes?(number))
-                  io << number.chr
-                  i = stop + 1
-                  next
-                end
-              end
+            stop = i + 3
+            number = 0
+            while stop < value.bytesize && value.byte_at(stop) != 125
+              digit = hex_digit(value.byte_at(stop)) || return
+              number = number * 16 + digit
+              return if number > 0x10ffff
+              stop += 1
             end
-            return nil
+            return if stop == i + 3 || stop >= value.bytesize || (0xd800..0xdfff).includes?(number)
+            io << number.chr
+            i = stop + 1
+            next
           end
         end
         io.write_byte(byte)
         i += 1
       end
+    end
+  end
+
+  private def hex_digit(byte : UInt8) : Int32?
+    case byte
+    when 48..57  then byte.to_i - 48
+    when 65..70  then byte.to_i - 55
+    when 97..102 then byte.to_i - 87
     end
   end
 end
