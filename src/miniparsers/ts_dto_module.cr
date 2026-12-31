@@ -494,10 +494,10 @@ module Noir
         name = TreeSitter.field(node, "name") || return
         key = text(name)
         unless @table.type_names.includes?(key)
-          if key == "Partial"
+          if key.in?("Partial", "Required")
             args = TreeSitter.field(node, "type_arguments") || return
             item = TreeSitter.first_named_arg(args) || return
-            return type_shape(item, depth + 1).try &.with_required(false)
+            return type_shape(item, depth + 1).try &.with_required(key == "Required")
           end
           if key == "Record"
             args = TreeSitter.field(node, "type_arguments") || return

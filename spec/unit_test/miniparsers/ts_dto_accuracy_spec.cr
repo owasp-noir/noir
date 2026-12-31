@@ -106,4 +106,11 @@ describe "TypeScript DTO accuracy" do
     resolver.fields("Input", "dto.ts").should eq(%w[id active])
     resolver.field_metadata("Input", "dto.ts").values.map(&.[1]).should eq([false, false])
   end
+
+  it "lets Required override optional DTO utility members" do
+    source = "type Input = Required<Partial<{ id?: string; active?: boolean }>>;"
+    resolver = Noir::TsDtoResolver.new { |_| source }
+    resolver.fields("Input", "dto.ts").should eq(%w[id active])
+    resolver.field_metadata("Input", "dto.ts").values.map(&.[1]).should eq([true, true])
+  end
 end

@@ -28,3 +28,4 @@ The complete suite, CLI build, lint, and performance comparison run before the P
 | 19 | omit selected DTO utility fields | Composed key projections preserve the original DTO shape; 13 examples, 0 failures, 0 errors, 0 pending. |
 | 20 | expand finite Record DTO keys | Literal Record keys expand while open dictionaries remain unresolved; 14 examples, 0 failures, 0 errors, 0 pending. |
 | 21 | preserve Partial DTO field presence | Partial retains known fields and marks direct members optional; 15 examples, 0 failures, 0 errors, 0 pending. |
+| 22 | preserve Required DTO field presence | Required wins over nested Partial and optional signatures; 16 examples, 0 failures, 0 errors, 0 pending. |
