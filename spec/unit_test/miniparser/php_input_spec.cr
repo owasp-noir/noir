@@ -176,3 +176,13 @@ describe "PHP binary request key safety" do
     PhpInputReader.new.keys(%q($_GET["\xFF"]; $_POST["\xC3\xA9"];)).should eq([{"POST", "é"}])
   end
 end
+
+describe "PHP escaped multiline input keys" do
+  it "keeps escaped newlines inside a complete quoted key" do
+    source = <<-'PHP'
+      echo $_GET["a\
+      b"];
+      PHP
+    PhpInputReader.new.keys(source).should eq([{"GET", "a\\\nb"}])
+  end
+end

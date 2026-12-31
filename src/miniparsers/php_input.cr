@@ -5,7 +5,7 @@ require "../utils/char_offsets"
 # their offsets refer to the same lexer, including switch case bodies.
 module Noir::PhpInput
   # Match a complete PHP string, respecting escapes and the opposite quote.
-  KEY = /[bB]?(?:'(?:[^'\\]++|\\.)*+'|"(?:[^"\\]++|\\.)*+")/m.source
+  KEY = /[bB]?(?:'(?:[^'\\]++|\\[\s\S])*+'|"(?:[^"\\]++|\\[\s\S])*+")/m.source
   # Ignore a plain assignment target. Comparisons, array keys (=>), compound
   # assignments and ??= still read the value.
   READ                = /(?!\s*=(?![=>]))/.source
