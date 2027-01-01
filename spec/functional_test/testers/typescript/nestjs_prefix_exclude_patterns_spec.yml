@@ -1,0 +1,68 @@
+# `setGlobalPrefix` `exclude` entries are path-to-regexp patterns compared with
+# the text of the unversioned route: `invites/:token` excludes `invites/:code`
+# and `auth/{*path}` excludes `auth/login`, but neither `auth` nor `authors`.
+# Entries that are not fully read, and a verb-limited entry next to `@All`,
+# exclude nothing.
+fixture: fixtures/typescript/nestjs_prefix_exclude_patterns/
+counts: {techs: 1, endpoints: 60}
+endpoints:
+  - {url: "/api/assets", method: GET}
+  - {url: "/api/auth", method: GET}
+  - {url: "/api/authors", method: GET}
+  - {url: "/api/echo", method: DELETE}
+  - {url: "/api/echo", method: GET}
+  - {url: "/api/echo", method: HEAD}
+  - {url: "/api/echo", method: OPTIONS}
+  - {url: "/api/echo", method: PATCH}
+  - {url: "/api/echo", method: POST}
+  - {url: "/api/echo", method: PUT}
+  - {url: "/api/hooks/status", method: GET}
+  - {url: "/api/invites/:code/items", method: GET, params: [{name: "code", type: path}]}
+  - {url: "/api/lists/:id", method: GET, params: [{name: "id", type: path}]}
+  - {url: "/api/mirror/*splat", method: DELETE, params: [{name: "splat", type: path}]}
+  - {url: "/api/mirror/*splat", method: GET, params: [{name: "splat", type: path}]}
+  - {url: "/api/mirror/*splat", method: HEAD, params: [{name: "splat", type: path}]}
+  - {url: "/api/mirror/*splat", method: OPTIONS, params: [{name: "splat", type: path}]}
+  - {url: "/api/mirror/*splat", method: PATCH, params: [{name: "splat", type: path}]}
+  - {url: "/api/mirror/*splat", method: POST, params: [{name: "splat", type: path}]}
+  - {url: "/api/mirror/*splat", method: PUT, params: [{name: "splat", type: path}]}
+  - {url: "/api/numeric/one", method: GET}
+  - {url: "/api/ops/deep/ping", method: GET}
+  - {url: "/api/pair", method: GET}
+  - {url: "/api/regex/:id", method: GET, params: [{name: "id", type: path}]}
+  - {url: "/api/tenants/:tenantId/private", method: GET, params: [{name: "tenantId", type: path}]}
+  - {url: "/api/v1/status/raw", method: GET}
+  - {url: "/api/v1/vlit", method: GET}
+  - {url: "/api/v1/vprobe", method: GET}
+  - {url: "/api/{SEGMENT}/partial", method: GET, params: [{name: "SEGMENT", type: path}]}
+  - {url: "/assets/img/:name", method: GET, params: [{name: "name", type: path}]}
+  - {url: "/auth/login", method: POST}
+  - {url: "/auth/oauth/callback", method: GET}
+  - {url: "/callbacks/github", method: GET}
+  - {url: "/hooks/stripe/events", method: POST}
+  - {url: "/invites/:code", method: GET, params: [{name: "code", type: path}]}
+  - {url: "/invites/bulk", method: POST}
+  - {url: "/legacy/one/two", method: GET}
+  - {url: "/mid/:x/end", method: GET, params: [{name: "x", type: path}]}
+  - {url: "/old/thing", method: GET}
+  - {url: "/ops/ping", method: GET}
+  - {url: "/pages", method: GET}
+  - {url: "/pages/:name", method: GET, params: [{name: "name", type: path}]}
+  - {url: "/pair/two", method: GET}
+  - {url: "/plus/one", method: GET}
+  - {url: "/quoted/:id", method: GET, params: [{name: "id", type: path}]}
+  - {url: "/relay/:to", method: DELETE, params: [{name: "to", type: path}]}
+  - {url: "/relay/:to", method: GET, params: [{name: "to", type: path}]}
+  - {url: "/relay/:to", method: HEAD, params: [{name: "to", type: path}]}
+  - {url: "/relay/:to", method: OPTIONS, params: [{name: "to", type: path}]}
+  - {url: "/relay/:to", method: PATCH, params: [{name: "to", type: path}]}
+  - {url: "/relay/:to", method: POST, params: [{name: "to", type: path}]}
+  - {url: "/relay/:to", method: PUT, params: [{name: "to", type: path}]}
+  - {url: "/session", method: GET}
+  - {url: "/status/:part", method: GET, params: [{name: "part", type: path}]}
+  - {url: "/tenants/:tenantId/public", method: GET, params: [{name: "tenantId", type: path}]}
+  - {url: "/trail/:y", method: GET, params: [{name: "y", type: path}]}
+  - {url: "/v1/webhooks/:source", method: POST, params: [{name: "source", type: path}]}
+  - {url: "/shared/:id", method: GET, params: [{name: "id", type: path}]}
+  - {url: "/api/bundle", method: GET}
+  - {url: "/bundle/a/b", method: GET}

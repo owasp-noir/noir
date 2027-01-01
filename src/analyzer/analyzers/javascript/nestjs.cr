@@ -17,7 +17,28 @@ module Analyzer::Javascript
     REQUEST_OBJECT_FIELDS    = { {"query", "query"}, {"body", "body"}, {"headers", "header"}, {"params", "path"} }
     REQUEST_OBJECT_SOURCE_RE = Regex.union(".query", ".body", ".headers", ".params")
 
-    private record GlobalPrefixExclude, path : String, method : String? = nil
+    # `matcher` is the compiled pattern; nil keeps the literal comparison for
+    # an entry not fully read or whose meaning depends on the Nest version.
+    # `plain_star` is set when the trailing `*` is known to be a plain
+    # character there, so it stands for no other path. `versioned` is set when
+    # it is compared with the route including its URI version (Nest 8 and 9).
+    private record GlobalPrefixExclude, path : String, method : String? = nil, matcher : Regex? = nil, plain_star : Bool = false, versioned : Bool = false
+
+    # The Nest an app installs. `drops_trailing_slash` says whether that
+    # release reads the exclude `auth/` as `auth`; nil when its range spans
+    # releases that disagree.
+    private record NestVersion, major : Int32, drops_trailing_slash : Bool? do
+      # Nest 10 is the first to compare excludes without the URI version.
+      def versioned_excludes? : Bool
+        major < 10
+      end
+    end
+
+    # What a route's URL and verb no longer say, but a `setGlobalPrefix`
+    # exclude is compared with: the URI version segment it was built with,
+    # whether Nest's own path ends in a slash (`@Controller('auth')` +
+    # `@Get()` is `/auth/`), and whether the decorator was `@All`.
+    private record RouteShape, version : String?, trailing_slash : Bool, all : Bool
 
     private record GlobalPrefixConfig, prefix : String, excludes : Array(GlobalPrefixExclude), unread : Bool = false
 
@@ -42,8 +63,9 @@ module Analyzer::Javascript
     # one project root, each config belongs to the app nearest its file.
     @nest_bootstraps = [] of String
     # File => the URI version segments (`v1`) its routes were given, so a
-    # `setGlobalPrefix` exclude can match the route without its version.
+    # `RouterModule` path can go after the version.
     @nest_version_segments = {} of String => Set(String)
+    @nest_route_shapes = {} of String => RouteShape
     @nest_version_mutex = Mutex.new
     # `@Module` classes per file (name => controller names), and the
     # endpoints `RouterModule` already prefixed (the global prefix must still
@@ -695,6 +717,7 @@ module Analyzer::Javascript
           prefixed = original
           prefixed.mark_resolution("prefix") if unread
           prefixed.url = join_router_prefix_after_version(prefix, original.url, handler.path)
+          route_shape(original).try { |shape| store_route_shape(prefixed, shape) }
           @router_prefixed << router_prefixed_key(prefixed)
           if i == 0
             result[idx] = prefixed
@@ -993,34 +1016,231 @@ module Analyzer::Javascript
       normalized.empty? ? nil : normalized
     end
 
-    # Nest matches an exclude against the route without its URI version:
-    # `exclude: ['health']` keeps `/v1/health` out of the prefix.
+    # Nest matches an exclude against the text of the route's own path,
+    # since Nest 10 without its URI version: `health` keeps `/v1/health` out,
+    # and `invites/:token` keeps `/invites/:code` out. An exclude limited to
+    # one verb never applies to an `@All` route.
     private def global_prefix_excluded?(endpoint : Endpoint, excludes : Array(GlobalPrefixExclude)) : Bool
-      urls = [endpoint.url]
-      file = endpoint.details.code_paths.first?.try(&.path)
-      segments = file && @nest_version_mutex.synchronize { @nest_version_segments[file]? }
-      if segments
-        segments.each do |segment|
-          # Routes are still relative here (`v1/health`).
-          url = endpoint.url.lchop('/')
-          urls << (url[segment.size..].presence || "/") if url == segment || url.starts_with?("#{segment}/")
-        end
+      return false if excludes.empty?
+      url = endpoint.url
+      shape = route_shape(endpoint)
+      if version = shape.try(&.version)
+        url = url.lchop('/')[version.size..].presence || "/"
       end
+      plain_url = Noir::URLPath.normalize(url.strip, collapse: true, trim: true)
+      full_url = version ? Noir::URLPath.normalize(endpoint.url.strip, collapse: true, trim: true) : plain_url
+
       excludes.any? do |exclude|
-        next false if exclude.method && exclude.method != "ALL" && exclude.method != endpoint.method
-        urls.any? { |url| exclude_path_matches?(url, exclude.path) }
+        if (method = exclude.method) && method != "ALL"
+          next false if method != endpoint.method || (shape && shape.all)
+        end
+        url = exclude.versioned ? full_url : plain_url
+        # A pattern says nothing certain about a path that is only partly
+        # read, or about an endpoint no route decorator declared.
+        if (matcher = exclude.matcher) && shape && !url.includes?("${")
+          exclude_pattern_matches?(matcher, shape.trailing_slash && url != "/" ? "#{url}/" : url)
+        else
+          exclude_path_matches?(url, exclude)
+        end
       end
     end
 
-    private def exclude_path_matches?(url : String, exclude_path : String) : Bool
-      normalized_url = Noir::URLPath.normalize(url.strip, collapse: true, trim: true)
-      normalized_exclude = Noir::URLPath.normalize(exclude_path.strip, collapse: true, trim: true)
+    private def exclude_pattern_matches?(matcher : Regex, route_path : String) : Bool
+      matcher.matches?(route_path)
+    rescue Regex::Error
+      false
+    end
 
-      if normalized_exclude.ends_with?("*")
+    private def exclude_path_matches?(normalized_url : String, exclude : GlobalPrefixExclude) : Bool
+      normalized_exclude = Noir::URLPath.normalize(exclude.path.strip, collapse: true, trim: true)
+
+      if normalized_exclude.ends_with?("*") && !exclude.plain_star
         normalized_url.starts_with?(normalized_exclude.rstrip('*'))
       else
         normalized_url == normalized_exclude
       end
+    end
+
+    private def route_shape_key(endpoint : Endpoint) : String
+      "#{endpoint.handler.try(&.name)}:#{router_prefixed_key(endpoint)}"
+    end
+
+    private def route_shape(endpoint : Endpoint) : RouteShape?
+      key = route_shape_key(endpoint)
+      @nest_version_mutex.synchronize { @nest_route_shapes[key]? }
+    end
+
+    private def store_route_shape(endpoint : Endpoint, shape : RouteShape)
+      key = route_shape_key(endpoint)
+      @nest_version_mutex.synchronize { @nest_route_shapes[key] = shape }
+    end
+
+    # Bounds on one pattern: each wildcard can backtrack over the whole path.
+    MAX_EXCLUDE_WILDCARDS =   4
+    MAX_EXCLUDE_TOKENS    =   8
+    MAX_EXCLUDE_SIZE      = 512
+
+    EXCLUDE_NAME_RE     = /\G(?:[$_\p{L}\p{Nl}][$\p{L}\p{N}\p{M}\p{Pc}]*|"(?:[^"\\]|\\.)+")/
+    LEGACY_WILDCARD_RE  = /\G(?:\(\.\*\)|\*)(?=\/|\z)/
+    EXCLUDE_RESERVED_RE = /[()\[\]+?!]/
+    # A segment every path-to-regexp version reads alike, and syntax only the
+    # one in Nest 11 gives a meaning.
+    SHARED_EXCLUDE_SEGMENT_RE = /\A(?::[A-Za-z0-9_]+|\(\.\*\)|[^:*{}()\[\]+?\\"]+)\z/
+    CURRENT_EXCLUDE_SYNTAX_RE = /\{|\*[$_\p{L}"]|:"/
+    # Up to Nest 10 a `*` is an operator only right after a parameter or group.
+    MODIFIER_STAR_RE = /(?::\w+|\))\*\z/
+
+    # Compiles an exclude the way Nest does: path-to-regexp syntax (`:name`,
+    # `*name`, `{optional}`, `\\x`) plus the legacy whole-segment wildcards
+    # Nest 11 converts first (`(.*)`, `*`, a trailing `+`). Nil for anything
+    # path-to-regexp rejects. An unknown version compiles only what its
+    # dialect shares with the one before Nest 11.
+    private def compile_exclude_pattern(text : String, version : NestVersion?) : Regex?
+      text = text.strip
+      return if text.size > MAX_EXCLUDE_SIZE
+      return compile_legacy_exclude_pattern(text) if version && version.major < 11
+      if text.size > 1 && text.ends_with?('/')
+        drops_slash = version.try(&.drops_trailing_slash)
+        return if drops_slash.nil?
+        text = text.rstrip('/') if drops_slash
+      end
+      unless version || text.matches?(CURRENT_EXCLUDE_SYNTAX_RE)
+        return unless text.lchop('/').chomp('/').split('/').all?(&.matches?(SHARED_EXCLUDE_SEGMENT_RE))
+      end
+      path = text.gsub(/\\(.)/, "\\1")
+      path = "/#{path}" unless path.starts_with?('/')
+      captures = groups = wildcards = pos = 0
+      after_capture = false       # a capture needs text before the next one
+      outer_captures = [] of Bool # per open group: `after_capture` before it
+      source = String.build do |io|
+        while pos < path.size
+          char = path[pos]
+          if path[pos - 1] == '/' && pos > 0 && (legacy = path.match(LEGACY_WILDCARD_RE, pos))
+            pos += legacy[0].size
+            wildcards += 1
+            # Only a last segment may be empty: `old/*` is `old/{*path}`.
+            io << (pos == path.size ? "(?:.+)?" : ".+")
+            after_capture = true
+            next
+          elsif char == '+' && pos == path.size - 1 && path[pos - 1] == '/'
+            wildcards += 1
+            io << ".+"
+          elsif char == ':' || char == '*'
+            name = path.match(EXCLUDE_NAME_RE, pos + 1)
+            return if name.nil? || after_capture
+            captures += 1
+            wildcards += 1 if char == '*'
+            io << (char == '*' ? ".+" : "[^/]+")
+            after_capture = true
+            pos += name[0].size
+          elsif char == '{'
+            groups += 1
+            outer_captures << after_capture
+            io << "(?:"
+          elsif char == '}'
+            return if outer_captures.empty?
+            before = outer_captures.pop
+            after_capture ||= before
+            io << ")?"
+          elsif char.to_s.matches?(EXCLUDE_RESERVED_RE)
+            return
+          else
+            char = path[pos += 1]? || return if char == '\\'
+            io << Regex.escape(char.to_s)
+            after_capture = false
+          end
+          pos += 1
+        end
+      end
+      return if !outer_captures.empty? || wildcards > MAX_EXCLUDE_WILDCARDS || captures + groups + wildcards > MAX_EXCLUDE_TOKENS
+      Regex.new("\\A#{source}/?\\z", Regex::CompileOptions::IGNORE_CASE | Regex::CompileOptions::DOTALL)
+    rescue ArgumentError | Regex::Error
+      nil
+    end
+
+    LEGACY_EXCLUDE_TOKEN_RE = /(?::\w+|\(\.\*\))\??/
+    # An escape, a custom group, a repeated token or a token with no text
+    # before it: not compiled.
+    LEGACY_EXCLUDE_UNREAD_RE = /\\|:\w+[(*+]|\(\.\*\)[(:*+]|\((?!\.\*\))|\)\?(?=[:(])/
+
+    # The dialect up to Nest 10 (path-to-regexp 3): `:name` and `(.*)` stand
+    # anywhere in a segment, a `?` makes the token optional together with the
+    # character before it, and everything else, a bare `*` included, is plain.
+    private def compile_legacy_exclude_pattern(text : String) : Regex?
+      path = text.starts_with?('/') ? text : "/#{text}"
+      return if path.matches?(LEGACY_EXCLUDE_UNREAD_RE)
+      tokens = path.scan(LEGACY_EXCLUDE_TOKEN_RE)
+      return if tokens.size > MAX_EXCLUDE_TOKENS || tokens.count(&.[0].starts_with?('(')) > MAX_EXCLUDE_WILDCARDS
+      pos = 0
+      source = String.build do |io|
+        tokens.each do |token|
+          literal = path[pos...token.begin(0)]
+          return if literal.empty?
+          before = literal[-1]
+          io << Regex.escape(literal.rchop)
+          stops = before == '/' ? "/" : "#{Regex.escape(before.to_s)}/"
+          capture = token[0].starts_with?('(') ? ".*" : "[^#{stops}]+"
+          piece = "#{Regex.escape(before.to_s)}#{capture}"
+          io << (token[0].ends_with?('?') ? "(?:#{piece})?" : piece)
+          pos = token.end(0)
+        end
+        io << Regex.escape(path[pos..])
+      end
+      Regex.new("\\A#{source}/?\\z", Regex::CompileOptions::IGNORE_CASE)
+    rescue ArgumentError | Regex::Error
+      nil
+    end
+
+    # First release that drops the trailing slash of a global prefix exclude.
+    TRAILING_SLASH_DROPPED_SINCE = {12, 6, 1}
+
+    # The Nest installed by the closest package.json above `path` that names
+    # it; nil when none does or its range spans versions that read excludes
+    # differently.
+    private def nest_version_for(path : String) : NestVersion?
+      expanded = Noir::PathScope.expand(path)
+      closest = ""
+      declared = ""
+      get_files_by_basename("package.json").each do |file|
+        root = File.dirname(Noir::PathScope.expand(file))
+        next unless root.size > closest.size && Noir::PathScope.under_normalized_root?(expanded, root)
+        manifest = JSON.parse(read_file_content(file)).as_h? || next
+        installed = ["dependencies", "devDependencies"].compact_map { |key| manifest[key]?.try(&.as_h?) }
+        version = NEST_PACKAGE_MARKERS.each do |name|
+          found = installed.compact_map(&.[name]?).first?
+          break found.to_s if found
+        end
+        next unless version
+        closest = root
+        declared = version
+      rescue JSON::ParseException | IO::Error
+        next
+      end
+      parse_nest_version(declared)
+    end
+
+    # `^9 || ^10` is as good as one version when every alternative reads
+    # excludes the same way.
+    private def parse_nest_version(declared : String) : NestVersion?
+      alternatives = declared.split("||").map { |range| parse_nest_range(range.strip) || return }
+      latest = alternatives.max_by(&.major)
+      return if alternatives.any? { |version| (version.major < 11) != (latest.major < 11) }
+      same = alternatives.all? { |version| version.drops_trailing_slash == latest.drops_trailing_slash }
+      same ? latest : NestVersion.new(latest.major, nil)
+    end
+
+    private def parse_nest_range(declared : String) : NestVersion?
+      match = declared.match(/\A([\^~=v]*)(\d+)(?:\.(\d+|[x*]))?(?:\.(\d+|[x*]))?(?:-[\w.]+)?\z/) || return
+      major = match[2].to_i? || return
+      # The oldest release the range allows, and whether it allows only that.
+      minor, patch = match[3]?.try(&.to_i?), match[4]?.try(&.to_i?)
+      exact = minor && patch && !match[1].matches?(/[\^~]/)
+      drops = if ({major, minor || 0, patch || 0} <=> TRAILING_SLASH_DROPPED_SINCE) >= 0
+                true
+              elsif exact || major < TRAILING_SLASH_DROPPED_SINCE[0]
+                false
+              end
+      NestVersion.new(major, drops)
     end
 
     # Midway imports the same `@Controller`/`@Get` vocabulary from
@@ -1195,10 +1415,21 @@ module Analyzer::Javascript
       close = find_matching_bracket(array, 0)
       return excludes unless close
 
+      version = nest_version_for(path)
       split_top_level(array[1...close], ',').each do |entry|
-        excludes.concat(parse_global_prefix_exclude_entry(entry, literal_values))
+        spread_exclude_entries(entry, content, path).each do |item|
+          excludes.concat(parse_global_prefix_exclude_entry(item, literal_values, version))
+        end
       end
       excludes
+    end
+
+    # The entries of the array a `...LIST` element names, else the element.
+    private def spread_exclude_entries(entry : String, content : String, path : String) : Array(String)
+      name = entry.strip.match(/\A\.\.\.\s*([A-Za-z_$][\w$]*)\z/).try(&.[1]) || return [entry]
+      array = exclude_array_source(name, content, path) || return [entry]
+      close = find_matching_bracket(array, 0) || return [entry]
+      split_top_level(array[1...close], ',')
     end
 
     # The `[...]` bound to `const name = [...]` in `content`, else in the
@@ -1245,26 +1476,44 @@ module Analyzer::Javascript
       size
     end
 
-    private def parse_global_prefix_exclude_entry(entry : String, literal_values : LiteralValues) : Array(GlobalPrefixExclude)
+    # A quoted parameter (`'x/:"my-id"'`) puts one kind of quote inside another.
+    NESTED_QUOTE_STRING_RE = /\A(?:'([^'\\\n]*)'|"([^"\\\n]*)")\z/
+
+    private def exclude_paths(expression : String, literal_values : LiteralValues, unread : Set(String)) : Array(String)
+      if paths = literal_paths_from_expression(expression, literal_values, unread)
+        return paths
+      end
+      nested = expression.match(NESTED_QUOTE_STRING_RE)
+      nested ? [nested[1]? || nested[2]] : [] of String
+    end
+
+    private def parse_global_prefix_exclude_entry(entry : String, literal_values : LiteralValues, version : NestVersion?) : Array(GlobalPrefixExclude)
       stripped = entry.strip
       return [] of GlobalPrefixExclude if stripped.empty?
 
       paths = [] of String
       method : String? = nil
+      unread = Set(String).new
+      method_known = true
 
       if stripped.starts_with?("{")
         if path_match = stripped.match(/(?:^|[,{]\s*)path\s*:\s*([\s\S]*?)(?:,\s*\w+\s*:|\}\s*$)/m)
-          paths = literal_paths_from_expression(path_match[1].strip, literal_values) || [] of String
+          paths = exclude_paths(path_match[1].strip, literal_values, unread)
         end
 
         if method_match = stripped.match(/\bmethod\s*:\s*(?:RequestMethod\.)?([A-Za-z]+)/)
           method = method_match[1].upcase
         end
+        method_known = stripped.matches?(/\bmethod\s*:\s*RequestMethod\.[A-Z]+\b/)
       else
-        paths = literal_paths_from_expression(stripped, literal_values) || [] of String
+        paths = exclude_paths(stripped, literal_values, unread)
       end
 
-      paths.map { |path| GlobalPrefixExclude.new(path, method) }
+      paths.map do |path|
+        matcher = compile_exclude_pattern(path, version) if method_known && !unread.includes?(path)
+        plain_star = !version.nil? && version.major < 11 && !path.strip.matches?(MODIFIER_STAR_RE)
+        GlobalPrefixExclude.new(path, method, matcher, plain_star, !version.nil? && version.versioned_excludes?)
+      end
     end
 
     private def find_matching_bracket(text : String, open_idx : Int32) : Int32?
@@ -1634,16 +1883,25 @@ module Analyzer::Javascript
             callees = Noir::JSCalleeExtractor.callees_for_function_body(body, file_path, method.body_row + 1)
           end
           decorator_line = owner.try(&.[2]) || route.row + 1
+          segments = uri_versioning ? version_segments(effective_versions, literal_values, version_prefix) : [] of String
+          # Nest reads a missing or empty path as `/`, but an empty array
+          # element as no path at all.
+          empty_is_root = !route.args.first?.try(&.lstrip.starts_with?('['))
           methods = method_map[route.name]
 
           effective_base_paths.each do |base_path, template_unread|
             route_paths.each do |route_path|
               full_path = combine_paths(base_path, route_path)
+              relative = full_path.lchop('/')
+              version = segments.find { |segment| relative == segment || relative.starts_with?("#{segment}/") }
+              version = nil if effective_versions.includes?("VERSION_NEUTRAL") && base_paths.any? { |path, _| path == base_path }
+              shape = RouteShape.new(version, route_path.empty? ? empty_is_root : route_path.ends_with?('/'), route.name == "All")
               methods.each do |verb|
                 endpoint = Endpoint.new(full_path, verb)
                 endpoint.mark_resolution("prefix") if unread || template_unread || partial_routes.includes?(route_path)
                 endpoint.details = Details.new(PathInfo.new(report_path, decorator_line))
                 endpoint.handler = handler
+                store_route_shape(endpoint, shape)
                 endpoint.route_conditions = [Param.new(VERSION_CONDITION, versions.join(","), "header")] unless uri_versioning || versions.empty?
 
                 Noir::URLPath.add_params(endpoint, full_path, route_placeholder_pattern)
@@ -1664,10 +1922,14 @@ module Analyzer::Javascript
       end
     end
 
-    private def record_version_segments(file_path : String, versions : Array(String), literal_values : LiteralValues, version_prefix : String)
-      segments = versions.compact_map do |version|
+    private def version_segments(versions : Array(String), literal_values : LiteralValues, version_prefix : String) : Array(String)
+      versions.compact_map do |version|
         "#{version_prefix}#{literal_values[version]?.try(&.first?) || version}" unless version == "VERSION_NEUTRAL"
       end
+    end
+
+    private def record_version_segments(file_path : String, versions : Array(String), literal_values : LiteralValues, version_prefix : String)
+      segments = version_segments(versions, literal_values, version_prefix)
       return if segments.empty?
       @nest_version_mutex.synchronize do
         set = @nest_version_segments[file_path] ||= Set(String).new

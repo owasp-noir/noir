@@ -1,0 +1,46 @@
+# Up to Nest 10 a bare `*` in a `setGlobalPrefix` exclude is a plain character
+# and `{*path}` has no meaning, so those routes keep the prefix; `(.*)` and
+# `:param` work in every version. `catalog/` does not say which Nest it
+# installs: a bare `*` there excludes nothing new. Before Nest 12.6.1 the
+# trailing slash of an exclude counts (`eleven/`, `twelve/`): `trail/:x/` does
+# not match `trail/:y`. Up to Nest 10 a parameter or `(.*)` may also share its
+# segment with text (`docs(.*)`, `files/:file.json`, `health/:x?`), and every
+# version `either/` allows reads `auth/*` as plain text. Nest 8 and 9 (`nine/`) compare an exclude with
+# the route including its URI version.
+fixture: fixtures/typescript/nestjs_prefix_exclude_legacy_star/
+counts: {techs: 1, endpoints: 34}
+endpoints:
+  - {url: "/api/old", method: GET}
+  - {url: "/api/old/x", method: GET}
+  - {url: "/api/old/:y/z", method: GET, params: [{name: "y", type: path}]}
+  - {url: "/old/*", method: GET}
+  - {url: "/api/mid/:q/end", method: GET, params: [{name: "q", type: path}]}
+  - {url: "/api/auth/login", method: POST}
+  - {url: "/api/trail/:y", method: GET, params: [{name: "y", type: path}]}
+  - {url: "/legacy/one/two", method: GET}
+  - {url: "/invites/:code", method: GET, params: [{name: "code", type: path}]}
+  - {url: "/stock/bins", method: GET}
+  - {url: "/stock/rows/:n/end", method: GET, params: [{name: "n", type: path}]}
+  - {url: "/feeds/daily", method: GET}
+  - {url: "/items/:id", method: GET, params: [{name: "id", type: path}]}
+  - {url: "/v11/trail/:y", method: GET, params: [{name: "y", type: path}]}
+  - {url: "/v11/auth", method: GET}
+  - {url: "/v11/auth/login", method: GET}
+  - {url: "/open/:n", method: GET, params: [{name: "n", type: path}]}
+  - {url: "/public/:n", method: GET, params: [{name: "n", type: path}]}
+  - {url: "/v12/trail/:y", method: GET, params: [{name: "y", type: path}]}
+  - {url: "/v12/auth", method: GET}
+  - {url: "/v12/auth/login", method: GET}
+  - {url: "/files/:name.json", method: GET, params: [{name: "name", type: path}]}
+  - {url: "/api/files/:name.xml", method: GET, params: [{name: "name", type: path}]}
+  - {url: "/docs", method: GET}
+  - {url: "/docs/json", method: GET}
+  - {url: "/health", method: GET}
+  - {url: "/health/live", method: GET}
+  - {url: "/api/health/live/deep", method: GET}
+  - {url: "/pair/one-two", method: GET}
+  - {url: "/api/pair/one", method: GET}
+  - {url: "/v9/auth/login", method: GET}
+  - {url: "/seats/:n", method: GET, params: [{name: "n", type: path}]}
+  - {url: "/v1/alive/:x", method: GET, params: [{name: "x", type: path}]}
+  - {url: "/nine/v1/papers/x", method: GET}
