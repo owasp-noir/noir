@@ -1,5 +1,6 @@
 require "../../engines/rust_engine"
 require "./rocket/generated_routes"
+require "./rocket/file_servers"
 require "../../../ext/tree_sitter/tree_sitter"
 require "../../../miniparsers/rust_callee_extractor_ts"
 require "../../../miniparsers/rust_rocket_base"
@@ -14,6 +15,7 @@ module Analyzer::Rust
   # `CookieJar` / `headers().get(...)` body uses.
   class Rocket < RustEngine
     include GeneratedRoutes
+    include FileServers
 
     analyzer_for "rust_rocket"
 
@@ -29,7 +31,9 @@ module Analyzer::Rust
     alias ScopedRouteKey = Tuple(String, String, String)
     record RouteLeaf, ref : String, base : String
     record RouteList, path : String, scope : String, imports : Noir::RustUseImports::Imports?,
-      leaves : Array(RouteLeaf) = [] of RouteLeaf, calls : Array(String) = [] of String
+      leaves : Array(RouteLeaf) = [] of RouteLeaf, calls : Array(String) = [] of String,
+      files : Array(FileServers::FileMount) = [] of FileServers::FileMount,
+      returned : Array(String) = [] of String
 
     MOUNT_INDEX_EVIDENCE_RE = /\bmount\s*[(\/]/
 
@@ -54,8 +58,12 @@ module Analyzer::Rust
 
     def analyze
       @direct_mount_files.clear
+      @file_mounts.clear
+      @static_files.clear
       @mount_index = build_mount_index
       super
+      append_file_servers
+      result
     end
 
     def analyze_file(path : String) : Array(Endpoint)
@@ -158,16 +166,22 @@ module Analyzer::Rust
     # are borrowed only for the lifetime of a single parse.
     private def build_mount_index : Hash(ScopedRouteKey, Array(String))
       collectors = {} of ScopedRouteKey => RouteList
-      mounts = [] of Tuple(String, RouteList)
+      mounts = [] of Tuple(String, RouteList, Bool)
       unvisited = nil.as(Set(String)?)
       accepted_rust_files.each do |path|
         src = read_file_content(path)
         next unless mount_candidate?(src)
         with_route_file(path, src) do |root, regions, bindings, maps, imports|
           has_calls = false
-          each_mount(root, src, path, regions, bindings) do |prefix, arg|
+          scope = FileServers::FileScope.new(path, src, bindings)
+          each_mount(root, src, path, regions, bindings) do |prefix, arg, nodes|
             routes = route_list(arg, path, src, imports)
-            if mapped = maps.try(&.mapped_list(arg))
+            if ref = server_helper(nodes[1], scope)
+              routes.returned << ref
+            end
+            if file = file_server(nodes[1], scope)
+              routes.files << file
+            elsif mapped = maps.try(&.mapped_list(arg))
               collect_routes_macro_leaves(mapped[0], src, routes, mapped[1])
             elsif lists = mount_inputs(arg, src, regions, bindings)
               lists.each do |list|
@@ -188,12 +202,12 @@ module Analyzer::Rust
             end
             has_calls = true unless routes.calls.empty?
             @direct_mount_files << path unless routes.leaves.empty?
-            mounts << {prefix, routes} unless routes.leaves.empty? && routes.calls.empty?
+            mounts << {prefix, routes, exact_prefix?(nodes[0], scope)} unless routes.leaves.empty? && routes.calls.empty? && routes.files.empty?
           end
           # Reuse this tree for local collectors while it is still alive.
           if has_calls
             (unvisited ||= accepted_rust_files.to_set).delete(path)
-            collect_route_fns(root, src, path, regions, maps, collectors, imports)
+            collect_route_fns(root, scope, regions, maps, collectors, imports)
           end
         end
       end
@@ -201,7 +215,7 @@ module Analyzer::Rust
       # Follow calls from mounts, including forwarding modules without a
       # routes! macro. Never open a resolved file outside the scan snapshot.
       index = {} of ScopedRouteKey => Array(String)
-      mounts.each do |prefix, routes|
+      mounts.each do |prefix, routes, exact|
         visited = Set(ScopedRouteKey).new
         pending = [routes]
         while current = pending.pop?
@@ -217,8 +231,9 @@ module Analyzer::Rust
             path = key[0]
             if unvisited.try(&.delete(path))
               src = read_file_content(path)
-              with_route_file(path, src) do |root, regions, _, maps, imports|
-                collect_route_fns(root, src, path, regions, maps, collectors, imports)
+              with_route_file(path, src) do |root, regions, bindings, maps, imports|
+                scope = FileServers::FileScope.new(path, src, bindings)
+                collect_route_fns(root, scope, regions, maps, collectors, imports)
               end
             end
             if child = collectors[key]?
@@ -226,6 +241,7 @@ module Analyzer::Rust
             end
           end
         end
+        mount_file_server(prefix, routes, collectors) if exact
       end
       index
     end
@@ -387,7 +403,8 @@ module Analyzer::Rust
       RouteList.new(path, scope, nil)
     end
 
-    private def collect_route_fns(root, source, path, regions, maps, collectors, imports)
+    private def collect_route_fns(root, scope, regions, maps, collectors, imports)
+      path, source = scope.path, scope.source
       walk(root) do |function|
         next unless Noir::TreeSitter.node_type(function) == "function_item"
         next if RustEngine.inside_test_region?(function, regions)
@@ -407,6 +424,10 @@ module Analyzer::Rust
           else
             next
           end
+        end
+        # A second definition is a cfg alternative: keep neither directory.
+        unless collectors.has_key?({path, owner_scope, name})
+          returned_file_server(function, scope, routes)
         end
         if forwarded = forwarded_collector(body, source, regions)
           routes.calls << forwarded
@@ -428,7 +449,7 @@ module Analyzer::Rust
             end
           end
         end
-        next if routes.leaves.empty? && routes.calls.empty?
+        next if routes.leaves.empty? && routes.calls.empty? && routes.files.empty?
         collectors[{path, owner_scope, name}] = routes
       end
     end
@@ -464,7 +485,7 @@ module Analyzer::Rust
       end
     end
 
-    private def each_mount(node, source, path, test_regions, bindings, &block : String, LibTreeSitter::TSNode ->)
+    private def each_mount(node, source, path, test_regions, bindings, &block : String, LibTreeSitter::TSNode, Array(LibTreeSitter::TSNode) ->)
       walk(node) do |n|
         next unless Noir::TreeSitter.node_type(n) == "call_expression"
         next if RustEngine.inside_test_region?(n, test_regions)
@@ -481,7 +502,7 @@ module Analyzer::Rust
         prefix = extract_mount_prefix(bindings.resolve(named[0]), source, path, bindings)
         next unless prefix
         arg = bindings.resolve(named[1])
-        block.call(prefix, arg)
+        block.call(prefix, arg, named)
       end
     end
 
