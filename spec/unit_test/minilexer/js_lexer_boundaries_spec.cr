@@ -2,6 +2,29 @@ require "spec"
 require "../../../src/minilexers/js_lexer"
 
 describe "JavaScript lexer source boundaries" do
+  it "returns a fresh token stream on each pass over the same source" do
+    ["", "x = /x/;", "한 = /x/;"].each do |source|
+      lexer = Noir::JSLexer.new(source)
+      first = lexer.tokenize
+      expected = first.map { |token| {token.type, token.value, token.position} }
+      second = lexer.tokenize
+      second.map { |token| {token.type, token.value, token.position} }.should eq(expected)
+      first.size.should eq(expected.size)
+      second.should_not be(first)
+    end
+  end
+
+  it "keeps embedded NULs in strings and scans past NULs in comments" do
+    ["a", "한"].each do |prefix|
+      ["// before\0after\n", "/* before\0after */"].each do |comment|
+        source = "'#{prefix}\0b';#{comment}next"
+        tokens = Noir::JSLexer.new(source).tokenize
+        tokens.map(&.value).should eq(["#{prefix}\0b", ";", "next"])
+        tokens.last.position.should eq(source.index!("next"))
+      end
+    end
+  end
+
   it "decodes static template tokens and keeps escaped interpolation literal" do
     tokens = Noir::JSLexer.new(%q(app.get(`/\u0061pi/\${fixed}`, handler))).tokenize
     tokens.find!(&.type.==(:string)).value.should eq("/api/${fixed}")
