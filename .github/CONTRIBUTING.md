@@ -37,6 +37,8 @@ No local toolchain? Open the repository in [GitHub Codespaces](https://codespace
 
 ### Clone and Install Dependencies
 
+Local builds link against SQLite. On Debian or Ubuntu, install `libsqlite3-dev`. The macOS and Windows SDKs supply the library. Running Noir does not require the `sqlite3` command.
+
 ```bash
 # If you've forked this repository, clone https://github.com/<YOU>/noir instead
 git clone https://github.com/owasp-noir/noir

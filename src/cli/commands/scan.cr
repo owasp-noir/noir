@@ -831,6 +831,8 @@ module Noir::CLI::ScanCommand
         exit(Noir::DiffGate::EXIT_CODE)
       end
     end
+  rescue e : Noir::SQLiteWriter::Error
+    Noir::CLI.die(ControlChars.escape(e.message || "Cannot write SQLite report"))
   rescue e : Noir::InvalidExcludePathError
     # Raised from the detector's file walk once a malformed --exclude-path
     # glob is actually reached. Without this the process printed a raw

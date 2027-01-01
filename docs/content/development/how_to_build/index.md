@@ -44,7 +44,7 @@ Noir is built with Crystal (`~> 1.19` in `shard.yml`; CI tests on 1.21 and 1.22)
 #### Ubuntu/Debian
 ```sh
 curl -fsSL https://crystal-lang.org/install.sh | sudo bash
-sudo apt install -y libyaml-dev libzstd-dev zlib1g-dev pkg-config
+sudo apt install -y libyaml-dev libsqlite3-dev libzstd-dev zlib1g-dev pkg-config
 ```
 
 #### macOS (Homebrew)

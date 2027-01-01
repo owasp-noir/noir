@@ -44,7 +44,7 @@ Noir는 Crystal로 작성되었습니다(`shard.yml` 기준 `~> 1.19`, CI는 1.2
 #### Ubuntu/Debian
 ```sh
 curl -fsSL https://crystal-lang.org/install.sh | sudo bash
-sudo apt install -y libyaml-dev libzstd-dev zlib1g-dev pkg-config
+sudo apt install -y libyaml-dev libsqlite3-dev libzstd-dev zlib1g-dev pkg-config
 ```
 
 #### macOS (Homebrew)

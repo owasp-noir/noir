@@ -15,6 +15,9 @@ Use `-f` to set the output format. Choose a format below to see the command and 
 | Use Case | Recommended Format | Flag |
 |---|---|---|
 | Integration with scripts/tools | [JSON](json/) | `-f json` |
+| Query a local report with SQL | [SQLite](more/#sqlite) | `-f sqlite -o report.db` |
+| Publish CI test results | [JUnit XML](more/#junit-xml) | `-f junit` |
+| Summarize a CI job | [Markdown Summary](more/#markdown-summary) | `-f markdown-summary` |
 | CI/CD security reporting | [SARIF](sarif/) | `-f sarif` |
 | API documentation generation | [OpenAPI](openapi/) | `-f oas3` |
 | Quick endpoint testing | [cURL](curl/) / HTTPie / PowerShell | `-f curl` |
@@ -50,6 +53,10 @@ Every value `-f` accepts (`noir list formats` prints the same list):
 | `json`, `jsonl` | JSON, JSON Lines | [JSON and JSONL](json/) |
 | `yaml` | YAML | [YAML](yaml/) |
 | `toml` | TOML | [More](more/) |
+| `csv`, `tsv` | Comma or tab-separated rows | [More](more/) |
+| `sqlite` | SQLite database file (requires `-o`) | [More](more/#sqlite) |
+| `junit` | JUnit XML report | [More](more/#junit-xml) |
+| `markdown-summary` | Scan totals and breakdowns | [More](more/#markdown-summary) |
 | `markdown-table` | Markdown table | [More](more/) |
 | `access-matrix` | Markdown matrix of who can reach each endpoint | [Access Matrix](access_matrix/) |
 | `sarif` | SARIF v2.1.0 | [SARIF](sarif/) |

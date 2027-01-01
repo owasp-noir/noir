@@ -3,6 +3,7 @@
 ##= BUILDER =##
 FROM crystallang/crystal:1.22.3-alpine AS builder
 WORKDIR /noir
+RUN apk add --no-cache sqlite-static
 
 # The Crystal Alpine image includes git and the static YAML library.
 COPY shard.yml shard.lock ./

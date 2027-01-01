@@ -1,6 +1,6 @@
 +++
 title = "Additional Output Formats"
-description = "Plain text, only-* filters, markdown-table, CSV, TSV, TOML, and Postman collections."
+description = "Plain text, only-* filters, markdown-table, CSV, TSV, SQLite, JUnit XML, Markdown Summary, TOML, and Postman collections."
 weight = 6
 sort_by = "weight"
 
@@ -144,6 +144,47 @@ The columns are `record_type`, `method`, `url`, `protocol`, `params`, `tags`, `p
 The summaries omit parameter values and matched text. Use JSON to retain the full model. These formats apply to scan reports. For comparisons, see the [diff formats](@/usage/more_features/diff/index.md).
 
 Both writers quote fields containing the separator or a double quote and double embedded quotes. Control characters appear as `\xNN`, so each record occupies one line. A leading apostrophe protects spreadsheet cells that start with `=`, `+`, `-` or `@`, including full-width forms and prefixes after spaces.
+
+## SQLite
+
+Use `-f sqlite -o report.db` to save a queryable snapshot. The database goes directly to a regular file. No binary data goes to stdout. Close other connections first. Each successful run replaces the previous file. Noir refuses to replace a file with a journal, WAL or shared memory sidecar.
+
+```bash
+noir scan . -f sqlite --include path -o report.db
+sqlite3 report.db 'SELECT method, count(*) FROM endpoints GROUP BY method ORDER BY method'
+```
+
+Noir writes the database in one transaction. The `sqlite3` command is only needed to run the example query. Check the schema version with `PRAGMA user_version` (currently 1).
+
+| Table | Contents |
+| --- | --- |
+| `endpoints` | `id`, `method`, `url`, `protocol`, `technology` |
+| `params` | `endpoint_id`, `position`, `name`, `param_type` |
+| `tags` | `endpoint_id`, `position`, `name` |
+| `projects` | `endpoint_id`, `name` |
+| `sources` | `endpoint_id`, `position`, `path`, `line`. Requires `--include path` to populate. |
+| `passive_results` | `id`, `rule_id`, `name`, `severity`, `file_path`, `line_number` |
+| `errors` | `id`, `tech`, `message` |
+
+Join child tables on `endpoint_id = endpoints.id`. IDs are local to a snapshot. Positions start at 1 and preserve repeated names. Parameter values and matched text are omitted.
+
+## JUnit XML
+
+```bash
+noir scan . --no-log -f junit -o noir.xml
+```
+
+Publish `noir.xml` as a JUnit test report in CI. Each passive finding produces a failure with the rule, severity and source location. Each analyzer error produces an error case. If neither occurs, the suite has one passing case, even for an empty scan. The `endpoints` property records the endpoint count. Choosing this format does not enable passive scanning or change Noir's exit status.
+
+## Markdown Summary
+
+```bash
+noir scan . --no-log -f markdown-summary >> "$GITHUB_STEP_SUMMARY"
+```
+
+Use this in a GitHub Actions step to append totals for endpoints, parameters, passive findings and analyzer errors. The report marks incomplete scans and groups counts by method and severity. Unrecognized labels share an `Other` row, keeping the summary short even for large projects. Use `-f markdown-table` for individual endpoints.
+
+SQLite, JUnit XML and Markdown Summary are scan reports. For `--diff-path` and `--diff-ref`, choose a [diff format](@/usage/more_features/diff/index.md).
 
 ## TOML
 
