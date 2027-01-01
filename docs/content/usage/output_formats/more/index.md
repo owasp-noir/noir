@@ -1,6 +1,6 @@
 +++
 title = "Additional Output Formats"
-description = "Plain text, only-* filters, markdown-table, TOML, and Postman collections."
+description = "Plain text, only-* filters, markdown-table, CSV, TSV, TOML, and Postman collections."
 weight = 6
 sort_by = "weight"
 
@@ -125,6 +125,25 @@ noir scan . -f markdown-table
 | `GET /token` | http | `client_id (form)` `redirect_url (form)` `grant_type (form)`  |
 | `GET /socket` | ws | - |
 ```
+
+## CSV and TSV
+
+Use `-f csv` for spreadsheet imports or `-f tsv` for tab-separated shell pipelines. Both formats write a header even when the report is empty.
+
+```bash
+noir scan . -f csv --include path --no-log -o report.csv
+noir scan . -f tsv --no-log | cut -f 1-3
+```
+
+The columns are `record_type`, `method`, `url`, `protocol`, `params`, `tags`, `project`, `technology`, `source`, `rule_id`, `severity` and `message`. Unused cells are empty.
+
+- Each `endpoint` row lists parameter names and types, tags, projects and the primary technology. Add `--include path` to fill `source` with file locations.
+- Each `passive_result` row gives the source location, rule ID, severity and rule name in `message`.
+- Each `error` row gives the analyzer in `technology` and its error in `message`.
+
+The summaries omit parameter values and matched text. Use JSON to retain the full model. These formats apply to scan reports. For comparisons, see the [diff formats](@/usage/more_features/diff/index.md).
+
+Both writers quote fields containing the separator or a double quote and double embedded quotes. Control characters appear as `\xNN`, so each record occupies one line. A leading apostrophe protects spreadsheet cells that start with `=`, `+`, `-` or `@`, including full-width forms and prefixes after spaces.
 
 ## TOML
 

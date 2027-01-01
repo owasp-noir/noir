@@ -7,45 +7,42 @@ class OutputBuilderMarkdownTable < OutputBuilder
   include OutputBuilderMarkdownCell
 
   def print(endpoints : Array(Endpoint))
+    stream_document(rows: endpoints.size) { |io| write_table(io, endpoints) }
+  end
+
+  private def write_table(io : IO, endpoints : Array(Endpoint)) : Nil
     show_project = endpoints.any? { |endpoint| !report_projects(endpoint).empty? }
     show_path = any_to_bool(@options["include_path"]?)
     columns = ["Endpoint", "Protocol", "Params"]
     columns << "Project" if show_project
     columns << "Source" if show_path
-    ob_puts "| #{columns.join(" | ")} |"
-    ob_puts "| #{columns.map { |column| "-" * column.size }.join(" | ")} |"
+    io.puts "| #{columns.join(" | ")} |"
+    io.puts "| #{columns.map { |column| "-" * column.size }.join(" | ")} |"
 
     endpoints.each do |endpoint|
-      # `params` is a non-nilable Array, so the `-` placeholder used to sit
-      # behind an `unless params.nil?` that could never be false: a param-less
-      # endpoint rendered an empty cell instead. Branch on `empty?`, which is
-      # the condition that was meant.
-      params_text = if endpoint.params.empty?
-                      "-"
-                    else
-                      String.build do |cell|
-                        endpoint.params.each do |param|
-                          content = "#{sanitize_code_span_cell(param.name)} (#{sanitize_code_span_cell(param.param_type)})"
-                          cell << markdown_code_span(content) << ' '
-                        end
-                      end
-                    end
+      io << "| "
+      write_code_span(io, sanitize_code_span_cell("#{endpoint.method} #{endpoint.url}"))
+      io << " | " << sanitize_text_cell(endpoint.protocol) << " | "
+      if endpoint.params.empty?
+        io << '-'
+      else
+        endpoint.params.each do |param|
+          content = sanitize_code_span_cell("#{param.name} (#{param.param_type})")
+          write_code_span(io, content)
+          io << ' '
+        end
+      end
 
-      # A code span, like the diff report's endpoint column: nothing in a
-      # route (`[x](…)`, `*`, `_`) can render as Markdown inside one, and the
-      # route reads exactly as written.
-      endpoint_cell = markdown_code_span(sanitize_code_span_cell("#{endpoint.method} #{endpoint.url}"))
-      cells = [endpoint_cell, sanitize_text_cell(endpoint.protocol), params_text]
-      cells << sanitize_text_cell(report_projects(endpoint)) if show_project
+      io << " | " << sanitize_text_cell(report_projects(endpoint)) if show_project
       if show_path
-        paths = endpoint.details.code_paths.map do |location|
+        io << " | "
+        endpoint.details.code_paths.join(io, "<br>") do |location, output|
           line = location.line
           path = line ? "#{location.path}:#{line}" : location.path
-          markdown_code_span(sanitize_code_span_cell(path))
+          write_code_span(output, sanitize_code_span_cell(path))
         end
-        cells << paths.join("<br>")
       end
-      ob_puts "| #{cells.join(" | ")} |"
+      io.puts " |"
     end
   end
 end

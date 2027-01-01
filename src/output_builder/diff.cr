@@ -346,7 +346,8 @@ class OutputBuilderDiff < OutputBuilder
   end
 
   def print_yaml(result : Result)
-    ob_puts document(result).to_yaml
+    report = document(result)
+    stream_document(rows: report.values.sum(&.size)) { |io| report.to_yaml(io) }
   end
 
   def print_toml(result : Result)

@@ -191,6 +191,15 @@ describe "OutputBuilderMarkdownTable" do
     builder.io.to_s.lines[2].should eq("| `GET /test` | http | - | docs&amp;lt;en&amp;gt; &amp; tools |")
   end
 
+  it "escapes links, controls and table syntax only once in a plain text cell" do
+    builder = OutputBuilderMarkdownTable.new(create_test_options)
+    builder.io = io = IO::Memory.new
+    endpoint = Endpoint.new("/café", "GET")
+    endpoint.protocol = "a\\b|[x]*_~`<&>\r\n\e\u0085"
+    builder.print([endpoint])
+    io.to_s.lines.last.should eq("| `GET /café` | a\\\\b\\|\\[x\\]\\*\\_\\~\\`&lt;&amp;&gt; \\x1b\\x85 | - |")
+  end
+
   it "renders a placeholder for an endpoint with no params" do
     options = {
       "debug"   => YAML::Any.new(false),

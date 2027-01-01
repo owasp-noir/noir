@@ -29,16 +29,6 @@ class OutputBuilderCommon < OutputBuilder
   # not show. The server and kind are already in that address.
   MCP_METADATA_KEYS = ["uri"]
 
-  # Parameter kinds drawn as an indented tree under a `○ <label>: ` header,
-  # in emission order: `{param_type, label, name/value separator}`. Both are
-  # green and both mark params the analyzer could not resolve; the separator
-  # follows the wire syntax of the thing being printed (`Name: value` for a
-  # header, `name=value` for a cookie).
-  PARAM_TREE_FIELDS = [
-    {"header", "headers", ": "},
-    {"cookie", "cookies", "="},
-  ]
-
   # Parameter kinds drawn as one cyan comma-joined line of names, in emission
   # order: `{param_type, label}`.
   PARAM_NAME_FIELDS = [
@@ -52,14 +42,6 @@ class OutputBuilderCommon < OutputBuilder
     {"argument", "arguments"},
     {"env", "env"},
   ]
-
-  # Parameter kinds already covered by the dedicated render sections above
-  # (trees, named lists, query params baked into URL, or body payloads).
-  HANDLED_PARAM_TYPES = Set{
-    "header", "cookie", "query", "path",
-    "extra", "flag", "argument", "env",
-    "form", "json",
-  }
 
   # Protocols the rest of the line already tells the reader about, so a badge
   # would only repeat it: `http` is the default and says nothing, the mobile
@@ -88,6 +70,13 @@ class OutputBuilderCommon < OutputBuilder
   end
 
   def print(endpoints : Array(Endpoint))
+    # Read display options once per report, including for partial option hashes.
+    show_status = any_to_bool(@options["status_codes"]?) || !@options["exclude_codes"]?.to_s.empty?
+    show_techs = any_to_bool(@options["include_techs"]?)
+    show_path = any_to_bool(@options["include_path"]?)
+    show_context = any_to_bool(@options["ai_context"]?)
+    show_callees = any_to_bool(@options["include_callee"]?)
+
     endpoints.each do |endpoint|
       baked = bake_endpoint(endpoint.url, endpoint.params)
 
@@ -119,23 +108,19 @@ class OutputBuilderCommon < OutputBuilder
         display_url = safe_url.lchop("intent://")
         r_label = mobile_label.colorize(:light_blue).toggle(@is_color)
         r_url = display_url.colorize(:light_yellow).toggle(@is_color)
-        r_buffer << "\n#{r_label} #{r_url}"
+        r_buffer << '\n' << r_label << ' ' << r_url
       elsif endpoint.kind.empty?
         r_url = safe_url.colorize(:light_yellow).toggle(@is_color)
-        r_buffer << "\n#{r_method} #{r_url}"
+        r_buffer << '\n' << r_method << ' ' << r_url
       else
         r_kind = "[#{escape_control_chars(endpoint.kind)}]".colorize(:light_magenta).toggle(@is_color)
         r_name = (endpoint.kind == "regex" ? safe_url : safe_url.lstrip('/')).colorize(:light_yellow).toggle(@is_color)
-        r_buffer << "\n#{r_method} #{r_kind} #{r_name}"
+        r_buffer << '\n' << r_method << ' ' << r_kind << ' ' << r_name
       end
 
       r_buffer << project_suffix(endpoint)
 
-      # `[]?` throughout: `config_initializer` seeds every key for CLI runs,
-      # but a builder constructed with a partial options hash (specs, library
-      # use) raised KeyError on the first endpoint. `any_to_bool` is untyped
-      # and reads `nil` as false, matching each option's default.
-      if any_to_bool(@options["status_codes"]?) || !@options["exclude_codes"]?.to_s.empty?
+      if show_status
         status_color = :light_green
         status_code = endpoint.details.status_code
         if status_code
@@ -160,7 +145,7 @@ class OutputBuilderCommon < OutputBuilder
       # a distinction `-f json` and `-f markdown-table` both carry.
       if badge = protocol_badge(endpoint)
         r_protocol = "[#{escape_control_chars(badge)}]".colorize(:light_red).toggle(@is_color)
-        r_buffer << " #{r_protocol}"
+        r_buffer << ' ' << r_protocol
       end
 
       # `internal` marks an endpoint the application *calls* — a Spring Feign
@@ -169,18 +154,15 @@ class OutputBuilderCommon < OutputBuilder
       # attack surface.
       if endpoint.internal
         r_internal = "[internal]".colorize(:dark_gray).toggle(@is_color)
-        r_buffer << " #{r_internal}"
+        r_buffer << ' ' << r_internal
       end
 
-      PARAM_TREE_FIELDS.each do |param_type, label, separator|
-        entries = endpoint.params.select { |p| p.request_type == param_type }.map do |param|
-          text = param.value.empty? ? param.name : "#{param.name}#{separator}#{param.value}"
-          # Only these two rows flag unresolved params; the form-body tree
-          # below is drawn the same way but deliberately omits the marker.
-          text += " [unresolved]" if param.tags.any? { |t| t.name == "unresolved" }
-          text
-        end
-        append_tree_field r_buffer, label, entries, :light_green
+      fields = parameter_fields(endpoint.params)
+      if headers = fields.delete("header")
+        append_tree_field r_buffer, "headers", headers, :light_green
+      end
+      if cookies = fields.delete("cookie")
+        append_tree_field r_buffer, "cookies", cookies, :light_green
       end
 
       if !baked[:path_param].empty?
@@ -200,42 +182,31 @@ class OutputBuilderCommon < OutputBuilder
       end
 
       PARAM_NAME_FIELDS.each do |param_type, label|
-        selected = endpoint.params.select { |p| p.request_type == param_type }
-        append_field r_buffer, label, selected.map(&.name).join(", "), :cyan unless selected.empty?
+        if names = fields.delete(param_type)
+          append_field r_buffer, label, names.join(", "), :cyan
+        end
       end
 
-      # Same tree shape as headers/cookies but cyan, and with no
-      # "[unresolved]" marker even on params carrying that tag.
-      form_entries = endpoint.params.select { |p| p.request_type == "form" }.map do |param|
-        param.value.empty? ? param.name : "#{param.name}=#{param.value}"
+      # A mixed body shows JSON first and keeps the form fields on their
+      # own row. A form-only body uses the usual "body" label.
+      if baked[:body_type] == "json" && !baked[:body].empty?
+        append_field r_buffer, "body", baked[:body], :cyan
+      end
+      if forms = fields.delete("form")
+        form_label = baked[:body_type] == "form" ? "body" : "form"
+        append_tree_field r_buffer, form_label, forms, :cyan
       end
 
-      if baked[:body_type] == "form"
-        append_tree_field r_buffer, "body", form_entries, :cyan
-      else
-        append_field r_buffer, "body", baked[:body], :cyan unless baked[:body].empty?
-        # An endpoint whose handler reads both a JSON body and form fields
-        # (`c.Request.PostFormValue` next to `c.BindJSON`, say) has params of
-        # both kinds, but `bake_endpoint` has one `body` slot and JSON wins
-        # it — so every form param on such an endpoint was dropped from this
-        # report while `-f json` and `-f markdown-table` still listed it.
-        # Render them under their own type name, the same convention the
-        # leftover-bucket rows below use, rather than a second "body" row.
-        append_tree_field r_buffer, "form", form_entries, :cyan
+      # Preserve first-seen order for all remaining types.
+      fields.each do |type, names|
+        append_field r_buffer, type, names.join(", "), :cyan
       end
 
-      # Anything left is still a named input the endpoint reads (multipart
-      # `file` fields, `xml` bodies, websocket parameters, etc.) that would
-      # otherwise be silently dropped. Render remaining buckets by type name.
-      remaining_params = endpoint.params.reject { |p| HANDLED_PARAM_TYPES.includes?(p.request_type) }
-      remaining_params.group_by(&.request_type).each do |type, params|
-        append_field r_buffer, type, params.join(", ", &.name), :cyan
-      end
-
-      tags = baked[:tags].reject { |t| t == "unresolved" } # will handle unresolved directly in the logs
-      endpoint.tags.each do |tag|
-        tags << tag.name.to_s
-      end
+      # bake_endpoint owns this list. Parameter-level unresolved markers
+      # are already displayed on the relevant rows.
+      tags = baked[:tags]
+      tags.delete("unresolved")
+      endpoint.tags.each { |tag| tags << tag.name }
 
       # Deduped by name, the way `-f only-tag` already does it. `add_tag`
       # dedupes by (name, tagger), so one endpoint legitimately carries three
@@ -243,17 +214,17 @@ class OutputBuilderCommon < OutputBuilder
       # which prints names only, rendered them as "graphql-return
       # graphql-return graphql-return". 45 rows in the fixture tree repeated a
       # name they had nothing left to tell apart by.
-      tags = tags.uniq
+      tags.uniq!
 
       # Space-joined, unlike every other multi-value row above, which uses ", ".
       append_field r_buffer, "tags", tags.join(" "), :light_magenta unless tags.empty?
 
       # Show technology only if include_techs flag is set
-      if any_to_bool(@options["include_techs"]?) && endpoint.details.technology
+      if show_techs && endpoint.details.technology
         append_field r_buffer, "tech", endpoint.details.technology.to_s, :light_blue
       end
 
-      if any_to_bool(@options["include_path"]?)
+      if show_path
         details = endpoint.details
         # `code_paths` is a non-nilable Array(PathInfo), so the old
         # `code_paths && ...` truthiness half was always true (same fix as SARIF).
@@ -267,7 +238,7 @@ class OutputBuilderCommon < OutputBuilder
       end
 
       context = endpoint.ai_context
-      if any_to_bool(@options["ai_context"]?) && !context.nil?
+      if show_context && !context.nil?
         unless context.empty?
           selection = NoirAIContext.feature_selection_with_signal_evidence(
             ai_context_feature_filter,
@@ -295,7 +266,7 @@ class OutputBuilderCommon < OutputBuilder
             end
           end
         end
-      elsif any_to_bool(@options["include_callee"]?) && !endpoint.callees.empty?
+      elsif show_callees && !endpoint.callees.empty?
         # `format_noir_callee`, the same renderer the OpenAPI/Postman
         # descriptions use, so the location is spelled one way everywhere.
         # This row used to build its own `name (line N)` and drop
@@ -308,6 +279,27 @@ class OutputBuilderCommon < OutputBuilder
 
       ob_puts r_buffer.to_s
     end
+  end
+
+  # Collect only the rows the plain report needs. Query, path and JSON
+  # values already have their own representations in the baked result.
+  private def parameter_fields(params : Array(Param)) : Hash(String, Array(String))
+    fields = {} of String => Array(String)
+    params.each do |param|
+      type = param.request_type
+      next if type.in?("query", "path", "json")
+
+      text = param.name
+      if type.in?("header", "cookie", "form")
+        separator = type == "header" ? ": " : "="
+        text = "#{text}#{separator}#{param.value}" unless param.value.empty?
+        if type != "form" && param.tags.any? { |tag| tag.name == "unresolved" }
+          text += " [unresolved]"
+        end
+      end
+      (fields[type] ||= [] of String) << text
+    end
+    fields
   end
 
   # The badge to print after the endpoint line, or nil when the protocol adds

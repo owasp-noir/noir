@@ -1,6 +1,6 @@
 +++
 title = "추가 출력 형식"
-description = "일반 텍스트, only-* 필터, markdown-table, TOML, Postman 컬렉션 형식입니다."
+description = "일반 텍스트, only-* 필터, markdown-table, CSV, TSV, TOML, Postman 컬렉션 형식입니다."
 weight = 6
 sort_by = "weight"
 
@@ -125,6 +125,25 @@ noir scan . -f markdown-table
 | `GET /token` | http | `client_id (form)` `redirect_url (form)` `grant_type (form)`  |
 | `GET /socket` | ws | - |
 ```
+
+## CSV와 TSV
+
+스프레드시트로 가져올 때는 `-f csv`를, 셸에서 탭으로 열을 나눌 때는 `-f tsv`를 사용하세요. 두 형식 모두 결과가 없어도 헤더를 출력합니다.
+
+```bash
+noir scan . -f csv --include path --no-log -o report.csv
+noir scan . -f tsv --no-log | cut -f 1-3
+```
+
+열은 `record_type`, `method`, `url`, `protocol`, `params`, `tags`, `project`, `technology`, `source`, `rule_id`, `severity`, `message` 순서입니다. 해당하지 않는 셀은 비워 둡니다.
+
+- `endpoint` 행에는 파라미터 이름과 유형, 태그, 프로젝트, 대표 기술이 들어갑니다. `--include path`를 추가하면 `source`에 소스 파일 위치도 표시합니다.
+- `passive_result` 행에는 소스 위치, 규칙 ID, 심각도가 들어갑니다. `message`에는 규칙 이름을 표시합니다.
+- `error` 행에는 분석기 이름을 `technology`에, 오류 내용을 `message`에 표시합니다.
+
+파라미터 값과 규칙에 일치한 원문은 생략합니다. 전체 데이터가 필요하면 JSON을 사용하세요. CSV와 TSV는 스캔 보고서에서 사용할 수 있습니다. 변경 사항 비교에는 [diff 출력 형식](@/usage/more_features/diff/index.ko.md)을 참고하세요.
+
+구분자나 큰따옴표가 들어간 셀은 큰따옴표로 감싸고, 셀 안의 큰따옴표는 두 번 씁니다. 제어 문자는 `\xNN`으로 표시해 한 행이 한 줄을 차지합니다. 스프레드시트에서 수식으로 해석되는 것을 막기 위해 `=`, `+`, `-`, `@`로 시작하는 셀 앞에는 작은따옴표를 붙입니다. 앞에 공백이 있거나 전각 기호를 쓴 경우도 포함합니다.
 
 ## TOML
 

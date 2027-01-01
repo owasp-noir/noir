@@ -13,14 +13,23 @@ class OutputBuilderJsonl < OutputBuilder
   # each, so a degraded scan is visible in JSONL too. A clean scan writes
   # none, which keeps the stream unchanged for the common case.
   def print(endpoints : Array(Endpoint), passive_results : Array(PassiveScanResult) = [] of PassiveScanResult)
-    endpoints.each do |endpoint|
-      ob_puts endpoint.to_json
+    rows = report_rows(endpoints, passive_results)
+    return if rows.zero?
+
+    # start_document checks that the previous value is complete. Defer
+    # end_document (which flushes the IO) to keep small lines batched.
+    stream_document(rows: rows) { |io| write_lines(io, endpoints, passive_results) }
+  end
+
+  private def write_lines(io : IO, endpoints, passive_results)
+    json = JSON::Builder.new(io)
+    {endpoints, passive_results, analyzer_failures}.each do |records|
+      records.each do |record|
+        json.start_document
+        record.to_json(json)
+        io.puts
+      end
     end
-    passive_results.each do |result|
-      ob_puts result.to_json
-    end
-    analyzer_failures.each do |failure|
-      ob_puts failure.to_json
-    end
+    json.end_document
   end
 end
