@@ -1,6 +1,6 @@
 +++
 title = "추가 출력 형식"
-description = "일반 텍스트, only-* 필터, markdown-table, CSV, TSV, TOML, Postman 컬렉션 형식입니다."
+description = "일반 텍스트, only-* 필터, markdown-table, CSV, TSV, SQLite, JUnit XML, Markdown Summary, TOML, Postman 컬렉션 형식입니다."
 weight = 6
 sort_by = "weight"
 
@@ -144,6 +144,47 @@ noir scan . -f tsv --no-log | cut -f 1-3
 파라미터 값과 규칙에 일치한 원문은 생략합니다. 전체 데이터가 필요하면 JSON을 사용하세요. CSV와 TSV는 스캔 보고서에서 사용할 수 있습니다. 변경 사항 비교에는 [diff 출력 형식](@/usage/more_features/diff/index.ko.md)을 참고하세요.
 
 구분자나 큰따옴표가 들어간 셀은 큰따옴표로 감싸고, 셀 안의 큰따옴표는 두 번 씁니다. 제어 문자는 `\xNN`으로 표시해 한 행이 한 줄을 차지합니다. 스프레드시트에서 수식으로 해석되는 것을 막기 위해 `=`, `+`, `-`, `@`로 시작하는 셀 앞에는 작은따옴표를 붙입니다. 앞에 공백이 있거나 전각 기호를 쓴 경우도 포함합니다.
+
+## SQLite
+
+`-f sqlite -o report.db`로 스캔 결과를 SQL로 조회할 수 있는 파일에 저장합니다. 데이터베이스는 지정한 일반 파일에만 기록하며 표준 출력으로 보내지 않습니다. 다른 프로그램에서 파일을 열었다면 먼저 닫으세요. 저장에 성공하면 기존 파일을 교체합니다. 저널, WAL 또는 공유 메모리 파일이 남아 있으면 교체를 중단합니다.
+
+```bash
+noir scan . -f sqlite --include path -o report.db
+sqlite3 report.db 'SELECT method, count(*) FROM endpoints GROUP BY method ORDER BY method'
+```
+
+Noir는 하나의 트랜잭션으로 데이터베이스를 작성합니다. `sqlite3` 명령은 위 예제의 조회 단계에만 필요합니다. 스키마 버전은 `PRAGMA user_version`으로 확인할 수 있으며 현재 버전은 1입니다.
+
+| 테이블 | 열 |
+| --- | --- |
+| `endpoints` | `id`, `method`, `url`, `protocol`, `technology` |
+| `params` | `endpoint_id`, `position`, `name`, `param_type` |
+| `tags` | `endpoint_id`, `position`, `name` |
+| `projects` | `endpoint_id`, `name` |
+| `sources` | `endpoint_id`, `position`, `path`, `line`. `--include path`를 지정할 때만 채웁니다. |
+| `passive_results` | `id`, `rule_id`, `name`, `severity`, `file_path`, `line_number` |
+| `errors` | `id`, `tech`, `message` |
+
+하위 테이블은 `endpoint_id = endpoints.id`로 조인합니다. ID는 각 보고서 안에서만 유효합니다. `position`은 1부터 시작하며 이름이 같아도 항목의 순서를 보존합니다. 파라미터 값과 규칙에 일치한 원문은 생략합니다.
+
+## JUnit XML
+
+```bash
+noir scan . --no-log -f junit -o noir.xml
+```
+
+CI에서 `noir.xml`을 JUnit 테스트 보고서로 게시하세요. 패시브 스캔 결과는 건별로 규칙, 심각도, 소스 위치를 포함한 실패로 기록하고 분석기 오류는 각각 오류로 기록합니다. 둘 다 없으면 엔드포인트가 0개여도 스캔을 통과한 테스트 한 건으로 표시합니다. 엔드포인트 수는 `endpoints` 속성에서 확인할 수 있습니다. 이 형식을 선택해도 패시브 스캔이 자동으로 켜지거나 Noir의 종료 코드가 바뀌지 않습니다.
+
+## Markdown Summary
+
+```bash
+noir scan . --no-log -f markdown-summary >> "$GITHUB_STEP_SUMMARY"
+```
+
+GitHub Actions 단계에서 위 명령을 실행하면 작업 요약에 엔드포인트, 파라미터, 패시브 스캔 결과, 분석기 오류 건수를 추가합니다. 분석이 불완전하면 경고를 표시하고 메서드와 심각도별로 건수를 집계합니다. 알 수 없는 항목은 `Other` 한 행에 모아 프로젝트가 커져도 요약을 짧게 유지합니다. 개별 엔드포인트는 `-f markdown-table`로 확인하세요.
+
+SQLite, JUnit XML, Markdown Summary는 스캔 보고서용입니다. `--diff-path`와 `--diff-ref`를 사용할 때는 [비교 출력 형식](@/usage/more_features/diff/index.ko.md)을 선택하세요.
 
 ## TOML
 

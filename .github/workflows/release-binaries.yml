@@ -58,7 +58,7 @@ jobs:
           mkdir -p build
           # Use Crystal container to build static binary
           docker run --rm -v $(pwd):/noir -w /noir --entrypoint="" crystallang/crystal:1.22.0-alpine sh -c "
-            apk add --no-cache yaml-dev zstd-dev git curl &&
+            apk add --no-cache yaml-dev zstd-dev sqlite-static git curl &&
             shards install --production &&
             mkdir -p build &&
             crystal build src/noir.cr -o build/noir-${GITHUB_REF_SLUG}-linux-${ARCH} --release --no-debug --static

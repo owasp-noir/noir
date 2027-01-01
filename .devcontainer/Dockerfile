@@ -2,8 +2,8 @@
 # features (sshd for `gh codespace ssh`, for one) need.
 FROM crystallang/crystal:1.22.0
 
-# The Crystal image already has most of what the build links against; what
-# it lacks is libzstd-dev (and curl, for the step below).
+# Install the SQLite and Zstandard development libraries along with the
+# other native dependencies and curl for the step below.
 #
 # archive.ubuntu.com is not always reachable from cloud build hosts: the first
 # build of this image timed out on it from both a GitHub runner and a
@@ -14,7 +14,7 @@ RUN set -eu; \
     install() { \
       apt-get update -o Acquire::Retries=1 -o Acquire::http::Timeout=15 \
       && apt-get install -y --no-install-recommends \
-           libyaml-dev libzstd-dev zlib1g-dev pkg-config git curl ca-certificates; \
+           libyaml-dev libsqlite3-dev libzstd-dev zlib1g-dev pkg-config git curl ca-certificates; \
     }; \
     install || { \
       find /etc/apt -name '*.sources' -o -name 'sources.list' | xargs -r sed -i \

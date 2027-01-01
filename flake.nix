@@ -70,6 +70,7 @@
           # and kept honest by `just nix-check`, which CI runs.
           format = "shards";
           shardsFile = ./packaging/nix/shards.nix;
+          buildInputs = [ pkgs.sqlite ];
 
           # The flags every other official build uses (justfile `build-release`,
           # Dockerfile, snapcraft, release binaries). Without them the Nix build

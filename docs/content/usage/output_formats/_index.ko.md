@@ -15,6 +15,9 @@ sort_by = "weight"
 | 사용 사례 | 추천 형식 | 플래그 |
 |---|---|---|
 | 스크립트/도구 연동 | [JSON](json/) | `-f json` |
+| SQL로 로컬 보고서 조회 | [SQLite](more/#sqlite) | `-f sqlite -o report.db` |
+| CI 테스트 결과 게시 | [JUnit XML](more/#junit-xml) | `-f junit` |
+| CI 작업 요약 | [Markdown Summary](more/#markdown-summary) | `-f markdown-summary` |
 | CI/CD 보안 리포팅 | [SARIF](sarif/) | `-f sarif` |
 | API 문서 생성 | [OpenAPI](openapi/) | `-f oas3` |
 | 빠른 엔드포인트 테스트 | [cURL](curl/) / HTTPie / PowerShell | `-f curl` |
@@ -50,6 +53,10 @@ sort_by = "weight"
 | `json`, `jsonl` | JSON, JSON Lines | [JSON 및 JSONL](json/) |
 | `yaml` | YAML | [YAML](yaml/) |
 | `toml` | TOML | [기타](more/) |
+| `csv`, `tsv` | 쉼표 또는 탭으로 구분한 행 | [기타](more/) |
+| `sqlite` | SQLite 데이터베이스 파일 (`-o` 필수) | [기타](more/#sqlite) |
+| `junit` | JUnit XML 보고서 | [기타](more/#junit-xml) |
+| `markdown-summary` | 스캔 총계 및 항목별 집계 | [기타](more/#markdown-summary) |
 | `markdown-table` | 마크다운 테이블 | [기타](more/) |
 | `access-matrix` | 엔드포인트별 접근 가능한 호출자를 보여주는 마크다운 매트릭스 | [접근 매트릭스](access_matrix/) |
 | `sarif` | SARIF v2.1.0 | [SARIF](sarif/) |

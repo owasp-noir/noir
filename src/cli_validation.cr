@@ -392,6 +392,15 @@ module Noir::CliValidation
 
   def self.validate_output_path!(options : Hash(String, YAML::Any))
     output_path = options["output"].to_s
+    format = options["format"]?.to_s
+    if format == "sqlite" && (output_path.empty? || output_path == "-")
+      raise Error.new("SQLite output requires -o PATH")
+    end
+    # A plain-text diff would overwrite the database or leave a CI reader
+    # with a report it cannot parse.
+    if format.in?("sqlite", "junit", "markdown-summary") && (!options["diff"]?.to_s.empty? || !options["diff_ref"]?.to_s.empty?)
+      raise Error.new("Diff mode does not support -f #{format}")
+    end
     return if output_path.empty?
 
     if File.exists?(output_path) && File.directory?(output_path)

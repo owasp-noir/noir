@@ -59,6 +59,33 @@ describe Noir::CliValidation do
     options["concurrency"].as_i.should eq(2)
   end
 
+  it "requires a file path for SQLite output" do
+    options = create_test_options
+    options["format"] = YAML::Any.new("sqlite")
+    ["", "-"].each do |path|
+      options["output"] = YAML::Any.new(path)
+      expect_raises(Noir::CliValidation::Error, /requires -o/) do
+        Noir::CliValidation.validate_output_path!(options)
+      end
+    end
+    options["output"] = YAML::Any.new("report.db")
+    Noir::CliValidation.validate_output_path!(options)
+  end
+
+  it "does not replace a database or CI report with a plain text diff" do
+    %w[sqlite junit markdown-summary].each do |format|
+      %w[diff diff_ref].each do |key|
+        options = create_test_options
+        options["output"] = YAML::Any.new("report")
+        options["format"] = YAML::Any.new(format)
+        options[key] = YAML::Any.new("old")
+        expect_raises(Noir::CliValidation::Error, /Diff mode/) do
+          Noir::CliValidation.validate_output_path!(options)
+        end
+      end
+    end
+  end
+
   it "rejects output paths in missing directories" do
     options = create_test_options
     options["output"] = YAML::Any.new("/tmp/noir-missing-dir/out.txt")

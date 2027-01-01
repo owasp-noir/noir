@@ -48,6 +48,7 @@ parts:
       - libxml2-dev
       - libz-dev
       - libyaml-dev
+      - libsqlite3-dev
       - libpcre2-dev
       - libevent-dev
       - libgmp-dev
