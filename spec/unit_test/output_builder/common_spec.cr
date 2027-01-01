@@ -159,6 +159,30 @@ describe "OutputBuilderCommon" do
     output.should contain("priority_review: high [heuristic] (conf 90)")
   end
 
+  it "keeps the field and value order across mixed parameter types without mutating them" do
+    options = create_test_options
+    options["color"] = YAML::Any.new(false)
+    builder = OutputBuilderCommon.new(options)
+    builder.io = io = IO::Memory.new
+    header = Param.new("X-Name", "sample", "header")
+    header.add_tag(Tag.new("unresolved", "", "test"))
+    form = Param.new("name", "value", "form")
+    form.add_tag(Tag.new("unresolved", "", "test"))
+    entry = Endpoint.new("/items", "POST", [
+      Param.new("first", "", "file"), form, Param.new("lang", "ko", "cookie"),
+      Param.new("mode", "", "flag"), header, Param.new("other", "", "xml"),
+      Param.new("second", "", "file"), Param.new("X-Extra", "", "header"),
+    ])
+    original = entry.to_json
+    builder.print([entry])
+    io.to_s.lines.map(&.rstrip).should eq([
+      "", "POST /items", "  ○ headers:", "    ├── X-Name: sample [unresolved]", "    └── X-Extra",
+      "  ○ cookies:", "    └── lang=ko", "  ○ flags: mode", "  ○ body:", "    └── name=value",
+      "  ○ file: first, second", "  ○ xml: other",
+    ])
+    entry.to_json.should eq(original)
+  end
+
   it "renders multipart file params and other unhandled param types" do
     options = {
       "debug"          => YAML::Any.new(false),

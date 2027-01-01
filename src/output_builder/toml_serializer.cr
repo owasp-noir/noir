@@ -1,91 +1,111 @@
 require "json"
 
-# TOML emission shared by the `-f toml` builder and diff mode's `print_toml`.
-#
-# Both hand-roll TOML from the same `Endpoint#to_json` shape, and both had
-# their own copy of these three methods. The copies had already drifted: only
-# the `toml.cr` one quoted non-bare keys, so `diff.cr` would have emitted a key
-# containing a dot as a dotted table path and corrupted the document. That is
-# latent rather than live — every key in the endpoint JSON is bare-safe today —
-# but it is exactly the kind of divergence a shared module prevents, and a
-# change to one copy silently left the other behind.
+# Report and diff tables share the model's JSON field names, omissions and
+# serialization hooks. Read one record at a time, without a JSON::Any tree
+# or an intermediate TOML string for every nested value.
 module OutputBuilderTomlSerializer
-  # Use the JSON contract (including omitted fields and custom hooks), but
-  # keep only one record's JSON tree and TOML body alive at a time.
   private def write_toml_tables(io : IO, name : String, entries) : Nil
+    return if entries.empty?
+
+    buffer = IO::Memory.new
+    json = JSON::Builder.new(buffer)
     entries.each do |entry|
+      buffer.clear
+      json.document { entry.to_json(json) }
       io << "\n[[" << name << "]]\n"
-      io << generate_table_content(JSON.parse(entry.to_json).as_h)
+      write_table_content(io, JSON::PullParser.new(buffer.to_s))
     end
   end
 
-  # Renders the scalar/array/inline-table body of one TOML table.
-  private def generate_table_content(data : Hash(String, JSON::Any)) : String
-    String.build do |io|
-      data.each do |key, value|
-        io << toml_key(key) << " = " << toml_value(value) << '\n' unless value.raw.nil?
-      end
+  private def write_table_content(io : IO, pull : JSON::PullParser) : Nil
+    pull.read_object do |key|
+      next if pull.read_null?
+      write_toml_key(io, key)
+      write_toml_value(io, pull)
+      io << '\n'
     end
   end
 
   # TOML bare keys allow only [A-Za-z0-9_-]. A key with a dot, space, or
   # quote would otherwise be read as a dotted table path (config.file →
   # [config].file) and corrupt the document, so quote anything non-bare.
-  private def toml_key(key : String) : String
-    return key if key.matches?(/\A[A-Za-z0-9_-]+\z/)
-    %("#{toml_escape(key)}")
-  end
-
-  # TOML basic strings admit no raw control character: U+0000-U+0008,
-  # U+000A-U+001F and U+007F all have to be escaped, and only `\b \t \n \f
-  # \r` have a short form — everything else needs `\uXXXX`.
-  #
-  # The `gsub` chain this replaces covered exactly those five and left every
-  # other control byte raw, so a single ANSI escape in a route literal
-  # (`@app.route("/ctrl\e[31m")`), a NUL, or a DEL in a filename — which
-  # reaches the document through `code_paths` — emitted a TOML document no
-  # parser will read: `Illegal character '\x01'`. Chained `gsub` also walked
-  # the string seven times; this walks it once.
-  private def toml_escape(raw : String) : String
-    String.build do |io|
-      raw.each_char do |char|
-        case char
-        when '\\' then io << "\\\\"
-        when '"'  then io << "\\\""
-        when '\b' then io << "\\b"
-        when '\t' then io << "\\t"
-        when '\n' then io << "\\n"
-        when '\f' then io << "\\f"
-        when '\r' then io << "\\r"
-        else
-          if char.ord < 0x20 || char.ord == 0x7F
-            io << "\\u" << char.ord.to_s(16, upcase: true).rjust(4, '0')
-          else
-            io << char
-          end
-        end
-      end
+  private def bare_toml_key?(key : String) : Bool
+    key.each_byte do |byte|
+      return false unless byte.unsafe_chr.ascii_alphanumeric? || byte == '_'.ord || byte == '-'.ord
     end
+    !key.empty?
   end
 
-  private def toml_value(value : JSON::Any) : String
-    case raw = value.raw
-    when String
-      # TOML basic strings can't contain raw newlines/control chars — escape
-      # them so a multi-line snippet/description doesn't break the document.
-      %("#{toml_escape(raw)}")
-    when Int64, Float64
-      raw.to_s
-    when Bool
-      raw.to_s
-    when Nil
-      %("")
-    when Array
-      "[#{raw.map { |item| toml_value(item) }.join(", ")}]"
-    when Hash
-      "{ #{raw.map { |k, v| "#{toml_key(k)} = #{toml_value(v)}" }.join(", ")} }"
+  private def write_toml_key(io : IO, key : String) : Nil
+    if bare_toml_key?(key)
+      io << key
     else
-      %("#{raw}")
+      write_toml_string(io, key)
+    end
+    io << " = "
+  end
+
+  # Only ASCII bytes require escaping. Copy the spans between them intact,
+  # including any multibyte characters, without allocating substrings.
+  private def write_toml_string(io : IO, text : String) : Nil
+    io << '"'
+    bytes = text.to_slice
+    start = 0
+    bytes.each_with_index do |byte, i|
+      next if byte >= 0x20 && byte != 0x7f && byte != '\\'.ord && byte != '"'.ord
+      io.write(bytes[start...i]) if i > start
+      case byte
+      when '\\' then io << "\\\\"
+      when '"'  then io << "\\\""
+      when '\b' then io << "\\b"
+      when '\t' then io << "\\t"
+      when '\n' then io << "\\n"
+      when '\f' then io << "\\f"
+      when '\r' then io << "\\r"
+      else
+        io << "\\u" << byte.to_s(16, upcase: true).rjust(4, '0')
+      end
+      start = i + 1
+    end
+    io.write(bytes[start..]) if start < bytes.size
+    io << '"'
+  end
+
+  private def write_toml_value(io : IO, pull : JSON::PullParser) : Nil
+    case pull.kind
+    when .string?
+      write_toml_string(io, pull.read_string)
+    when .int?
+      io << pull.read_int
+    when .float?
+      io << pull.read_float
+    when .bool?
+      io << pull.read_bool
+    when .null?
+      # Top-level null fields are omitted. Inside containers keep their slot.
+      pull.read_null
+      io << %("")
+    when .begin_array?
+      io << '['
+      first = true
+      pull.read_array do
+        io << ", " unless first
+        first = false
+        write_toml_value(io, pull)
+      end
+      io << ']'
+    when .begin_object?
+      io << "{ "
+      first = true
+      pull.read_object do |key|
+        io << ", " unless first
+        first = false
+        write_toml_key(io, key)
+        write_toml_value(io, pull)
+      end
+      io << " }"
+    else
+      raise "Expected a TOML value, got #{pull.kind}"
     end
   end
 end

@@ -139,14 +139,15 @@ class OutputBuilderHtml < OutputBuilder
       ob_puts build_table_head
       ob_puts %(<div class="visually-hidden" id="copy-status" aria-live="polite"></div>)
 
+      show_status = any_to_bool(@options["status_codes"]?) || !@options["exclude_codes"]?.to_s.empty?
       if groups.empty?
-        endpoints.each_with_index { |endpoint, index| ob_puts build_endpoint_card(endpoint, index) }
+        endpoints.each_with_index { |endpoint, index| ob_puts build_endpoint_card(endpoint, index, show_status) }
       else
         index = 0
         groups.each do |key, members|
           ob_puts build_group_header(key, members.size)
           members.each do |position|
-            ob_puts build_endpoint_card(endpoints[position], index)
+            ob_puts build_endpoint_card(endpoints[position], index, show_status)
             index += 1
           end
           ob_puts "</div>\n</div>"
@@ -212,32 +213,43 @@ class OutputBuilderHtml < OutputBuilder
     end
   end
 
-  private def build_endpoint_card(endpoint : Endpoint, index : Int32) : String
+  private def build_endpoint_card(endpoint : Endpoint, index : Int32, show_status : Bool) : String
     baked = bake_endpoint(endpoint.url, endpoint.params)
-    method_class = get_method_class(endpoint.method)
+    method = endpoint.method.upcase
+    method_class = METHOD_CLASSES[method]? || "method-default"
     has_body = !endpoint.params.empty? || !endpoint.details.code_paths.empty?
     search_text = endpoint_search_text(endpoint, baked[:url])
-    body_id = "ep-body-#{index}"
+    url = HTML.escape(baked[:url])
     curl = curl_attribute_for(endpoint, baked)
 
-    show_status = any_to_bool(@options["status_codes"]?) || !@options["exclude_codes"]?.to_s.empty?
-
-    String.build do |html|
-      html << "<div class=\"card\" data-endpoint data-method=\"#{HTML.escape(endpoint.method.upcase)}\" data-text=\"#{HTML.escape(search_text)}\" data-url=\"#{HTML.escape(baked[:url])}\""
-      html << " data-curl=\"#{HTML.escape(curl)}\"" if curl
+    # The fixed markup alone fills about 1 KiB. Leave room for the
+    # parameter table on cards that have a body.
+    String.build(has_body ? 3072 : 1536) do |html|
+      html << %(<div class="card" data-endpoint data-method=")
+      HTML.escape(method, html)
+      html << %(" data-text=")
+      HTML.escape(search_text, html)
+      html << %(" data-url=") << url << '"'
+      if curl
+        html << %( data-curl=")
+        HTML.escape(curl, html)
+        html << '"'
+      end
       html << ">\n"
       html << "<div class=\"card-header\">\n"
 
       if has_body
-        html << "<button type=\"button\" class=\"card-toggle\" data-action=\"toggle-card\" aria-expanded=\"true\" aria-controls=\"#{body_id}\">\n"
+        html << "<button type=\"button\" class=\"card-toggle\" data-action=\"toggle-card\" aria-expanded=\"true\" aria-controls=\"ep-body-#{index}\">\n"
         html << "<span class=\"chevron\" aria-hidden=\"true\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"square\"><path d=\"M6 9l6 6 6-6\"></path></svg></span>\n"
       else
         html << "<div class=\"card-toggle\">\n"
         html << "<span class=\"chevron-spacer\" aria-hidden=\"true\"></span>\n"
       end
 
-      html << "<span class=\"method-badge #{method_class}\">#{HTML.escape(endpoint.method)}</span>\n"
-      html << "<span class=\"url\">#{HTML.escape(baked[:url])}</span>\n"
+      html << %(<span class="method-badge ) << method_class << %(">)
+      HTML.escape(endpoint.method, html)
+      html << "</span>\n"
+      html << %(<span class="url">) << url << "</span>\n"
 
       if show_status || endpoint.protocol != "http" || !endpoint.tags.empty? || !endpoint.params.empty?
         html << "<span class=\"card-details\">\n"
@@ -276,7 +288,7 @@ class OutputBuilderHtml < OutputBuilder
       html << "</div>\n"
 
       if has_body
-        html << "<div class=\"card-collapse\" id=\"#{body_id}\"><div class=\"card-pane\"><div class=\"card-body\">\n"
+        html << "<div class=\"card-collapse\" id=\"ep-body-#{index}\"><div class=\"card-pane\"><div class=\"card-body\">\n"
 
         if !endpoint.params.empty?
           html << "<table class=\"params-table\">\n"
@@ -284,12 +296,14 @@ class OutputBuilderHtml < OutputBuilder
           html << "<tbody>\n"
 
           endpoint.params.each do |param|
-            param_class = get_param_class(param.param_type)
-            html << "<tr>\n"
-            html << "<td>#{HTML.escape(param.name)}</td>\n"
-            html << "<td><span class=\"param-type #{param_class}\">#{HTML.escape(param.param_type)}</span></td>\n"
-            html << "<td>#{HTML.escape(param.value)}</td>\n"
-            html << "</tr>\n"
+            param_class = PARAM_CLASSES[param.param_type]? || ""
+            html << "<tr>\n<td>"
+            HTML.escape(param.name, html)
+            html << "</td>\n<td><span class=\"param-type " << param_class << "\">"
+            HTML.escape(param.param_type, html)
+            html << "</span></td>\n<td>"
+            HTML.escape(param.value, html)
+            html << "</td>\n</tr>\n"
           end
 
           html << "</tbody>\n"
@@ -299,11 +313,10 @@ class OutputBuilderHtml < OutputBuilder
         if !endpoint.details.code_paths.empty?
           html << "<div style=\"margin-top: 0.5rem;\">\n"
           endpoint.details.code_paths.each do |code_path|
-            if code_path.line.nil?
-              html << "<p class=\"code-path\"><span class=\"marker\">&rarr;</span> #{HTML.escape(code_path.path)}</p>\n"
-            else
-              html << "<p class=\"code-path\"><span class=\"marker\">&rarr;</span> #{HTML.escape(code_path.path)} (line #{code_path.line})</p>\n"
-            end
+            html << %(<p class="code-path"><span class="marker">&rarr;</span> )
+            HTML.escape(code_path.path, html)
+            html << " (line " << code_path.line << ')' if code_path.line
+            html << "</p>\n"
           end
           html << "</div>\n"
         end
@@ -346,10 +359,11 @@ class OutputBuilderHtml < OutputBuilder
   end
 
   private def build_passive_result_card(result : PassiveScanResult) : String
-    severity_class = get_severity_class(result.info.severity)
+    severity = result.info.severity.downcase
+    severity_class = SEVERITY_CLASSES[severity]? || "severity-info"
 
     String.build do |html|
-      html << "<div class=\"card passive-card\" data-passive data-severity=\"#{HTML.escape(result.info.severity.downcase)}\">\n"
+      html << "<div class=\"card passive-card\" data-passive data-severity=\"#{HTML.escape(severity)}\">\n"
       html << "<div class=\"card-header\">\n"
       html << "<span class=\"method-badge #{severity_class}\">#{HTML.escape(result.info.severity.upcase)}</span>\n"
       html << "<span>#{HTML.escape(result.info.name)}</span>\n"
@@ -404,20 +418,25 @@ class OutputBuilderHtml < OutputBuilder
   # Bucket key for the path-grouped endpoint list: authority plus first path
   # segment for absolute URLs, "/" plus first segment for relative paths.
   private def endpoint_group_key(endpoint : Endpoint) : String
-    path = endpoint.url.split('?', 2)[0]
+    path = endpoint.url.partition('?')[0]
 
     if match = path.match(%r{\A([a-z][a-z0-9+.\-]*://[^/]*)(/.*)?}i)
       head = match[1]
-      first = match[2]?.try(&.split('/').reject(&.empty?).first?)
+      first = match[2]?.try { |tail| first_segment(tail) }
       first ? "#{head}/#{first}" : head
     elsif path.starts_with?("//")
       authority, _, tail = path[2..].partition('/')
-      first = tail.split('/').reject(&.empty?).first?
+      first = first_segment(tail)
       first ? "//#{authority}/#{first}" : "//#{authority}"
     else
-      first = path.split('/').reject(&.empty?).first?
+      first = first_segment(path)
       first ? "/#{first}" : "/"
     end
+  end
+
+  private def first_segment(path : String) : String?
+    path.split('/') { |part| return part unless part.empty? }
+    nil
   end
 
   # Ordered grouping that preserves within-group input order. Roots and
@@ -461,23 +480,9 @@ class OutputBuilderHtml < OutputBuilder
     end
   end
 
-  METHOD_CLASSES   = Set{"GET", "POST", "PUT", "PATCH", "DELETE", "QUERY"}
-  PARAM_CLASSES    = Set{"query", "json", "form", "header", "cookie", "path"}
-  SEVERITY_CLASSES = Set{"critical", "high", "medium", "low"}
-
-  private def get_method_class(method : String) : String
-    method = method.upcase
-    METHOD_CLASSES.includes?(method) ? "method-#{method.downcase}" : "method-default"
-  end
-
-  private def get_param_class(param_type : String) : String
-    PARAM_CLASSES.includes?(param_type) ? "param-#{param_type}" : ""
-  end
-
-  private def get_severity_class(severity : String) : String
-    severity = severity.downcase
-    SEVERITY_CLASSES.includes?(severity) ? "severity-#{severity}" : "severity-info"
-  end
+  private METHOD_CLASSES   = %w[GET POST PUT PATCH DELETE QUERY].to_h { |verb| {verb, "method-#{verb.downcase}"} }
+  private PARAM_CLASSES    = %w[query json form header cookie path].to_h { |kind| {kind, "param-#{kind}"} }
+  private SEVERITY_CLASSES = %w[critical high medium low].to_h { |level| {level, "severity-#{level}"} }
 
   private def get_status_class(status_code : Int32?) : String
     return "status-error" if status_code.nil?

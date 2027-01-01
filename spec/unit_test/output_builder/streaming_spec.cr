@@ -2,9 +2,12 @@ require "../../spec_helper"
 require "../../../src/output_builder/diff"
 require "../../../src/output_builder/html"
 require "../../../src/output_builder/json"
+require "../../../src/output_builder/jsonl"
+require "../../../src/output_builder/markdown_table"
 require "../../../src/output_builder/postman"
 require "../../../src/output_builder/sarif"
 require "../../../src/output_builder/toml"
+require "../../../src/output_builder/yaml"
 require "toml"
 
 private class ReportSink < IO::Memory
@@ -28,6 +31,7 @@ end
 private def check_report_writes(builder, entries)
   builder.io = sink = ReportSink.new
   builder.print(entries)
+  sink.writes.should be < entries.size
   sink.largest_write.should be <= IO::DEFAULT_BUFFER_SIZE
   sink.to_s.should end_with("\n")
   sink.to_s.should_not end_with("\n\n")
@@ -52,9 +56,54 @@ describe "Streaming reports" do
   it "writes many small records in batches and preserves the final newline" do
     entries = Array.new(512) { |i| Endpoint.new("/café/#{i}", "GET") }
     options = create_test_options
+    check_report_writes(OutputBuilderMarkdownTable.new(options), entries)
     check_report_writes(OutputBuilderJson.new(options), entries)
+    check_report_writes(OutputBuilderJsonl.new(options), entries)
+    check_report_writes(OutputBuilderYaml.new(options), entries)
     check_report_writes(OutputBuilderToml.new(options), entries)
     check_report_writes(OutputBuilderSarif.new(options), entries)
+  end
+
+  it "keeps JSONL record boundaries and order in the file after stdout breaks" do
+    output = File.tempname("noir-jsonl")
+    begin
+      options = create_test_options
+      options["output"] = YAML::Any.new(output)
+      builder = OutputBuilderJsonl.new(options)
+      builder.io = sink = ReportSink.new(Errno::EPIPE)
+      builder.print([] of Endpoint)
+      sink.writes.should eq(0)
+      File.exists?(output).should be_false
+
+      entries = Array.new(512) { |i| Endpoint.new("/한글/\n\e[2J/#{i}", "GET") }
+      rule = PassiveScan.new(YAML.parse("id: example"))
+      result = PassiveScanResult.new(rule, "test.cr", 7, "a\nb")
+      failure = AnalyzerFailure.new("test", "message\nwith lines")
+      builder.analyzer_failures = [failure]
+      builder.print(entries, [result])
+      sink.writes.should eq(2)
+      saved = File.read(output)
+      saved.should eq(entries.join("\n", &.to_json) + "\n#{result.to_json}\n#{failure.to_json}\n")
+    ensure
+      NoirOutputFiles.reset
+      File.delete?(output)
+    end
+  end
+
+  it "preserves YAML aliases and the final newline in reports and diffs" do
+    entry = Endpoint.new("/café/\e[2J", "GET")
+    entries = [entry, entry]
+    builder = OutputBuilderYaml.new(create_test_options)
+    builder.io = sink = IO::Memory.new
+    builder.print(entries)
+    sink.to_s.should eq({"endpoints" => entries, "passive_results" => [] of PassiveScanResult, "errors" => [] of AnalyzerFailure}.to_yaml)
+    sink.to_s.should_not contain('\e')
+
+    diff = OutputBuilderDiff.new(create_test_options)
+    diff.io = sink = IO::Memory.new
+    result = diff.diff(entries, [] of Endpoint)
+    diff.print_yaml(result)
+    sink.to_s.should eq(result.merge(errors: diff.analyzer_failures).to_yaml)
   end
 
   it "streams HTML cards in group order without buffering the section" do

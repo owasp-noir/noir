@@ -97,7 +97,17 @@ class OutputBuilder
   ANSI_ESCAPE = /\e\[[0-?]*[ -\/]*[@-~]|\e\][^\a\e]*(?:\a|\e\\)|\e[ -\/]*[0-~]/
 
   private def report_projects(endpoint : Endpoint) : String
-    endpoint.details.origin_projects.reject { |project| project == "." }.sort!.join(", ")
+    details = endpoint.details
+    if details.origins.empty?
+      return details.project == "." ? "" : details.project
+    end
+
+    projects = details.origin_projects
+    projects.delete(".")
+    return "" if projects.empty?
+    return projects.first if projects.size == 1
+
+    projects.sort!.join(", ")
   end
 
   private def project_suffix(endpoint : Endpoint) : String
@@ -212,19 +222,24 @@ class OutputBuilder
     end
   end
 
-  # Only for serializers that escape control characters themselves (JSON
-  # and TOML). A chunk can split a character, so copy the bytes verbatim.
-  protected def stream_document(& : IO ->) : Nil
+  # Only for formats that escape terminal controls before writing. A chunk
+  # can split a character, so copy the bytes verbatim.
+  protected def stream_document(*, rows : Int32? = nil, & : IO ->) : Nil
     stream = ReportStream.new do |bytes|
       write_stdout(&.write(bytes))
       write_file(&.write(bytes))
+    end
+    # A typical structured row fits in 512 bytes. Use this as a sizing
+    # hint only. Longer rows spill into further writes as usual.
+    if rows
+      stream.buffer_size = rows.clamp(1, IO::DEFAULT_BUFFER_SIZE // 512) * 512
     end
     yield stream
     stream.flush
   end
 
-  protected def print_json_document(document, *, pretty : Bool = false) : Nil
-    stream_document do |io|
+  protected def print_json_document(document, *, pretty : Bool = false, rows : Int32? = nil) : Nil
+    stream_document(rows: rows) do |io|
       pretty ? document.to_pretty_json(io) : document.to_json(io)
       io.puts
     end
@@ -292,12 +307,16 @@ class OutputBuilder
     print(endpoints)
   end
 
+  protected def report_rows(endpoints, passive_results) : Int32
+    endpoints.size + passive_results.size + analyzer_failures.size
+  end
+
   # The top-level document the structured formats (json/yaml/toml) serialize.
   protected def report_document(endpoints : Array(Endpoint), passive_results : Array(PassiveScanResult))
     {
-      "endpoints"       => endpoints,
-      "passive_results" => passive_results,
-      "errors"          => analyzer_failures,
+      endpoints:       endpoints,
+      passive_results: passive_results,
+      errors:          analyzer_failures,
     }
   end
 

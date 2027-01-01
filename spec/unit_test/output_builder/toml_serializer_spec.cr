@@ -6,7 +6,7 @@ private class TomlTableExample
   include OutputBuilderTomlSerializer
 
   def render(input : String) : String
-    generate_table_content(JSON.parse(input).as_h)
+    String.build { |io| write_table_content(io, JSON::PullParser.new(input)) }
   end
 end
 
@@ -39,5 +39,21 @@ describe OutputBuilderTomlSerializer do
     outer = TOML.parse(output)["outer"].as_h
     outer["x.y"].as_i.should eq(42)
     outer.has_key?("x").should be_false
+  end
+
+  it "omits outer nulls and keeps nested nulls, scalars and empty collections in order" do
+    output = TomlTableExample.new.render(%({"skip":null,"items":[null,1,-2.25,false,[],{"empty":null}],"obj":{}}))
+    output.should eq(%(items = ["", 1, -2.25, false, [], { empty = "" }]\nobj = {  }\n))
+  end
+
+  it "round trips quoted keys and multibyte strings around control bytes" do
+    key = "é.한글\"\\"
+    value = "전\0\b\t\n\f\r\e\"\\\u007f후"
+    output = TomlTableExample.new.render({key => value, "" => "ok"}.to_json)
+    output.should contain("\\u001B")
+    output.should contain("\\u007F")
+    parsed = TOML.parse(output)
+    parsed[key].as_s.should eq(value)
+    parsed[""].as_s.should eq("ok")
   end
 end

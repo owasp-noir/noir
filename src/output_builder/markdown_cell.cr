@@ -11,12 +11,28 @@ module OutputBuilderMarkdownCell
   # or ends with a backtick is padded with a space, which CommonMark strips
   # exactly one of, so the backtick survives as content.
   private def markdown_code_span(content : String) : String
-    longest = content.scan(/`+/).max_of?(&.[0].size) || 0
-    return "`#{content}`" if longest.zero?
+    String.build { |io| write_code_span(io, content) }
+  end
+
+  private def write_code_span(io : IO, content : String) : Nil
+    unless content.includes?('`')
+      io << '`' << content << '`'
+      return
+    end
+
+    longest = run = 0
+    content.each_byte do |byte|
+      if byte == '`'.ord
+        run += 1
+        longest = Math.max(longest, run)
+      else
+        run = 0
+      end
+    end
 
     fence = "`" * (longest + 1)
     pad = content.starts_with?('`') || content.ends_with?('`') ? " " : ""
-    "#{fence}#{pad}#{content}#{pad}#{fence}"
+    io << fence << pad << content << pad << fence
   end
 
   # Cells rendered as inline text rather than inside a code span (the
@@ -25,10 +41,15 @@ module OutputBuilderMarkdownCell
   # of its own, and a value like `[Approve](https://evil.example/login)`
   # rendered in a PR comment as a link (`![x](…)` as an embedded image), so
   # inline-syntax characters are backslash-escaped — which only works outside
-  # a code span, hence the split from `sanitize_markdown_cell`. With `[`/`]`
+  # a code span, hence the separate escape maps. With `[`/`]`
   # escaped no link or image can open, so `(`, `)` and `!` stay as they are.
   private def sanitize_text_cell(content : String) : String
-    sanitize_markdown_cell(content).gsub(/[`\[\]*_~]/) { |char| "\\#{char}" }
+    content.each_char do |char|
+      if TEXT_ESCAPES.has_key?(char) || ControlChars.control?(char)
+        return ControlChars.escape(content.gsub(TEXT_ESCAPES))
+      end
+    end
+    content
   end
 
   # Sanitizer for content rendered inside code spans. CommonMark does not
@@ -37,23 +58,18 @@ module OutputBuilderMarkdownCell
   # delimiters (`|`) and line breaks (`\r`, `\n`) are escaped/normalized.
   #
   # Any other control character is shown as `\xNN` (`ControlChars`), here
-  # and in `sanitize_markdown_cell`: the table is printed to a terminal as
+  # and in `sanitize_text_cell`: the table is printed to a terminal as
   # often as it is pasted into a PR.
   private def sanitize_code_span_cell(content : String) : String
-    ControlChars.escape(content.to_s
-      .gsub('|', "\\|") # Escape pipes
-      .gsub("\r", "")   # Remove carriage returns
-      .gsub("\n", " ")) # Replace newlines with space
+    return content unless content.includes?('|') || ControlChars.may_contain?(content)
+
+    ControlChars.escape(content.gsub(CODE_ESCAPES))
   end
 
-  private def sanitize_markdown_cell(content : String) : String
-    ControlChars.escape(content.to_s
-      .gsub('\\', "\\\\") # Escape backslashes first
-      .gsub('|', "\\|")   # Escape pipes
-      .gsub('&', "&amp;") # Escape & before < and >
-      .gsub('<', "&lt;")  # Escape HTML start tag
-      .gsub('>', "&gt;")  # Escape HTML end tag
-      .gsub("\r", "")     # Remove carriage returns
-      .gsub("\n", " "))   # Replace newlines with space
-  end
+  private CODE_ESCAPES = {'|' => "\\|", '\r' => "", '\n' => " "}
+
+  private TEXT_ESCAPES = CODE_ESCAPES.merge({
+    '\\' => "\\\\", '&' => "&amp;", '<' => "&lt;", '>' => "&gt;",
+    '`' => "\\`", '[' => "\\[", ']' => "\\]", '*' => "\\*", '_' => "\\_", '~' => "\\~",
+  })
 end
