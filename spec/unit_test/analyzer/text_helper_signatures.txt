@@ -96,16 +96,16 @@ src/miniparsers/cpp_callee_extractor.cr: def find_matching_delimiter(source : St
 src/miniparsers/crystal_lexer.cr: def strip_comment(line : String) : String
 
 # csharp (12 / 7 / 4)
-# The masking lexer understands chars, verbatim, interpolated and fenced raw strings plus // and block comments. Several matchers consume previously masked text. The parameter splitter protects double quotes and counts angle brackets. Razor has a separate comment grammar.
+# The lexer tracks nested interpolations in regular, verbatim and raw strings. The declaration parser splits masked arguments and distinguishes generic lists from comparisons. Razor has a separate comment grammar.
 # Mask
 src/analyzer/analyzers/csharp/razor.cr: private def strip_comments(source : String) : String
 src/minilexers/csharp_lexer.cr: private def scan
 src/minilexers/csharp_lexer.cr: private def mask_line_comment(start : Int32, record_span : Bool = true) : Int32
 src/minilexers/csharp_lexer.cr: private def mask_block_comment(start : Int32, record_span : Bool = true) : Int32
 src/minilexers/csharp_lexer.cr: private def mask_char_literal(start : Int32, record_span : Bool = true) : Int32
-src/minilexers/csharp_lexer.cr: private def mask_string(start : Int32, quote_pos : Int32, verbatim : Bool, interpolated : Bool) : Int32
-src/minilexers/csharp_lexer.cr: private def mask_raw_string(start : Int32, quote_pos : Int32, fence : Int32) : Int32
-src/minilexers/csharp_lexer.cr: private def mask_nested_hole_string(quote_pos : Int32) : Int32
+src/minilexers/csharp_lexer.cr: private def string_opener(start : Int32) : Tuple(Int32, Literal?)
+src/minilexers/csharp_lexer.cr: private def mask_string(start : Int32) : Int32
+src/minilexers/csharp_lexer.cr: private def mask_string_text(i : Int32, literal : Literal) : Tuple(Int32, Bool)
 src/minilexers/csharp_lexer.cr: def masked_lines : Array(String)
 src/minilexers/csharp_lexer.cr: def masked_source : String
 src/miniparsers/csharp_callee_extractor.cr: private def strip_line_comment(line : String) : String
@@ -120,7 +120,7 @@ src/miniparsers/csharp_decl_parser.cr: private def matching_angle(open : Int32, 
 src/tagger/framework_taggers/csharp/aspnet_auth.cr: private def closing_brace(text : String, open : Int32) : Int32?
 # Split
 src/analyzer/analyzers/csharp/common.cr: protected def split_csharp_parameters(param_list : String) : Array(String)
-src/miniparsers/csharp_decl_parser.cr: private def split_top(open : Int32, close : Int32, angles : Bool = false) : Array(Tuple(Int32, Int32))
+src/miniparsers/csharp_decl_parser.cr: private def split_top(open : Int32, close : Int32, *, parameters : Bool = false) : Array(Tuple(Int32, Int32))
 src/tagger/framework_taggers/csharp/aspnet_auth.cr: private def top_level_statements(body : String) : Array(String)
 src/tagger/framework_taggers/csharp/aspnet_auth.cr: private def split_top(condition : String, operator : String) : Array(String)
 

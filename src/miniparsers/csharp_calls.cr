@@ -44,7 +44,7 @@ module Noir
         end
         next unless @m[open]? == '('
         close = matching(open, stop) || next
-        args = parse_args(open + 1, close, angles: true)
+        args = parse_args(open + 1, close)
         before = start - 1
         while before >= 0 && @m[before].whitespace?
           before -= 1

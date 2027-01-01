@@ -822,10 +822,44 @@ module Noir
         nil, nil, nil, finish, value, body.try { |(open, close)| text(open, close + 1) })
     end
 
-    # Splits `open+1...close` at the commas outside every bracket, as
-    # `{start, end}` offsets.
-    private def split_top(open : Int32, close : Int32, angles : Bool = false) : Array(Tuple(Int32, Int32))
+    # A type argument list can be separated from its name by trivia. In
+    # expressions, the token after '>' distinguishes F<A, B>(x) from
+    # two comparisons such as x < a, b > y. A parameter type can also
+    # be followed by its identifier.
+    private def generic_start?(at : Int32, from : Int32, stop : Int32) : Bool
+      before = at - 1
+      while before >= from && @m[before].whitespace?
+        before -= 1
+      end
+      return false unless before >= from && ident_char?(@m[before])
+      while before > from && ident_char?(@m[before - 1])
+        before -= 1
+      end
+      return false unless ident_start?(@m[before])
+      after = skip_ws(at + 1, stop)
+      after < stop && (ident_start?(@m[after]) || @m[after] == '(')
+    end
+
+    private def generic_end?(at : Int32, stop : Int32, parameters : Bool, first : Tuple(Int32, Int32)) : Bool
+      after = skip_ws(at + 1, stop)
+      return true if after == stop
+      char = @m[after]
+      if ident_start?(char)
+        # Calls can declare variables in out arguments and is patterns.
+        return parameters || masked_text(first[0], first[1]).matches?(/\b(?:out|is)\s/)
+      end
+      # For nested lists ending in >>, the outer closer confirms both
+      # lists. Accepting the first one here would also accept a shift.
+      char.in?('(', '[', '{', ',', '.', '?', ':', '&', '|', '^') ||
+        (char.in?('=', '!') && @m[after + 1]? == '=')
+    end
+
+    # Split at top-level commas. Keep tentative splits until a matching
+    # '>' confirms a generic list. Unmatched '<' operators never require
+    # rescanning the rest of the arguments.
+    private def split_top(open : Int32, close : Int32, *, parameters : Bool = false) : Array(Tuple(Int32, Int32))
       parts = [] of Tuple(Int32, Int32)
+      angles = nil.as(Array(Int32)?)
       depth = 0
       start = open
       i = open
@@ -835,9 +869,18 @@ module Noir
         when '(', '[', '{' then depth += 1
         when ')', ']', '}' then depth -= 1 if depth > 0
         when '<'
-          depth += 1 if angles && i > 0 && ident_char?(@m[i - 1])
+          if depth == 0 && generic_start?(i, start, close)
+            (angles ||= [] of Int32) << parts.size
+          end
         when '>'
-          depth -= 1 if angles && depth > 0 && !(@m[i - 1]? == '=')
+          if depth == 0 && (saved = angles.try(&.pop?)) && saved < parts.size &&
+             generic_end?(i, close, parameters, parts[saved])
+            while parts.size > saved
+              start = parts.pop[0]
+            end
+          end
+        when '=', ';', '+', '-', '/', '&', '|', '!'
+          angles.try(&.clear) if depth == 0
         when ','
           if depth == 0
             parts << {start, i}
@@ -853,8 +896,8 @@ module Noir
     NAMED_ARG_RE    = /\A\s*@?([A-Za-z_]\w*)\s*:(?!:)/
     PROPERTY_ARG_RE = /\A\s*@?([A-Za-z_]\w*)\s*=(?![=>])/
 
-    private def parse_args(open : Int32, close : Int32, angles : Bool = false) : Array(Arg)
-      split_top(open, close, angles).map do |(from, to)|
+    private def parse_args(open : Int32, close : Int32) : Array(Arg)
+      split_top(open, close).map do |(from, to)|
         masked = masked_text(from, to)
         source = text(from, to)
         if m = masked.match(NAMED_ARG_RE)
@@ -903,7 +946,7 @@ module Noir
     end
 
     private def parse_params(start : Int32, close : Int32) : Array(Parameter)
-      split_top(start, close, angles: true).compact_map do |(from, to)|
+      split_top(start, close, parameters: true).compact_map do |(from, to)|
         i = skip_ws(from, to)
         attrs = [] of Attribute
         while i < to && @m[i] == '['

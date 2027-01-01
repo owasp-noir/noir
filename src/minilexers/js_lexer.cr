@@ -21,7 +21,7 @@ module Noir
     @chars : Bytes | Array(Char)
     @size : Int32
     @ascii_source : String?
-    @position : Int32 = 0
+    @position : Int32 = -1
     @current_char : Char = '\0'
     @tokens : Array(JSToken) = [] of JSToken
     # End of the line on which a regex scan last failed; every '/' before
@@ -38,7 +38,6 @@ module Noir
       else
         @chars = source.chars
       end
-      @current_char = @size > 0 ? char_at(0) : '\0'
     end
 
     private def char_at(index : Int32) : Char
@@ -47,10 +46,15 @@ module Noir
     end
 
     def tokenize : Array(JSToken)
-      @tokens.clear
+      # A caller may still hold the previous result. Rewind without
+      # clearing that array or allocating a second one on the first pass.
+      @tokens = [] of JSToken if @position >= 0
+      @position = 0
+      @current_char = @size > 0 ? char_at(0) : '\0'
       @regex_floor = 0
 
-      while @current_char != '\0'
+      # NUL can occur in source text, including comments and literals.
+      while @position < @size
         case @current_char
         when .whitespace?
           skip_whitespace
@@ -164,7 +168,7 @@ module Noir
     end
 
     private def skip_whitespace
-      while @current_char.whitespace? && @current_char != '\0'
+      while @current_char.whitespace?
         advance
       end
     end
@@ -175,7 +179,7 @@ module Noir
       advance
 
       # Skip until end of line or end of file
-      until @current_char.in?('\n', '\r', '\u2028', '\u2029', '\0')
+      while @position < @size && !@current_char.in?('\n', '\r', '\u2028', '\u2029')
         advance
       end
     end
@@ -186,12 +190,12 @@ module Noir
       advance
 
       # Skip until */ or end of file
-      while !(@current_char == '*' && peek == '/') && @current_char != '\0'
+      while @position < @size && !(@current_char == '*' && peek == '/')
         advance
       end
 
       # Skip the */
-      if @current_char != '\0'
+      if @position < @size
         advance
         advance
       end
@@ -216,7 +220,7 @@ module Noir
       advance
       needs_decode = false
       string_value = String.build do |io|
-        while @current_char != quote_char && @current_char != '\0' && @current_char != '\n' && @current_char != '\r'
+        while @position < @size && @current_char != quote_char && @current_char != '\n' && @current_char != '\r'
           if @current_char == '\\'
             escaped = peek
             if escaped == quote_char || escaped == '\\'
