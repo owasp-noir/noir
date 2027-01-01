@@ -5,7 +5,7 @@
 #
 # Usage:
 #   crystal run scripts/check_i18n_docs.cr -- [options]
-#   just docs-i18n-check
+#   ruto docs-i18n-check
 #
 # Examples:
 #   crystal run scripts/check_i18n_docs.cr -- -l ko,ja
@@ -254,7 +254,7 @@ if show_help
   puts "  crystal run scripts/check_i18n_docs.cr -- -l ko,ja"
   puts "  crystal run scripts/check_i18n_docs.cr -- -l ko -l ja -b docs/content"
   puts "  NOIR_I18N_LANGS=ko,ja crystal run scripts/check_i18n_docs.cr"
-  puts "  just docs-i18n-check"
+  puts "  ruto docs-i18n-check"
   exit 0
 end
 

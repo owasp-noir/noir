@@ -21,7 +21,7 @@ HttpServer:
 
 `files` checks the filename before evaluating the match and also supplies the scanner's applicability gate. A selector accepts any listed extension (a filename suffix), exact basename, or `path_segments` substring. Extensions follow Noir's existing case folding for Windows-oriented stacks. A path segment containing a slash makes an applicability gate path-sensitive.
 
-Use `gate` when the cheap dispatch filter differs from the matcher's filename check. For example, Rust's dispatch filter admits Rust source and manifests, while its Cargo dependency check inspects paths containing `Cargo.toml`. A rule with just `gate` leaves filename checks to its match expression. Within `all` or `any`, a `files` condition restricts a single branch.
+Use `gate` when the cheap dispatch filter differs from the matcher's filename check. For example, Rust's dispatch filter admits Rust source and manifests, while its Cargo dependency check inspects paths containing `Cargo.toml`. A rule with Ruto `gate` leaves filename checks to its match expression. Within `all` or `any`, a `files` condition restricts a single branch.
 
 A rule can specify a `fallback` with a `match` condition and a `missing_siblings` list of basenames. The scanner evaluates it against the completed file index and logs a possible detection in verbose mode when the listed files are all outside the scan.
 
@@ -46,6 +46,6 @@ Each condition has one operator. Regex values are PCRE patterns. Use YAML single
 | `package_json_or_ts_import` | A mapping with `package` and `import` regexes for package.json and .ts files respectively. |
 | `clojure_code` | A regex matched against Clojure code after comments, strings and character literals are masked, preserving byte offsets. |
 
-Provide at least one `match` and one `no_match` example with `path` and `content`. Use a plausible near miss where possible. Positive examples also exercise dispatch. Optional `applicable` and `inapplicable` lists test the filename gate alone. Run `just spec-build`, then `./bin/noir_spec -e "detector rule examples"`.
+Provide at least one `match` and one `no_match` example with `path` and `content`. Use a plausible near miss where possible. Positive examples also exercise dispatch. Optional `applicable` and `inapplicable` lists test the filename gate alone. Run `ruto spec-build`, then `./bin/noir_spec -e "detector rule examples"`.
 
 Keep detectors that register paths, parse structured documents, or need other procedural checks in Crystal.

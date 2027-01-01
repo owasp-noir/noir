@@ -33,7 +33,7 @@ sort_by = "weight"
 
 ### GitHub Codespaces
 
-로컬 설치를 건너뛰려면 저장소를 codespace로 여세요. GitHub에서 **Code → Codespaces → Create codespace on main**을 누르거나 [codespaces.new/owasp-noir/noir](https://codespaces.new/owasp-noir/noir)로 가면 됩니다. dev container에 Crystal과 빌드 의존성, `just`가 들어 있고 `shards install`도 자동으로 실행됩니다. 열리면 `just build`와 `just test`가 그대로 동작합니다.
+로컬 설치를 건너뛰려면 저장소를 codespace로 여세요. GitHub에서 **Code → Codespaces → Create codespace on main**을 누르거나 [codespaces.new/owasp-noir/noir](https://codespaces.new/owasp-noir/noir)로 가면 됩니다. dev container에 Crystal과 빌드 의존성, `ruto`가 들어 있고 `shards install`도 자동으로 실행됩니다. 열리면 `ruto build`와 `ruto test`가 그대로 동작합니다.
 
 4코어 머신을 요구합니다. 첫 빌드에 메모리가 약 10GB, 테스트 빌드에 약 13GB 필요한데, 기본 2코어 8GB 머신에는 스왑이 없어서 컴파일러가 강제 종료됩니다. 첫 빌드는 2분쯤, 첫 테스트 실행은 5분쯤 걸립니다.
 
@@ -71,23 +71,23 @@ shards install
 shards build
 ```
 
-Linux에서는 `just build`로 빌드하거나, 명령에 `--link-flags=-Wl,--no-export-dynamic`을 붙이세요. 그대로 동적 빌드하면 내보내는 심볼이 너무 많아서, 바이너리가 시작하자마자 `symbol lookup error`로 끝납니다. `just` 레시피는 이 플래그를 알아서 붙입니다.
+Linux에서는 `ruto build`로 빌드하거나, 명령에 `--link-flags=-Wl,--no-export-dynamic`을 붙이세요. 그대로 동적 빌드하면 내보내는 심볼이 너무 많아서, 바이너리가 시작하자마자 `symbol lookup error`로 끝납니다. `ruto` 작업는 이 플래그를 알아서 붙입니다.
 
-프로덕션 빌드는 `--release`를 붙여 만듭니다(컴파일은 느리지만 실행은 2~3배 빠릅니다). 벤치마크를 돌리거나 배포된 릴리스와 비교할 때 쓰세요. 디버그 빌드는 눈에 띄게 느려서 멀쩡한 빌드가 성능 회귀처럼 보일 수 있습니다. `just` 레시피는 공식 릴리스 빌드와 같은 플래그(`--release --no-debug --production`)를 씁니다.
+프로덕션 빌드는 `--release`를 붙여 만듭니다(컴파일은 느리지만 실행은 2~3배 빠릅니다). 벤치마크를 돌리거나 배포된 릴리스와 비교할 때 쓰세요. 디버그 빌드는 눈에 띄게 느려서 멀쩡한 빌드가 성능 회귀처럼 보일 수 있습니다. `ruto` 작업는 공식 릴리스 빌드와 같은 플래그(`--release --no-debug --production`)를 씁니다.
 
 ```sh
 shards build --release
-# 또는 just 레시피 (alias: `just br`)
-just build-release
+# 또는 Ruto 작업 (alias: `ruto br`)
+ruto build-release
 ```
 
-테스트를 실행합니다. `just test`는 unit과 functional 스위트를 바이너리 하나(`bin/noir_spec`)로 컴파일한 뒤 두 묶음을 병렬로 돌립니다.
+테스트를 실행합니다. `ruto test`는 unit과 functional 스위트를 바이너리 하나(`bin/noir_spec`)로 컴파일한 뒤 두 묶음을 병렬로 돌립니다.
 
 ```sh
-just test
+ruto test
 
 # 분석기 작업 중에는 functional 테스터 하나만
-just test-func-one javascript/hono
+ruto test-func-one -- javascript/hono
 
 # 또는 Crystal 내장 테스트 러너
 crystal spec
@@ -108,9 +108,9 @@ lib/ameba/bin/ameba.cr
 lib/ameba/bin/ameba.cr --fix
 ```
 
-또는 `just`를 쓰세요. `just fix`는 포맷과 자동 수정을 하고, `just check`는 CI처럼 검사 결과만 보여줍니다.
+또는 `ruto`를 쓰세요. `ruto fix`는 포맷과 자동 수정을 하고, `ruto check`는 CI처럼 검사 결과만 보여줍니다.
 
 ```sh
-just fix
-just check
+ruto fix
+ruto check
 ```

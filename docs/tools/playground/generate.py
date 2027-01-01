@@ -72,6 +72,6 @@ if __name__ == "__main__":
     snapshot = capture()
     if args.check:
         if DATA.read_text() != snapshot:
-            raise SystemExit("Playground results are stale. Run just docs-playground.")
+            raise SystemExit("Playground results are stale. Run ruto docs-playground.")
     else:
         DATA.write_text(snapshot)

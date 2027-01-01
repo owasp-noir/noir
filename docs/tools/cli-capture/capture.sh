@@ -26,7 +26,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
 NOIR="${1:-$REPO/bin/noir}"
 
-[ -x "$NOIR" ] || { echo "noir binary not found/executable at $NOIR (run 'just build-release' first)"; exit 1; }
+[ -x "$NOIR" ] || { echo "noir binary not found/executable at $NOIR (run 'ruto build-release' first)"; exit 1; }
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

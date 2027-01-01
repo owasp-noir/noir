@@ -33,7 +33,7 @@ See [CONTRIBUTING.md](https://github.com/owasp-noir/noir/blob/main/.github/CONTR
 
 ### GitHub Codespaces
 
-To skip the local setup, open the repository in a codespace: on GitHub, **Code → Codespaces → Create codespace on main**, or go to [codespaces.new/owasp-noir/noir](https://codespaces.new/owasp-noir/noir). The dev container has Crystal, the build dependencies and `just`, and runs `shards install` for you. When it opens, `just build` and `just test` work as they are.
+To skip the local setup, open the repository in a codespace: on GitHub, **Code → Codespaces → Create codespace on main**, or go to [codespaces.new/owasp-noir/noir](https://codespaces.new/owasp-noir/noir). The dev container has Crystal, the build dependencies and `ruto`, and runs `shards install` for you. When it opens, `ruto build` and `ruto test` work as they are.
 
 It asks for a 4-core machine. The first build needs about 10 GB of memory and the test build about 13 GB, and the default 2-core, 8 GB machine has no swap, so the compiler is killed there. Expect roughly two minutes for the first build and five for the first test run.
 
@@ -71,23 +71,23 @@ Build the project. The compiled binary ends up at `./bin/noir`.
 shards build
 ```
 
-On Linux, build with `just build` instead, or add `--link-flags=-Wl,--no-export-dynamic` to the command. A plain dynamic build exports too many symbols for the loader, and the binary exits at start with `symbol lookup error`. The `just` recipes add the flag for you.
+On Linux, build with `ruto build` instead, or add `--link-flags=-Wl,--no-export-dynamic` to the command. A plain dynamic build exports too many symbols for the loader, and the binary exits at start with `symbol lookup error`. The `ruto` tasks add the flag for you.
 
-For a production-grade build (slower compile, 2 to 3× faster runtime), pass `--release`. Use it when you run benchmarks or compare against a published release. Debug builds are noticeably slower and can make a healthy build look like a regression. The `just` recipe uses the same flags as the official release builds (`--release --no-debug --production`).
+For a production-grade build (slower compile, 2 to 3× faster runtime), pass `--release`. Use it when you run benchmarks or compare against a published release. Debug builds are noticeably slower and can make a healthy build look like a regression. The `ruto` task uses the same flags as the official release builds (`--release --no-debug --production`).
 
 ```sh
 shards build --release
-# or use the just recipe (alias: `just br`)
-just build-release
+# or use the Ruto task (alias: `ruto br`)
+ruto build-release
 ```
 
-Run the test suite. `just test` compiles the unit and functional suites into one binary (`bin/noir_spec`) and runs both halves in parallel.
+Run the test suite. `ruto test` compiles the unit and functional suites into one binary (`bin/noir_spec`) and runs both halves in parallel.
 
 ```sh
-just test
+ruto test
 
 # One functional tester while you work on an analyzer
-just test-func-one javascript/hono
+ruto test-func-one -- javascript/hono
 
 # Or Crystal's built-in test runner
 crystal spec
@@ -108,9 +108,9 @@ Auto-fix issues.
 lib/ameba/bin/ameba.cr --fix
 ```
 
-Or use `just`. `just fix` formats and auto-fixes; `just check` only reports, the same way CI does.
+Or use `ruto`. `ruto fix` formats and auto-fixes; `ruto check` only reports, the same way CI does.
 
 ```sh
-just fix
-just check
+ruto fix
+ruto check
 ```

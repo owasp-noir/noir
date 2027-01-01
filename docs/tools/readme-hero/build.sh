@@ -22,7 +22,7 @@ NOIR="${1:-$REPO/bin/noir}"
 OUT="$REPO/docs/content/get_started/overview/noir-usage.jpg"
 DEMO="$REPO/docs/tools/cli-capture/demo-app"
 
-[ -x "$NOIR" ] || { echo "noir binary not found/executable at $NOIR (run 'just build-release' first)"; exit 1; }
+[ -x "$NOIR" ] || { echo "noir binary not found/executable at $NOIR (run 'ruto build-release' first)"; exit 1; }
 command -v magick >/dev/null || { echo "ImageMagick (magick) is required"; exit 1; }
 
 CHROME="${CHROME:-}"

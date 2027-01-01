@@ -7,7 +7,7 @@ without sending source code to a server. Building the site only requires Hwaro.
 
 ## Refresh the examples
 
-Run `just docs-playground` from the repository root. This builds Noir and runs
+Run `ruto docs-playground` from the repository root. This builds Noir and runs
 `generate.py` with Python 3. The generator scans each sample directory from
 `docs/tools/playground/` with a temporary Noir home. It captures stdout with
 logs and color disabled and indents JSON for display. The cURL examples use

@@ -26,17 +26,17 @@ Release process for project maintainers.
 1.  **Update Version**: Bump the version everywhere it appears (`shard.yml`, `src/noir.cr`, `flake.nix`, `snap/snapcraft.yaml`, the Dockerfile, `PKGBUILD` and npm `package.json` under `packaging/`, the GitHub Action README and a few docs files). The script does it in one go; without an argument it prompts for the new version.
 
     ```bash
-    just version-update 1.4.1
+    ruto version-update -- 1.4.1
     # or
-    just vu 1.4.1
+    ruto vu -- 1.4.1
     ```
 
 2.  **Verify Version Consistency**: Run the version check to make sure every file matches:
 
     ```bash
-    just version-check
+    ruto version-check
     # or
-    just vc
+    ruto vc
     ```
 
     Every tracked file must report the same version as `shard.yml`; the script ends with `✅ All versions match`.
@@ -72,6 +72,6 @@ The version list on the project page lives in `_data/release.yml` of [OWASP/www-
 To backfill an older tag or retry a failed run, run the same script locally (`--dry-run` previews the change without pushing):
 
 ```bash
-just www-release v1.4.0 --dry-run
-just www-release v1.4.0
+ruto www-release -- v1.4.0 --dry-run
+ruto www-release -- v1.4.0
 ```

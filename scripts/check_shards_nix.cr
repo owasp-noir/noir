@@ -2,7 +2,7 @@
 # noir/scripts/check_shards_nix.cr
 # Check that shards.nix still matches shard.lock.
 #
-# `shards.nix` is generated (`just nix-update`, i.e. crystal2nix) and pins every
+# `shards.nix` is generated (`ruto nix-update`, i.e. crystal2nix) and pins every
 # dependency for the Nix build by git rev + hash. Nothing regenerates it
 # automatically, so adding, dropping, or bumping a shard silently leaves the
 # Nix package building yesterday's dependency set — or failing outright on a
@@ -10,11 +10,11 @@
 #
 # Usage:
 #   crystal run scripts/check_shards_nix.cr
-#   just nix-check
+#   ruto nix-check
 #
 # Exit codes:
 #   0 - shards.nix matches shard.lock
-#   1 - drift detected (regenerate with `just nix-update`)
+#   1 - drift detected (regenerate with `ruto nix-update`)
 
 require "yaml"
 
@@ -136,5 +136,5 @@ end
 puts "❌ #{SHARDS_NIX} is out of date:"
 problems.each { |problem| puts "     - #{problem}" }
 puts
-puts "   Regenerate it with 'just nix-update' and commit the result."
+puts "   Regenerate it with 'ruto nix-update' and commit the result."
 exit 1

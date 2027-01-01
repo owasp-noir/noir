@@ -4,7 +4,7 @@
 #
 # Usage:
 #   crystal run scripts/check_version_consistency.cr
-#   just version-check
+#   ruto version-check
 #
 # Exit codes:
 #   0 - All versions match

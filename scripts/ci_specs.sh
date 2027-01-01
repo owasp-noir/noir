@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Each mode runs every example. Split checks independent groups like
-# "just test", order checks shared state, and full does both.
+# "ruto test", order checks shared state, and full does both.
 set -euo pipefail
 
 binary=${1:?expected a spec binary}

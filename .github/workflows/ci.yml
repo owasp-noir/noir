@@ -338,7 +338,7 @@ jobs:
         # cannot masquerade as stale docs.
         run: |
           if ! git diff --quiet -- README.md docs/; then
-            echo "::error::Generated docs are out of date. Run 'just docs-supported' and commit the result."
+            echo "::error::Generated docs are out of date. Run 'ruto docs-supported' and commit the result."
             git --no-pager diff --stat -- README.md docs/
             git --no-pager diff -- README.md docs/
             exit 1
@@ -359,7 +359,7 @@ jobs:
         id: ameba-cache
         uses: actions/cache@v6
         with:
-          # Build the same entry point as just check, with the locked rules.
+          # Build the same entry point as ruto check, with the locked rules.
           path: bin/ameba
           key: ameba-${{ runner.os }}-1.22.0-${{ hashFiles('shard.lock', 'scripts/ameba_check.cr') }}
       - name: Build Ameba
@@ -497,7 +497,7 @@ jobs:
       #
       # Skip debug symbols to reduce peak compiler memory and cache size.
       # Assertions still identify their spec file and line. For source
-      # locations in exception backtraces, use NOIR_SPEC_DEBUG=1 just test.
+      # locations in exception backtraces, use NOIR_SPEC_DEBUG=1 ruto test.
       - name: Build the spec binary
         id: spec-build
         # A single LLVM module keeps peak memory down. Keep the CLI

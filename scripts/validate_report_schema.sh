@@ -26,7 +26,7 @@ validator=${CHECK_JSONSCHEMA:-check-jsonschema}
 schema=docs/static/schemas/report-v1.schema.json
 
 if [[ ! -x "$noir" ]]; then
-  echo "error: $noir not found; run \`just build\` first" >&2
+  echo "error: $noir not found; run \`ruto build\` first" >&2
   exit 1
 fi
 if ! command -v "${validator%% *}" > /dev/null; then

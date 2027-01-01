@@ -367,7 +367,7 @@ Measured: 2026-12-09. Analyzer source: `40f25afed8bd82695f9634c2548bf5613e627846
 
 Express, Hono, FastAPI, Gin, Django, NestJS, Spring, Rails, Laravel, ASP.NET Core의 경우 Noir가 찾은 HTTP 엔드포인트를 프레임워크에 등록된 라우트와 대조합니다. 이 소규모 테스트 앱에서 정밀도는 보고된 메서드·경로 쌍 중 라우트 테이블에 등록된 비율이고, 재현율은 등록된 쌍 중 Noir가 찾은 비율입니다. 스코어보드는 실제 저장소의 OpenAPI 명세와 일치하는 정도를 측정하므로 문서에서 빠진 라우트도 실제로 서비스될 수 있습니다. 런타임 앱은 특정 라우팅 기능을 검증할 목적으로 작성했으므로 운영 앱 전반의 정확도를 추정하기에는 표본이 작습니다. 측정 대상은 라우트 등록이며, 파라미터와 가드, GET 핸들러의 암묵적 HEAD 처리 등은 범위에서 제외합니다.
 
-`just runtime-reference`는 고정된 런타임에서 라우트 표를 생성합니다. 앱 하나만 갱신하려면 `just runtime-reference django`를 실행합니다. `routes.json`에는 `method`와 `path` 쌍이 들어가고, `provenance.json`에는 프레임워크, 런타임 버전, 생성 날짜(UTC)를 기록합니다. Express는 라우트의 `.all()`을 `_all`로 기록하며 덤프에는 `ALL`로 표시합니다. Hono는 `ALL`을 보고하며 요청을 다음 핸들러에 넘기는 미들웨어는 제외합니다. FastAPI는 `api_route`에 지정한 메서드를 나열하며 테스트 앱은 자동 문서 경로를 비활성화합니다. Gin은 `Any`가 등록한 메서드를 각각 나열합니다. 비교 시 메서드 표기는 유지하고 양쪽 경로에 Noir의 플레이스홀더 정규화를 적용합니다.
+`ruto runtime-reference`는 고정된 런타임에서 라우트 표를 생성합니다. 앱 하나만 갱신하려면 `ruto runtime-reference -- django`를 실행합니다. `routes.json`에는 `method`와 `path` 쌍이 들어가고, `provenance.json`에는 프레임워크, 런타임 버전, 생성 날짜(UTC)를 기록합니다. Express는 라우트의 `.all()`을 `_all`로 기록하며 덤프에는 `ALL`로 표시합니다. Hono는 `ALL`을 보고하며 요청을 다음 핸들러에 넘기는 미들웨어는 제외합니다. FastAPI는 `api_route`에 지정한 메서드를 나열하며 테스트 앱은 자동 문서 경로를 비활성화합니다. Gin은 `Any`가 등록한 메서드를 각각 나열합니다. 비교 시 메서드 표기는 유지하고 양쪽 경로에 Noir의 플레이스홀더 정규화를 적용합니다.
 
 다른 도구로 런타임 결과를 재현하려면 같은 앱의 `src/`를 스캔하고, 정규화한 HTTP 메서드·경로 쌍을 해당 `routes.json`과 비교합니다. 양쪽에 있는 쌍의 개수를 등록된 쌍의 개수로 나누면 재현율, 보고된 쌍의 개수로 나누면 정밀도입니다. 기능 테스트는 각 앱의 `src/`만 스캔합니다. `routes.json`이 없으면 해당 테스트는 대기 상태로 표시됩니다. 각 앱의 `known-gaps.txt`에는 누락되거나 추가로 보고된 쌍이 들어갑니다. 새로운 차이가 생기면 테스트가 실패하며, 해소된 차이도 목록에서 지울 때까지 실패합니다.
 
@@ -461,7 +461,7 @@ Langflow는 처음에 명세의 84개 동작 중 4개만 일치했습니다. 패
 ### 다시 실행하기와 산출물
 
 ```sh
-just scoreboard
+ruto scoreboard
 bash docs/scripts/check_doc_parity.sh
 hwaro build -i docs
 ```

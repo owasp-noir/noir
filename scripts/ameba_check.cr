@@ -97,7 +97,7 @@ private module LintCache
     end
     runner.check_batch(current)
     unless config_text == File.read(".ameba.yml")
-      abort "Ameba configuration changed during inspection. Run just check again."
+      abort "Ameba configuration changed during inspection. Run ruto check again."
     end
     save(current) unless current == previous
     failed = paths.size - current.size
@@ -134,5 +134,5 @@ if ARGV.empty? && ENV["NOIR_LINT_CACHE"]? == "1" && File.file?(".ameba.yml")
   exit LintCache.check ? 0 : 1
 end
 
-# Keep the regular CLI for direct use and for just fix.
+# Keep the regular CLI for direct use and for ruto fix.
 require "ameba/cli"

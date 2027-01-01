@@ -1,0 +1,236 @@
+# scripts/compile_gate.sh limits concurrent compiles across worktrees.
+# Linux builds disable dynamic exports to avoid overflowing the linker’s
+# symbol version table. The other platforms use the default linker flags.
+
+# @group build
+# @alias b
+# Build noir binary (debug; fast incremental compile, slower runtime).
+build [os:linux, shards]:
+    scripts/compile_gate.sh shards build --link-flags=-Wl,--no-export-dynamic
+
+build [shards]:
+    scripts/compile_gate.sh shards build
+
+# @group build
+# Build the CLI without debug symbols using the cached test-compact compiler.
+build-compact [python3, shards]:
+    shards check
+    mkdir -p bin
+    ulimit -s 65520 2>/dev/null || true; exec python3 scripts/low_memory_specs.py --app
+
+# @group build
+# @alias br
+# Build the production binary for releases and benchmarks.
+build-release [os:linux, shards]:
+    scripts/compile_gate.sh shards build --release --no-debug --production --link-flags=-Wl,--no-export-dynamic
+
+build-release [shards]:
+    scripts/compile_gate.sh shards build --release --no-debug --production
+
+# @group build
+# crystal2nix always writes ./shards.nix, so move it into place afterwards.
+nix-update [nix-shell]:
+    nix-shell -p crystal2nix --run crystal2nix
+    mv shards.nix packaging/nix/shards.nix
+
+# @group build
+# Verify packaging/nix/shards.nix still pins exactly what shard.lock resolves.
+nix-check [crystal]:
+    crystal run scripts/check_shards_nix.cr
+
+# @group build
+# Build the Nix package the way `nix profile add github:owasp-noir/noir` does.
+nix-build [nix]:
+    nix build .#default --print-build-logs
+
+# @group build
+# Clean build artifacts (tree-sitter objects, bin/, lib/).
+clean:
+    rm -f src/ext/tree_sitter/runtime/*.o
+    rm -f src/ext/tree_sitter/grammars/*/*.o
+    rm -rf bin/
+    rm -rf lib/
+
+# @group documents
+# @alias ds
+# Serve docs site locally.
+docs-serve [hwaro]:
+    hwaro serve -i docs --base-url="http://localhost:3000"
+
+# @group documents
+# @alias dsup
+# Generate supported technology docs and headline counts from the techs catalog.
+docs-supported [crystal]:
+    crystal run scripts/generate_supported_docs.cr
+
+# @group documents
+# Generate supported docs and serve the site.
+docs-serve-supported: docs-supported docs-serve
+
+# @group documents
+# Refresh the built-in Playground examples with the current CLI.
+docs-playground [python3]: build
+    python3 docs/tools/playground/generate.py
+
+# @group documents
+# Regenerate the CLI screenshots in the docs (needs a release binary).
+docs-capture: build-release
+    docs/tools/cli-capture/capture.sh
+
+# @group documents
+# Regenerate the README / overview hero image (needs Chrome + ImageMagick).
+docs-hero: build-release
+    docs/tools/readme-hero/build.sh
+
+# @group documents
+# Check for missing i18n documentation files.
+docs-i18n-check [crystal]:
+    crystal run scripts/check_i18n_docs.cr
+
+# @group documents
+# Install docs dependencies (macOS).
+docs-dependencies [brew]:
+    brew install hahwul/hwaro/hwaro
+
+# @group development
+# Build the pinned Ameba linter into bin/ameba.
+ameba-build [crystal]:
+    mkdir -p bin
+    scripts/compile_gate.sh crystal build scripts/ameba_check.cr -o bin/ameba
+
+# Rebuild Ameba when the entry point or locked dependencies change.
+_ensure-ameba:
+    ? [ -x bin/ameba ] && [ ! scripts/ameba_check.cr -nt bin/ameba ] && [ ! shard.lock -nt bin/ameba ]
+    ruto ameba-build
+
+# @group development
+# Auto-format code and fix lint issues.
+fix [crystal]:
+    crystal tool format
+    ruto _ensure-ameba
+    ./bin/ameba --fix
+
+# @group development
+# Check formatting and lint (NOIR_LINT_CACHE=0 runs all rules on every file).
+check [crystal]:
+    crystal tool format --check
+    ruto _ensure-ameba
+    NOIR_LINT_CACHE="${NOIR_LINT_CACHE:-1}" ./bin/ameba
+
+# @group development
+# Build bin/noir_spec if needed (NOIR_REBUILD_SPECS=1 forces a rebuild).
+spec-build [bash, crystal]:
+    bash scripts/compile_specs.sh
+
+# @group development
+# Run both halves in parallel with the same grouping and logs as CI.
+test [bash]: spec-build
+    ulimit -s 65520 2>/dev/null || true; exec bash scripts/ci_specs.sh ./bin/noir_spec split
+
+# @group development
+# Run all specs in smaller binaries (Linux with Python 3.9+).
+test-low-memory [python3]:
+    mkdir -p bin
+    ulimit -s 65520 2>/dev/null || true; exec python3 scripts/low_memory_specs.py
+
+# @group development
+# Compile and run all specs in stages (Linux x86-64, Crystal 1.22, libLLVM-19).
+test-compact [python3]:
+    mkdir -p bin
+    ulimit -s 65520 2>/dev/null || true; exec python3 scripts/low_memory_specs.py --staged
+
+# @group development
+# Re-run the built suite in a randomized example order.
+test-random: spec-build
+    ./bin/noir_spec --order random
+
+# @group development
+# Re-run the suite in one specific order: `ruto test-seed -- 12345`.
+test-seed: spec-build
+    ./bin/noir_spec --order "${1:?Usage: ruto test-seed -- SEED}"
+
+# Run a tagged group in the shared spec binary.
+_test-group: spec-build
+    ulimit -s 65520 2>/dev/null || true; exec ./bin/noir_spec --tag "${1:?Missing tag}"
+
+# @group development
+# Run the TypeScript parser suite without loading the application or CLI specs.
+test-typescript [os:linux, crystal]:
+    scripts/compile_gate.sh crystal spec spec/unit_test/miniparser/ts_*_spec.cr spec/unit_test/miniparsers/ts_*_spec.cr --link-flags=-Wl,--no-export-dynamic
+
+test-typescript [crystal]:
+    scripts/compile_gate.sh crystal spec spec/unit_test/miniparser/ts_*_spec.cr spec/unit_test/miniparsers/ts_*_spec.cr
+
+# @group development
+# Run unit tests only.
+test-unit: spec-build
+    ulimit -s 65520 2>/dev/null || true; exec ./bin/noir_spec --tag '~functional'
+
+# @group development
+# Run functional tests only.
+test-func: spec-build
+    ulimit -s 65520 2>/dev/null || true; exec ./bin/noir_spec --tag 'functional'
+
+# Run a focused tester or language group.
+_run-tester [bash, crystal]:
+    bash scripts/run_tester.sh "$@"
+
+# @group development
+# Run one functional tester, e.g. `ruto test-func-one -- javascript/hono`.
+test-func-one [bash, crystal]:
+    bash scripts/run_tester.sh "${1:?Usage: ruto test-func-one -- NAME}" one
+
+# @group development
+# Run every functional tester for one language: `ruto test-func-lang -- python`.
+test-func-lang [bash, crystal]:
+    bash scripts/run_tester.sh "${1:?Usage: ruto test-func-lang -- NAME}" lang
+
+# @group development
+# (needs check-jsonschema: `pipx install check-jsonschema`).
+schema-check: build
+    scripts/validate_report_schema.sh
+
+# @group development
+# @alias vc
+# Check version consistency across all files.
+version-check [crystal]:
+    crystal run scripts/check_version_consistency.cr
+
+# @group development
+# @alias vu
+# Update versions interactively or pass -- X.Y.Z.
+version-update [crystal]:
+    if [ -z "${1:-}" ]; then crystal run scripts/version_update.cr; else crystal run scripts/version_update.cr -- "$1"; fi
+
+# @group development
+# Update the project page. Preview with ruto www-release -- VERSION --dry-run.
+www-release:
+    : "${1:?Usage: ruto www-release -- VERSION [OPTIONS]}"
+    scripts/update_www_release.sh "$@"
+
+# @group development
+# @alias bm
+# Run benchmarks to compare global and local noir binaries on a large mock codebase.
+benchmark [crystal]: build-release
+    crystal run scripts/benchmark.cr
+
+# @group development
+# Score `noir trace` on access-log triage against pinned OSS apps (clones into tmp/agent_bench).
+agent-bench [crystal]: build-release
+    crystal run scripts/agent_bench.cr
+
+# @group development
+# @alias bmf
+# Run full benchmarks with multiple analysis flags (--include=path,techs,callee --ai-context -T).
+benchmark-full [crystal]: build-release
+    crystal run scripts/benchmark.cr -- --include=path,techs,callee --ai-context -T
+
+# @group development
+# Compare code analyzers with pinned repositories' own OpenAPI specs (network; on demand).
+scoreboard [crystal]: build-release
+    scripts/compile_gate.sh crystal run scripts/scoreboard.cr -- --run-scoreboard
+
+# @group development
+# Refresh registered HTTP route tables from the reference applications.
+runtime-reference [python3]:
+    python3 spec/runtime_reference/generate.py "$@"
