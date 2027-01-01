@@ -61,6 +61,18 @@ php_drupal:
     static_path: false
     websocket: false
 
+php_flight:
+  framework: "Flight"
+  language: "PHP"
+  similar: ["flight", "flightphp", "php-flight", "php_flight", "flightphp/core", "mikecao/flight"]
+  supported:
+    endpoint: true
+    method: true
+    params: {query: true, path: true, body: true, header: true, cookie: true}
+    static_path: false
+    websocket: false
+  context: {callee: true}
+
 php_folio:
   framework: "Laravel Folio"
   language: "PHP"

@@ -1,0 +1,101 @@
+# Detection also reports php_pure, whose file endpoints the analysis drops.
+fixture: fixtures/php/flight/
+counts: {techs: 2, endpoints: 29}
+endpoints:
+  - url: "/"
+    method: "GET"
+  - url: "/"
+    method: "POST"
+  - url: "/"
+    method: "PUT"
+  - url: "/"
+    method: "PATCH"
+  - url: "/"
+    method: "DELETE"
+  - url: "/"
+    method: "HEAD"
+  - url: "/"
+    method: "OPTIONS"
+  - url: "/search"
+    method: "GET"
+    params:
+      - {name: "q", type: "query"}
+      - {name: "page", type: "query"}
+  - url: "/login"
+    method: "GET"
+    params:
+      - {name: "email", type: "form"}
+      - {name: "session", type: "cookie"}
+  - url: "/login"
+    method: "POST"
+    params:
+      - {name: "email", type: "form"}
+      - {name: "session", type: "cookie"}
+  - url: "/upload"
+    method: "POST"
+    params:
+      - {name: "avatar", type: "file"}
+      - {name: "X-Api-Key", type: "header"}
+      - {name: "title", type: "form"}
+  - url: "/users/{id:[0-9]{3}}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/blog"
+    method: "GET"
+  - url: "/blog/{year}"
+    method: "GET"
+    params:
+      - {name: "year", type: "path"}
+  - url: "/blog/{year}/{month}"
+    method: "GET"
+    params:
+      - {name: "year", type: "path"}
+      - {name: "month", type: "path"}
+  - url: "/files/*"
+    method: "GET"
+  - url: "/legacy/[0-9]+"
+    method: "GET"
+  - url: "/orders"
+    method: "POST"
+  - url: "/orders/{id}"
+    method: "DELETE"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/api/v1/status"
+    method: "GET"
+  - url: "/api/v1"
+    method: "PATCH"
+  - url: "/posts"
+    method: "GET"
+    params:
+      - {name: "tag", type: "query"}
+  - url: "/posts/{id}"
+    method: "GET"
+    params:
+      - {name: "id", type: "path"}
+  - url: "/posts/{id}"
+    method: "PUT"
+    params:
+      - {name: "id", type: "path"}
+      - {name: "body", type: "form"}
+  - url: "/admin/users"
+    method: "GET"
+    params:
+      - {name: "limit", type: "query"}
+  - url: "/admin/users"
+    method: "POST"
+    params:
+      - {name: "name", type: "form"}
+      - {name: "X-Trace", type: "header"}
+  - url: "/admin/users/{id}"
+    method: "PUT"
+    params:
+      - {name: "id", type: "path"}
+      - {name: "display_name", type: "form"}
+  - url: "/admin/missing"
+    method: "GET"
+  - url: "/config"
+    method: "GET"
+    params:
+      - {name: "verbose", type: "query"}
