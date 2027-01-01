@@ -84,6 +84,8 @@ The shared suite binary omits debug symbols by default to reduce compiler memory
 
 On Linux the shared suite uses `--single-module` and defaults to `GC_FREE_SPACE_DIVISOR=8` for lower peak compiler memory. Unchanged builds still reuse the binary. A change to a compiled input can take longer to rebuild because Crystal generates one large object. For incremental compilation, run `NOIR_SPEC_LOW_MEMORY=0 just test`. A nonempty `CRYSTAL_OPTS` also disables these defaults. Focused testers and the CLI keep incremental compilation.
 
+The Linux single-module suite compiler starts with the same 2 GiB GC heap as CI. Its GC heap can grow to 16 GiB. This gives the collector a chance to retry collection when a large contiguous allocation keeps triggering heap expansion. The compiler also uses memory outside the GC heap, including LLVM allocations. Setting either `GC_INITIAL_HEAP_SIZE` or `GC_MAXIMUM_HEAP_SIZE` disables both heap defaults so you can supply a smaller limit or a larger starting size. These defaults apply only during compilation of the shared suite.
+
 For a lower peak during compilation, use `NOIR_SPEC_LOW_MEMORY=1 just test`. It runs the compiler with more frequent garbage collection (`GC_FREE_SPACE_DIVISOR=32`) and two marking threads (`GC_MARKERS=2`). This costs extra build time. Explicit GC settings take precedence. Changing only these GC settings reuses a valid binary.
 
 On Unix with Python 3, `just test-func-one` and `just test-func-lang` reuse the most recent handwritten tester or language group in `bin/noir_focused_spec`. Switching to another Crystal target replaces that binary. YAML testers and languages with only YAML testers share `bin/noir_data_spec`. Both runners read YAML expectations and fixtures on every run.
