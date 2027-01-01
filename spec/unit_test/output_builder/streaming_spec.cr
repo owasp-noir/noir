@@ -1,4 +1,5 @@
 require "../../spec_helper"
+require "../../../src/output_builder/csv"
 require "../../../src/output_builder/diff"
 require "../../../src/output_builder/html"
 require "../../../src/output_builder/json"
@@ -7,6 +8,7 @@ require "../../../src/output_builder/markdown_table"
 require "../../../src/output_builder/postman"
 require "../../../src/output_builder/sarif"
 require "../../../src/output_builder/toml"
+require "../../../src/output_builder/tsv"
 require "../../../src/output_builder/yaml"
 require "toml"
 
@@ -56,6 +58,8 @@ describe "Streaming reports" do
   it "writes many small records in batches and preserves the final newline" do
     entries = Array.new(512) { |i| Endpoint.new("/café/#{i}", "GET") }
     options = create_test_options
+    check_report_writes(OutputBuilderCsv.new(options), entries)
+    check_report_writes(OutputBuilderTsv.new(options), entries)
     check_report_writes(OutputBuilderMarkdownTable.new(options), entries)
     check_report_writes(OutputBuilderJson.new(options), entries)
     check_report_writes(OutputBuilderJsonl.new(options), entries)
