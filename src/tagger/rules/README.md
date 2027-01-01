@@ -54,7 +54,7 @@ A single string works wherever a list does. Unknown keys, empty lists and a `pat
 
 `examples` is the test. `spec/unit_test/tagger/rule_tagger_spec.cr` checks that every rule has both lists, tags every `match` example and tags no `no_match` example. An example is `{ method, url, protocol, params: [{ name, value, type }] }`; method defaults to GET, protocol to http and param type to query.
 
-Put the false positive you are guarding against in `no_match`. Run `just spec-build && ./bin/noir_spec -e "tag rules"`.
+Put the false positive you are guarding against in `no_match`. Run `ruto spec-build && ./bin/noir_spec -e "tag rules"`.
 
 For a check that needs no build, `crystal run scripts/check_tag_rules.cr` runs every rule against its examples in a few seconds. CI runs it on any change in this directory, and a pull request that touches nothing else skips the heavier jobs.
 

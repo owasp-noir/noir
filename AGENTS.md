@@ -10,26 +10,26 @@ Crystal-based attack surface detector that identifies endpoints by static analys
 
 | Command | Alternative | Timeout |
 |---------|-------------|---------|
-| `just build` | `shards build` | 120s (~30s typical) |
-| `just test` | `crystal spec` | 240s (~2 min typical) |
-| `just check` | format check + lint | 60s |
-| `just fix` | auto-format + fix lint | 60s |
+| `ruto build` | `shards build` | 120s (~30s typical) |
+| `ruto test` | `crystal spec` | 240s (~2 min typical) |
+| `ruto check` | format check + lint | 60s |
+| `ruto fix` | auto-format + fix lint | 60s |
 
-The timeouts are for a warm compiler cache on a development machine. A cold build takes longer: on a 4-core, 16 GB Linux machine (GitHub Codespaces) the first `just build` took 135-198 s and the first spec build 245-337 s, so allow 600 s there.
+The timeouts are for a warm compiler cache on a development machine. A cold build takes longer: on a 4-core, 16 GB Linux machine (GitHub Codespaces) the first `ruto build` took 135-198 s and the first spec build 245-337 s, so allow 600 s there.
 
-On Linux the bare alternatives need `--link-flags=-Wl,--no-export-dynamic`, or the binary exits at start with `symbol lookup error`. The `just` recipes add it.
+On Linux the bare alternatives need `--link-flags=-Wl,--no-export-dynamic`, or the binary exits at start with `symbol lookup error`. The `ruto` tasks add it.
 
 ### Keep compiles cheap (parallel worktrees)
 
 A compile is the expensive step, and it is memory-bound: the suite with YAML testers peaked at 10.6 GB RSS on macOS, compared with ~6 GB for `src/noir.cr`. Running the examples is cheap (~0.3GB).
 
-- **Compile the spec binary once, then filter it.** Run `just spec-build` (or `just test`), then iterate with `./bin/noir_spec -e hono`, `--location spec/...:42` or `--tag functional`. The binary reads YAML testers at startup, so edits to their expectations take effect on the next run. Do not run `crystal spec <file>` per change: each invocation compiles `src/` and gets its own compiler cache.
-- **Go through `just`.** Compiling recipes run under `scripts/compile_gate.sh`, which caps concurrent compiles across all worktrees (`NOIR_COMPILE_SLOTS`, default 1 on Linux below 30 GiB of RAM or cgroup v2 memory, otherwise 2, `0` disables). A bare `crystal build` bypasses the cap.
-- **Lint with the built Ameba.** `just check` builds `bin/ameba` once per worktree. Don't add a rule-level `Excluded:` glob that walks `spec/functional_test/fixtures` in `.ameba.yml`: Ameba re-expands those per (rule, file), which once made a full lint take ~10 minutes. Fixtures are excluded at the top level instead.
+- **Compile the spec binary once, then filter it.** Run `ruto spec-build` (or `ruto test`), then iterate with `./bin/noir_spec -e hono`, `--location spec/...:42` or `--tag functional`. The binary reads YAML testers at startup, so edits to their expectations take effect on the next run. Do not run `crystal spec <file>` per change: each invocation compiles `src/` and gets its own compiler cache.
+- **Go through `ruto`.** Compilation tasks run under `scripts/compile_gate.sh`, which caps concurrent compiles across all worktrees (`NOIR_COMPILE_SLOTS`, default 1 on Linux below 30 GiB of RAM or cgroup v2 memory, otherwise 2, `0` disables). A bare `crystal build` bypasses the cap.
+- **Lint with the built Ameba.** `ruto check` builds `bin/ameba` once per worktree. Don't add a rule-level `Excluded:` glob that walks `spec/functional_test/fixtures` in `.ameba.yml`: Ameba re-expands those per (rule, file), which once made a full lint take ~10 minutes. Fixtures are excluded at the top level instead.
 
 ### Run one thing, and read the result
 
-Use `just` when it is installed; the Alternative column above is for when it is not. Either way, run the narrowest test that covers the change while working, and the whole suite once before opening a pull request. `.github/CONTRIBUTING.md` gives the same guidance to people.
+Use `ruto` when it is installed; the Alternative column above is for when it is not. Either way, run the narrowest test that covers the change while working, and the whole suite once before opening a pull request. `.github/CONTRIBUTING.md` gives the same guidance to people.
 
 `-e` matches example descriptions by substring. A filter that matches nothing prints `0 examples, 0 failures` and exits 0, which looks like a pass. Check the example count, not just the failures.
 
@@ -40,9 +40,9 @@ Use `just` when it is installed; the Alternative column above is for when it is 
 | A unit spec | `./bin/noir_spec -e "PiiTagger"` | The `describe` text. |
 | A tag rule (`src/tagger/rules/*.yml`) | `crystal run scripts/check_tag_rules.cr` | Seconds, no suite build. CI runs the same script. |
 | A spec that requires only `spec` and the file under test (several under `spec/unit_test/utils/`) | `crystal spec spec/unit_test/utils/call_fold_spec.cr` | Compiles only that file, so the rule against `crystal spec <file>` below does not apply. |
-| One tester without a built suite | `just test-func-one javascript/hono` | On Unix with Python 3, YAML testers share a runner. Handwritten testers and language groups (`just test-func-lang python`) cache the most recent selection. |
+| One tester without a built suite | `ruto test-func-one -- javascript/hono` | On Unix with Python 3, YAML testers share a runner. Handwritten testers and language groups (`ruto test-func-lang -- python`) cache the most recent selection. |
 
-A functional tester names what is wrong: `MISSING PARAM [orderId] on [POST::/confirm.php] in tester: fixtures/php/php/`, `UNASSERTED PARAMS [coupon (form)] ...`, or a count mismatch (`counts` in the YAML must match the scan). After changing `src/`, rebuild with `just spec-build` before trusting any of these.
+A functional tester names what is wrong: `MISSING PARAM [orderId] on [POST::/confirm.php] in tester: fixtures/php/php/`, `UNASSERTED PARAMS [coupon (form)] ...`, or a count mismatch (`counts` in the YAML must match the scan). After changing `src/`, rebuild with `ruto spec-build` before trusting any of these.
 
 `bin/` is not tracked and `git pull` does not rebuild it. If `./bin/noir` predates your checkout, its scan output describes old code.
 
@@ -52,7 +52,8 @@ docker run --rm -v $(pwd):/app -w /app crystallang/crystal:1.22.0-alpine sh -c "
 
 # Local install (Ubuntu/Debian)
 curl -fsSL https://crystal-lang.org/install.sh | sudo bash
-sudo apt install -y just
+# Install Ruto for your architecture from https://ruto.hahwul.com/installation/
+ruto --version
 ```
 
 ## Usage
@@ -111,7 +112,7 @@ spec/
 
 ### Key Files
 - `shard.yml` - Dependencies and project metadata
-- `justfile` - Task definitions (`just --list` for all commands)
+- `Rutofile` - Task definitions (`ruto --list` for all commands)
 - `.ameba.yml` - Linting configuration
 - `.github/workflows/ci.yml` - CI configuration
 - `packaging/` - Distribution packaging: `docker/`, `aur/`, `nix/shards.nix`, `npm/` and the macOS tarball script. `snap/`, `flake.nix` and `action.yml` stay at the repository root because their tools only look there.
@@ -168,7 +169,7 @@ When adding a new framework in a language that already has an extractor, extend 
 
 ### Technology tiers
 
-New catalog entries default to `extended` and are covered by fixtures. Every scoreboard run measures `core` technologies against real repositories at pinned commits. To promote a technology, set `tier: core` in its catalog entry and include its key in a pinned repository's `technologies` in `scripts/scoreboard/corpus.json`. Run `just docs-supported` to update the support pages.
+New catalog entries default to `extended` and are covered by fixtures. Every scoreboard run measures `core` technologies against real repositories at pinned commits. To promote a technology, set `tier: core` in its catalog entry and include its key in a pinned repository's `technologies` in `scripts/scoreboard/corpus.json`. Run `ruto docs-supported` to update the support pages.
 
 ### Analyzers
 1. Create `src/analyzer/analyzers/{language}/{framework}.cr` — framework adapter only. Delegate parsing to the language's route extractor (see **Analyzer Layering** above).
@@ -236,13 +237,13 @@ Key design notes:
 - Framework taggers are dispatched only when endpoints matching their `target_techs` exist
 - Scope tracking (Go groups, Ktor authenticate blocks, Express app.use) uses heuristic brace counting — not AST-level, so edge cases with braces in strings/comments may occur
 
-**After any new component: run `just test` to validate.**
+**After any new component: run `ruto test` to validate.**
 
 ## Runtime route reference
 
 `spec/runtime_reference/apps/*/src/` contains runnable applications. Only `src/` goes through the functional runner with default detection. Keep dump scripts, installed dependencies, route manifests, provenance and gap files outside that directory. The ordinary fixture corpus stays under `spec/functional_test/fixtures/`. With dependencies installed, start a reference server from its app directory with `npm start` (Express and Hono), `uvicorn --app-dir src app:app` (FastAPI) or `go run ./src/cmd/server` (Gin).
 
-Run `just runtime-reference` with Docker and Python 3 to regenerate `routes.json` and `provenance.json`. Pass app names to regenerate only those apps. Image builds install pinned dependencies. Dumps run with networking disabled. Commit the two generated files together. A missing manifest makes that app's functional example pending. Never construct a manifest from source or from Noir's output.
+Run `ruto runtime-reference` with Docker and Python 3 to regenerate `routes.json` and `provenance.json`. Pass app names to regenerate only those apps. Image builds install pinned dependencies. Dumps run with networking disabled. Commit the two generated files together. A missing manifest makes that app's functional example pending. Never construct a manifest from source or from Noir's output.
 
 Each `known-gaps.txt` line is a normalized `missed METHOD /path` or `extra METHOD /path`. Once established, entries may only be removed. Investigate new differences and delete entries flagged as stale. Run `./bin/noir_spec -e "runtime reference"` after refreshing the manifests.
 
@@ -250,9 +251,9 @@ The runtime comparison expands a manifest `ALL` or `ANY` into GET, HEAD, POST, P
 
 ## Before Committing
 
-1. `just build` - Ensure compilation succeeds
-2. `just test` - Ensure all tests pass
-3. `just check` - Format check and lint (`just fix` applies what can be fixed automatically)
+1. `ruto build` - Ensure compilation succeeds
+2. `ruto test` - Ensure all tests pass
+3. `ruto check` - Format check and lint (`ruto fix` applies what can be fixed automatically)
 4. Verify basic functionality: `./bin/noir scan spec/functional_test/fixtures/crystal`
 
 ## Pull Requests and CI
@@ -261,8 +262,8 @@ The runtime comparison expands a manifest `ALL` or `ANY` into GET, HEAD, POST, P
 - **CI gates jobs on the changed paths** (`.github/workflows/ci.yml`, job `changes`). A job that shows as skipped did not apply to your change. `ci-ok` is the one check that summarises the rest.
 - **A change set made only of `src/tagger/rules/*.yml`** takes a short path: `Tag rule examples` and one `tests` run. Adding any other file, a docs line included, puts the pull request back on the full path.
 - **`typos` runs on every pull request** and reads real identifiers as misspellings, such as a cipher or field name one letter away from an English word. Add a genuine name to `[default.extend-words]` in `typos.toml` instead of renaming it.
-- **`Generated docs are current` fails** when `src/techs/**` changed and the support pages were not regenerated. Run `just docs-supported` and commit the result.
-- **Docs come in pairs.** Pages under `docs/content/` have an English `index.md` and a Korean `index.ko.md`; change both in the same pull request. `just docs-i18n-check` lists a page that has only one. CI does not run it.
+- **`Generated docs are current` fails** when `src/techs/**` changed and the support pages were not regenerated. Run `ruto docs-supported` and commit the result.
+- **Docs come in pairs.** Pages under `docs/content/` have an English `index.md` and a Korean `index.ko.md`; change both in the same pull request. `ruto docs-i18n-check` lists a page that has only one. CI does not run it.
 - **Scratch files** go outside the repository or under `tmp/`, which is ignored. Do not commit `bin/` or `lib/`.
 
 ## Environment

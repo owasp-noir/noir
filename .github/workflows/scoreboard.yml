@@ -17,10 +17,13 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Install just
+      - name: Install Ruto
         run: |
-          sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-
-          sudo apt-get install -y just
+          archive=ruto-v0.1.0-linux-x86_64.tar.gz
+          curl -fsSL "https://github.com/hahwul/ruto/releases/download/v0.1.0/$archive" -o "$RUNNER_TEMP/$archive"
+          echo "29b25ee44c68caf9a393e62aaf9941cbca270d1d063b55b37efa4e6f85aa9e11  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" ruto-v0.1.0-linux-x86_64/ruto
+          echo "$RUNNER_TEMP/ruto-v0.1.0-linux-x86_64" >> "$GITHUB_PATH"
       - uses: crystal-lang/install-crystal@v1
         with:
           crystal: 1.22.0
@@ -45,7 +48,7 @@ jobs:
       - name: Measure default branch
         run: |
           cp scripts/scoreboard/results.json "$RUNNER_TEMP/committed.json"
-          just scoreboard
+          ruto scoreboard
       - name: Compare with committed snapshot
         run: |
           python3 scripts/scoreboard/summary.py "$RUNNER_TEMP/committed.json" \

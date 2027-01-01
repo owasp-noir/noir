@@ -1,4 +1,4 @@
-"""Integration tests for just check. Requires just, Crystal and installed shards."""
+"""Integration tests for ruto check. Requires Ruto, Crystal and installed shards."""
 
 import os
 from pathlib import Path
@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 class AmebaCheckTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        subprocess.run(["just", "_ensure-ameba"], cwd=ROOT, check=True)
+        subprocess.run(["ruto", "_ensure-ameba"], cwd=ROOT, check=True)
 
     def setUp(self):
         tmp = TemporaryDirectory()
@@ -22,7 +22,7 @@ class AmebaCheckTest(unittest.TestCase):
         self.root = Path(tmp.name)
         (self.root / "bin").mkdir()
         (self.root / "bin/ameba").symlink_to(ROOT / "bin/ameba")
-        shutil.copy(ROOT / "justfile", self.root)
+        shutil.copy(ROOT / "Rutofile", self.root)
         self.config = self.root / ".ameba.yml"
         self.config.write_text("{}\n")
         self.source = self.root / "sample.cr"
@@ -30,7 +30,7 @@ class AmebaCheckTest(unittest.TestCase):
         self.cache = self.root / "bin/ameba-clean.json"
 
     def check(self, success=True, cached=True):
-        result = subprocess.run(["just", "check"], cwd=self.root, text=True,
+        result = subprocess.run(["ruto", "check"], cwd=self.root, text=True,
                                 env=dict(os.environ, NOIR_LINT_CACHE="1" if cached else "0"),
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertEqual(result.returncode == 0, success, result.stdout)

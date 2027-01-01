@@ -6,7 +6,7 @@ require "../src/techs/techs"
 require "./scoreboard/measurements"
 require "./scoreboard/audit"
 
-# Run only through `just scoreboard`. Requiring this module in the unit suite
+# Run only through `ruto scoreboard`. Requiring this module in the unit suite
 # exercises arithmetic without checking out repositories or running scanners.
 module Scoreboard
   extend self

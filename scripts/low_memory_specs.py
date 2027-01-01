@@ -62,7 +62,7 @@ def partition(units, graph, staged=False):
                 if parent in units:
                     parents[parent].add(child)
                 elif parent != SUITE:
-                    sys.exit(f"{parent} loads a unit spec across groups. Use just test.")
+                    sys.exit(f"{parent} loads a unit spec across groups. Use ruto test.")
 
     registry = "src/analyzer/analyzer.cr"
     if registry not in parents:

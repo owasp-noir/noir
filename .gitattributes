@@ -2,7 +2,7 @@
 * linguist-vendored
 *.cr linguist-vendored=false
 *.nix linguist-vendored=false
-justfile linguist-vendored=false
+Rutofile linguist-vendored=false
 
 github-action/**/*.sh linguist-vendored=false
 docs/tools/cli-capture/**/*.py linguist-vendored=false

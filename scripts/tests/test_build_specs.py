@@ -25,8 +25,8 @@ class SpecBuildTest(unittest.TestCase):
         self.env.pop("GC_INITIAL_HEAP_SIZE", None)
         self.env.pop("GC_MAXIMUM_HEAP_SIZE", None)
         (self.root / "scripts").mkdir()
-        for name in ("justfile", "scripts/compile_gate.sh", "scripts/build_specs.py",
-                     "scripts/ci_specs.sh"):
+        for name in ("Rutofile", "scripts/compile_gate.sh", "scripts/build_specs.py",
+                     "scripts/ci_specs.sh", "scripts/compile_specs.sh", "scripts/run_tester.sh"):
             shutil.copy(Path(__file__).resolve().parents[2] / name, self.root / name)
         for name in ("shard.yml", "shard.lock", "spec/suite.cr"):
             self.write(name)
@@ -69,7 +69,7 @@ esac
         return path
 
     def build(self, success=True, recipe="spec-build", args=(), **env):
-        result = subprocess.run(["just", recipe, *args], cwd=self.root,
+        result = subprocess.run(["ruto", recipe, "--", *args], cwd=self.root,
                                 env={**self.env, **env}, capture_output=True, text=True)
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         return len((self.root / "builds").read_text().splitlines())

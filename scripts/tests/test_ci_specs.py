@@ -1,4 +1,4 @@
-"""Exercise the suite runner without compiling Crystal or installing just."""
+"""Exercise the suite runner without compiling Crystal or installing Ruto."""
 
 import os
 from pathlib import Path

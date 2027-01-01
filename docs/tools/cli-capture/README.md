@@ -40,7 +40,7 @@ change the two constants if the docs ever need a light set.
 ## Regenerate
 
 ```bash
-just docs-capture          # builds ./bin/noir, then runs capture.sh
+ruto docs-capture          # builds ./bin/noir, then runs capture.sh
 ```
 
 Or directly, against a binary you already have:

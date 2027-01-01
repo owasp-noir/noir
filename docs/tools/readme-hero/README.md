@@ -15,7 +15,7 @@ and with what the terminal panel shows.
 ## Regenerate
 
 ```bash
-just docs-hero          # builds ./bin/noir, then runs build.sh
+ruto docs-hero          # builds ./bin/noir, then runs build.sh
 ```
 
 Or against a binary you already have:

@@ -26,17 +26,17 @@ sort_by = "weight"
 1.  **버전 올리기**: 버전이 들어 있는 모든 곳(`shard.yml`, `src/noir.cr`, `flake.nix`, `snap/snapcraft.yaml`, `packaging/` 아래의 Dockerfile, `PKGBUILD`, npm `package.json`, GitHub Action README, 일부 문서 파일)을 바꿉니다. 스크립트가 한 번에 처리하며, 인자 없이 실행하면 새 버전을 물어봅니다.
 
     ```bash
-    just version-update 1.4.1
+    ruto version-update -- 1.4.1
     # 또는
-    just vu 1.4.1
+    ruto vu -- 1.4.1
     ```
 
 2.  **버전 일관성 확인**: 모든 파일의 버전이 일치하는지 확인합니다.
 
     ```bash
-    just version-check
+    ruto version-check
     # 또는
-    just vc
+    ruto vc
     ```
 
     추적 대상 파일이 모두 `shard.yml`의 버전과 같아야 하며, 스크립트는 마지막에 `✅ All versions match`를 출력합니다.
@@ -72,6 +72,6 @@ sort_by = "weight"
 예전 태그를 채워 넣거나 실패한 실행을 다시 하려면 같은 스크립트를 로컬에서 실행합니다(`--dry-run`은 푸시하지 않고 변경 내용만 보여줍니다).
 
 ```bash
-just www-release v1.4.0 --dry-run
-just www-release v1.4.0
+ruto www-release -- v1.4.0 --dry-run
+ruto www-release -- v1.4.0
 ```

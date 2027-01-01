@@ -24,6 +24,16 @@ RUN set -eu; \
     }; \
     rm -rf /var/lib/apt/lists/*
 
-# `just` is not packaged for every Ubuntu release this image has been based on.
-RUN curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh \
-  | bash -s -- --to /usr/local/bin
+# Use the release for the container architecture, verified before extraction.
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) arch=x86_64; checksum=29b25ee44c68caf9a393e62aaf9941cbca270d1d063b55b37efa4e6f85aa9e11 ;; \
+      arm64) arch=arm64; checksum=b2d9cfc23d66e27246aae64c098071dd75f99a4d151743e2114ccf8210745ec4 ;; \
+      *) echo "Unsupported Ruto architecture" >&2; exit 1 ;; \
+    esac; \
+    release="ruto-v0.1.0-linux-$arch"; \
+    curl -fsSL "https://github.com/hahwul/ruto/releases/download/v0.1.0/$release.tar.gz" -o /tmp/ruto.tar.gz; \
+    echo "$checksum  /tmp/ruto.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/ruto.tar.gz -C /usr/local/bin --strip-components=1 "$release/ruto"; \
+    rm /tmp/ruto.tar.gz; \
+    ruto --version

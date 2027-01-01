@@ -43,7 +43,7 @@ def trace(report : String, request : String) : JSON::Any?
   line ? JSON.parse(line) : nil
 end
 
-abort "#{NOIR} not found; run `just build-release` first" unless File.exists?(NOIR)
+abort "#{NOIR} not found; run `ruto build-release` first" unless File.exists?(NOIR)
 totals = {route: 0, handler: 0, auth: 0, n: 0}
 
 JSON.parse(File.read(CASES))["repos"].as_a.each do |repo|

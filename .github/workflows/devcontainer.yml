@@ -36,5 +36,5 @@ jobs:
           runCmd: |
             set -eu
             echo "user: $(id -un), cores: $(nproc)"
-            just build
+            ruto build
             ./bin/noir version

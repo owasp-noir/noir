@@ -173,7 +173,7 @@ end
 local_bin = "./bin/noir"
 unless File.exists?(local_bin)
   STDERR.puts "Error: Local binary '#{local_bin}' not found."
-  STDERR.puts "Please run `just build-release` first."
+  STDERR.puts "Please run `ruto build-release` first."
   exit 1
 end
 

@@ -118,7 +118,7 @@ jobs:
         # after Crystal's own /STACK, so this one wins.
         run: crystal build spec/suite.cr -o bin/noir_spec.exe --no-debug --link-flags=/STACK:0x2000000
       - name: Run specs
-        # Run the independent groups concurrently as in just test. Keep
+        # Run the independent groups concurrently as in ruto test. Keep
         # whole-suite runs available for reproducing order issues on Windows.
         env:
           SPEC_MODE: ${{ github.event_name == 'workflow_dispatch' && 'full' || 'split' }}

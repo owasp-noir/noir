@@ -21,14 +21,14 @@ spec/
 ### `unit_test/`
 Contains unit tests that verify individual components in isolation. Mirrors the `src/` directory structure.
 
-- **Included in CI**: Yes (`just test` / `just test-unit`)
+- **Included in CI**: Yes (`ruto test` / `ruto test-unit`)
 - **Structure**: `spec/unit_test/{component}/{test_file}_spec.cr`
 - **Examples**: analyzer, detector, output_builder, tagger, etc.
 
 ### `functional_test/`
 Contains functional (integration) tests that verify end-to-end endpoint detection and analysis for each supported language/framework.
 
-- **Included in CI**: Yes (`just test` / `just test-func`)
+- **Included in CI**: Yes (`ruto test` / `ruto test-func`)
 - **Structure**:
   - Fixtures: `spec/functional_test/fixtures/{language}/{framework}/`
   - Testers: `spec/functional_test/testers/{language}/{framework}_spec.cr`
@@ -36,41 +36,41 @@ Contains functional (integration) tests that verify end-to-end endpoint detectio
 ## How to Run Tests
 
 ```bash
-just spec-build        # Build the whole suite as bin/noir_spec
-just test              # spec-build, then run both halves in parallel
-just test-low-memory   # all examples in smaller binaries (Linux, Python 3.9+)
-just test-compact      # staged build (Linux x86-64, Crystal 1.22, libLLVM-19, Python 3.9+)
-just test-random       # Re-run the built binary in randomized example order
-just test-seed 12345   # Re-run it in one specific order
-just test-unit         # Run the unit half of the shared suite
-just test-func         # Run the functional half of the shared suite
+ruto spec-build        # Build the whole suite as bin/noir_spec
+ruto test              # spec-build, then run both halves in parallel
+ruto test-low-memory   # all examples in smaller binaries (Linux, Python 3.9+)
+ruto test-compact      # staged build (Linux x86-64, Crystal 1.22, libLLVM-19, Python 3.9+)
+ruto test-random       # Re-run the built binary in randomized example order
+ruto test-seed -- 12345   # Re-run it in one specific order
+ruto test-unit         # Run the unit half of the shared suite
+ruto test-func         # Run the functional half of the shared suite
 ```
 
 `spec/suite.cr` compiles both directories into the single `bin/noir_spec`
 binary CI uses for both test groups. The exact `--tag '~functional'` invocation
 skips loading YAML testers unless a benchmark manifest was requested.
-The shared binary omits debug symbols by default. Use `NOIR_SPEC_DEBUG=1 just test`
+The shared binary omits debug symbols by default. Use `NOIR_SPEC_DEBUG=1 ruto test`
 when you need source locations in exception backtraces. Assertion failures
 still report spec file names and line numbers in both modes.
 
 Linux builds the shared suite as one LLVM module to reduce peak compiler
-memory. Use `NOIR_SPEC_LOW_MEMORY=1 just test` for more frequent garbage
-collection during compilation, or `NOIR_SPEC_LOW_MEMORY=0 just test` for
+memory. Use `NOIR_SPEC_LOW_MEMORY=1 ruto test` for more frequent garbage
+collection during compilation, or `NOIR_SPEC_LOW_MEMORY=0 ruto test` for
 incremental builds. For lower memory during test execution, use
-`NOIR_SPEC_JOBS=1 just test` to run the two groups sequentially.
+`NOIR_SPEC_JOBS=1 ruto test` to run the two groups sequentially.
 
-`just test-low-memory` uses separate binaries for CLI, runner and core
+`ruto test-low-memory` uses separate binaries for CLI, runner and core
 examples. It compiles one at a time and overlaps completed suites with the
 next build. `NOIR_SPEC_JOBS=1` serializes both compilation and execution.
 Use the shared suite for cross-group order checks and location filters.
 
-`just test-compact` groups independent analyzer tests with CLI and
+`ruto test-compact` groups independent analyzer tests with CLI and
 reporting tests in the components binary. It compiles runner, components
 and core in turn. Up to four workers compile bitcode batches after the
 compiler releases the typed program. `NOIR_SPEC_JOBS=1` keeps groups from
 overlapping and still allows parallel code generation within a build.
 Both memory-saving test recipes expect a current `bin/noir` for CLI coverage.
-After `shards install`, use `just build-compact` to build it without debug
+After `shards install`, use `ruto build-compact` to build it without debug
 symbols. The two compact recipes share a cached helper built from Crystal
 compiler sources. Allow extra time and temporary disk space on first use.
 See `.github/CONTRIBUTING.md` for prerequisites.
@@ -94,7 +94,7 @@ Two constraints come with the shared binary:
 
 `functional` marks every example that drives a real scan over a fixture: the
 examples registered under `spec/functional_test/testers/`. The remaining
-examples are the unit half. `just test` runs the two groups as parallel
+examples are the unit half. `ruto test` runs the two groups as parallel
 processes.
 
 `FunctionalTester` tags what it registers. **A hand-written `describe`,
@@ -124,8 +124,8 @@ two suite processes run at once.
 Don't run the whole suite on every edit. Target the one tester:
 
 ```bash
-just test-func-one javascript/hono    # runs hono_spec.yml
-just test-func-lang python            # every tester under testers/python/
+ruto test-func-one -- javascript/hono    # runs hono_spec.yml
+ruto test-func-lang -- python            # every tester under testers/python/
 ```
 
 On Unix with Python 3, the two recipes reuse `bin/noir_data_spec` for

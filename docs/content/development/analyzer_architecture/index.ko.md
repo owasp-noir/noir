@@ -248,9 +248,9 @@ endpoints:
 ### 6. 검증
 
 ```bash
-just build                 # 깔끔하게 컴파일
-just test                  # unit + functional spec 통과
-just check                 # crystal tool format --check + ameba
+ruto build                 # 깔끔하게 컴파일
+ruto test                  # unit + functional spec 통과
+ruto check                 # crystal tool format --check + ameba
 
 # 수동 확인
 ./bin/noir scan spec/functional_test/fixtures/{lang}/{framework}

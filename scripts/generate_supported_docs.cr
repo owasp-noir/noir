@@ -14,7 +14,7 @@
 #
 # Usage:
 #   crystal run scripts/generate_supported_docs.cr -- [options]
-#   just docs-supported
+#   ruto docs-supported
 #
 # Examples:
 #   crystal run scripts/generate_supported_docs.cr
@@ -439,7 +439,7 @@ if show_help
   puts "  crystal run scripts/generate_supported_docs.cr"
   puts "  crystal run scripts/generate_supported_docs.cr -- --dry-run"
   puts "  crystal run scripts/generate_supported_docs.cr -- -q"
-  puts "  just docs-supported"
+  puts "  ruto docs-supported"
   exit 0
 end
 

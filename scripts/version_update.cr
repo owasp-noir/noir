@@ -5,8 +5,8 @@
 # Usage:
 #   crystal run scripts/version_update.cr               # Interactive prompt
 #   crystal run scripts/version_update.cr -- 0.30.0     # Non-interactive
-#   just version-update                                 # Interactive
-#   just version-update 0.30.0                          # Non-interactive
+#   ruto version-update                                 # Interactive
+#   ruto version-update -- 0.30.0                          # Non-interactive
 #
 # Exit codes:
 #   0 - All files updated successfully (or cancelled)

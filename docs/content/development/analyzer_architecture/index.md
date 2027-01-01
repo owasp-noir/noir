@@ -248,9 +248,9 @@ The tester checks that:
 ### 6. Verify
 
 ```bash
-just build                 # compiles cleanly
-just test                  # unit + functional spec pass
-just check                 # crystal tool format --check + ameba
+ruto build                 # compiles cleanly
+ruto test                  # unit + functional spec pass
+ruto check                 # crystal tool format --check + ameba
 
 # Manual smoke test
 ./bin/noir scan spec/functional_test/fixtures/{lang}/{framework}

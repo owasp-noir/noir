@@ -50,13 +50,13 @@ jobs:
 
       # install.js downloads the release binary named after package.json's
       # version, so a stale version would ship a package that installs the
-      # wrong (or a missing) binary. `just version-update` keeps them in sync.
+      # wrong (or a missing) binary. `ruto version-update` keeps them in sync.
       - name: Check package.json version matches release tag
         working-directory: packaging/npm
         run: |
           PKG_VERSION=$(node -p "require('./package.json').version")
           if [ "v${PKG_VERSION}" != "${TAG}" ]; then
-            echo "::error file=packaging/npm/package.json::package.json version (${PKG_VERSION}) does not match release tag (${TAG}). Run 'just version-update' before releasing."
+            echo "::error file=packaging/npm/package.json::package.json version (${PKG_VERSION}) does not match release tag (${TAG}). Run 'ruto version-update' before releasing."
             exit 1
           fi
 

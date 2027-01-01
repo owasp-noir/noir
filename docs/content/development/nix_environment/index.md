@@ -39,11 +39,11 @@ cd noir
 nix develop
 ```
 
-The shell brings its own Crystal, shards, `just`, and the native libraries Noir links against. The shard dependencies themselves still live in `./lib`, so install them once inside the shell and build as usual.
+The shell brings its own Crystal, shards, `ruto`, and the native libraries Noir links against. The shard dependencies themselves still live in `./lib`, so install them once inside the shell and build as usual.
 
 ```sh
 shards install
-just build
+ruto build
 ```
 
 ## Alternative: Using Docker with Nix
@@ -65,7 +65,7 @@ nix develop
 The flake also builds the release binary, exactly as `nix profile add github:owasp-noir/noir` does for users. It compiles with `--release --no-debug`, like every other official build. The others also pass `--production` to shards; under Nix the pinned `packaging/nix/shards.nix` does that job.
 
 ```sh
-just nix-build
+ruto nix-build
 ./result/bin/noir -h
 ```
 
@@ -74,8 +74,8 @@ just nix-build
 `packaging/nix/shards.nix` pins every dependency of the Nix build by revision and hash, and it is generated rather than hand-written. Regenerate it whenever `shard.lock` changes, then verify the two agree.
 
 ```sh
-just nix-update
-just nix-check
+ruto nix-update
+ruto nix-check
 ```
 
 CI runs the same check, so a forgotten regeneration surfaces in review instead of in the first Nix install after release.
