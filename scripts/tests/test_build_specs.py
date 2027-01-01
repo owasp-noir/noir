@@ -22,6 +22,8 @@ class SpecBuildTest(unittest.TestCase):
         self.env.pop("NOIR_SPEC_LOW_MEMORY", None)
         self.env.pop("GC_FREE_SPACE_DIVISOR", None)
         self.env.pop("GC_MARKERS", None)
+        self.env.pop("GC_INITIAL_HEAP_SIZE", None)
+        self.env.pop("GC_MAXIMUM_HEAP_SIZE", None)
         (self.root / "scripts").mkdir()
         for name in ("justfile", "scripts/compile_gate.sh", "scripts/build_specs.py",
                      "scripts/ci_specs.sh"):
@@ -46,9 +48,11 @@ esac
 [ "$1" = -o ] || exit 2
 echo "$@" >> build_args
 echo "${GC_FREE_SPACE_DIVISOR:-unset} ${GC_MARKERS:-unset}" >> build_gc
+echo "${GC_INITIAL_HEAP_SIZE:-unset} ${GC_MAXIMUM_HEAP_SIZE:-unset}" >> build_heap
 cat > "$2" <<'SCRIPT'
 #!/bin/sh
 echo "${NOIR_SPEC_DATA_PATH:-$*}" >> runs
+echo "${GC_INITIAL_HEAP_SIZE:-unset} ${GC_MAXIMUM_HEAP_SIZE:-unset}" >> run_heap
 SCRIPT
 chmod +x "$2"
 case "${ACTION:-}" in
@@ -227,6 +231,19 @@ esac
                          [True, False, False, True, True])
         self.assertEqual((self.root / "build_gc").read_text().splitlines(),
                          ["8 unset", "unset unset", "unset unset", "32 2", "6 3"])
+        self.assertEqual((self.root / "build_heap").read_text().splitlines(),
+                         ["2G 16G", "unset unset", "unset unset", "2G 16G", "2G 16G"])
+        self.assertEqual((self.root / "run_heap").read_text().splitlines(), ["unset unset"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux suite compiler settings")
+    def test_suite_respects_custom_gc_heap_sizes(self):
+        self.assertEqual(self.build(GC_INITIAL_HEAP_SIZE="512M"), 1)
+        self.assertEqual(self.build(GC_MAXIMUM_HEAP_SIZE="1G"), 1)
+        self.assertEqual(self.build(GC_MAXIMUM_HEAP_SIZE="1G", NOIR_REBUILD_SPECS="1"), 2)
+        self.assertEqual(self.build(GC_INITIAL_HEAP_SIZE="3G", GC_MAXIMUM_HEAP_SIZE="24G",
+                                    NOIR_SPEC_LOW_MEMORY="1", NOIR_REBUILD_SPECS="1"), 3)
+        self.assertEqual((self.root / "build_heap").read_text().splitlines(),
+                         ["512M unset", "unset 1G", "3G 24G"])
 
     def test_focused_builds_keep_incremental_codegen(self):
         self.write("spec/functional_test/testers/js/one_spec.cr")
@@ -235,6 +252,8 @@ esac
             self.assertEqual(self.build(recipe="test-func-one", args=[target]), index)
         self.assertNotIn("--single-module", (self.root / "build_args").read_text())
         self.assertEqual((self.root / "build_gc").read_text().splitlines(),
+                         ["unset unset", "unset unset"])
+        self.assertEqual((self.root / "build_heap").read_text().splitlines(),
                          ["unset unset", "unset unset"])
 
     def test_toolchain_and_output_changes(self):

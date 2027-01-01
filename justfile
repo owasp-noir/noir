@@ -183,6 +183,9 @@ spec_codegen := if os() != "linux" {
     "--single-module"
 }
 
+# Start the suite compiler with CI's initial heap. Bound heap expansion
+# when the collector repeatedly rejects a large contiguous allocation.
+# Keep explicit heap settings together so a custom limit can be below 2G.
 # The cache uses POSIX file locking. Keep the plain build on other platforms.
 #
 # Build bin/noir_spec if needed (NOIR_REBUILD_SPECS=1 forces a rebuild).
@@ -190,6 +193,9 @@ spec_codegen := if os() != "linux" {
 spec-build:
     mkdir -p bin
     @if [ -n "{{spec_codegen}}" ]; then \
+        if [ -z "${GC_INITIAL_HEAP_SIZE:-}" ] && [ -z "${GC_MAXIMUM_HEAP_SIZE:-}" ]; then \
+            export GC_INITIAL_HEAP_SIZE=2G GC_MAXIMUM_HEAP_SIZE=16G; \
+        fi; \
         if [ "${NOIR_SPEC_LOW_MEMORY:-}" = 1 ]; then \
             export GC_FREE_SPACE_DIVISOR="${GC_FREE_SPACE_DIVISOR:-32}" GC_MARKERS="${GC_MARKERS:-2}"; \
         else \
