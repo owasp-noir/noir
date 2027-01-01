@@ -8,6 +8,41 @@ describe Noir::CSharpLexer do
   end
 
   describe "string masking" do
+    it "counts adjacent initializer and interpolation braces as separate closers" do
+      src = %q(var s = $"{{item}} {new { Id = 1 }}"; after();)
+      lexer = Noir::CSharpLexer.new(src)
+      lexer.statement_end(0).should eq(src.index!(';') + 1)
+      lexer.in_code?(src.index!("after")).should be_true
+      visible = Noir::CSharpLexer.new(src, expose_interpolations: true).masked_source
+      visible.should contain("new { Id = 1 }")
+      visible.should_not contain("item")
+    end
+
+    it "keeps nested interpolators, verbatim quotes and comments in one outer span" do
+      src = %q(var s = $"{Format($"{Pick("}")}", /* } */ @"""text""")}"; after();)
+      lexer = Noir::CSharpLexer.new(src)
+      lexer.spans.should eq([{:string, src.index!('$'), src.index!(';')}])
+      lexer.masked_source.should end_with("; after();")
+    end
+
+    it "respects the dollar count and nested quote fences in raw interpolations" do
+      src = %q(var s = $$"""{text} {{Format("""}""", value)}} end"""; after();)
+      lexer = Noir::CSharpLexer.new(src)
+      lexer.spans.should eq([{:string, src.index!('$'), src.index!(';')}])
+      visible = Noir::CSharpLexer.new(src, expose_interpolations: true).masked_source
+      visible.should contain("Format(")
+      visible.should contain("value)")
+      visible.should_not contain("text")
+      visible.should_not contain('}')
+    end
+
+    it "keeps incomplete nested interpolations masked through the last character" do
+      src = "var s = $\"{Format($\"{unfinished"
+      lexer = Noir::CSharpLexer.new(src)
+      lexer.spans.should eq([{:string, src.index!('$'), src.size}])
+      lexer.masked_source.rstrip.should eq("var s =")
+    end
+
     it "blanks a `}` and `(` inside a regular string" do
       src = "var j = T(\"a } b ( c\");"
       m = Noir::CSharpLexer.new(src).masked_lines[0]
@@ -107,6 +142,16 @@ describe Noir::CSharpLexer do
   end
 
   describe "#masked_lines" do
+    it "preserves CRLF inside comments and multiline strings in both views" do
+      src = "// 한\r\n/* block\r\nend */ var s = @\"line\r\nend\";\r\n"
+      lexer = Noir::CSharpLexer.new(src)
+      lexer.masked_lines.map(&.size).should eq(src.lines.map(&.size))
+      lexer.code_lines.map(&.size).should eq(src.lines.map(&.size))
+      lexer.masked_source.count('\r').should eq(4)
+      lexer.code_source.count('\r').should eq(4)
+      Noir::CSharpLexer.new("// x\rafter();").masked_source.should end_with("\rafter();")
+    end
+
     it "matches String#lines element count and per-line length (incl. CRLF)" do
       {"a\nb\n", "x\r\ny()\r\n", "p => Q(\"x;y\");\nN();", "only"}.each do |src|
         raw = src.lines

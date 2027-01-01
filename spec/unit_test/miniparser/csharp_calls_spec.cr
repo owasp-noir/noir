@@ -3,6 +3,56 @@ require "../../../src/miniparsers/csharp_calls"
 require "../../../src/miniparsers/csharp_branches"
 
 describe Noir::CSharpDeclParser do
+  it "keeps comparisons and shifts from changing argument boundaries" do
+    source = <<-CS
+      Use(x<y, next);
+      Use(Check(x > y, count), tail);
+      Use(x<<2, y>>1, z);
+      Use(x < y, z >> 1, a > b);
+      Use(2 < x, y > (a + b));
+      CS
+    calls = Noir::CSharpDeclParser.calls(source, ["Use"])
+    calls.map(&.args.map(&.text)).should eq([
+      ["x<y", "next"],
+      ["Check(x > y, count)", "tail"],
+      ["x<<2", "y>>1", "z"],
+      ["x < y", "z >> 1", "a > b"],
+      ["2 < x", "y > (a + b)"],
+    ])
+  end
+
+  it "keeps generic type arguments together across whitespace and comments" do
+    source = "Use(Build /* type */ <A, Pair<B, C>>(x), done);"
+    call = Noir::CSharpDeclParser.calls(source, ["Use"]).first
+    call.args.size.should eq(2)
+    call.args.first.text.should end_with("<A, Pair<B, C>>(x)")
+    call.args.last.text.should eq("done")
+  end
+
+  it "distinguishes typed out arguments and patterns from paired comparisons" do
+    source = "Use(out Dictionary<K, V> result, next); Use(item is Pair<A, B> pair, done); Use(a < b, c > d);"
+    Noir::CSharpDeclParser.calls(source, ["Use"]).map(&.args.map(&.text)).should eq([
+      ["out Dictionary<K, V> result", "next"],
+      ["item is Pair<A, B> pair", "done"],
+      ["a < b", "c > d"],
+    ])
+  end
+
+  it "keeps generic attributes, constructor arguments and parameter types intact" do
+    source = <<-CS
+      [Pair<string, int>("one"), Other]
+      class Example : Base {
+          public Example(Dictionary <string, int> values) : base(Build<A, B>(values), 2) {}
+      }
+      CS
+    type = Noir::CSharpDeclParser.parse(Noir::CSharpLexer.new(source)).types.first
+    type.attributes.map(&.name).should eq(["Pair", "Other"])
+    type.attributes.first.args.first.literal.should eq("one")
+    ctor = type.constructors.first
+    ctor.params.map(&.type).should eq(["Dictionary <string, int>"])
+    ctor.initializer_args.not_nil!.map(&.text).should eq(["Build<A, B>(values)", "2"])
+  end
+
   it "reads raw strings with matching quote counts and rejects expressions" do
     Noir::CSharpDecl.literal(%q(""""a"""b"""")).should eq(%q(a"""b))
     Noir::CSharpDecl.literal(%q("""/가""")).should eq("/가")

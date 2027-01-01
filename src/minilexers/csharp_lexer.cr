@@ -62,38 +62,17 @@ module Noir
           i = mask_block_comment(i)
         elsif c == '\''
           i = mask_char_literal(i)
-        elsif c == '"'
-          i = mask_string(i, i, false, false)
-        elsif c == '@' || c == '$'
-          i = dispatch_prefixed_string(i)
+        elsif c.in?('"', '@', '$')
+          i = mask_string(i)
         else
           i += 1
         end
       end
     end
 
-    # `@` and `$` may prefix a string (`@"`, `$"`, `$@"`, `@$"`) or be ordinary
-    # code (`@class` verbatim identifier, a stray `$`). Only treat the run as a
-    # string when a `"` follows it.
-    private def dispatch_prefixed_string(start : Int32) : Int32
-      j = start
-      verbatim = false
-      interpolated = false
-      while j < @size && (@chars[j] == '@' || @chars[j] == '$')
-        verbatim = true if @chars[j] == '@'
-        interpolated = true if @chars[j] == '$'
-        j += 1
-      end
-      if j < @size && @chars[j] == '"'
-        mask_string(start, j, verbatim, interpolated)
-      else
-        start + 1
-      end
-    end
-
     private def mask_line_comment(start : Int32, record_span : Bool = true) : Int32
       i = start
-      while i < @size && @chars[i] != '\n'
+      while i < @size && !@chars[i].in?('\r', '\n', '\u0085', '\u2028', '\u2029')
         @masked[i] = ' '
         i += 1
       end
@@ -114,7 +93,7 @@ module Noir
           i += 2
           break
         end
-        @masked[i] = ' ' unless @chars[i] == '\n'
+        @masked[i] = ' ' unless @chars[i].in?('\r', '\n')
         i += 1
       end
       @spans << {:comment, start, i} if record_span
@@ -129,7 +108,7 @@ module Noir
       escaped = false
       while i < @size
         c = @chars[i]
-        @masked[i] = ' ' unless c == '\n'
+        @masked[i] = ' ' unless c.in?('\r', '\n')
         if escaped
           escaped = false
         elsif c == '\\'
@@ -144,212 +123,128 @@ module Noir
       i
     end
 
-    # `start` is the first prefix char (or the quote when unprefixed);
-    # `quote_pos` is the opening `"`. Dispatches to raw / verbatim / regular
-    # masking and records one `:string` span spanning the whole literal.
-    private def mask_string(start : Int32, quote_pos : Int32, verbatim : Bool, interpolated : Bool) : Int32
-      (start...quote_pos).each { |idx| @masked[idx] = ' ' }
+    # Ordinary strings use one double quote and interpolations use one brace.
+    # In raw strings both widths come from the opener, e.g. $$"""...""".
+    private record Literal, verbatim : Bool, fence : Int32, braces : Int32
 
-      unless verbatim
-        run = 0
-        j = quote_pos
-        while j < @size && @chars[j] == '"'
-          run += 1
-          j += 1
-        end
-        if run >= 3
-          return mask_raw_string(start, quote_pos, run)
-        end
-        if run == 2
-          @masked[quote_pos] = ' '
-          @masked[quote_pos + 1] = ' '
-          @spans << {:string, start, quote_pos + 2}
-          return quote_pos + 2
-        end
-      end
-
-      @masked[quote_pos] = ' ' # opening quote
-      i = quote_pos + 1
-      interp_depth = 0
-      escaped = false
-      while i < @size
-        c = @chars[i]
-
-        # A string opening inside a `{ … }` interpolation hole is a nested
-        # string, NOT the end of the outer literal. Skip the whole nested
-        # literal — regular, verbatim `@"`, raw `"""`, or `$`-prefixed — so its
-        # quotes and braces can't change interp_depth or terminate early.
-        if interpolated && interp_depth > 0 && c == '"' && !escaped
-          i = mask_nested_hole_string(i)
-          next
-        end
-
-        if interpolated && interp_depth > 0 && c == '\''
-          i = mask_char_literal(i, record_span: false)
-          next
-        end
-
-        if interpolated && interp_depth > 0 && c == '/'
-          nxt = i + 1 < @size ? @chars[i + 1] : '\0'
-          if nxt == '/'
-            i = mask_line_comment(i, record_span: false)
-            next
-          elsif nxt == '*'
-            i = mask_block_comment(i, record_span: false)
-            next
-          end
-        end
-
-        @masked[i] = ' ' unless c == '\n' || (@expose_interpolations && interp_depth > 0 && c != '}')
-        if escaped
-          escaped = false
-          i += 1
-          next
-        end
-
-        if verbatim
-          if c == '"'
-            if i + 1 < @size && @chars[i + 1] == '"'
-              @masked[i + 1] = ' ' # the doubled (escaped) quote
-              i += 2
-              next
-            end
-            i += 1
-            break
-          end
-        else
-          if c == '\\'
-            escaped = true
-            i += 1
-            next
-          end
-        end
-
-        if interpolated && c == '{'
-          if i + 1 < @size && @chars[i + 1] == '{'
-            @masked[i + 1] = ' '
-            i += 2
-            next
-          end
-          interp_depth += 1
-        elsif interpolated && c == '}'
-          if i + 1 < @size && @chars[i + 1] == '}'
-            @masked[i + 1] = ' '
-            i += 2
-            next
-          end
-          interp_depth -= 1 if interp_depth > 0
-        elsif c == '"'
-          # interp_depth == 0 here — the hole case is handled above.
-          i += 1
-          break
-        end
-
+    # Consume the prefix only once, including when it belongs to a verbatim
+    # identifier such as @class. The returned index always advances.
+    private def string_opener(start : Int32) : Tuple(Int32, Literal?)
+      i = start
+      verbatim = false
+      dollars = 0
+      while i < @size && @chars[i].in?('@', '$')
+        verbatim = true if @chars[i] == '@'
+        dollars += 1 if @chars[i] == '$'
         i += 1
       end
+      return {i, nil} unless @chars[i]? == '"'
 
+      fence = 1
+      if !verbatim && @chars[i + 1]? == '"' && @chars[i + 2]? == '"'
+        fence = 3
+        while @chars[i + fence]? == '"'
+          fence += 1
+        end
+      end
+      i += fence
+      @masked.fill(' ', start, i - start)
+      {i, Literal.new(verbatim, fence, fence == 1 && dollars > 0 ? 1 : dollars)}
+    end
+
+    # Keep one span for the outer literal. Only nested strings inside a
+    # hole need a stack, so ordinary literals allocate no extra storage.
+    private def mask_string(start : Int32) : Int32
+      i, literal = string_opener(start)
+      return i unless literal
+      parents = nil.as(Array(Tuple(Literal, Int32))?)
+      depth = 0
+      while i < @size
+        if depth == 0
+          i, hole = mask_string_text(i, literal)
+          if hole
+            depth = 1
+          elsif parent = parents.try(&.pop?)
+            literal, depth = parent
+          else
+            break
+          end
+          next
+        end
+
+        # Inside a hole, braces belong to the expression. In particular
+        # the two closers in {new { Id = 1 }} close different scopes.
+        c = @chars[i]
+        if c == '/' && @chars[i + 1]? == '/'
+          i = mask_line_comment(i, record_span: false)
+        elsif c == '/' && @chars[i + 1]? == '*'
+          i = mask_block_comment(i, record_span: false)
+        elsif c == '\''
+          i = mask_char_literal(i, record_span: false)
+        elsif c.in?('"', '@', '$')
+          prefix = i
+          i, nested = string_opener(i)
+          if nested
+            (parents ||= [] of Tuple(Literal, Int32)) << {literal, depth}
+            literal = nested
+            depth = 0
+          elsif !@expose_interpolations
+            @masked.fill(' ', prefix, i - prefix)
+          end
+        elsif c == '}' && depth == 1
+          first = i
+          while i - first < literal.braces && @chars[i]? == '}'
+            @masked[i] = ' '
+            i += 1
+          end
+          depth = 0 if i - first == literal.braces
+        else
+          depth += 1 if c == '{'
+          depth -= 1 if c == '}'
+          @masked[i] = ' ' unless @expose_interpolations || c.in?('\r', '\n')
+          i += 1
+        end
+      end
       @spans << {:string, start, i}
       i
     end
 
-    # Mask a C# 11 raw string literal: opened by `fence` quotes (>= 3), closed
-    # by the first run of `fence` quotes. Content (including `"`, `{`, `}`) is
-    # literal and fully masked.
-    private def mask_raw_string(start : Int32, quote_pos : Int32, fence : Int32) : Int32
-      fence.times { |k| @masked[quote_pos + k] = ' ' }
-      i = quote_pos + fence
+    # Stop just past a closing quote fence or the start of a hole.
+    private def mask_string_text(i : Int32, literal : Literal) : Tuple(Int32, Bool)
       while i < @size
-        if @chars[i] == '"'
-          run = 0
-          j = i
-          while j < @size && @chars[j] == '"'
-            run += 1
-            j += 1
+        c = @chars[i]
+        if c == '"'
+          first = i
+          while i - first < literal.fence && @chars[i]? == '"'
+            @masked[i] = ' '
+            i += 1
           end
-          if run >= fence
-            fence.times { |k| @masked[i + k] = ' ' }
-            i += fence
-            @spans << {:string, start, i}
-            return i
+          if literal.verbatim && @chars[i]? == '"'
+            @masked[i] = ' '
+            i += 1
+          elsif i - first == literal.fence
+            return {i, false}
           end
-          run.times { |k| @masked[i + k] = ' ' }
-          i += run
+        elsif c == '{' && literal.braces > 0
+          first = i
+          while @chars[i]? == '{'
+            @masked[i] = ' '
+            i += 1
+          end
+          # Ordinary strings escape braces in pairs. A raw string opens a
+          # hole with as many braces as there were dollars in its prefix.
+          count = i - first
+          return {i, true} if literal.fence == 1 ? count.odd? : count >= literal.braces
         else
-          @masked[i] = ' ' unless @chars[i] == '\n'
+          if c == '\\' && literal.fence == 1 && !literal.verbatim && i + 1 < @size
+            @masked[i] = ' '
+            i += 1
+          end
+          @masked[i] = ' ' unless @chars[i].in?('\r', '\n')
           i += 1
         end
       end
-      @spans << {:string, start, @size}
-      @size
-    end
-
-    # `quote_pos` is the opening `"` of a string nested inside an interpolation
-    # hole. Mask the whole nested literal (recognising a `@` verbatim prefix via
-    # lookbehind and a `"""` raw fence) and return the index just past it.
-    private def mask_nested_hole_string(quote_pos : Int32) : Int32
-      verbatim = quote_pos > 0 && @chars[quote_pos - 1] == '@'
-
-      run = 0
-      j = quote_pos
-      while j < @size && @chars[j] == '"'
-        run += 1
-        j += 1
-      end
-
-      if run >= 3 # raw nested string: close on the next run of `run` quotes
-        run.times { |k| @masked[quote_pos + k] = ' ' }
-        i = quote_pos + run
-        while i < @size
-          if @chars[i] == '"'
-            r = 0
-            while i + r < @size && @chars[i + r] == '"'
-              r += 1
-            end
-            if r >= run
-              run.times { |k| @masked[i + k] = ' ' }
-              return i + run
-            end
-            r.times { |k| @masked[i + k] = ' ' }
-            i += r
-          else
-            @masked[i] = ' ' unless @chars[i] == '\n'
-            i += 1
-          end
-        end
-        return @size
-      end
-
-      if run == 2 && !verbatim # empty "" string
-        @masked[quote_pos] = ' '
-        @masked[quote_pos + 1] = ' '
-        return quote_pos + 2
-      end
-
-      @masked[quote_pos] = ' ' # opening quote
-      i = quote_pos + 1
-      escaped = false
-      while i < @size
-        c = @chars[i]
-        @masked[i] = ' ' unless c == '\n'
-        if verbatim
-          if c == '"'
-            if i + 1 < @size && @chars[i + 1] == '"'
-              @masked[i + 1] = ' ' # doubled (escaped) quote
-              i += 2
-              next
-            end
-            return i + 1
-          end
-        elsif escaped
-          escaped = false
-        elsif c == '\\'
-          escaped = true
-        elsif c == '"'
-          return i + 1
-        end
-        i += 1
-      end
-      i
+      {i, false}
     end
 
     # ---- structural helpers (character indices) ----------------------------
@@ -394,7 +289,7 @@ module Noir
             next unless kind == :comment
             (start...finish).each do |idx|
               next if idx >= @size
-              chars[idx] = ' ' unless chars[idx] == '\n'
+              chars[idx] = ' ' unless chars[idx].in?('\r', '\n')
             end
           end
           chars.join
