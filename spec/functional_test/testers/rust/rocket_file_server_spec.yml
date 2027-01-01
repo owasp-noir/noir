@@ -1,0 +1,64 @@
+# A FileServer mount has no handler function. Its endpoints are the files of
+# its directory. The count is exact: /env, /env-base, /changed, /profile, /both,
+# /outside, /library, /per-profile, /either, /chosen, /matched,
+# /worker, /no-index-file and /test must add nothing,
+# and /none and /unknown-options have neither an index URL nor a dotfile.
+fixture: fixtures/rust/rocket_file_server/
+counts: {techs: 1, endpoints: 49}
+options:
+  only_techs: "rust_rocket"
+endpoints:
+  # The case from the issue, beside a route from an attribute.
+  - {url: "/public/css/site.css", method: "GET"}
+  - {url: "/public/robots.txt", method: "GET"}
+  - {url: "/status", method: "GET"}
+  # A mount of handlers on the same base stays. Its route wins over the file.
+  - {url: "/beside/info", method: "GET"}
+  - {url: "/beside/note.txt", method: "GET"}
+  # A project type called FileServer is an ordinary collector.
+  - {url: "/local-type/page", method: "GET"}
+  # Directory forms, aliases, builder calls, locals and helpers.
+  - {url: "/adhoc/note.txt", method: "GET"}
+  - {url: "/alias/note.txt", method: "GET"}
+  - {url: "/const-macro/note.txt", method: "GET"}
+  - {url: "/const/note.txt", method: "GET"}
+  - {url: "/forwarded/note.txt", method: "GET"}
+  - {url: "/helper/note.txt", method: "GET"}
+  - {url: "/join/note.txt", method: "GET"}
+  - {url: "/let-a/note.txt", method: "GET"}
+  - {url: "/let-b/css/site.css", method: "GET"}
+  - {url: "/let-b/robots.txt", method: "GET"}
+  - {url: "/let-c/css/site.css", method: "GET"}
+  - {url: "/let-c/robots.txt", method: "GET"}
+  - {url: "/linked/css/site.css", method: "GET"}
+  - {url: "/linked/robots.txt", method: "GET"}
+  - {url: "/literal/note.txt", method: "GET"}
+  - {url: "/one-file", method: "GET"}
+  - {url: "/other-crate/shared.txt", method: "GET"}
+  - {url: "/qualified/note.txt", method: "GET"}
+  - {url: "/rank/note.txt", method: "GET"}
+  - {url: "/relative/note.txt", method: "GET"}
+  - {url: "/root.txt", method: "GET"}
+  - {url: "/workspace/asset.txt", method: "GET"}
+  # Options decide on index URLs and dotfiles.
+  - {url: "/dot/", method: "GET"}
+  - {url: "/dot/.hidden", method: "GET"}
+  - {url: "/dot/app.js", method: "GET"}
+  - {url: "/dot/docs/", method: "GET"}
+  - {url: "/dot/docs/index.html", method: "GET"}
+  - {url: "/dot/img/logo.png", method: "GET"}
+  - {url: "/dot/index.html", method: "GET"}
+  - {url: "/index/", method: "GET"}
+  - {url: "/index/app.js", method: "GET"}
+  - {url: "/index/docs/", method: "GET"}
+  - {url: "/index/docs/index.html", method: "GET"}
+  - {url: "/index/img/logo.png", method: "GET"}
+  - {url: "/index/index.html", method: "GET"}
+  - {url: "/none/app.js", method: "GET"}
+  - {url: "/none/docs/index.html", method: "GET"}
+  - {url: "/none/img/logo.png", method: "GET"}
+  - {url: "/none/index.html", method: "GET"}
+  - {url: "/unknown-options/app.js", method: "GET"}
+  - {url: "/unknown-options/docs/index.html", method: "GET"}
+  - {url: "/unknown-options/img/logo.png", method: "GET"}
+  - {url: "/unknown-options/index.html", method: "GET"}
