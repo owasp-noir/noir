@@ -44,6 +44,8 @@ module Noir::RustUseImports
     # name => its literal text, or the path it aliases (`= OTHER;`). Any
     # other value (`concat!`, `format!`, a call) is not recorded.
     getter consts = {} of String => ConstValue
+    # Top-level `const` / `static` name => start byte, nil when it is not unique.
+    getter tables = {} of String => Int32?
   end
 
   record ConstValue, text : String, alias : Bool
@@ -141,6 +143,10 @@ module Noir::RustUseImports
         end
       when "const_item", "static_item"
         add_const(item, source, imports, conflicting_consts, type_aliases)
+        if name = Noir::TreeSitter.field(item, "name")
+          key = Noir::TreeSitter.node_text(name, source).lchop("r#")
+          imports.tables[key] = imports.tables.has_key?(key) ? nil : LibTreeSitter.ts_node_start_byte(item).to_i
+        end
       end
     end
     imports

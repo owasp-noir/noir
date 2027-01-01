@@ -68,4 +68,31 @@ describe Noir::RustUseImports do
       imports.consts.keys.should eq(["routes"])
     end
   end
+
+  describe "tables" do
+    it "records where each top-level const and static item starts" do
+      source = <<-RUST
+        pub const PAIRS: [(&str, u8); 1] = [("/é", 1)];
+        static r#type: &[&str] = &["/b"];
+        mod inline { const INNER: [&str; 1] = ["/c"]; }
+        fn f() { const LOCAL: [&str; 1] = ["/d"]; }
+        #[cfg(test)]
+        const TEST_ONLY: [&str; 1] = ["/e"];
+        RUST
+      tables = Noir::RustUseImports.parse(source).tables
+      tables.should eq({"PAIRS" => source.byte_index("pub const PAIRS"), "type" => source.byte_index("static r#type")})
+    end
+
+    it "maps a name that several items share to nil" do
+      tables = Noir::RustUseImports.parse(<<-RUST).tables
+        #[cfg(feature = "a")]
+        const TWIN: [&str; 1] = ["/a"];
+        #[cfg(feature = "b")]
+        const TWIN: [&str; 1] = ["/b"];
+        #[cfg(feature = "c")]
+        static TWIN: [&str; 1] = ["/a"];
+        RUST
+      tables.should eq({"TWIN" => nil})
+    end
+  end
 end
