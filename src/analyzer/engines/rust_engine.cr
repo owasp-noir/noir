@@ -791,6 +791,7 @@ module Analyzer::Rust
       TypeAlias
       DeclaredType
       Const
+      Table
     end
 
     # `{file, fn name, line}` of the top-level fn `ref` names from `from_path`.
@@ -902,6 +903,7 @@ module Analyzer::Rust
       in .declared_type? then rust_imports(file).declared_types.includes?(leaf)
       in .fn?            then rust_imports(file).fns.has_key?(leaf)
       in .const?         then rust_imports(file).consts.has_key?(leaf)
+      in .table?         then rust_imports(file).tables.has_key?(leaf)
       in .struct?        then !struct_shape(file, leaf).nil?
       in .type_alias?    then rust_type_aliases_of_file(file).names.includes?(leaf)
       end
@@ -934,6 +936,7 @@ module Analyzer::Rust
         leaf = parts[0]
         return {from, leaf} if rust_defines?(kind, from, leaf)
         return if kind.fn? && imports.ambiguous_fns.includes?(leaf)
+        return if kind.table? && imports.ambiguous.includes?(leaf)
         if (full = imports.names[leaf]?) && full != leaf
           return resolve_rust_path(full.split("::"), from, kind, visited)
         end
@@ -1006,6 +1009,7 @@ module Analyzer::Rust
       # `pub use x::leaf;` / `pub use x::*;` re-exports from that module.
       imports = rust_imports(module_file)
       return if kind.fn? && imports.ambiguous_fns.includes?(leaf)
+      return if kind.table? && imports.ambiguous.includes?(leaf)
       if imports.pub_names.includes?(leaf) && (full = imports.names[leaf]?)
         if found = resolve_rust_ref(full, module_file, kind, visited)
           return found

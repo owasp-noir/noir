@@ -1,6 +1,7 @@
 require "../../engines/rust_engine"
 require "./rocket/generated_routes"
 require "./rocket/file_servers"
+require "./rocket/iterated_mounts"
 require "../../../ext/tree_sitter/tree_sitter"
 require "../../../miniparsers/rust_callee_extractor_ts"
 require "../../../miniparsers/rust_rocket_base"
@@ -16,6 +17,7 @@ module Analyzer::Rust
   class Rocket < RustEngine
     include GeneratedRoutes
     include FileServers
+    include IteratedMounts
 
     analyzer_for "rust_rocket"
 
@@ -174,7 +176,8 @@ module Analyzer::Rust
         with_route_file(path, src) do |root, regions, bindings, maps, imports|
           has_calls = false
           scope = FileServers::FileScope.new(path, src, bindings)
-          each_mount(root, src, path, regions, bindings) do |prefix, arg, nodes|
+          site = MountSite.new(path, src, root, regions, bindings, maps, imports)
+          each_mount(site, bare: true) do |prefix, nodes, arg, called, path, src, root, regions, bindings, maps, imports| # ameba:disable Lint/ShadowingOuterLocalVar
             routes = route_list(arg, path, src, imports)
             if ref = server_helper(nodes[1], scope)
               routes.returned << ref
@@ -183,9 +186,9 @@ module Analyzer::Rust
               routes.files << file
             elsif mapped = maps.try(&.mapped_list(arg))
               collect_routes_macro_leaves(mapped[0], src, routes, mapped[1])
-            elsif lists = mount_inputs(arg, src, regions, bindings)
+            elsif lists = called ? [arg] : mount_inputs(arg, src, regions, bindings)
               lists.each do |list|
-                if target = collector_ref(list, src)
+                if target = called ? collector_path(list, src) : collector_ref(list, src)
                   # Once the returned vector is known, walking the whole
                   # function would also register unrelated temporary lists.
                   next if collect_generated_routes(target, list, prefix, path, src, bindings)
@@ -201,7 +204,7 @@ module Analyzer::Rust
               end
             end
             has_calls = true unless routes.calls.empty?
-            @direct_mount_files << path unless routes.leaves.empty?
+            @direct_mount_files << path unless routes.leaves.empty? || path != site.path
             mounts << {prefix, routes, exact_prefix?(nodes[0], scope)} unless routes.leaves.empty? && routes.calls.empty? && routes.files.empty?
           end
           # Reuse this tree for local collectors while it is still alive.
@@ -246,9 +249,9 @@ module Analyzer::Rust
       index
     end
 
-    private def with_route_file(path, src, &)
+    private def with_route_file(path, src, tree_source = src, &)
       regions = RustEngine.collect_cfg_test_regions(src)
-      Noir::TreeSitter.parse_rust(src) do |root|
+      Noir::TreeSitter.parse_rust(tree_source) do |root|
         bindings = Noir::RustBindings.new(src, regions, immutable_only: true)
         maps = Noir::RustRocketBase.new(root, src, regions, bindings) if src.includes?("map_base") || src.includes?("rebase")
         imports = {} of UInt32 => Noir::RustUseImports::Imports
@@ -296,7 +299,13 @@ module Analyzer::Rust
           return if finish == stop || lists.empty?
           list = appended_list(stmt, name, source) || return
         end
-        return unless route_macro?(list, source) || collector_ref(list, source)
+        unless route_macro?(list, source)
+          return unless collector_ref(list, source)
+          # A local value with the name of a collector is not that function.
+          if Noir::TreeSitter.field(list, "function").try { |fn| bindings.locally_bound?(fn) }
+            start == binding.id ? return : next
+          end
+        end
         lists << list
       end
       lists
@@ -380,7 +389,10 @@ module Analyzer::Rust
     private def collector_ref(call, source) : String?
       return unless Noir::TreeSitter.node_type(call) == "call_expression"
       fn = Noir::TreeSitter.field(call, "function") || return
-      return unless Noir::TreeSitter.node_type(fn).in?("scoped_identifier", "identifier")
+      collector_path(fn, source) if Noir::TreeSitter.node_type(fn).in?("scoped_identifier", "identifier")
+    end
+
+    private def collector_path(fn, source) : String
       return Noir::TreeSitter.node_text(fn, source).lchop("r#") if Noir::TreeSitter.node_type(fn) == "identifier"
       ref = Noir::RustCodeView.byte_view(Noir::TreeSitter.node_text(fn, source), comments_only: true)
       ref.gsub(/\s+/, "").gsub("r#", "").lchop("::")
@@ -485,7 +497,12 @@ module Analyzer::Rust
       end
     end
 
-    private def each_mount(node, source, path, test_regions, bindings, &block : String, LibTreeSitter::TSNode, Array(LibTreeSitter::TSNode) ->)
+    private def each_mount(site, bare = false, &block : String, Array(LibTreeSitter::TSNode), *MountParts ->)
+      with_exposed_tree(site) { |exposed| walk_mounts(exposed, bare, &block) }
+    end
+
+    private def walk_mounts(site, bare, &block : String, Array(LibTreeSitter::TSNode), *MountParts ->)
+      node, source, test_regions, bindings = site.root, site.source, site.regions, site.bindings
       walk(node) do |n|
         next unless Noir::TreeSitter.node_type(n) == "call_expression"
         next if RustEngine.inside_test_region?(n, test_regions)
@@ -499,10 +516,11 @@ module Analyzer::Rust
         Noir::TreeSitter.each_named_arg(args) { |c| named << c }
         next unless named.size == 2
 
-        prefix = extract_mount_prefix(bindings.resolve(named[0]), source, path, bindings)
+        next if iterated_mounts(n, named, site, bare, &block)
+        prefix = extract_mount_prefix(named[0], site)
         next unless prefix
         arg = bindings.resolve(named[1])
-        block.call(prefix, arg, named)
+        block.call(prefix, named, *MountValue.new(arg, site).parts)
       end
     end
 
@@ -527,10 +545,12 @@ module Analyzer::Rust
     # (e.g. a candidate that was never selected) is not a registration.
     private def collect_manual_routes(root, source, path, regions, endpoints)
       bindings = Noir::RustBindings.new(source, regions, immutable_only: true)
-      functions = build_function_index(root, source, regions)
-      imports = rust_imports(path, source)
+      index = {path => build_function_index(root, source, regions)}
       maps = Noir::RustRocketBase.new(root, source, regions, bindings) if source.includes?("map_base") || source.includes?("rebase")
-      each_mount(root, source, path, regions, bindings) do |prefix, arg|
+      site = MountSite.new(path, source, root, regions, bindings, maps, {} of UInt32 => Noir::RustUseImports::Imports)
+      each_mount(site) do |prefix, _, arg, _, path, source, root, regions, bindings, maps| # ameba:disable Lint/ShadowingOuterLocalVar
+        functions = index[path]? || build_function_index(root, source, regions)
+        imports = rust_imports(path, source)
         vector = manual_vector(arg, source, functions) || next
         Noir::TreeSitter.each_named_arg(vector) do |item|
           next if RustEngine.inside_test_region?(item, regions)
@@ -635,9 +655,10 @@ module Analyzer::Rust
     # segments (a `basepath` config var) contribute nothing; the literal parts
     # are joined, matching Rocket's runtime concatenation for the common
     # empty-base default.
-    private def extract_mount_prefix(node : LibTreeSitter::TSNode, source : String, path : String,
-                                     bindings : Noir::RustBindings, depth : Int32 = 0) : String?
+    private def extract_mount_prefix(node, site, row : MountRow? = nil, depth = 0) : String?
       return if depth > 16
+      value = mount_value(node, site, row) || return
+      node, site, source, path = value.node, value.site, value.site.source, value.site.path
       if literal = resolve_rust_str(node, source, path)
         return literal
       end
@@ -651,26 +672,37 @@ module Analyzer::Rust
       case method
       when "to_owned", "to_string", "as_str", "into"
         return if Noir::TreeSitter.first_named_arg(args)
-        return extract_mount_prefix(bindings.resolve(recv), source, path, bindings, depth + 1)
+        return extract_mount_prefix(recv, site, row, depth + 1)
       when "join"
         arg = Noir::TreeSitter.first_named_arg(args) || return
-        separator = mount_segment(arg, source, path, bindings) || return
+        separator = mount_part(arg, site, row) || return
       when "concat"
         return if Noir::TreeSitter.first_named_arg(args)
       else
         return
       end
-      array = bindings.resolve(recv)
+      value = mount_value(recv, site, row) || return
+      array, site = value.node, value.site
       return unless Noir::TreeSitter.node_type(array) == "array_expression"
       parts = [] of String
       Noir::TreeSitter.each_named_arg(array) do |el|
-        if part = mount_segment(el, source, path, bindings)
+        if part = mount_part(el, site, row)
           parts << part
-        elsif method == "join"
+        elsif row || method == "join" || iterated_segment?(el, site)
           return
         end
       end
       parts.join(separator) unless parts.empty?
+    end
+
+    private def mount_value(node, site, row) : MountValue?
+      value = row ? iterated_value(node, site, row) : MountValue.new(site.bindings.resolve(node), site)
+      value unless value && row && value.site.bindings.locally_bound?(value.node)
+    end
+
+    private def mount_part(node, site, row) : String?
+      value = mount_value(node, site, row) || return
+      mount_segment(value.node, value.site.source, value.site.path, value.site.bindings)
     end
 
     private def mount_segment(node, source, path, bindings) : String?
