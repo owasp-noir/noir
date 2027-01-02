@@ -461,6 +461,47 @@ describe Noir::CodeOwners do
           end
         end
       end
+
+      it "resolves an inside-repo symlinked scan base via its real path consistently with Git" do
+        with_temp_repo do |root|
+          Dir.mkdir_p(File.join(root, ".git"))
+          Dir.mkdir_p(File.join(root, ".github"))
+          Dir.mkdir_p(File.join(root, "services", "billing"))
+          File.write(File.join(root, ".github", "CODEOWNERS"), "* @org/default\n/services/billing/ @org/billing\n")
+          File.write(File.join(root, "services", "billing", "app.rb"), "# route\n")
+          File.symlink("services/billing", File.join(root, "billing"))
+
+          symlinked_base = File.join(root, "billing")
+          symlinked_file = File.join(symlinked_base, "app.rb")
+          endpoints = [Endpoint.new("/invoices", "GET", Details.new(PathInfo.new(symlinked_file, 1)))]
+          Noir::CodeOwners.apply(endpoints, [symlinked_base])
+
+          ownership = endpoints.first.ownership.not_nil!
+          ownership.size.should eq(1)
+          ownership[0].path.should eq("services/billing/app.rb")
+          ownership[0].owners.should eq(["@org/billing"])
+        end
+      end
+
+      it "leaves ownership unassigned for a symlink inside the repo that points outside" do
+        with_temp_repo do |root|
+          outside = File.tempname("noir-codeowners-outside-dir-")
+          Dir.mkdir_p(outside)
+          begin
+            File.write(File.join(outside, "app.rb"), "# outside\n")
+            Dir.mkdir_p(File.join(root, ".git"))
+            Dir.mkdir_p(File.join(root, ".github"))
+            File.write(File.join(root, ".github", "CODEOWNERS"), "* @org/default\n")
+            File.symlink(outside, File.join(root, "external"))
+
+            endpoints = [Endpoint.new("/leak", "GET", Details.new(PathInfo.new(File.join(root, "external", "app.rb"), 1)))]
+            Noir::CodeOwners.apply(endpoints, [root])
+            endpoints.first.ownership.should be_nil
+          ensure
+            FileUtils.rm_rf(outside)
+          end
+        end
+      end
     {% end %}
   end
 end

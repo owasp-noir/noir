@@ -183,10 +183,9 @@ module Noir
 
     # Finds the repository root for a scan base path:
     # 1. Uses `root_override` when supplied (e.g. a `--diff-ref` snapshot tree).
-    # 2. Walks upward from the scan base directory to the nearest `.git` marker
-    #    (falling back to `File.realpath` when the base itself is a symlink into
-    #    a git repository).
-    # 3. Falls back to the scan base directory itself outside a git repository.
+    # 2. Resolves symlinks on the scan base first (matching `git -C <dir> rev-parse`)
+    #    and walks upward to the nearest `.git` marker.
+    # 3. Falls back to the resolved scan base directory outside a git repository.
     def resolve_repository_root(base_path : String, root_override : String? = nil) : String
       if override = root_override
         return Noir::PathScope.normalize_root(override)
@@ -194,17 +193,8 @@ module Noir
 
       expanded = Noir::PathScope.normalize_root(base_path)
       start_dir = File.directory?(expanded) ? expanded : File.dirname(expanded)
-      if git_root = find_git_root(start_dir)
-        return git_root
-      end
-
-      if (real_dir = safe_realpath(start_dir)) && real_dir != start_dir
-        if git_root = find_git_root(real_dir)
-          return git_root
-        end
-      end
-
-      start_dir
+      resolved_dir = safe_realpath(start_dir) || start_dir
+      find_git_root(resolved_dir) || resolved_dir
     end
 
     # Populates `endpoint.ownership` for each endpoint whose source locations
@@ -233,10 +223,15 @@ module Noir
         end
       end
 
+      real_roots = {} of String => String
+      rulesets_by_root.each_key do |root|
+        real_roots[root] = safe_realpath(root) || root
+      end
+
       fallback_roots = roots_by_base.values.uniq!.sort_by! { |candidate| -candidate.bytesize }
 
       endpoints.map! do |endpoint|
-        matches = resolve_endpoint(endpoint, base_paths, roots_by_base, fallback_roots, rulesets_by_root, normalized_override)
+        matches = resolve_endpoint(endpoint, base_paths, roots_by_base, fallback_roots, real_roots, rulesets_by_root, normalized_override)
         endpoint.ownership = matches.empty? ? nil : matches
         endpoint
       end
@@ -247,6 +242,7 @@ module Noir
       base_paths : Array(String),
       roots_by_base : Hash(String, String),
       fallback_roots : Array(String),
+      real_roots : Hash(String, String),
       rulesets_by_root : Hash(String, Ruleset?),
       normalized_override : String?,
     ) : Array(CodeOwnership)
@@ -254,7 +250,7 @@ module Noir
       seen_keys = Set({String, String}).new
 
       source_paths_for(endpoint).each do |raw_path|
-        resolved = repository_relative_path(raw_path, base_paths, roots_by_base, fallback_roots, normalized_override)
+        resolved = repository_relative_path(raw_path, base_paths, roots_by_base, fallback_roots, real_roots, normalized_override)
         next unless resolved
         repo_root, rel_path = resolved
         next unless seen_keys.add?({repo_root, rel_path})
@@ -303,12 +299,13 @@ module Noir
       base_paths : Array(String),
       roots_by_base : Hash(String, String),
       fallback_roots : Array(String),
+      real_roots : Hash(String, String),
       normalized_override : String?,
     ) : {String, String}?
       expanded = Noir::PathScope.expand(raw_path)
 
       if override = normalized_override
-        rel = relative_under_root(expanded, override)
+        rel = relative_under_root(expanded, override, real_roots[override]? || override)
         return {override, rel} if rel
         return
       end
@@ -320,7 +317,7 @@ module Noir
                     end
 
       if owning_base && (owning_root = roots_by_base[owning_base]?)
-        if rel = relative_under_root(expanded, owning_root)
+        if rel = relative_under_root(expanded, owning_root, real_roots[owning_root]? || owning_root)
           return {owning_root, rel}
         end
       end
@@ -328,7 +325,7 @@ module Noir
       # Fall back across known repository roots (longest first) when a resolved
       # handler lives outside the narrow scan base or behind a symlinked base.
       fallback_roots.each do |candidate|
-        if rel = relative_under_root(expanded, candidate)
+        if rel = relative_under_root(expanded, candidate, real_roots[candidate]? || candidate)
           return {candidate, rel}
         end
       end
@@ -336,17 +333,30 @@ module Noir
       nil
     end
 
-    private def relative_under_root(expanded_path : String, normalized_root : String) : String?
-      if rel = lexical_relative(expanded_path, normalized_root)
-        return rel
-      end
-
-      if real_path = safe_realpath(expanded_path)
-        real_root = safe_realpath(normalized_root) || normalized_root
+    private def relative_under_root(expanded_path : String, normalized_root : String, real_root : String) : String?
+      if real_path = resolve_realpath_or_ancestor(expanded_path)
         return lexical_relative(real_path, real_root)
       end
 
-      nil
+      lexical_relative(expanded_path, normalized_root)
+    end
+
+    private def resolve_realpath_or_ancestor(expanded_path : String) : String?
+      if real = safe_realpath(expanded_path)
+        return real
+      end
+
+      suffix = [] of String
+      current = expanded_path
+      loop do
+        parent = File.dirname(current)
+        return if parent == current
+        suffix << File.basename(current)
+        current = parent
+        if real = safe_realpath(current)
+          return suffix.reverse.reduce(real) { |acc, part| File.join(acc, part) }
+        end
+      end
     end
 
     private def lexical_relative(expanded_path : String, normalized_root : String) : String?
