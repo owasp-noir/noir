@@ -1,0 +1,33 @@
+# `server.route()` in a loop over a static table: one route per row. The
+# loops in `skipped.js` may skip or change a row, so they add nothing.
+fixture: fixtures/javascript/hapi_route_loops/
+counts: {techs: 1, endpoints: 13}
+endpoints:
+  - url: "/status"
+    method: "GET"
+    params:
+      - {name: "verbose", type: "query"}
+  - url: "/version"
+    method: "GET"
+  - url: "/brands"
+    method: "GET"
+  - url: "/colors"
+    method: "PUT"
+  - url: "/colors"
+    method: "PATCH"
+  - url: "/pages/a"
+    method: "GET"
+  - url: "/pages/b"
+    method: "POST"
+  - url: "/left"
+    method: "GET"
+  - url: "/right"
+    method: "GET"
+  - url: "/base/v1/cars"
+    method: "GET"
+  - url: "/base/v1/vans"
+    method: "POST"
+  - url: "/base/v2/cars"
+    method: "GET"
+  - url: "/base/v2/vans"
+    method: "POST"
