@@ -25,7 +25,9 @@ module Analyzer::Javascript
       project_roots = discover_js_project_roots(["@hapi/hapi", "\"hapi\""], [] of String)
       # `server.register(require('./x'), { routes: { prefix } })` prefixes,
       # keyed per plugin file in `CodeLocator`.
-      RouterMountScanner.new(all_files, @base_paths, base_path, logger, :hapi).scan
+      fastify = js_package_owners(["fastify\""])
+      hapi_file = ->(path : String) { hapi_registrations?(path, project_roots, fastify) }
+      RouterMountScanner.new(all_files, @base_paths, base_path, logger, :hapi, hapi_file: hapi_file).scan
       include_callee = callees_needed?
       files = get_files_by_extensions(JS_EXTENSIONS)
       # haute-couture registers every module under `routes/` itself, so the
@@ -62,6 +64,16 @@ module Analyzer::Javascript
       @result
     end
 
+    # Whether a `register` without a prefix in `path` is Hapi's. Fastify
+    # plugins register the same way, so not where the closest package.json
+    # or the file itself names Fastify.
+    private def hapi_registrations?(path : String, project_roots : Array(String), fastify : Hash(String, Bool)) : Bool
+      return false if js_package_dir(path, fastify).try { |dir| fastify[dir] }
+      content = read_file_content(path)
+      return false if content.includes?("astify")
+      (!project_roots.empty? && path_under_project_roots?(path, project_roots)) || content.matches?(HAPI_MARKERS_RE)
+    end
+
     # `server.route(routes)` with `routes` imported: the route table the
     # imported module exports under that binding, located in that module.
     private def imported_routes(references : Array(String), content : String, path : String, include_callee : Bool) : Array(Tuple(Noir::TreeSitterHapiExtractor::Route, String))
@@ -96,7 +108,7 @@ module Analyzer::Javascript
       details = Details.new(PathInfo.new(path, route.line + 1))
       endpoint = Endpoint.new(url, route.verb, params, details)
       attach_route_callees(endpoint, route.callees, path) if include_callee
-      endpoint
+      Noir::JSMountPrefix.finish(endpoint)
     end
 
     private def attach_route_callees(endpoint : Endpoint, callees : Array(Noir::JSCalleeExtractor::Entry), path : String)

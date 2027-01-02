@@ -1,0 +1,32 @@
+# A plugin registered without a prefix is served under the one of the plugin
+# that registers it; an item's own `routes.prefix` replaces that prefix.
+# `/pair-child` keeps its bare path: `pair.js` holds two plugins.
+fixture: fixtures/javascript/hapi_nested_plugins/
+counts: {techs: 1, endpoints: 13}
+endpoints:
+  - url: "/api/version"
+    method: "GET"
+  - url: "/api/orders"
+    method: "GET"
+  - url: "/api/lines"
+    method: "GET"
+  - url: "/shared"
+    method: "GET"
+  - url: "/api/shared"
+    method: "GET"
+  - url: "/reports/daily"
+    method: "GET"
+  - url: "/api/partner/audit"
+    method: "GET"
+  - url: "/staff/people"
+    method: "GET"
+  - url: "/staff/badge"
+    method: "GET"
+  - url: "/pair-child"
+    method: "GET"
+  - url: "/opts/options"
+    method: "GET"
+  - url: "/health"
+    method: "GET"
+  - url: "/list"
+    method: "GET"
