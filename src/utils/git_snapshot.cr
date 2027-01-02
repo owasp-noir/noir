@@ -243,6 +243,8 @@ module Noir
 
       entries = [] of TreeBlob
       seen_paths = Set(String).new
+      regular_codeowners = Set(String).new
+      symlinked_codeowners = Set(String).new
       rejected = 0
       IO::Memory.new(listed[:output]).each_line('\0', chomp: true) do |record|
         metadata, separator, relative = record.partition('\t')
@@ -256,15 +258,47 @@ module Noir
           rejected += 1
           next
         end
+        if include_codeowners && mode == "120000" && CODEOWNERS_PATHS.includes?(relative)
+          symlinked_codeowners << relative
+          next
+        end
         # A link could lead the scan outside scratch. Skip it entirely so its
         # target name also cannot be mistaken for source text. Gitlinks do not
         # carry the contents of the submodule.
         next unless mode.in?("100644", "100755")
         next unless seen_paths.add?(path)
+        regular_codeowners << relative if include_codeowners && CODEOWNERS_PATHS.includes?(relative)
         entries << TreeBlob.new(oid, path, mode == "100755")
+      end
+      if include_codeowners && !symlinked_codeowners.empty?
+        blocked = blocked_codeowners_paths(tree, regular_codeowners, symlinked_codeowners)
+        entries.reject! { |entry| blocked.includes?(entry.path) } unless blocked.empty?
       end
       logger.try &.debug("Skipped #{rejected} invalid Git tree paths while materializing #{commit}.") if rejected > 0
       entries
+    end
+
+    # Preserves GitHub CODEOWNERS precedence without recreating symlinks in the
+    # scratch checkout: when a higher-precedence candidate is a tracked symlink,
+    # omit lower-precedence candidates so lookup stops instead of falling back.
+    private def blocked_codeowners_paths(
+      tree : String,
+      regular_codeowners : Set(String),
+      symlinked_codeowners : Set(String),
+    ) : Set(String)
+      blocked = Set(String).new
+      CODEOWNERS_PATHS.each_with_index do |candidate, index|
+        break if regular_codeowners.includes?(candidate)
+        next unless symlinked_codeowners.includes?(candidate)
+
+        CODEOWNERS_PATHS[(index + 1)..].each do |lower|
+          if lower_path = snapshot_path(tree, lower)
+            blocked << lower_path
+          end
+        end
+        break
+      end
+      blocked
     end
 
     private def snapshot_path(tree : String, relative : String) : String?

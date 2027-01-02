@@ -478,4 +478,60 @@ describe "git snapshot service evidence" do
       end
     end
   end
+
+  it "suppresses lower-precedence CODEOWNERS when a higher-precedence candidate is a tracked symlink" do
+    with_repo do |repo|
+      File.write(File.join(repo, "CODEOWNERS"), "* @org/root\n")
+      Dir.mkdir_p(File.join(repo, "docs"))
+      File.write(File.join(repo, "docs", "CODEOWNERS"), "* @org/docs\n")
+      git!(repo, "add", "CODEOWNERS", "docs/CODEOWNERS")
+
+      # Stage a tracked `.github/CODEOWNERS` symlink via index mode 120000 so
+      # the test works identically on platforms without OS symlink privileges.
+      target_blob = File.join(repo, "target.txt")
+      File.write(target_blob, "../CODEOWNERS")
+      link_oid = git!(repo, "hash-object", "-w", target_blob).strip
+      File.delete(target_blob)
+      git!(repo, "update-index", "--add", "--cacheinfo", "120000,#{link_oid},.github/CODEOWNERS")
+      git!(repo, "commit", "-q", "-m", "symlinked github codeowners")
+
+      nested = File.join(repo, "app")
+      [nested, repo].each do |base|
+        snapshot = Noir::GitSnapshot.materialize("HEAD", [base], include_codeowners: true)
+        begin
+          github_link = File.join(snapshot.tree, ".github", "CODEOWNERS")
+          File.symlink?(github_link).should be_false
+          File.exists?(github_link).should be_false
+          File.exists?(File.join(snapshot.tree, "CODEOWNERS")).should be_false
+          File.exists?(File.join(snapshot.tree, "docs", "CODEOWNERS")).should be_false
+        ensure
+          FileUtils.rm_rf(snapshot.root)
+        end
+      end
+    end
+  end
+
+  it "keeps root CODEOWNERS when .github itself is a tracked symlink directory" do
+    with_repo do |repo|
+      Dir.mkdir_p(File.join(repo, "config"))
+      File.write(File.join(repo, "config", "CODEOWNERS"), "* @org/config\n")
+      File.write(File.join(repo, "CODEOWNERS"), "* @org/root\n")
+      git!(repo, "add", "config/CODEOWNERS", "CODEOWNERS")
+
+      target_blob = File.join(repo, "target.txt")
+      File.write(target_blob, "config")
+      link_oid = git!(repo, "hash-object", "-w", target_blob).strip
+      File.delete(target_blob)
+      git!(repo, "update-index", "--add", "--cacheinfo", "120000,#{link_oid},.github")
+      git!(repo, "commit", "-q", "-m", "symlinked github dir")
+
+      snapshot = Noir::GitSnapshot.materialize("HEAD", [File.join(repo, "app")], include_codeowners: true)
+      begin
+        File.exists?(File.join(snapshot.tree, ".github")).should be_false
+        File.read(File.join(snapshot.tree, "CODEOWNERS")).should eq("* @org/root\n")
+      ensure
+        FileUtils.rm_rf(snapshot.root)
+      end
+    end
+  end
 end
