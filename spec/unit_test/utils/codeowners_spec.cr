@@ -377,6 +377,28 @@ describe Noir::CodeOwners do
       end
     end
 
+    it "requires exact spelling for CODEOWNERS candidate paths" do
+      with_temp_repo do |root|
+        Dir.mkdir_p(File.join(root, ".github"))
+        File.write(File.join(root, ".github", "codeowners"), "* @org/wrong-case\n")
+        File.write(File.join(root, "CODEOWNERS"), "* @org/root\n")
+
+        ruleset = Noir::CodeOwners.load_for_root(root).not_nil!
+        ruleset.source.should eq("CODEOWNERS")
+        ruleset.match_path("app.rb").not_nil!.owners.should eq(["@org/root"])
+      end
+
+      with_temp_repo do |root|
+        Dir.mkdir_p(File.join(root, ".GitHub"))
+        File.write(File.join(root, ".GitHub", "CODEOWNERS"), "* @org/wrong-dir-case\n")
+        File.write(File.join(root, "CODEOWNERS"), "* @org/root\n")
+
+        ruleset = Noir::CodeOwners.load_for_root(root).not_nil!
+        ruleset.source.should eq("CODEOWNERS")
+        ruleset.match_path("app.rb").not_nil!.owners.should eq(["@org/root"])
+      end
+    end
+
     {% unless flag?(:windows) %}
       it "does not follow symlinked CODEOWNERS files or fall back to lower-precedence files" do
         with_temp_repo do |root|
@@ -390,6 +412,27 @@ describe Noir::CodeOwners do
           ensure
             File.delete?(outside)
           end
+        end
+      end
+
+      it "skips candidates under symlinked .github or docs directories" do
+        with_temp_repo do |root|
+          Dir.mkdir_p(File.join(root, "config"))
+          File.write(File.join(root, "config", "CODEOWNERS"), "* @org/from-config\n")
+          File.symlink("config", File.join(root, ".github"))
+          File.write(File.join(root, "CODEOWNERS"), "* @org/root\n")
+
+          ruleset = Noir::CodeOwners.load_for_root(root).not_nil!
+          ruleset.source.should eq("CODEOWNERS")
+          ruleset.match_path("app.rb").not_nil!.owners.should eq(["@org/root"])
+        end
+
+        with_temp_repo do |root|
+          Dir.mkdir_p(File.join(root, "other_docs"))
+          File.write(File.join(root, "other_docs", "CODEOWNERS"), "* @org/from-docs-link\n")
+          File.symlink("other_docs", File.join(root, "docs"))
+
+          Noir::CodeOwners.load_for_root(root).should be_nil
         end
       end
 

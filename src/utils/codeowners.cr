@@ -1,6 +1,7 @@
 require "../models/code_locator"
 require "../models/code_ownership"
 require "../models/endpoint"
+require "./dir_listing"
 require "./path_scope"
 require "./text_file"
 
@@ -100,28 +101,84 @@ module Noir
     # size limit, or cannot be read).
     def load_for_root(repo_root : String) : Ruleset?
       normalized_root = Noir::PathScope.normalize_root(repo_root)
+      listings = {} of String => {Hash(String, Noir::DirListing::Entry), Bool}
+
       FILE_PATHS.each do |relative|
-        candidate = File.join(normalized_root, relative)
-        # Do not follow symlinks: a repository symlink could point outside the
-        # repo, and GitHub does not resolve symlinked CODEOWNERS files.
-        info = File.info?(candidate, follow_symlinks: false)
-        next unless info
-        return if info.symlink?
-        next unless info.file?
+        status, info = resolve_candidate_entry(normalized_root, relative, listings)
+        case status
+        when :missing, :non_file
+          next
+        when :symlink, :unreadable
+          # First exact-named CODEOWNERS file wins precedence even if symlinked
+          # or unreadable, so we never silently fall back to a lower-precedence file.
+          return
+        when :file
+          return unless info
+          return if info.size >= MAX_FILE_SIZE
 
-        # First existing CODEOWNERS file wins precedence even if oversized or
-        # unreadable, so we never silently fall back to a lower-precedence file.
-        return if info.size >= MAX_FILE_SIZE
-
-        content = begin
-          CodeLocator.instance.read_source(candidate, allow_unregistered: true)
-        rescue File::Error | IO::Error
-          nil
+          candidate = File.join(normalized_root, relative)
+          content = begin
+            CodeLocator.instance.read_source(candidate, allow_unregistered: true)
+          rescue File::Error | IO::Error
+            nil
+          end
+          return unless content
+          return parse(content, relative)
         end
-        return unless content
-        return parse(content, relative)
       end
       nil
+    end
+
+    # Walks each path component of a CODEOWNERS candidate under `normalized_root`:
+    # - Requires exact on-disk spelling on every component so case-insensitive
+    #   filesystems (macOS/Windows) do not match `.github/codeowners` or `.GitHub/`.
+    # - Skips candidates beneath symlinked parent directories (`.github -> config`,
+    #   `docs -> other`) to match Git tree semantics.
+    # - Stops precedence when the exact-named final entry is itself a symlink.
+    private def resolve_candidate_entry(
+      normalized_root : String,
+      relative : String,
+      listings : Hash(String, {Hash(String, Noir::DirListing::Entry), Bool}),
+    ) : {Symbol, File::Info?}
+      parts = relative.split('/')
+      current = normalized_root
+
+      parts.each_with_index do |segment, idx|
+        candidate = File.join(current, segment)
+        raw_info = File.info?(candidate, follow_symlinks: false)
+        return {:missing, nil} unless raw_info
+
+        entries, list_failed = listings[current] ||= begin
+          listing = Noir::DirListing.list(current)
+          map = {} of String => Noir::DirListing::Entry
+          listing.entries.each { |entry| map[entry.name] = entry }
+          {map, !listing.error.nil?}
+        end
+
+        info = if list_failed
+                 unless raw_info.symlink?
+                   real = safe_realpath(candidate)
+                   return {:missing, nil} unless real && File.basename(real) == segment
+                 end
+                 raw_info
+               else
+                 entry = entries[segment]?
+                 return {:missing, nil} unless entry
+                 entry.info
+               end
+
+        if idx == parts.size - 1
+          return {:unreadable, nil} unless info
+          return {:symlink, info} if info.symlink?
+          return {:non_file, info} unless info.file?
+          return {:file, info}
+        else
+          return {:missing, nil} if info.nil? || info.symlink? || !info.directory?
+          current = candidate
+        end
+      end
+
+      {:missing, nil}
     end
 
     # Finds the repository root for a scan base path:
