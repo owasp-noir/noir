@@ -349,6 +349,14 @@ Alpine Linux 사용자는 [GitHub Releases](https://github.com/owasp-noir/noir/r
 
 3.  **빌드:**
 
+    **Linux**에서는 `ruto build-release`를 실행하세요. Ruto가 없다면 실행 시 `symbol lookup error`가 발생하지 않도록 다음 링커 옵션을 추가하세요.
+
+    ```bash
+    shards build --release --link-flags=-Wl,--no-export-dynamic
+    ```
+
+    **다른 플랫폼**에서는 다음 명령을 실행하세요.
+
     ```bash
     shards build --release
     ```
@@ -367,8 +375,9 @@ Alpine Linux 사용자는 [GitHub Releases](https://github.com/owasp-noir/noir/r
 
     ```bash
     shards install
-    shards build --release
     ```
+
+    위 설치 절차의 3단계에서 사용한 플랫폼별 빌드 명령을 다시 실행하세요.
 
 ## 다음 단계
 
