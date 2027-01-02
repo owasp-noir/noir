@@ -1158,6 +1158,123 @@ describe "noir CLI surface (built binary)" do
       end
     end
 
+    it "resolves CODEOWNERS opt-in across scan, nested --diff-ref, and saved noir diff reports" do
+      repo = File.tempname("noir-codeowners-cli-")
+      git = ->(args : Array(String)) do
+        Process.run("git", args: ["-C", repo, "-c", "user.email=spec@noir", "-c", "user.name=spec",
+                                  "-c", "commit.gpgsign=false"] + args).success?.should be_true
+      end
+      begin
+        Dir.mkdir_p(File.join(repo, ".github"))
+        Dir.mkdir_p(File.join(repo, "services", "billing", "unowned"))
+        File.write(File.join(repo, ".github", "CODEOWNERS"), <<-CODEOWNERS)
+          * @org/default
+          /services/billing/ @org/billing-v1 @alice
+          /services/billing/legacy.rb @org/legacy-team
+          /services/billing/unowned/
+          CODEOWNERS
+        File.write(File.join(repo, "services", "billing", "Gemfile"), "source 'https://rubygems.org'\ngem 'sinatra'\n")
+        File.write(File.join(repo, "services", "billing", "app.rb"), <<-RUBY)
+          require 'sinatra'
+          get '/invoices' do
+            'ok'
+          end
+          RUBY
+        File.write(File.join(repo, "services", "billing", "legacy.rb"), <<-RUBY)
+          require 'sinatra'
+          delete '/legacy' do
+            'old'
+          end
+          RUBY
+        File.write(File.join(repo, "services", "billing", "unowned", "auto.rb"), <<-RUBY)
+          require 'sinatra'
+          get '/unowned' do
+            'auto'
+          end
+          RUBY
+
+        git.call(["init", "-q"])
+        git.call(["add", "-A"])
+        git.call(["commit", "-q", "-m", "baseline"])
+
+        nested = File.join(repo, "services", "billing")
+        before_json = File.join(repo, "before.json")
+        after_json = File.join(repo, "after.json")
+
+        # Save baseline scan report for `noir diff` check later.
+        saved_before = run_noir(["scan", nested, "--codeowners", "--no-log", "-f", "json", "-o", before_json])
+        saved_before.exit_code.should eq(0)
+
+        # Update CODEOWNERS, remove legacy route, and add a new route.
+        File.write(File.join(repo, ".github", "CODEOWNERS"), <<-CODEOWNERS)
+          * @org/default
+          /services/billing/ @org/billing-v2 @bob
+          /services/billing/unowned/
+          CODEOWNERS
+        File.delete(File.join(repo, "services", "billing", "legacy.rb"))
+        File.write(File.join(repo, "services", "billing", "app.rb"), <<-RUBY)
+          require 'sinatra'
+          get '/invoices' do
+            'ok'
+          end
+          post '/refunds' do
+            'new'
+          end
+          RUBY
+
+        # Opt-in: without --codeowners, no ownership field is emitted.
+        opt_out = run_noir(["scan", nested, "--no-log", "-f", "json"])
+        opt_out.exit_code.should eq(0)
+        JSON.parse(opt_out.stdout)["endpoints"].as_a.each do |ep|
+          ep.as_h.has_key?("ownership").should be_false
+        end
+
+        # With --codeowners on nested scan root: overlapping patterns, multiple owners, cleared rule.
+        scan_result = run_noir(["scan", nested, "--codeowners", "--no-log", "-f", "json", "-o", after_json])
+        scan_result.exit_code.should eq(0)
+        scan_endpoints = JSON.parse(scan_result.stdout)["endpoints"].as_a
+        invoices = scan_endpoints.find! { |ep| ep["url"].as_s == "/invoices" }
+        invoices["ownership"][0]["path"].should eq("services/billing/app.rb")
+        invoices["ownership"][0]["owners"].as_a.map(&.as_s).should eq(["@org/billing-v2", "@bob"])
+        invoices["ownership"][0]["source"].should eq(".github/CODEOWNERS")
+        unowned = scan_endpoints.find! { |ep| ep["url"].as_s == "/unowned" }
+        unowned.as_h.has_key?("ownership").should be_false
+
+        # --diff-ref HEAD on nested scan root: removed route uses baseline CODEOWNERS.
+        diff_json = run_noir(["scan", nested, "--diff-ref", "HEAD", "--codeowners", "--no-log", "-f", "json"])
+        diff_json.exit_code.should eq(0)
+        diff_doc = JSON.parse(diff_json.stdout)
+        added = diff_doc["added"].as_a.find! { |ep| ep["url"].as_s == "/refunds" }
+        added["ownership"][0]["owners"].as_a.map(&.as_s).should eq(["@org/billing-v2", "@bob"])
+        added["ownership"][0]["path"].should eq("services/billing/app.rb")
+        removed = diff_doc["removed"].as_a.find! { |ep| ep["url"].as_s == "/legacy" }
+        removed["ownership"][0]["owners"].as_a.map(&.as_s).should eq(["@org/legacy-team"])
+        removed["ownership"][0]["path"].should eq("services/billing/legacy.rb")
+
+        diff_md = run_noir(["scan", nested, "--diff-ref", "HEAD", "--codeowners", "--no-log", "-f", "markdown-table"])
+        diff_md.exit_code.should eq(0)
+        diff_md.stdout.should contain("| Endpoint | Location | Owners |")
+        diff_md.stdout.should contain("`@org/billing-v2`, `@bob` (`services/billing/app.rb`)")
+        diff_md.stdout.should contain("`@org/legacy-team` (`services/billing/legacy.rb`)")
+
+        # `noir diff` over saved JSON reports preserves baseline ownership too.
+        saved_diff = run_noir(["diff", before_json, after_json, "-f", "markdown-table"])
+        saved_diff.exit_code.should eq(0)
+        saved_diff.stdout.should contain("`@org/billing-v2`, `@bob` (`services/billing/app.rb`)")
+        saved_diff.stdout.should contain("`@org/legacy-team` (`services/billing/legacy.rb`)")
+
+        # Repository without CODEOWNERS leaves ownership unassigned cleanly even under --strict.
+        File.delete(File.join(repo, ".github", "CODEOWNERS"))
+        no_owners = run_noir(["scan", nested, "--codeowners", "--strict", "--no-log", "-f", "json"])
+        no_owners.exit_code.should eq(0)
+        JSON.parse(no_owners.stdout)["endpoints"].as_a.each do |ep|
+          ep.as_h.has_key?("ownership").should be_false
+        end
+      ensure
+        FileUtils.rm_rf(repo)
+      end
+    end
+
     it "writes the schema diff before --fail-on breaking exits 3 for --diff-path" do
       root = File.join(REPO_ROOT, "spec/functional_test/fixtures/specification/oas3_request_diff")
       old = File.join(root, "before")

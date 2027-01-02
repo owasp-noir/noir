@@ -718,4 +718,83 @@ describe "OutputBuilderDiff" do
       rules.should eq(["diff-endpoint-added", "diff-params-added", "diff-auth-removed"])
     end
   end
+
+  describe "CODEOWNERS ownership" do
+    it "does not report a route as changed when only ownership differs" do
+      builder = OutputBuilderDiff.new(create_test_options)
+
+      old_endpoint = Endpoint.new("/billing", "GET")
+      old_endpoint.ownership = [CodeOwnership.new("services/billing/app.py", ["@org/old"], "/services/billing/", ".github/CODEOWNERS")]
+      new_endpoint = Endpoint.new("/billing", "GET")
+      new_endpoint.ownership = [CodeOwnership.new("services/billing/app.py", ["@org/new"], "/services/billing/", ".github/CODEOWNERS")]
+
+      result = builder.diff([new_endpoint], [old_endpoint])
+      result[:added].should be_empty
+      result[:removed].should be_empty
+      result[:changed].should be_empty
+      OutputBuilderDiff.gate_counts(result).values.sum.should eq(0)
+    end
+
+    it "shows owners and matched paths in JSON and Markdown diff reports, preserving baseline owners for removed routes" do
+      options = create_test_options
+      options["color"] = YAML::Any.new(false)
+      builder = OutputBuilderDiff.new(options)
+
+      added = Endpoint.new("/invoices", "POST", Details.new(PathInfo.new("services/billing/app.py", 10)))
+      added.ownership = [
+        CodeOwnership.new("services/billing/app.py", ["@org/billing", "@alice"], "/services/billing/", ".github/CODEOWNERS"),
+        CodeOwnership.new("openapi/billing.yaml", ["@org/docs"], "/openapi/", ".github/CODEOWNERS"),
+      ]
+
+      unowned_added = Endpoint.new("/generated", "GET", Details.new(PathInfo.new("services/generated/app.py", 5)))
+
+      removed = Endpoint.new("/legacy", "DELETE", Details.new(PathInfo.new("services/legacy/old|file.py", 7)))
+      removed.ownership = [
+        CodeOwnership.new("services/legacy/old|file.py", ["@org/legacy"], "/services/legacy/", ".github/CODEOWNERS"),
+      ]
+
+      old_changed = Endpoint.new("/admin", "GET", Details.new(PathInfo.new("services/admin/app.py", 3)))
+      old_changed.add_tag(Tag.new("auth", "Protected by login_required", "flask_auth"))
+      old_changed.ownership = [CodeOwnership.new("services/admin/app.py", ["@org/old-sec"], "/services/admin/", ".github/CODEOWNERS")]
+
+      new_changed = Endpoint.new("/admin", "GET", Details.new(PathInfo.new("services/admin/app.py", 3)))
+      new_changed.ownership = [CodeOwnership.new("services/admin/app.py", ["@org/sec"], "/services/admin/", ".github/CODEOWNERS")]
+
+      result = builder.diff([added, unowned_added, new_changed], [removed, old_changed])
+
+      builder.io = IO::Memory.new
+      builder.print_json(result)
+      json = JSON.parse(builder.io.to_s)
+      json["added"][0]["ownership"].as_a.size.should eq(2)
+      json["added"][0]["ownership"][0]["path"].should eq("services/billing/app.py")
+      json["added"][0]["ownership"][0]["owners"].as_a.map(&.as_s).should eq(["@org/billing", "@alice"])
+      json["added"][0]["ownership"][1]["path"].should eq("openapi/billing.yaml")
+      json["added"][0]["ownership"][1]["owners"].as_a.map(&.as_s).should eq(["@org/docs"])
+      json["added"][1]["ownership"]?.should be_nil
+      json["removed"][0]["ownership"][0]["owners"].as_a.map(&.as_s).should eq(["@org/legacy"])
+      json["removed"][0]["ownership"][0]["path"].should eq("services/legacy/old|file.py")
+      json["changed"][0]["ownership"][0]["owners"].as_a.map(&.as_s).should eq(["@org/sec"])
+
+      builder.io = IO::Memory.new
+      builder.print_markdown(result)
+      markdown = builder.io.to_s
+      markdown.should contain("| Endpoint | Location | Owners |")
+      markdown.should contain("| Endpoint | Params | Location | Owners |")
+      markdown.should contain("| Endpoint | Change | Location | Owners |")
+      markdown.should contain("`@org/billing`, `@alice` (`services/billing/app.py`)<br>`@org/docs` (`openapi/billing.yaml`)")
+      markdown.should contain("| `GET /generated` | - | services/generated/app.py:5 | - |")
+      markdown.should contain("`@org/legacy` (`services/legacy/old\\|file.py`)")
+      markdown.should contain("`@org/sec` (`services/admin/app.py`)")
+    end
+
+    it "omits the Owners column in Markdown diffs when no endpoint has ownership" do
+      builder = OutputBuilderDiff.new(create_test_options)
+      result = builder.diff([Endpoint.new("/new", "GET")], [Endpoint.new("/old", "GET")])
+
+      builder.io = IO::Memory.new
+      builder.print_markdown(result)
+      markdown = builder.io.to_s
+      markdown.should_not contain("| Owners |")
+    end
+  end
 end
