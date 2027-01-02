@@ -297,8 +297,11 @@ class CodeLocator
 
   # The text read boundary for analyzers and report enrichment. A cache miss
   # still uses the same membership and binary checks as a cache hit.
-  def read_source(path : String) : String?
-    if @scan_files_active
+  # Repository metadata files (such as CODEOWNERS above a nested scan root)
+  # may pass `allow_unregistered: true` to read outside the scanned file list.
+  def read_source(path : String, *, allow_unregistered : Bool = false) : String?
+    enforce_registry = @scan_files_active && !allow_unregistered
+    if enforce_registry
       path = source_path?(path) || return
     else
       return if MediaFilter.media_file?(path)
@@ -310,17 +313,17 @@ class CodeLocator
       end
       return if @binary_paths.includes?(path)
 
-      if @scan_files_active
+      if enforce_registry
         info = File.info(path, follow_symlinks: false)
         return unless info.file?
         return if MediaFilter.skip_check(path, info: info, sniff_binary: false)
       end
       content = Noir::TextFile.read(path, info)
       if content.to_slice.includes?(0_u8)
-        @binary_paths << path if @scan_files_active
+        @binary_paths << path if enforce_registry
         return
       end
-      cache_content(path, content) if @scan_files_active
+      cache_content(path, content) if enforce_registry
       content
     end
   end

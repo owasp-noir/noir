@@ -1,0 +1,306 @@
+require "../../spec_helper"
+require "file_utils"
+require "../../../src/utils/codeowners"
+
+private def with_temp_repo(&)
+  root = File.tempname("noir-codeowners-spec-")
+  Dir.mkdir_p(root)
+  begin
+    yield root
+  ensure
+    FileUtils.rm_rf(root)
+    CodeLocator.instance.clear_all
+  end
+end
+
+describe Noir::CodeOwners do
+  describe ".parse and Ruleset#match" do
+    it "applies last-matching-rule semantics across overlapping patterns" do
+      ruleset = Noir::CodeOwners.parse(<<-CODEOWNERS, ".github/CODEOWNERS")
+        # Default fallback
+        * @org/default
+
+        # Language and directory rules
+        *.py @org/python
+        /services/billing/ @org/billing @alice
+        /services/billing/webhooks.py @org/webhooks
+        CODEOWNERS
+
+      root_file = ruleset.match("README.md").not_nil!
+      root_file.path.should eq("README.md")
+      root_file.owners.should eq(["@org/default"])
+      root_file.pattern.should eq("*")
+      root_file.source.should eq(".github/CODEOWNERS")
+
+      py_file = ruleset.match("services/orders/app.py").not_nil!
+      py_file.owners.should eq(["@org/python"])
+      py_file.pattern.should eq("*.py")
+
+      billing = ruleset.match("services/billing/app.py").not_nil!
+      billing.owners.should eq(["@org/billing", "@alice"])
+      billing.pattern.should eq("/services/billing/")
+
+      webhook = ruleset.match("services/billing/webhooks.py").not_nil!
+      webhook.owners.should eq(["@org/webhooks"])
+      webhook.pattern.should eq("/services/billing/webhooks.py")
+    end
+
+    it "preserves multiple owners in order and deduplicates exact repeats" do
+      ruleset = Noir::CodeOwners.parse(<<-CODEOWNERS)
+        /api/ @org/api @alice api@example.com @org/api # inline comment
+        CODEOWNERS
+
+      matched = ruleset.match("api/users.rb").not_nil!
+      matched.owners.should eq(["@org/api", "@alice", "api@example.com"])
+    end
+
+    it "clears ownership when the last matching rule lists no owners" do
+      ruleset = Noir::CodeOwners.parse(<<-CODEOWNERS)
+        * @org/default
+        /apps/ @org/apps
+        /apps/github
+        /apps/generated/ # intentionally unowned
+        CODEOWNERS
+
+      ruleset.match("apps/web/routes.js").not_nil!.owners.should eq(["@org/apps"])
+      ruleset.match("apps/github/routes.js").should be_nil
+      ruleset.match("apps/github/nested/routes.js").should be_nil
+      ruleset.match("apps/generated/routes.js").should be_nil
+    end
+
+    it "matches GitHub CODEOWNERS directory, wildcard, globstar, and anchored patterns" do
+      ruleset = Noir::CodeOwners.parse(<<-CODEOWNERS)
+        /* @root-only
+        docs/* @docs-direct
+        /docs/ @docs-root
+        apps/ @any-apps
+        **/logs @logs-team
+        /services/**/admin.py @admin-team
+        docs/my\\ file.md @space-owner
+        CODEOWNERS
+
+      # `/*` matches root files only, not nested files.
+      ruleset.match("app.py").not_nil!.owners.should eq(["@root-only"])
+      ruleset.match("src/app.py").should be_nil
+
+      # `/docs/` overrides `docs/*` because it appears later; test `docs/*` alone too.
+      direct_only = Noir::CodeOwners.parse("docs/* @docs-direct\n")
+      direct_only.match("docs/getting-started.md").not_nil!.owners.should eq(["@docs-direct"])
+      direct_only.match("docs/build-app/troubleshooting.md").should be_nil
+      direct_only.match("sub/docs/getting-started.md").should be_nil
+
+      # Anchored `/docs/` does not match `sub/docs/`.
+      ruleset.match("docs/build-app/troubleshooting.md").not_nil!.owners.should eq(["@docs-root"])
+      ruleset.match("sub/docs/intro.md").should be_nil
+
+      # Unanchored `apps/` matches at any depth, but not partial segment names.
+      ruleset.match("apps/a.go").not_nil!.owners.should eq(["@any-apps"])
+      ruleset.match("packages/apps/b.go").not_nil!.owners.should eq(["@any-apps"])
+      ruleset.match("myapps/a.go").should be_nil
+
+      # `**/logs` matches file or directory anywhere.
+      ruleset.match("logs").not_nil!.owners.should eq(["@logs-team"])
+      ruleset.match("logs/app.log").not_nil!.owners.should eq(["@logs-team"])
+      ruleset.match("build/logs/app.log").not_nil!.owners.should eq(["@logs-team"])
+
+      # Middle globstar matches zero or more directories.
+      ruleset.match("services/admin.py").not_nil!.owners.should eq(["@admin-team"])
+      ruleset.match("services/billing/v1/admin.py").not_nil!.owners.should eq(["@admin-team"])
+
+      # Escaped spaces in file paths.
+      ruleset.match("docs/my file.md").not_nil!.owners.should eq(["@space-owner"])
+    end
+
+    it "is case-sensitive and skips unsupported gitignore syntax" do
+      ruleset = Noir::CodeOwners.parse(<<-CODEOWNERS)
+        /Services/ @capital-team
+        !excluded.py @negation-ignored
+        \\#hash.py @hash-ignored
+        [a-z].py @range-ignored
+        /invalid-owner.py not_an_owner
+        /valid.py @ok-team
+        CODEOWNERS
+
+      ruleset.match("Services/app.py").not_nil!.owners.should eq(["@capital-team"])
+      ruleset.match("services/app.py").should be_nil
+      ruleset.match("excluded.py").should be_nil
+      ruleset.match("#hash.py").should be_nil
+      ruleset.match("a.py").should be_nil
+      ruleset.match("invalid-owner.py").should be_nil
+      ruleset.match("valid.py").not_nil!.owners.should eq(["@ok-team"])
+    end
+
+    it "preserves UTF-8 filenames in patterns" do
+      ruleset = Noir::CodeOwners.parse("/서비스/경로.py @org/kr-team\n")
+      ruleset.match("서비스/경로.py").not_nil!.owners.should eq(["@org/kr-team"])
+    end
+  end
+
+  describe ".load_for_root" do
+    it "follows GitHub precedence: .github/CODEOWNERS > CODEOWNERS > docs/CODEOWNERS" do
+      with_temp_repo do |root|
+        Dir.mkdir_p(File.join(root, ".github"))
+        Dir.mkdir_p(File.join(root, "docs"))
+        File.write(File.join(root, "docs", "CODEOWNERS"), "* @docs-owner\n")
+
+        Noir::CodeOwners.load_for_root(root).not_nil!.match("app.py").not_nil!.tap do |m|
+          m.owners.should eq(["@docs-owner"])
+          m.source.should eq("docs/CODEOWNERS")
+        end
+
+        File.write(File.join(root, "CODEOWNERS"), "* @root-owner\n")
+        Noir::CodeOwners.load_for_root(root).not_nil!.match("app.py").not_nil!.tap do |m|
+          m.owners.should eq(["@root-owner"])
+          m.source.should eq("CODEOWNERS")
+        end
+
+        File.write(File.join(root, ".github", "CODEOWNERS"), "* @github-owner\n")
+        Noir::CodeOwners.load_for_root(root).not_nil!.match("app.py").not_nil!.tap do |m|
+          m.owners.should eq(["@github-owner"])
+          m.source.should eq(".github/CODEOWNERS")
+        end
+      end
+    end
+
+    it "does not fall back when a higher-precedence CODEOWNERS file is empty" do
+      with_temp_repo do |root|
+        Dir.mkdir_p(File.join(root, ".github"))
+        File.write(File.join(root, ".github", "CODEOWNERS"), "# empty\n")
+        File.write(File.join(root, "CODEOWNERS"), "* @root-owner\n")
+
+        ruleset = Noir::CodeOwners.load_for_root(root).not_nil!
+        ruleset.source.should eq(".github/CODEOWNERS")
+        ruleset.match("app.py").should be_nil
+      end
+    end
+
+    it "returns nil when no CODEOWNERS file exists" do
+      with_temp_repo do |root|
+        Noir::CodeOwners.load_for_root(root).should be_nil
+      end
+    end
+  end
+
+  describe ".apply" do
+    it "resolves nested scan roots against the enclosing git repository root" do
+      with_temp_repo do |root|
+        Dir.mkdir_p(File.join(root, ".git"))
+        Dir.mkdir_p(File.join(root, ".github"))
+        Dir.mkdir_p(File.join(root, "services", "billing"))
+        File.write(File.join(root, ".github", "CODEOWNERS"), "/services/billing/ @org/billing @alice\n")
+        route_file = File.join(root, "services", "billing", "app.py")
+        File.write(route_file, "# route\n")
+
+        endpoints = [Endpoint.new("/invoices", "GET", Details.new(PathInfo.new(route_file, 1)))]
+        Noir::CodeOwners.apply(endpoints, [File.join(root, "services", "billing")])
+
+        ownership = endpoints.first.ownership.not_nil!
+        ownership.size.should eq(1)
+        ownership[0].path.should eq("services/billing/app.py")
+        ownership[0].owners.should eq(["@org/billing", "@alice"])
+        ownership[0].pattern.should eq("/services/billing/")
+        ownership[0].source.should eq(".github/CODEOWNERS")
+      end
+    end
+
+    it "keeps evidence distinct for different source files and deduplicates same-file locations" do
+      with_temp_repo do |root|
+        Dir.mkdir_p(File.join(root, ".git"))
+        Dir.mkdir_p(File.join(root, "routes"))
+        Dir.mkdir_p(File.join(root, "handlers"))
+        Dir.mkdir_p(File.join(root, "openapi"))
+        File.write(File.join(root, "CODEOWNERS"), <<-CODEOWNERS)
+          /routes/ @org/platform
+          /handlers/ @org/billing @bob
+          /openapi/ @org/docs
+          CODEOWNERS
+
+        route_file = File.join(root, "routes", "api.py")
+        handler_file = File.join(root, "handlers", "billing.py")
+        spec_file = File.join(root, "openapi", "spec.yaml")
+
+        details = Details.new(PathInfo.new(route_file, 10))
+        details.add_path(PathInfo.new(route_file, 25)) # same file, different line
+        details.add_path(PathInfo.new(spec_file, 4))
+        endpoint = Endpoint.new("/charges", "POST", details)
+        endpoint.handler = Handler.new("create_charge", handler_file, 12)
+        endpoints = [endpoint]
+
+        Noir::CodeOwners.apply(endpoints, [root])
+
+        ownership = endpoints.first.ownership.not_nil!
+        ownership.map { |entry| {entry.path, entry.owners} }.should eq([
+          {"routes/api.py", ["@org/platform"]},
+          {"openapi/spec.yaml", ["@org/docs"]},
+          {"handlers/billing.py", ["@org/billing", "@bob"]},
+        ])
+      end
+    end
+
+    it "leaves ownership unassigned when source locations are missing, unmatched, or cleared" do
+      with_temp_repo do |root|
+        Dir.mkdir_p(File.join(root, ".git"))
+        File.write(File.join(root, "CODEOWNERS"), <<-CODEOWNERS)
+          /owned/ @org/team
+          /owned/unowned/
+          CODEOWNERS
+
+        missing_loc = Endpoint.new("/missing", "GET")
+        unmatched = Endpoint.new("/other", "GET", Details.new(PathInfo.new(File.join(root, "other", "app.py"), 1)))
+        cleared = Endpoint.new("/cleared", "GET", Details.new(PathInfo.new(File.join(root, "owned", "unowned", "app.py"), 1)))
+
+        endpoints = [missing_loc, unmatched, cleared]
+        Noir::CodeOwners.apply(endpoints, [root])
+
+        endpoints.each do |endpoint|
+          endpoint.ownership.should be_nil
+        end
+      end
+    end
+
+    it "keeps evidence distinct even when different source files resolve to the same owner" do
+      with_temp_repo do |root|
+        Dir.mkdir_p(File.join(root, ".git"))
+        File.write(File.join(root, "CODEOWNERS"), "* @org/shared\n")
+
+        details = Details.new(PathInfo.new(File.join(root, "a.py"), 1))
+        details.add_path(PathInfo.new(File.join(root, "b.py"), 2))
+        endpoints = [Endpoint.new("/shared", "GET", details)]
+
+        Noir::CodeOwners.apply(endpoints, [root])
+        ownership = endpoints.first.ownership.not_nil!
+        ownership.map { |entry| {entry.path, entry.owners} }.should eq([
+          {"a.py", ["@org/shared"]},
+          {"b.py", ["@org/shared"]},
+        ])
+      end
+    end
+
+    it "uses root_override for materialized baseline snapshots" do
+      with_temp_repo do |root|
+        Dir.mkdir_p(File.join(root, ".github"))
+        Dir.mkdir_p(File.join(root, "services", "billing"))
+        File.write(File.join(root, ".github", "CODEOWNERS"), "/services/billing/ @org/baseline\n")
+        file = File.join(root, "services", "billing", "app.py")
+        File.write(file, "# baseline\n")
+
+        endpoints = [Endpoint.new("/old", "GET", Details.new(PathInfo.new(file, 1)))]
+        Noir::CodeOwners.apply(endpoints, [File.join(root, "services", "billing")], root_override: root)
+
+        ownership = endpoints.first.ownership.not_nil!
+        ownership.size.should eq(1)
+        ownership[0].path.should eq("services/billing/app.py")
+        ownership[0].owners.should eq(["@org/baseline"])
+      end
+    end
+
+    it "leaves ownership unassigned when the repository has no CODEOWNERS file" do
+      with_temp_repo do |root|
+        Dir.mkdir_p(File.join(root, ".git"))
+        endpoints = [Endpoint.new("/health", "GET", Details.new(PathInfo.new(File.join(root, "app.py"), 1)))]
+        Noir::CodeOwners.apply(endpoints, [root])
+        endpoints.first.ownership.should be_nil
+      end
+    end
+  end
+end
