@@ -450,4 +450,32 @@ describe "git snapshot service evidence" do
     relocated.called_by.last.path.should eq("/external/helper.js")
     relocated.calls.first.matches.first.endpoint.url.should eq("/orders")
   end
+
+  it "materializes baseline CODEOWNERS at snapshot.tree for nested scan roots when requested" do
+    with_repo do |repo|
+      Dir.mkdir_p(File.join(repo, ".github"))
+      File.write(File.join(repo, ".github", "CODEOWNERS"), "/app/ @org/app-baseline\n")
+      git!(repo, "add", ".github/CODEOWNERS")
+      git!(repo, "commit", "-q", "-m", "add codeowners")
+      File.write(File.join(repo, ".github", "CODEOWNERS"), "/app/ @org/app-current\n")
+      git!(repo, "commit", "-q", "-am", "update codeowners")
+
+      nested = File.join(repo, "app")
+      without = Noir::GitSnapshot.materialize("HEAD~1", [nested])
+      begin
+        File.exists?(File.join(without.tree, ".github", "CODEOWNERS")).should be_false
+      ensure
+        FileUtils.rm_rf(without.root)
+      end
+
+      snapshot = Noir::GitSnapshot.materialize("HEAD~1", [nested], include_codeowners: true)
+      begin
+        File.read(File.join(snapshot.tree, ".github", "CODEOWNERS")).should eq("/app/ @org/app-baseline\n")
+        File.exists?(File.join(snapshot.bases.first, "routes.rb")).should be_true
+        File.exists?(File.join(snapshot.tree, "lib", "helper.rb")).should be_false
+      ensure
+        FileUtils.rm_rf(snapshot.root)
+      end
+    end
+  end
 end

@@ -43,6 +43,11 @@ describe "default_options" do
     noir_options["ai_context"].should be_false
   end
 
+  it "has codeowners disabled by default" do
+    noir_options = create_test_options
+    noir_options["codeowners"].should be_false
+  end
+
   it "has loading spinners enabled by default" do
     noir_options = create_test_options
     noir_options["no_spinner"].should be_false
