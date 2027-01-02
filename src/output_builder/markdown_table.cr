@@ -13,9 +13,11 @@ class OutputBuilderMarkdownTable < OutputBuilder
   private def write_table(io : IO, endpoints : Array(Endpoint)) : Nil
     show_project = endpoints.any? { |endpoint| !report_projects(endpoint).empty? }
     show_path = any_to_bool(@options["include_path"]?)
+    show_owners = endpoints.any?(&.ownership.try(&.present?))
     columns = ["Endpoint", "Protocol", "Params"]
     columns << "Project" if show_project
     columns << "Source" if show_path
+    columns << "Owners" if show_owners
     io.puts "| #{columns.join(" | ")} |"
     io.puts "| #{columns.map { |column| "-" * column.size }.join(" | ")} |"
 
@@ -42,6 +44,7 @@ class OutputBuilderMarkdownTable < OutputBuilder
           write_code_span(output, sanitize_code_span_cell(path))
         end
       end
+      io << " | " << markdown_ownership(endpoint.ownership) if show_owners
       io.puts " |"
     end
   end

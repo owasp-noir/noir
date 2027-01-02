@@ -400,16 +400,21 @@ class OutputBuilderDiff < OutputBuilder
     ob_puts "| ----- | ------- | ------- | ------------ | -------------- | -------- |"
     ob_puts "| #{result[:added].size} | #{result[:removed].size} | #{result[:changed].size} | #{auth_removed.size} | #{widened.size} | #{breaking} |"
 
+    show_owners = any_ownership?(result)
+    owner_header = show_owners ? " Owners |" : ""
+    owner_rule = show_owners ? " ------ |" : ""
+
     unless auth_removed.empty?
       ob_puts ""
       ob_puts "### :warning: Auth removed"
       ob_puts ""
       ob_puts "These routes had an `auth` tag before this change and do not now."
       ob_puts ""
-      ob_puts "| Endpoint | Location |"
-      ob_puts "| -------- | -------- |"
+      ob_puts "| Endpoint | Location |#{owner_header}"
+      ob_puts "| -------- | -------- |#{owner_rule}"
       auth_removed.each do |(endpoint, _)|
-        ob_puts "| #{markdown_endpoint(endpoint)} | #{markdown_location(endpoint)} |"
+        owner_cell = show_owners ? " #{markdown_ownership(endpoint.ownership)} |" : ""
+        ob_puts "| #{markdown_endpoint(endpoint)} | #{markdown_location(endpoint)} |#{owner_cell}"
       end
     end
 
@@ -419,12 +424,13 @@ class OutputBuilderDiff < OutputBuilder
       ob_puts ""
       ob_puts "These routes no longer require something they required before this change."
       ob_puts ""
-      ob_puts "| Endpoint | No longer requires | Declared by | Now requires |"
-      ob_puts "| -------- | ------------------ | ----------- | ------------ |"
+      ob_puts "| Endpoint | No longer requires | Declared by | Now requires |#{owner_header}"
+      ob_puts "| -------- | ------------------ | ----------- | ------------ |#{owner_rule}"
       widened.each do |(endpoint, change)|
         now = markdown_code_span(sanitize_code_span_cell(requirement(Access.of(endpoint))))
+        owner_cell = show_owners ? " #{markdown_ownership(endpoint.ownership)} |" : ""
         change.access_widened.each do |clause|
-          ob_puts "| #{markdown_endpoint(endpoint)} | #{markdown_code_span(sanitize_code_span_cell(clause.to_s))} | #{sanitize_text_cell(declared(clause))} | #{now} |"
+          ob_puts "| #{markdown_endpoint(endpoint)} | #{markdown_code_span(sanitize_code_span_cell(clause.to_s))} | #{sanitize_text_cell(declared(clause))} | #{now} |#{owner_cell}"
         end
       end
     end
@@ -433,11 +439,12 @@ class OutputBuilderDiff < OutputBuilder
       ob_puts ""
       ob_puts "### Added"
       ob_puts ""
-      ob_puts "| Endpoint | Params | Location |"
-      ob_puts "| -------- | ------ | -------- |"
+      ob_puts "| Endpoint | Params | Location |#{owner_header}"
+      ob_puts "| -------- | ------ | -------- |#{owner_rule}"
       result[:added].each do |endpoint|
         params = endpoint.params.map { |param| ParamRef.new(param.name, param.param_type) }
-        ob_puts "| #{markdown_endpoint(endpoint)} | #{markdown_params(params)} | #{markdown_location(endpoint)} |"
+        owner_cell = show_owners ? " #{markdown_ownership(endpoint.ownership)} |" : ""
+        ob_puts "| #{markdown_endpoint(endpoint)} | #{markdown_params(params)} | #{markdown_location(endpoint)} |#{owner_cell}"
       end
     end
 
@@ -445,10 +452,11 @@ class OutputBuilderDiff < OutputBuilder
       ob_puts ""
       ob_puts "### Removed"
       ob_puts ""
-      ob_puts "| Endpoint | Location |"
-      ob_puts "| -------- | -------- |"
+      ob_puts "| Endpoint | Location |#{owner_header}"
+      ob_puts "| -------- | -------- |#{owner_rule}"
       result[:removed].each do |endpoint|
-        ob_puts "| #{markdown_endpoint(endpoint)} | #{markdown_location(endpoint)} |"
+        owner_cell = show_owners ? " #{markdown_ownership(endpoint.ownership)} |" : ""
+        ob_puts "| #{markdown_endpoint(endpoint)} | #{markdown_location(endpoint)} |#{owner_cell}"
       end
     end
 
@@ -456,14 +464,21 @@ class OutputBuilderDiff < OutputBuilder
       ob_puts ""
       ob_puts "### Changed"
       ob_puts ""
-      ob_puts "| Endpoint | Change | Location |"
-      ob_puts "| -------- | ------ | -------- |"
+      ob_puts "| Endpoint | Change | Location |#{owner_header}"
+      ob_puts "| -------- | ------ | -------- |#{owner_rule}"
       result[:changed].zip(result[:changes]) do |endpoint, change|
-        ob_puts "| #{markdown_endpoint(endpoint)} | #{markdown_change(change)} | #{markdown_location(endpoint)} |"
+        owner_cell = show_owners ? " #{markdown_ownership(endpoint.ownership)} |" : ""
+        ob_puts "| #{markdown_endpoint(endpoint)} | #{markdown_change(change)} | #{markdown_location(endpoint)} |#{owner_cell}"
       end
     end
 
     print_impact(impact.routes) if impact
+  end
+
+  private def any_ownership?(result : Result) : Bool
+    result[:added].any?(&.ownership.try(&.present?)) ||
+      result[:removed].any?(&.ownership.try(&.present?)) ||
+      result[:changed].any?(&.ownership.try(&.present?))
   end
 
   private def print_impact(routes : Array(ConsumerImpact::Route))

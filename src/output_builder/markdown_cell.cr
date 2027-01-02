@@ -72,4 +72,14 @@ module OutputBuilderMarkdownCell
     '\\' => "\\\\", '&' => "&amp;", '<' => "&lt;", '>' => "&gt;",
     '`' => "\\`", '[' => "\\[", ']' => "\\]", '*' => "\\*", '_' => "\\_", '~' => "\\~",
   })
+
+  private def markdown_ownership(ownership : Array(CodeOwnership)?) : String
+    return "-" unless ownership && !ownership.empty?
+
+    ownership.join("<br>") do |entry|
+      owners = entry.owners.join(", ") { |owner| markdown_code_span(sanitize_code_span_cell(owner)) }
+      path = markdown_code_span(sanitize_code_span_cell(entry.path))
+      "#{owners} (#{path})"
+    end
+  end
 end
