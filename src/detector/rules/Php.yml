@@ -289,6 +289,45 @@ Drupal:
           Name=Hicolor
           Directories=16x16
 
+Flight:
+  key: php_flight
+  gate: {extensions: [.php], basenames: [composer.json, composer.lock]}
+  match:
+    any:
+      - all:
+          - files: {basenames: [composer.json, composer.lock]}
+          - composer_dependency:
+              - 'flightphp/core'
+              - 'mikecao/flight'
+      - all:
+          - files: {extensions: [.php]}
+          - regex:
+              - '\bFlight::(?:route|group|router|start)\s*\('
+              - '(?m)^\s*use\s+\\?flight\\(?:Engine|net\\Router)\b'
+  examples:
+    match:
+      - {path: 'composer.json', content: "{\"require\": {\"flightphp/core\": \"^3.0\"}}"}
+      - {path: 'composer.json', content: "{\"require\": {\"mikecao/flight\": \"^2.0\"}}"}
+      - path: 'index.php'
+        content: |
+          <?php
+          require 'flight/Flight.php';
+          Flight::route('/', function () { echo 'hello world!'; });
+          Flight::start();
+      - path: 'app/config/routes.php'
+        content: |
+          <?php
+          use flight\net\Router;
+          $router->get('/users', [UserController::class, 'index']);
+    no_match:
+      - path: 'app/Http/Controllers/FlightController.php'
+        content: |
+          <?php
+          use App\Models\Flight;
+          $flight = Flight::create(['name' => 'London to Paris']);
+          Flight::where('active', 1)->get();
+      - {path: 'composer.json', content: "{\"require\": {\"slim/slim\": \"^4.0\"}}"}
+
 Folio:
   key: php_folio
   gate: {extensions: [.php], basenames: [composer.json, composer.lock]}

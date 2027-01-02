@@ -41,7 +41,7 @@ noir scan . --include callee
 | JavaScript | AdonisJS, Apollo Server, Astro, Cloudflare Pages Functions, Egg.js, Elysia, Expo Router, Express, Fastify, Feathers, Fresh, Gatsby Functions, Google Functions Framework, Hapi, Hono, HonoX, Koa, MCP SDK, Meteor, Middy HTTP Router, NestJS, Netlify Functions, Next.js, Nitro, NuxtJS, Oak, Qwik City, React Router, Remix, Restify, SolidStart, SvelteKit, Vercel Functions |
 | Kotlin | Ktor, Spring, http4k |
 | Lua | Lapis, lor |
-| PHP | CakePHP, CodeIgniter, Hyperf, Laminas, Laravel, Lumen, Phalcon, Pure, Slim, Symfony, ThinkPHP, Yii2 |
+| PHP | CakePHP, CodeIgniter, Flight, Hyperf, Laminas, Laravel, Lumen, Phalcon, Pure, Slim, Symfony, ThinkPHP, Yii2 |
 | Perl | Catalyst, Dancer2, Mojolicious |
 | Python | AWS Lambda Powertools, BentoML, Bottle, Chalice, CherryPy, Connexion, Django, Django Ninja, Falcon, FastAPI, FastHTML, FastMCP, Flask, Frappe, Google Functions Framework, Gradio, Litestar, Masonite, Model Context Protocol Python SDK, NiceGUI, Odoo, Pyramid, Python Socket.IO / Flask-SocketIO, Quart, Robyn, Sanic, Starlette, Tornado, aiohttp, http.server |
 | R | Plumber |
