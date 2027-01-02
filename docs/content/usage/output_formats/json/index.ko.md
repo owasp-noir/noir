@@ -115,6 +115,8 @@ YAML, JSONL, TOML 출력에도 같은 필드가 들어가고, 일반 리포트�
 
 YAML, JSONL, TOML 출력에도 `requires`가 들어갑니다.
 
+`--codeowners`를 사용하면 각 엔드포인트의 리포지토리 기준 소스 경로를 `CODEOWNERS` 파일과 대조해 일치한 소스 파일별로 구분된 `ownership` 배열(`path`, `owners`, `pattern`, `source`)을 기록합니다. 일치하는 규칙이 없거나 규칙이 소유권을 해제했거나 소스 위치가 없으면 `ownership`은 생략됩니다.
+
 전체 리포트는 다음과 같습니다. 태거를 켠 상태(`-T`)로 만든 것이어서 `tags` 배열이 채워져 있습니다.
 
 ```json

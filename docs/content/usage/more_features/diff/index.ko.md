@@ -131,6 +131,17 @@ noir scan ./new --diff-path ./old --diff-impact -f json
 
 JSON의 `consumer_impact`는 API 제공 경로별로, 각 경로의 `candidate_callers`는 호출 프로젝트별로 묶입니다. 각 호출에는 호출자 경로와 일치 근거가 담기며 파일과 줄 번호도 확인할 수 있으면 표시됩니다. `evidence`가 `"evaluated"`이고 목록이 비어 있으면 일치하는 호출자가 없다는 뜻입니다. `"unavailable"`은 서비스 연결 정보가 부족하다는 뜻입니다. 예를 들어 제공 서비스의 프로젝트를 식별하지 못했거나 `--ai-context`에서 `sinks`를 제외한 경우입니다.
 
+### CODEOWNERS로 담당자 찾기
+
+`--codeowners`를 켜면 각 엔드포인트의 리포지토리 기준 소스 경로를 로컬 `CODEOWNERS` 파일과 대조해 담당자를 찾습니다(GitHub API 호출이나 리뷰어 알림 없음). GitHub의 파일 우선순위(`.github/CODEOWNERS`, `CODEOWNERS`, `docs/CODEOWNERS`)와 마지막으로 일치한 규칙이 우선하는 방식을 따르며, 담당자가 비어 있는 규칙으로 소유권을 해제하는 경우도 반영합니다.
+
+```bash
+noir scan ./services/billing --diff-ref main --codeowners -f markdown-table
+noir scan . --diff-ref main --codeowners -f json
+```
+
+JSON 스캔·diff 보고서에서는 일치한 소스 파일별로 구분된 `ownership` 배열(`path`, `owners`, `pattern`, `source`)이 포함됩니다. Markdown diff 보고서에는 `Owners` 열이 추가되어 담당자와 일치한 경로를 표시하며, 지정된 담당자가 없으면 `-`로 나타납니다. 삭제된 경로는 가능한 경우 기준 버전의 `CODEOWNERS` 정보를 사용합니다. 소유권 정보는 `--fail-on` 판정에 영향을 주지 않습니다.
+
 ### JSON 및 YAML 출력
 
 구조화된 출력이 필요하면 `-f json`이나 `-f yaml`을 쓰세요. 엔드포인트 목록 세 개(`added`, `removed`, `changed`)와 `changes` 목록이 들어 있습니다.
