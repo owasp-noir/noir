@@ -111,15 +111,27 @@ describe Noir::CodeOwners do
       space_match = ruleset.match_path("docs/my file.md").not_nil!
       space_match.owners.should eq(["@space-owner"])
       space_match.pattern.should eq("docs/my\\ file.md")
+
+      # Trailing slash on `**/` requires a subdirectory before the file.
+      any_dir = Noir::CodeOwners.parse("**/ @org/nested\n")
+      any_dir.match_path("README.md").should be_nil
+      any_dir.match_path("dir/file.md").not_nil!.owners.should eq(["@org/nested"])
+
+      docs_subdirs = Noir::CodeOwners.parse("docs/**/ @org/docs-sub\n")
+      docs_subdirs.match_path("docs/index.md").should be_nil
+      docs_subdirs.match_path("docs/guide/index.md").not_nil!.owners.should eq(["@org/docs-sub"])
     end
 
-    it "handles UTF-8 BOM, indented rules, wildcard directories, and rejects consecutive slashes" do
-      ruleset = Noir::CodeOwners.parse("\uFEFF  /bom/ @org/bom\n  \\#indented-hash.py @ignored\nservices/*/ @org/svc\na/// @bad\n")
+    it "handles UTF-8 BOM, indented rules, wildcard directories, repeated stars, and rejects consecutive slashes" do
+      ruleset = Noir::CodeOwners.parse("\uFEFF  /bom/ @org/bom\n  \\#indented-hash.py @ignored\nservices/*/ @org/svc\na/// @bad\n/wild/a****b.py @org/wild\n/esc\\\\ @org/esc\n")
       ruleset.match_path("bom/app.py").not_nil!.owners.should eq(["@org/bom"])
       ruleset.match_path("#indented-hash.py").should be_nil
       ruleset.match_path("services/billing/app.py").not_nil!.owners.should eq(["@org/svc"])
       ruleset.match_path("services/app.py").should be_nil
       ruleset.match_path("a/file.py").should be_nil
+      ruleset.match_path("wild/a1234b.py").not_nil!.owners.should eq(["@org/wild"])
+      ruleset.rules.last.pattern.should eq("/esc\\\\")
+      ruleset.rules.last.owners.should eq(["@org/esc"])
     end
 
     it "is case-sensitive and skips unsupported gitignore syntax" do
@@ -325,14 +337,35 @@ describe Noir::CodeOwners do
       end
     end
 
-    {% unless flag?(:win32) %}
-      it "does not follow symlinked CODEOWNERS files" do
+    it "resolves repository-relative paths accurately when the checkout path contains multi-byte UTF-8 characters" do
+      with_temp_repo do |parent|
+        root = File.join(parent, "café-저장소")
+        Dir.mkdir_p(File.join(root, ".git"))
+        Dir.mkdir_p(File.join(root, ".github"))
+        Dir.mkdir_p(File.join(root, "services", "billing"))
+        File.write(File.join(root, ".github", "CODEOWNERS"), "/services/billing/ @org/billing\n")
+        route_file = File.join(root, "services", "billing", "app.py")
+        File.write(route_file, "# route\n")
+
+        endpoints = [Endpoint.new("/invoices", "GET", Details.new(PathInfo.new(route_file, 1)))]
+        Noir::CodeOwners.apply(endpoints, [File.join(root, "services", "billing")])
+
+        ownership = endpoints.first.ownership.not_nil!
+        ownership.size.should eq(1)
+        ownership[0].path.should eq("services/billing/app.py")
+        ownership[0].owners.should eq(["@org/billing"])
+      end
+    end
+
+    {% unless flag?(:windows) %}
+      it "does not follow symlinked CODEOWNERS files or fall back to lower-precedence files" do
         with_temp_repo do |root|
           outside = File.tempname("noir-codeowners-outside-")
           File.write(outside, "* @org/outside\n")
           begin
             Dir.mkdir_p(File.join(root, ".github"))
             File.symlink(outside, File.join(root, ".github", "CODEOWNERS"))
+            File.write(File.join(root, "CODEOWNERS"), "* @org/fallback\n")
             Noir::CodeOwners.load_for_root(root).should be_nil
           ensure
             File.delete?(outside)

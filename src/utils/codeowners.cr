@@ -101,7 +101,9 @@ module Noir
         # Do not follow symlinks: a repository symlink could point outside the
         # repo, and GitHub does not resolve symlinked CODEOWNERS files.
         info = File.info?(candidate, follow_symlinks: false)
-        next unless info && info.file?
+        next unless info
+        return if info.symlink?
+        next unless info.file?
 
         # First existing CODEOWNERS file wins precedence even if oversized or
         # unreadable, so we never silently fall back to a lower-precedence file.
@@ -151,10 +153,10 @@ module Noir
 
       roots_by_base = {} of String => String
       rulesets_by_root = {} of String => Ruleset?
+      normalized_override = root_override.try { |override| Noir::PathScope.normalize_root(override) }
 
-      if override = root_override
-        normalized_override = Noir::PathScope.normalize_root(override)
-        rulesets_by_root[normalized_override] = load_for_root(normalized_override)
+      if override = normalized_override
+        rulesets_by_root[override] = load_for_root(override)
       else
         base_paths.each do |base|
           root = resolve_repository_root(base)
@@ -170,8 +172,10 @@ module Noir
         end
       end
 
+      fallback_roots = roots_by_base.values.uniq!.sort_by! { |candidate| -candidate.bytesize }
+
       endpoints.map! do |endpoint|
-        matches = resolve_endpoint(endpoint, base_paths, roots_by_base, rulesets_by_root, root_override)
+        matches = resolve_endpoint(endpoint, base_paths, roots_by_base, fallback_roots, rulesets_by_root, normalized_override)
         endpoint.ownership = matches.empty? ? nil : matches
         endpoint
       end
@@ -181,14 +185,15 @@ module Noir
       endpoint : Endpoint,
       base_paths : Array(String),
       roots_by_base : Hash(String, String),
+      fallback_roots : Array(String),
       rulesets_by_root : Hash(String, Ruleset?),
-      root_override : String?,
+      normalized_override : String?,
     ) : Array(CodeOwnership)
       matches = [] of CodeOwnership
       seen_keys = Set({String, String}).new
 
       source_paths_for(endpoint).each do |raw_path|
-        resolved = repository_relative_path(raw_path, base_paths, roots_by_base, root_override)
+        resolved = repository_relative_path(raw_path, base_paths, roots_by_base, fallback_roots, normalized_override)
         next unless resolved
         repo_root, rel_path = resolved
         next unless seen_keys.add?({repo_root, rel_path})
@@ -236,14 +241,14 @@ module Noir
       raw_path : String,
       base_paths : Array(String),
       roots_by_base : Hash(String, String),
-      root_override : String?,
+      fallback_roots : Array(String),
+      normalized_override : String?,
     ) : {String, String}?
       expanded = Noir::PathScope.expand(raw_path)
 
-      if override = root_override
-        root = Noir::PathScope.normalize_root(override)
-        rel = relative_under_root(expanded, root)
-        return {root, rel} if rel
+      if override = normalized_override
+        rel = relative_under_root(expanded, override)
+        return {override, rel} if rel
         return
       end
 
@@ -261,7 +266,7 @@ module Noir
 
       # Fall back across known repository roots (longest first) when a resolved
       # handler lives outside the narrow scan base or behind a symlinked base.
-      roots_by_base.values.uniq!.sort_by! { |candidate| -candidate.bytesize }.each do |candidate|
+      fallback_roots.each do |candidate|
         if rel = relative_under_root(expanded, candidate)
           return {candidate, rel}
         end
@@ -287,11 +292,10 @@ module Noir
       return unless Noir::PathScope.under_normalized_root?(expanded_path, normalized_root)
       return if expanded_path == normalized_root
 
-      relative = if normalized_root == "/"
-                   expanded_path.lchop('/')
-                 else
-                   expanded_path[(normalized_root.bytesize + 1)..]
-                 end
+      # `under_normalized_root?` verifies `expanded_path` begins with
+      # `normalized_root` at a byte boundary, so `byte_slice` stays exact even
+      # when repository checkout paths contain multi-byte UTF-8 characters.
+      relative = expanded_path.byte_slice(normalized_root.bytesize).lchop('/')
       {% if flag?(:windows) %}
         relative = relative.gsub('\\', '/')
       {% end %}
@@ -328,6 +332,14 @@ module Noir
         if byte == '\\'.ord
           # GitHub CODEOWNERS does not support escaping a leading `#`.
           return if i == 0 && i + 1 < bytesize && line.byte_at(i + 1) == '#'.ord
+          if i + 1 < bytesize && line.byte_at(i + 1) == '\\'.ord
+            raw_pattern_builder.write_byte('\\'.ord.to_u8)
+            raw_pattern_builder.write_byte('\\'.ord.to_u8)
+            match_pattern_builder.write_byte('\\'.ord.to_u8)
+            match_pattern_builder.write_byte('\\'.ord.to_u8)
+            i += 2
+            next
+          end
           if i + 1 < bytesize && line.byte_at(i + 1) == ' '.ord
             raw_pattern_builder.write_byte('\\'.ord.to_u8)
             raw_pattern_builder.write_byte(' '.ord.to_u8)
@@ -408,7 +420,11 @@ module Noir
         segments.each_with_index do |segment, idx|
           is_last = idx == segments.size - 1
           if segment == "**"
-            io << (is_last ? ".+" : "(?:.+/)?")
+            io << if is_last
+              dir_only ? ".+/.+" : ".+"
+            else
+              "(?:.+/)?"
+            end
           else
             io << compile_segment(segment)
             io << "/" unless is_last
@@ -439,15 +455,20 @@ module Noir
     private def compile_segment(segment : String) : String
       return "[^/]+" if segment == "*"
 
+      prev_star = false
       String.build do |io|
         segment.each_char do |ch|
           case ch
           when '*'
+            next if prev_star
             io << "[^/]*"
+            prev_star = true
           when '?'
             io << "[^/]"
+            prev_star = false
           else
             io << Regex.escape(ch.to_s)
+            prev_star = false
           end
         end
       end
