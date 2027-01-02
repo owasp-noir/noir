@@ -57,7 +57,7 @@ class NoirRunner
 
   getter? service_graph_evaluated = false
 
-  def initialize(options, *, @impact_baseline : Bool = false)
+  def initialize(options, *, @impact_baseline : Bool = false, @codeowners_root : String? = nil)
     @options = options
     # `@noir_home = Noir::Home.path` used to run here. Nothing ever read the
     # field, but `Noir::Home.path` dies when neither NOIR_HOME nor HOME is
@@ -298,6 +298,11 @@ class NoirRunner
           end
         end
       end
+    end
+
+    if any_to_bool(@options["codeowners"]?)
+      base_paths = @options["base"].as_a.map(&.to_s)
+      Noir::CodeOwners.apply(@endpoints, base_paths, root_override: @codeowners_root)
     end
 
     # Run deliver

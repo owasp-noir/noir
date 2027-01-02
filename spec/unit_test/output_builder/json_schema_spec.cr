@@ -221,6 +221,7 @@ private def full_endpoint : Endpoint
   handler.other_locations = [Handler::Location.new("update_user", "app/legacy.py", 7, "app/base.py")]
   endpoint.handler = handler
   endpoint.mark_resolution("prefix", Endpoint::RESOLUTION_HEURISTIC)
+  endpoint.ownership = [CodeOwnership.new("app/routes.py", ["@org/api", "@alice"], "/app/", ".github/CODEOWNERS")]
   endpoint
 end
 

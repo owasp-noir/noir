@@ -237,6 +237,16 @@ class OutputBuilderCommon < OutputBuilder
         end
       end
 
+      if (ownership = endpoint.ownership) && !ownership.empty?
+        if ownership.size == 1
+          entry = ownership.first
+          append_field r_buffer, "owners", "#{entry.owners.join(", ")} (#{entry.path})", :light_cyan
+        else
+          owner_entries = ownership.map { |entry| "#{entry.owners.join(", ")} (#{entry.path})" }
+          append_tree_field r_buffer, "owners", owner_entries, :light_cyan
+        end
+      end
+
       context = endpoint.ai_context
       if show_context && !context.nil?
         unless context.empty?

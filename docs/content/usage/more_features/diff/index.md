@@ -131,6 +131,17 @@ For example, if `POST /reports` now requires `locale`, the **Candidate callers**
 
 JSON groups `consumer_impact` by provider route and `candidate_callers` by caller project. Each call includes its endpoint, match reason and any available file and line. With `evidence: "evaluated"`, an empty group means no callers matched. With `evidence: "unavailable"`, Noir lacked service links, for example because the provider had no project label or an explicit `--ai-context` selection excluded `sinks`.
 
+### Finding endpoint owners with CODEOWNERS
+
+Add `--codeowners` to match each endpoint's repository-relative source locations against the repository's `CODEOWNERS` file locally (no GitHub API calls or reviewer notifications). Noir follows GitHub's file precedence (`.github/CODEOWNERS`, `CODEOWNERS`, `docs/CODEOWNERS`) and last-matching-rule semantics, including rules with no owners that clear ownership.
+
+```bash
+noir scan ./services/billing --diff-ref main --codeowners -f markdown-table
+noir scan . --diff-ref main --codeowners -f json
+```
+
+In JSON scan and diff reports, each matched endpoint carries an `ownership` array with distinct entries per matched source file (`path`, `owners`, `pattern`, and `source`). In Markdown diff reports, an `Owners` column displays each entry's owners and matched path, or `-` when unassigned. For removed routes, Noir uses the baseline revision's `CODEOWNERS` when available. Ownership never changes `--fail-on` results.
+
 ### JSON and YAML Output
 
 Use `-f json` or `-f yaml` for structured output. It has three endpoint lists (`added`, `removed`, `changed`) and a `changes` list.

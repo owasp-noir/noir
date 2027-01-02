@@ -217,4 +217,22 @@ describe "OutputBuilderMarkdownTable" do
 
     builder.io.to_s.split("\n")[2].should eq("| `GET /no-params` | http | - |")
   end
+
+  it "renders an Owners column with matched paths when ownership is present" do
+    builder = OutputBuilderMarkdownTable.new(create_test_options)
+    builder.io = IO::Memory.new
+
+    owned = Endpoint.new("/invoices", "GET")
+    owned.ownership = [
+      CodeOwnership.new("services/billing/app.py", ["@org/billing", "@alice"], "/services/billing/", ".github/CODEOWNERS"),
+      CodeOwnership.new("openapi/billing.yaml", ["@org/docs"], "/openapi/", ".github/CODEOWNERS"),
+    ]
+    unowned = Endpoint.new("/health", "GET")
+
+    builder.print([owned, unowned])
+    lines = builder.io.to_s.lines
+    lines[0].should eq("| Endpoint | Protocol | Params | Owners |")
+    lines[2].should eq("| `GET /invoices` | http | - | `@org/billing`, `@alice` (`services/billing/app.py`)<br>`@org/docs` (`openapi/billing.yaml`) |")
+    lines[3].should eq("| `GET /health` | http | - | - |")
+  end
 end

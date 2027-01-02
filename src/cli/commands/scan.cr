@@ -572,7 +572,12 @@ module Noir::CLI::ScanCommand
 
     unless diff_ref.empty?
       snapshot = begin
-        Noir::GitSnapshot.materialize(diff_ref, noir_options["base"].as_a.map(&.to_s), logger: logger)
+        Noir::GitSnapshot.materialize(
+          diff_ref,
+          noir_options["base"].as_a.map(&.to_s),
+          logger: logger,
+          include_codeowners: any_to_bool(noir_options["codeowners"]?)
+        )
       rescue e : Noir::GitSnapshot::Error
         Noir::CLI.die(e.message || "--diff-ref could not check out #{diff_ref}")
       end
@@ -637,7 +642,15 @@ module Noir::CLI::ScanCommand
     diff_options["exclude_codes"] = YAML::Any.new("")
 
     logger.info "Running Noir with Diff mode."
-    {NoirRunner.new(diff_options, impact_baseline: any_to_bool(noir_options["diff_impact"]?)), label, snapshot}
+    {
+      NoirRunner.new(
+        diff_options,
+        impact_baseline: any_to_bool(noir_options["diff_impact"]?),
+        codeowners_root: snapshot.try(&.tree)
+      ),
+      label,
+      snapshot,
+    }
   end
 
   # CLI consumers keep the results, but never analyze this side again.

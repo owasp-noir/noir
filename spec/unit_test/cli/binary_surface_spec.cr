@@ -1158,6 +1158,299 @@ describe "noir CLI surface (built binary)" do
       end
     end
 
+    it "resolves CODEOWNERS opt-in across scan, nested --diff-ref, and saved noir diff reports" do
+      repo = File.tempname("noir-codeowners-cli-")
+      git = ->(args : Array(String)) do
+        Process.run("git", args: ["-C", repo, "-c", "user.email=spec@noir", "-c", "user.name=spec",
+                                  "-c", "commit.gpgsign=false"] + args).success?.should be_true
+      end
+      begin
+        Dir.mkdir_p(File.join(repo, ".github"))
+        Dir.mkdir_p(File.join(repo, "services", "billing", "unowned"))
+        File.write(File.join(repo, ".github", "CODEOWNERS"), <<-CODEOWNERS)
+          * @org/default
+          /services/billing/ @org/billing-v1 @alice
+          /services/billing/legacy.rb @org/legacy-team
+          /services/billing/unowned/
+          CODEOWNERS
+        File.write(File.join(repo, "services", "billing", "Gemfile"), "source 'https://rubygems.org'\ngem 'sinatra'\n")
+        File.write(File.join(repo, "services", "billing", "app.rb"), <<-RUBY)
+          require 'sinatra'
+          get '/invoices' do
+            'ok'
+          end
+          RUBY
+        File.write(File.join(repo, "services", "billing", "legacy.rb"), <<-RUBY)
+          require 'sinatra'
+          delete '/legacy' do
+            'old'
+          end
+          RUBY
+        File.write(File.join(repo, "services", "billing", "unowned", "auto.rb"), <<-RUBY)
+          require 'sinatra'
+          get '/unowned' do
+            'auto'
+          end
+          RUBY
+
+        git.call(["init", "-q"])
+        git.call(["add", "-A"])
+        git.call(["commit", "-q", "-m", "baseline"])
+
+        nested = File.join(repo, "services", "billing")
+        before_json = File.join(repo, "before.json")
+        after_json = File.join(repo, "after.json")
+
+        # Save baseline scan report for `noir diff` check later.
+        saved_before = run_noir(["scan", nested, "--codeowners", "--no-log", "-f", "json", "-o", before_json])
+        saved_before.exit_code.should eq(0)
+
+        # Update CODEOWNERS, remove legacy route, and add a new route.
+        File.write(File.join(repo, ".github", "CODEOWNERS"), <<-CODEOWNERS)
+          * @org/default
+          /services/billing/ @org/billing-v2 @bob
+          /services/billing/unowned/
+          CODEOWNERS
+        File.delete(File.join(repo, "services", "billing", "legacy.rb"))
+        File.write(File.join(repo, "services", "billing", "app.rb"), <<-RUBY)
+          require 'sinatra'
+          get '/invoices' do
+            'ok'
+          end
+          post '/refunds' do
+            'new'
+          end
+          RUBY
+
+        # Opt-in: without --codeowners, no ownership field is emitted.
+        opt_out = run_noir(["scan", nested, "--no-log", "-f", "json"])
+        opt_out.exit_code.should eq(0)
+        JSON.parse(opt_out.stdout)["endpoints"].as_a.each do |ep|
+          ep.as_h.has_key?("ownership").should be_false
+        end
+
+        # With --codeowners on nested scan root: overlapping patterns, multiple owners, cleared rule.
+        scan_result = run_noir(["scan", nested, "--codeowners", "--no-log", "-f", "json", "-o", after_json])
+        scan_result.exit_code.should eq(0)
+        scan_endpoints = JSON.parse(scan_result.stdout)["endpoints"].as_a
+        invoices = scan_endpoints.find! { |ep| ep["url"].as_s == "/invoices" }
+        invoices["ownership"][0]["path"].should eq("services/billing/app.rb")
+        invoices["ownership"][0]["owners"].as_a.map(&.as_s).should eq(["@org/billing-v2", "@bob"])
+        invoices["ownership"][0]["source"].should eq(".github/CODEOWNERS")
+        unowned = scan_endpoints.find! { |ep| ep["url"].as_s == "/unowned" }
+        unowned.as_h.has_key?("ownership").should be_false
+
+        # --diff-ref HEAD on nested scan root: removed route uses baseline CODEOWNERS.
+        diff_json = run_noir(["scan", nested, "--diff-ref", "HEAD", "--codeowners", "--no-log", "-f", "json"])
+        diff_json.exit_code.should eq(0)
+        diff_doc = JSON.parse(diff_json.stdout)
+        added = diff_doc["added"].as_a.find! { |ep| ep["url"].as_s == "/refunds" }
+        added["ownership"][0]["owners"].as_a.map(&.as_s).should eq(["@org/billing-v2", "@bob"])
+        added["ownership"][0]["path"].should eq("services/billing/app.rb")
+        removed = diff_doc["removed"].as_a.find! { |ep| ep["url"].as_s == "/legacy" }
+        removed["ownership"][0]["owners"].as_a.map(&.as_s).should eq(["@org/legacy-team"])
+        removed["ownership"][0]["path"].should eq("services/billing/legacy.rb")
+
+        diff_md = run_noir(["scan", nested, "--diff-ref", "HEAD", "--codeowners", "--no-log", "-f", "markdown-table"])
+        diff_md.exit_code.should eq(0)
+        diff_md.stdout.should contain("| Endpoint | Location | Owners |")
+        diff_md.stdout.should contain("`@org/billing-v2`, `@bob` (`services/billing/app.rb`)")
+        diff_md.stdout.should contain("`@org/legacy-team` (`services/billing/legacy.rb`)")
+
+        # --fail-on exit code is unaffected by --codeowners.
+        gated = run_noir(["scan", nested, "--diff-ref", "HEAD", "--codeowners", "--fail-on", "removed", "--no-log", "-f", "json"])
+        gated.exit_code.should eq(3)
+        JSON.parse(gated.stdout)["removed"][0]["ownership"][0]["owners"].as_a.map(&.as_s).should eq(["@org/legacy-team"])
+
+        # `noir diff` over saved JSON reports preserves baseline ownership too.
+        saved_diff = run_noir(["diff", before_json, after_json, "-f", "markdown-table"])
+        saved_diff.exit_code.should eq(0)
+        saved_diff.stdout.should contain("`@org/billing-v2`, `@bob` (`services/billing/app.rb`)")
+        saved_diff.stdout.should contain("`@org/legacy-team` (`services/billing/legacy.rb`)")
+
+        # --diff-path across non-git directories uses each side's own CODEOWNERS.
+        old_dir = File.tempname("noir-codeowners-old-")
+        new_dir = File.tempname("noir-codeowners-new-")
+        begin
+          Dir.mkdir_p(old_dir)
+          Dir.mkdir_p(new_dir)
+          File.write(File.join(old_dir, "CODEOWNERS"), "* @org/old-dir\n")
+          File.write(File.join(old_dir, "Gemfile"), "source 'https://rubygems.org'\ngem 'sinatra'\n")
+          File.write(File.join(old_dir, "app.rb"), "require 'sinatra'\nget '/v1' do\nend\n")
+          File.write(File.join(new_dir, "CODEOWNERS"), "* @org/new-dir\n")
+          File.write(File.join(new_dir, "Gemfile"), "source 'https://rubygems.org'\ngem 'sinatra'\n")
+          File.write(File.join(new_dir, "app.rb"), "require 'sinatra'\nget '/v2' do\nend\n")
+
+          dir_diff = run_noir(["scan", new_dir, "--diff-path", old_dir, "--codeowners", "--no-log", "-f", "json"])
+          dir_diff.exit_code.should eq(0)
+          dir_doc = JSON.parse(dir_diff.stdout)
+          dir_doc["added"][0]["ownership"][0]["owners"].as_a.map(&.as_s).should eq(["@org/new-dir"])
+          dir_doc["removed"][0]["ownership"][0]["owners"].as_a.map(&.as_s).should eq(["@org/old-dir"])
+        ensure
+          FileUtils.rm_rf(old_dir)
+          FileUtils.rm_rf(new_dir)
+        end
+
+        # Repository without CODEOWNERS leaves ownership unassigned cleanly even under --strict.
+        File.delete(File.join(repo, ".github", "CODEOWNERS"))
+        no_owners = run_noir(["scan", nested, "--codeowners", "--strict", "--no-log", "-f", "json"])
+        no_owners.exit_code.should eq(0)
+        JSON.parse(no_owners.stdout)["endpoints"].as_a.each do |ep|
+          ep.as_h.has_key?("ownership").should be_false
+        end
+      ensure
+        FileUtils.rm_rf(repo)
+      end
+    end
+
+    it "keeps identical CODEOWNERS ownership on added and removed rows when renaming a route in place under --diff-ref HEAD" do
+      repo = File.tempname("noir-codeowners-rename-")
+      Dir.mkdir_p(repo)
+      git = ->(args : Array(String)) do
+        Process.run("git", args: ["-C", repo, "-c", "user.name=Noir", "-c", "user.email=noir@example.com",
+                                  "-c", "commit.gpgsign=false"] + args).success?.should be_true
+      end
+      begin
+        Dir.mkdir_p(File.join(repo, ".github"))
+        Dir.mkdir_p(File.join(repo, "services", "billing"))
+        File.write(File.join(repo, ".github", "CODEOWNERS"), <<-CODEOWNERS)
+          * @org/default
+          /services/billing/ @org/billing @alice
+          CODEOWNERS
+        File.write(File.join(repo, "services", "billing", "Gemfile"), "source 'https://rubygems.org'\ngem 'sinatra'\n")
+        File.write(File.join(repo, "services", "billing", "app.rb"), <<-RUBY)
+          require 'sinatra'
+          get '/invoices-v1' do
+            'ok'
+          end
+          RUBY
+
+        git.call(["init", "-q"])
+        git.call(["add", "-A"])
+        git.call(["commit", "-q", "-m", "baseline"])
+
+        # Rename the route in place without touching CODEOWNERS.
+        File.write(File.join(repo, "services", "billing", "app.rb"), <<-RUBY)
+          require 'sinatra'
+          get '/invoices-v2' do
+            'ok'
+          end
+          RUBY
+
+        nested = File.join(repo, "services", "billing")
+        diff_json = run_noir(["scan", nested, "--diff-ref", "HEAD", "--codeowners", "--no-log", "-f", "json"])
+        diff_json.exit_code.should eq(0)
+        doc = JSON.parse(diff_json.stdout)
+        added = doc["added"].as_a.find! { |ep| ep["url"].as_s == "/invoices-v2" }
+        removed = doc["removed"].as_a.find! { |ep| ep["url"].as_s == "/invoices-v1" }
+        added["ownership"].should eq(removed["ownership"])
+        added["ownership"][0]["owners"].as_a.map(&.as_s).should eq(["@org/billing", "@alice"])
+        added["ownership"][0]["path"].should eq("services/billing/app.rb")
+
+        diff_md = run_noir(["scan", nested, "--diff-ref", "HEAD", "--codeowners", "--no-log", "-f", "markdown-table"])
+        diff_md.exit_code.should eq(0)
+        expected_cell = "`@org/billing`, `@alice` (`services/billing/app.rb`)"
+        diff_md.stdout.scan(expected_cell).size.should eq(2)
+
+        # Wrong-case `.github/codeowners` must not override root `CODEOWNERS` on either side.
+        File.delete(File.join(repo, ".github", "CODEOWNERS"))
+        File.write(File.join(repo, ".github", "codeowners"), "* @org/wrong-case\n")
+        File.write(File.join(repo, "CODEOWNERS"), "/services/billing/ @org/root-billing\n")
+        git.call(["add", "-A"])
+        git.call(["commit", "-q", "-m", "lowercase github codeowners"])
+        File.write(File.join(repo, "services", "billing", "app.rb"), <<-RUBY)
+          require 'sinatra'
+          get '/invoices-v3' do
+            'ok'
+          end
+          RUBY
+
+        case_diff = run_noir(["scan", nested, "--diff-ref", "HEAD", "--codeowners", "--no-log", "-f", "json"])
+        case_diff.exit_code.should eq(0)
+        case_doc = JSON.parse(case_diff.stdout)
+        case_added = case_doc["added"].as_a.find! { |ep| ep["url"].as_s == "/invoices-v3" }
+        case_removed = case_doc["removed"].as_a.find! { |ep| ep["url"].as_s == "/invoices-v2" }
+        case_added["ownership"].should eq(case_removed["ownership"])
+        case_added["ownership"][0]["owners"].as_a.map(&.as_s).should eq(["@org/root-billing"])
+        case_added["ownership"][0]["source"].should eq("CODEOWNERS")
+      ensure
+        FileUtils.rm_rf(repo)
+      end
+    end
+
+    {% unless flag?(:windows) %}
+      it "keeps --diff-ref HEAD ownership consistent across symlinked scan bases, parent dirs, and CODEOWNERS files" do
+        repo = File.tempname("noir-codeowners-symlinks-")
+        Dir.mkdir_p(repo)
+        git = ->(args : Array(String)) do
+          Process.run("git", args: ["-C", repo, "-c", "user.name=Noir", "-c", "user.email=noir@example.com",
+                                    "-c", "commit.gpgsign=false"] + args).success?.should be_true
+        end
+        begin
+          Dir.mkdir_p(File.join(repo, ".github"))
+          Dir.mkdir_p(File.join(repo, "services", "billing"))
+          File.write(File.join(repo, ".github", "CODEOWNERS"), "* @org/default\n/services/billing/ @org/billing\n")
+          File.write(File.join(repo, "services", "billing", "Gemfile"), "source 'https://rubygems.org'\ngem 'sinatra'\n")
+          File.write(File.join(repo, "services", "billing", "app.rb"), "require 'sinatra'\nget '/v1' do\nend\n")
+          File.symlink("services/billing", File.join(repo, "billing"))
+
+          git.call(["init", "-q"])
+          git.call(["add", "-A"])
+          git.call(["commit", "-q", "-m", "inside-repo symlink base"])
+
+          # 1. Inside-repo symlinked scan base `billing -> services/billing`.
+          File.write(File.join(repo, "services", "billing", "app.rb"), "require 'sinatra'\nget '/v2' do\nend\n")
+          sym_base = File.join(repo, "billing")
+          base_diff = run_noir(["scan", sym_base, "--diff-ref", "HEAD", "--codeowners", "--no-log", "-f", "json"])
+          base_diff.exit_code.should eq(0)
+          base_doc = JSON.parse(base_diff.stdout)
+          base_added = base_doc["added"].as_a.find! { |ep| ep["url"].as_s == "/v2" }
+          base_removed = base_doc["removed"].as_a.find! { |ep| ep["url"].as_s == "/v1" }
+          base_added["ownership"].should eq(base_removed["ownership"])
+          base_added["ownership"][0]["owners"].as_a.map(&.as_s).should eq(["@org/billing"])
+          base_added["ownership"][0]["path"].should eq("services/billing/app.rb")
+
+          # 2. Symlinked `.github -> config` parent dir falls through to root `CODEOWNERS` on both sides.
+          FileUtils.rm_rf(File.join(repo, ".github"))
+          Dir.mkdir_p(File.join(repo, "config"))
+          File.write(File.join(repo, "config", "CODEOWNERS"), "* @org/from-config\n")
+          File.symlink("config", File.join(repo, ".github"))
+          File.write(File.join(repo, "CODEOWNERS"), "/services/billing/ @org/root-billing\n")
+          git.call(["add", "-A"])
+          git.call(["commit", "-q", "-m", "symlinked github dir"])
+
+          File.write(File.join(repo, "services", "billing", "app.rb"), "require 'sinatra'\nget '/v3' do\nend\n")
+          nested = File.join(repo, "services", "billing")
+          dir_diff = run_noir(["scan", nested, "--diff-ref", "HEAD", "--codeowners", "--no-log", "-f", "json"])
+          dir_diff.exit_code.should eq(0)
+          dir_doc = JSON.parse(dir_diff.stdout)
+          dir_added = dir_doc["added"].as_a.find! { |ep| ep["url"].as_s == "/v3" }
+          dir_removed = dir_doc["removed"].as_a.find! { |ep| ep["url"].as_s == "/v2" }
+          dir_added["ownership"].should eq(dir_removed["ownership"])
+          dir_added["ownership"][0]["owners"].as_a.map(&.as_s).should eq(["@org/root-billing"])
+          dir_added["ownership"][0]["source"].should eq("CODEOWNERS")
+
+          # 3. Tracked `.github/CODEOWNERS` symlink stops lookup on both sides without inheriting root `CODEOWNERS`.
+          File.delete(File.join(repo, ".github"))
+          Dir.mkdir_p(File.join(repo, ".github"))
+          File.symlink("../config/CODEOWNERS", File.join(repo, ".github", "CODEOWNERS"))
+          git.call(["add", "-A"])
+          git.call(["commit", "-q", "-m", "symlinked github codeowners file"])
+
+          File.write(File.join(repo, "services", "billing", "app.rb"), "require 'sinatra'\nget '/v4' do\nend\n")
+          file_diff = run_noir(["scan", nested, "--diff-ref", "HEAD", "--codeowners", "--no-log", "-f", "json"])
+          file_diff.exit_code.should eq(0)
+          file_doc = JSON.parse(file_diff.stdout)
+          file_added = file_doc["added"].as_a.find! { |ep| ep["url"].as_s == "/v4" }
+          file_removed = file_doc["removed"].as_a.find! { |ep| ep["url"].as_s == "/v3" }
+          file_added.as_h.has_key?("ownership").should be_false
+          file_removed.as_h.has_key?("ownership").should be_false
+        ensure
+          FileUtils.rm_rf(repo)
+        end
+      end
+    {% end %}
+
     it "writes the schema diff before --fail-on breaking exits 3 for --diff-path" do
       root = File.join(REPO_ROOT, "spec/functional_test/fixtures/specification/oas3_request_diff")
       old = File.join(root, "before")

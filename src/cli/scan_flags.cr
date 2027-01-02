@@ -84,6 +84,7 @@ module Noir::CLI::ScanFlags
     Flag.new("--include-callee", "Include callee column (legacy)"),
     Flag.new("--ai-context", "Include AI review context (guards,sinks,...)", Arg::OptionalChoice,
       hint: "list", choices: NoirAIContext::ACCEPTED_FEATURES),
+    Flag.new("--codeowners", "Resolve endpoint owners from CODEOWNERS"),
     Flag.new("--no-color", "Disable color output"),
     Flag.new("--no-spinner", "Disable loading spinner animations"),
     Flag.new("--no-log", "Show only results"),

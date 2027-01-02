@@ -115,6 +115,8 @@ A route denied outright (`@DenyAll`, `@PreAuthorize("denyAll()")`, a chain `deny
 
 The YAML, JSONL and TOML outputs carry `requires` as well.
 
+When `--codeowners` is passed, Noir matches each endpoint's repository-relative source paths against the repository's `CODEOWNERS` file and attaches an `ownership` array with one entry per matched source file (`path`, `owners`, `pattern`, and `source`). Endpoints with no matching rule, cleared ownership, or missing source locations omit `ownership`.
+
 A full report looks like this. It was produced with taggers enabled (`-T`), which is what fills the `tags` arrays.
 
 ```json

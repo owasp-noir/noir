@@ -111,6 +111,12 @@
           "minProperties": 1,
           "additionalProperties": { "enum": ["heuristic", "unresolved"] }
         },
+        "ownership": {
+          "description": "Code owners matched from the repository's CODEOWNERS file (`--codeowners`), kept distinct per matched repository-relative source path.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/code_ownership" }
+        },
         "requires": {
           "description": "What a caller must hold, rolled up from the guard tags: every clause must hold.",
           "type": "array",
@@ -332,6 +338,38 @@
         "path": { "type": "string" },
         "line": { "type": "integer" },
         "dispatch_path": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "code_ownership": {
+      "description": "Ownership resolved for one repository-relative source path from CODEOWNERS.",
+      "type": "object",
+      "required": ["path", "owners", "pattern", "source"],
+      "properties": {
+        "path": {
+          "description": "Repository-relative source path that matched.",
+          "type": "string",
+          "minLength": 1
+        },
+        "owners": {
+          "description": "Owners from the last matching CODEOWNERS rule, in order.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "pattern": {
+          "description": "The CODEOWNERS pattern that matched.",
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "description": "The repository-relative CODEOWNERS file that provided the match.",
+          "type": "string",
+          "minLength": 1
+        }
       },
       "additionalProperties": false
     },

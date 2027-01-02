@@ -329,6 +329,7 @@ class ConfigInitializer
       "include_path"                 => YAML::Any.new(false),
       "include_techs"                => YAML::Any.new(false),
       "include_callee"               => YAML::Any.new(false),
+      "codeowners"                   => YAML::Any.new(false),
       "ai_context"                   => YAML::Any.new(false),
       "nolog"                        => YAML::Any.new(false),
       "no_spinner"                   => YAML::Any.new(false),
@@ -450,6 +451,9 @@ class ConfigInitializer
 
       # Whether to include 1-hop handler callees in the output
       include_callee: #{options["include_callee"]}
+
+      # Whether to resolve endpoint owners from CODEOWNERS (--codeowners)
+      codeowners: #{options["codeowners"]}
 
       # Whether to include aggregated AI review context in the output
       ai_context: #{options["ai_context"]}

@@ -19,6 +19,11 @@ module Noir
     # `root` is the scratch directory to delete when the scan is done;
     # `bases[i]` is where the old side of `base_paths[i]` lives inside it.
     record Snapshot, root : String, commit : String, bases : Array(String) do
+      # Repository root directory inside the materialized scratch checkout.
+      def tree : String
+        File.join(root, "tree")
+      end
+
       # Rewrites every code path under `bases[i]` to sit under
       # `originals[i]` instead, so endpoints scanned out of the scratch
       # checkout name the file where the user would look for it.
@@ -126,9 +131,15 @@ module Noir
       "-c", "protocol.allow=never",
     ]
 
+    private CODEOWNERS_PATHS = [
+      ".github/CODEOWNERS",
+      "CODEOWNERS",
+      "docs/CODEOWNERS",
+    ]
+
     private record TreeBlob, oid : String, path : String, executable : Bool
 
-    def materialize(ref : String, base_paths : Array(String), *, logger : NoirLogger? = nil) : Snapshot
+    def materialize(ref : String, base_paths : Array(String), *, logger : NoirLogger? = nil, include_codeowners : Bool = false) : Snapshot
       raise Error.new("--diff-ref needs a git revision, got an empty value") if ref.empty?
       # Every call below passes `ref` as an argument, and git reads a leading
       # dash as an option there, not as a revision name.
@@ -145,7 +156,7 @@ module Noir
       begin
         tree = File.join(root, "tree")
         Dir.mkdir(tree)
-        entries = list_blobs(toplevel, commit, relatives, tree, logger)
+        entries = list_blobs(toplevel, commit, relatives, tree, logger, include_codeowners: include_codeowners)
         write_blobs(toplevel, commit, entries, logger) unless entries.empty?
         bases = relatives.map_with_index do |relative, index|
           path = relative.empty? ? tree : snapshot_path(tree, relative)
@@ -214,15 +225,26 @@ module Noir
     end
 
     private def list_blobs(toplevel : String, commit : String, relatives : Array(String),
-                           tree : String, logger : NoirLogger?) : Array(TreeBlob)
+                           tree : String, logger : NoirLogger?, *, include_codeowners : Bool = false) : Array(TreeBlob)
       args = ["-C", toplevel, "ls-tree", "-r", "-z", "--full-tree", commit, "--"]
       # A root base needs the entire tree. Otherwise use literal pathspecs so
-      # a base named `*` or `[a]` selects only that name.
-      args.concat(relatives.map { |relative| ":(literal)#{relative}" }) unless relatives.any?(&.empty?)
+      # a base named `*` or `[a]` selects only that name. When CODEOWNERS
+      # lookup is requested on a nested base, also materialize the repo-root
+      # CODEOWNERS candidate files from the baseline commit.
+      unless relatives.any?(&.empty?)
+        pathspecs = relatives.map { |relative| ":(literal)#{relative}" }
+        if include_codeowners
+          CODEOWNERS_PATHS.each { |path| pathspecs << ":(literal)#{path}" }
+        end
+        args.concat(pathspecs)
+      end
       listed = git(args)
       raise Error.new("could not read the tree of #{commit}#{detail(listed[:error])}#{partial_clone_hint(toplevel)}") unless listed[:ok]
 
       entries = [] of TreeBlob
+      seen_paths = Set(String).new
+      regular_codeowners = Set(String).new
+      symlinked_codeowners = Set(String).new
       rejected = 0
       IO::Memory.new(listed[:output]).each_line('\0', chomp: true) do |record|
         metadata, separator, relative = record.partition('\t')
@@ -236,14 +258,47 @@ module Noir
           rejected += 1
           next
         end
+        if include_codeowners && mode == "120000" && CODEOWNERS_PATHS.includes?(relative)
+          symlinked_codeowners << relative
+          next
+        end
         # A link could lead the scan outside scratch. Skip it entirely so its
         # target name also cannot be mistaken for source text. Gitlinks do not
         # carry the contents of the submodule.
         next unless mode.in?("100644", "100755")
+        next unless seen_paths.add?(path)
+        regular_codeowners << relative if include_codeowners && CODEOWNERS_PATHS.includes?(relative)
         entries << TreeBlob.new(oid, path, mode == "100755")
+      end
+      if include_codeowners && !symlinked_codeowners.empty?
+        blocked = blocked_codeowners_paths(tree, regular_codeowners, symlinked_codeowners)
+        entries.reject! { |entry| blocked.includes?(entry.path) } unless blocked.empty?
       end
       logger.try &.debug("Skipped #{rejected} invalid Git tree paths while materializing #{commit}.") if rejected > 0
       entries
+    end
+
+    # Preserves GitHub CODEOWNERS precedence without recreating symlinks in the
+    # scratch checkout: when a higher-precedence candidate is a tracked symlink,
+    # omit lower-precedence candidates so lookup stops instead of falling back.
+    private def blocked_codeowners_paths(
+      tree : String,
+      regular_codeowners : Set(String),
+      symlinked_codeowners : Set(String),
+    ) : Set(String)
+      blocked = Set(String).new
+      CODEOWNERS_PATHS.each_with_index do |candidate, index|
+        break if regular_codeowners.includes?(candidate)
+        next unless symlinked_codeowners.includes?(candidate)
+
+        CODEOWNERS_PATHS[(index + 1)..].each do |lower|
+          if lower_path = snapshot_path(tree, lower)
+            blocked << lower_path
+          end
+        end
+        break
+      end
+      blocked
     end
 
     private def snapshot_path(tree : String, relative : String) : String?

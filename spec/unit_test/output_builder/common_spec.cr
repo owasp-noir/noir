@@ -406,3 +406,25 @@ it "prints all three resolution claims in the plain report (#3567)" do
   builder.io.to_s.should contain("resolution")
   builder.io.to_s.should contain("prefix unresolved, handler heuristic, guard heuristic")
 end
+
+it "prints CODEOWNERS ownership in plain reports when populated" do
+  options = create_test_options
+  options["color"] = YAML::Any.new(false)
+  builder = OutputBuilderCommon.new(options)
+  builder.io = IO::Memory.new
+
+  single = Endpoint.new("/billing", "GET")
+  single.ownership = [CodeOwnership.new("services/billing/app.py", ["@org/billing", "@alice"], "/services/billing/", ".github/CODEOWNERS")]
+
+  multi = Endpoint.new("/charges", "POST")
+  multi.ownership = [
+    CodeOwnership.new("routes/api.py", ["@org/platform"], "/routes/", "CODEOWNERS"),
+    CodeOwnership.new("handlers/billing.py", ["@org/billing"], "/handlers/", "CODEOWNERS"),
+  ]
+
+  builder.print([single, multi])
+  output = builder.io.to_s
+  output.should contain("○ owners: @org/billing, @alice (services/billing/app.py)")
+  output.should contain("├── @org/platform (routes/api.py)")
+  output.should contain("└── @org/billing (handlers/billing.py)")
+end

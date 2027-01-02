@@ -483,6 +483,9 @@ def run_options_parser
       DESC
       Noir::OptionsParsing.apply_ai_context(noir_options, v)
     end
+    parser.on "--codeowners", "Resolve endpoint owners from the repository's CODEOWNERS file" do
+      noir_options["codeowners"] = YAML::Any.new(true)
+    end
     parser.on "--no-color", "Disable color output" do
       noir_options["color"] = YAML::Any.new(false)
     end

@@ -2,6 +2,7 @@ require "json"
 require "yaml"
 require "./service_call"
 require "./access"
+require "./code_ownership"
 
 struct Endpoint
   include JSON::Serializable
@@ -147,6 +148,13 @@ struct Endpoint
   @[JSON::Field(ignore_serialize: !resolution.try(&.present?))]
   @[YAML::Field(ignore_serialize: !resolution.try(&.present?))]
   property resolution : Hash(String, String)?
+
+  # Code owners matched from the repository's CODEOWNERS file (--codeowners),
+  # kept distinct per matched repository-relative source path. Omitted when
+  # lookup was not requested or ownership is unassigned.
+  @[JSON::Field(ignore_serialize: !ownership.try(&.present?))]
+  @[YAML::Field(ignore_serialize: !ownership.try(&.present?))]
+  property ownership : Array(CodeOwnership)?
 
   # Defaults from one registration share this object. Distinct calls can
   # have the same template URL, even on the same source line.
