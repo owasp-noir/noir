@@ -349,6 +349,14 @@ To install:
 
 3.  **Build:**
 
+    On **Linux**, run `ruto build-release`. If you don't have Ruto, use the following linker flag to avoid a `symbol lookup error` at startup.
+
+    ```bash
+    shards build --release --link-flags=-Wl,--no-export-dynamic
+    ```
+
+    On **other platforms**, use the standard release command.
+
     ```bash
     shards build --release
     ```
@@ -367,8 +375,9 @@ To update:
 
     ```bash
     shards install
-    shards build --release
     ```
+
+    Repeat the build command for your platform from step 3 above.
 
 ## Next steps
 
