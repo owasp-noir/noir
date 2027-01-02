@@ -75,7 +75,8 @@ module Analyzer::Php::HandlerClasses
     local[fqcn.downcase]? || begin
       root = composer_project_root(from)
       @handler_classes_lock.synchronize do
-        key = {root, fqcn.downcase}
+        # The basename index uses the exact spelling of the PSR-4 filename.
+        key = {root, fqcn}
         @handler_classes.fetch(key) { @handler_classes[key] = find_handler_class(fqcn, root) }
       end
     end
@@ -110,9 +111,8 @@ module Analyzer::Php::HandlerClasses
     nil
   end
 
-  # An action base class reads the request in `__invoke` and hands over to the
-  # subclass (`return $this->action();`), so calls resolve from `klass`, the
-  # class the route names, not from the one that holds the code.
+  # $this and static dispatch from the called class. self and parent are
+  # relative to the class that declares the current method.
   private def handler_bodies(klass : HandlerClass, owner : HandlerClass, node : Noir::PhpBlockParser::Node,
                              from : String, local : Hash(String, HandlerClass)) : Array(String)
     bodies = [] of String
@@ -125,8 +125,9 @@ module Analyzer::Php::HandlerClasses
       owner.parser.calls.each do |call|
         next unless node.body.includes?(call.start)
         target = case call.receiver.downcase
-                 when "$this", "self", "static" then klass
-                 when "parent"                  then owner.parent.try { |name| handler_class(name, from, local) }
+                 when "$this", "static" then klass
+                 when "self"            then owner
+                 when "parent"          then owner.parent.try { |name| handler_class(name, from, local) }
                  end
         target.try { |start| handler_member(start, call.name, from, local) }.try { |member| pending << member }
       end

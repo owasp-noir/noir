@@ -37,6 +37,32 @@ describe Analyzer::Php::HandlerClasses do
     flight_controller_params(files, "b/routes.php").should eq({"/x" => ["from_b"]})
   end
 
+  it "keeps PSR-4 cache hits and misses independent of lookup order" do
+    exact = "Flight::route('GET /exact', \\App\\Home::class);"
+    other = "Flight::route('GET /other', \\App\\home::class);"
+    [[exact, other], [other, exact]].each do |calls|
+      files = {"src/Home.php" => controller("q"), "routes.php" => "<?php\n" + calls.join("\n")}
+      flight_controller_params(files, "routes.php").should eq({"/exact" => ["q"], "/other" => [] of String})
+    end
+  end
+
+  it "binds self to the declaring class and static to the called class" do
+    source = <<-PHP
+      <?php
+      class Base {
+          public function early() { self::helper(); }
+          public function late() { static::helper(); }
+          protected static function helper() { Flight::request()->query['base']; }
+      }
+      class Home extends Base {
+          protected static function helper() { Flight::request()->query['home']; }
+      }
+      Flight::route('GET /early', [Home::class, 'early']);
+      Flight::route('GET /late', [Home::class, 'late']);
+      PHP
+    flight_controller_params({"index.php" => source}, "index.php").should eq({"/early" => ["base"], "/late" => ["home"]})
+  end
+
   it "does not choose between classes of other apps" do
     files = {
       "a/composer.json" => "{}", "a/routes.php" => routes,

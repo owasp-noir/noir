@@ -14,7 +14,7 @@ record Noir::PhpHandlerReference, class_name : String, method_name : String do
   CLASS_RE     = /\A(#{CLASS_NAME})\s*::\s*class\z/i
   SUFFIXED_RE  = /\A(#{CLASS_NAME})\s*::\s*class\s*\.\s*(['"])(?::{1,2}|->)(#{METHOD_NAME})\2\z/i
   STRING_RE    = /\A(#{CLASS_NAME})(?::{1,2}|->)(#{METHOD_NAME})\z/
-  INVOKABLE_RE = /\A#{CLASS_NAME}\z/
+  INVOCABLE_RE = /\A#{CLASS_NAME}\z/
 
   def self.read(parser : PhpBlockParser, span : Range(Int32, Int32)?, imports : Hash(String, String), namespace : String?) : self?
     return unless span
@@ -24,7 +24,7 @@ record Noir::PhpHandlerReference, class_name : String, method_name : String do
       end
       # A bare word is a function or a container id. Only a qualified name
       # says that it is a class.
-      return new(text.lchop('\\'), "__invoke") if text.includes?('\\') && text.matches?(INVOKABLE_RE)
+      return new(text.lchop('\\'), "__invoke") if text.includes?('\\') && text.matches?(INVOCABLE_RE)
       return
     end
 
@@ -40,7 +40,7 @@ record Noir::PhpHandlerReference, class_name : String, method_name : String do
     method = parser.static_literal(entries[1].value)
     return unless method && method.matches?(/\A#{METHOD_NAME}\z/)
     if name = parser.static_literal(entries[0].value)
-      new(name.lchop('\\'), method) if name.matches?(INVOKABLE_RE)
+      new(name.lchop('\\'), method) if name.matches?(INVOCABLE_RE)
     elsif match = parser.text(entries[0].value).match(CLASS_RE)
       new(PhpNames.qualify(match[1], imports, namespace), method)
     end
