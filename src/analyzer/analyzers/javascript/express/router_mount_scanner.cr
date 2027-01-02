@@ -71,6 +71,9 @@ module Analyzer::Javascript
     # file is mine" from "this file belongs to Koa", so a koa-router module
     # picked up a `/` mount from the Express scanner and its routes were
     # emitted a second time at the bare path.
+    #
+    # `hapi_file` tells the files that may register on a Hapi server; in the
+    # others an unprefixed `register` belongs to another framework.
     def initialize(
       @all_files : Array(String),
       @base_paths : Array(String),
@@ -78,6 +81,7 @@ module Analyzer::Javascript
       @logger : NoirLogger,
       @framework : Symbol = :express,
       @middleware : Noir::ExpressMiddleware? = nil,
+      @hapi_file : Proc(String, Bool)? = nil,
     )
     end
 
@@ -298,9 +302,9 @@ module Analyzer::Javascript
         imports = nil.as(NamedTuple(require_map: Hash(String, String), function_map: Hash(String, String), var_to_function: Hash(String, String))?)
 
         each_plugin_mount(content, file) do |plugin, prefix, origin, direct, enclosing|
-          # Fastify: a register without a prefix still serves the child under
-          # the parent's own prefix, so it is an edge of the tree too.
-          next unless mount_prefix?(prefix.lchop(Noir::JSMountPrefix::UNREAD)) || prefix == Noir::JSMountPrefix::UNREAD.to_s || (prefix.empty? && @framework == :fastify)
+          # Fastify, Hapi: a register without a prefix still serves the child
+          # under the parent's own prefix, so it is an edge of the tree too.
+          next unless mount_prefix?(prefix.lchop(Noir::JSMountPrefix::UNREAD)) || prefix == Noir::JSMountPrefix::UNREAD.to_s || (prefix.empty? && @framework.in?(:fastify, :hapi))
 
           plugin = plugin.strip
           if direct
@@ -334,14 +338,19 @@ module Analyzer::Javascript
                      end
                    end
           next unless target
+          # `routes.register(server)` with an imported server registers
+          # nothing under this file's prefix.
+          next if @framework == :hapi && prefix.empty? && (@hapi_file.try(&.call(file)) == false || creates_hapi_server?(target[1]))
           # A module exporting a `fastify-plugin` wrap is registered on the
           # parent's context: only the enclosing plugins' prefix applies.
           prefix = enclosing if @framework == :fastify && skips_override?(target)
-          (edges[Noir::PathScope.expand(file)] ||= [] of PluginEdge) << PluginEdge.new(prefix, target[0], target[1], origin, nil)
+          (edges[Noir::PathScope.expand(file)] ||= [] of PluginEdge) << PluginEdge.new(prefix, target[0], target[1], origin, nil, @item_prefix || (prefix.empty? && hapi_plugin_count(file) > 1))
         end
       rescue e : File::Error | IO::Error
         @logger.debug "Error scanning #{file} for plugin mounts (#{e.class}): #{e.message}"
       end
+
+      key_single_hapi_plugins(edges) if @framework == :hapi
 
       registered = edges.values.flat_map { |list| list.reject(&.scope).map(&.target) }.to_set
       # A module entered only through direct calls still runs its other
@@ -358,6 +367,80 @@ module Analyzer::Javascript
         next if registered.includes?(root)
         descend_register_mounts(root, "", edges, locator, Set{root}, visited, nil, called[root]?)
       end
+      return unless @framework == :hapi
+      # Files that only register each other have no root to be walked from.
+      walked = visited.map(&.[0]).to_set
+      edges.each_key do |file|
+        next if !registered.includes?(file) || walked.includes?(file)
+        descend_register_mounts(file, "", edges, locator, Set{file}, visited)
+        visited.each { |entry| walked << entry[0] }
+      end
+    end
+
+    # Plugins that register each other in many ways multiply their prefixes.
+    MAX_HAPI_PREFIXES = 64
+    @hapi_prefixes = Hash(Noir::LocatorKey(Array(String)), Set(String)).new
+
+    HAPI_SERVER_RE     = /\.\s*[sS]erver\s*\(|\bnew\s+Server\s*\(|\.\s*compose\s*\(/
+    HAPI_PLUGIN_KEY_RE = /(?<![.\w$])(?<!function )(?<!: )register\s*[:(,}]/
+    @hapi_servers = Hash(String, Bool).new
+    @hapi_plugin_counts = Hash(String, Int32).new
+
+    private def creates_hapi_server?(file : String) : Bool
+      @hapi_servers.fetch(file) do
+        content = Noir::JSRouteExtractor.strip_js_comments(read_source(file))
+        @hapi_servers[file] = content.matches?(/hapi|glue/i) && content.matches?(HAPI_SERVER_RE)
+      end
+    end
+
+    # Prefixes are kept per file. With several plugins in one, which of them
+    # makes a registration is not followed, so it inherits nothing.
+    private def hapi_plugin_count(file : String) : Int32
+      return 0 unless @framework == :hapi
+      @hapi_plugin_counts.fetch(file) do
+        content = Noir::JSLiteralScanner.blank_literals(Noir::JSRouteExtractor.strip_js_comments(read_source(file)))
+        @hapi_plugin_counts[file] = content.scan(HAPI_PLUGIN_KEY_RE).size
+      end
+    end
+
+    # Hapi routes are read per file, so the prefix of a plugin imported by
+    # name goes to its file when nothing in there routes outside that plugin.
+    private def key_single_hapi_plugins(edges : Hash(String, Array(PluginEdge))) : Nil
+      prefixed = Set(Noir::LocatorKey(Array(String))).new
+      edges.each_value do |list|
+        list.map! do |edge|
+          key = ExpressConstants.file_key(edge.target)
+          named = edge.key != key && edge.key.name.includes?(Noir::PathScope.expand(edge.target))
+          named && only_hapi_plugin?(edge.target) ? edge.copy_with(key: key) : edge
+        end
+        list.each { |edge| prefixed << edge.key unless edge.prefix.empty? }
+      end
+      # The bare path of what a file of several plugins registers.
+      edges.each_value(&.reject! { |edge| edge.replaces? && edge.prefix.empty? && prefixed.includes?(edge.key) })
+    end
+
+    private def only_hapi_plugin?(file : String) : Bool
+      return false unless hapi_plugin_count(file) == 1
+      @only_hapi_plugins.fetch(file) do
+        code = Noir::JSLiteralScanner.blank_literals(Noir::JSRouteExtractor.strip_js_comments(read_source(file)))
+        @only_hapi_plugins[file] = hapi_plugin_body(code).try do |open, close|
+          code.scan(HAPI_ROUTE_CALL_RE).all? { |m| open < m.byte_begin(0) < close }
+        end || false
+      end
+    end
+
+    HAPI_ROUTE_CALL_RE = /\.\s*(?:route|register)\s*\(/
+    @only_hapi_plugins = Hash(String, Bool).new
+
+    # The byte range of the body of the file's `register(server) { … }`.
+    private def hapi_plugin_body(code : String) : Tuple(Int32, Int32)?
+      key = code.match(HAPI_PLUGIN_KEY_RE) || return
+      head = Noir::TextFile.byte_window(code, key.byte_begin(0), 128).match(/\Aregister\s*(?::\s*(?:async\s+)?(?:function\b[^(]*)?)?\(/) || return
+      params_close = Noir::JSLiteralScanner.find_matching_paren_at_byte(code, key.byte_begin(0) + head.byte_end(0) - 1) || return
+      lead = Noir::TextFile.byte_window(code, params_close + 1, 256).match(/\A\s*(?::[^={};]*)?(?:=>\s*)?(?=\{)/) || return
+      open = params_close + 1 + lead.byte_end(0)
+      close = Noir::JSLiteralScanner.find_matching_brace_at_byte(code, open) || return
+      {open, close}
     end
 
     # The registered value is the module's default export and that export
@@ -427,16 +510,17 @@ module Analyzer::Javascript
         content.scan(REGISTER_CALL_RE) do |m|
           args = extract_use_call_args(content, m.byte_end(0))
           first = first_top_level_argument(args)
-          options_prefix = hapi_routes_prefix(args[first.size..])
+          options_prefix = hapi_call_prefix(args[first.size..], file, content)
+          options_prefix = nil if options_prefix == "" && !hapi_receiver?(file, content, m.byte_begin(0), args)
           first = first.strip
           items = first.starts_with?('[') && first.ends_with?(']') ? split_at_top_level_commas(first[1...-1]) : [first]
-          each_hapi_plugin_item(items, options_prefix) { |plugin, prefix| yield plugin, prefix, m.byte_begin(0), false, "" }
+          each_hapi_plugin_item(items, options_prefix, file, content) { |plugin, prefix| yield plugin, prefix, m.byte_begin(0), false, "" }
         end
         content.scan(GLUE_PLUGIN_LIST_RE) do |m|
           open = m.end(0) - 1
           close = Noir::JSLiteralScanner.find_matching_bracket(content, open) || next
           items = split_at_top_level_commas(content[(open + 1)...close])
-          each_hapi_plugin_item(items, nil) { |plugin, prefix| yield plugin, prefix, m.byte_begin(0), false, "" }
+          each_hapi_plugin_item(items, "", file, content) { |plugin, prefix| yield plugin, prefix, m.byte_begin(0), false, "" }
         end
       else
         content.scan(APPLY_ROUTES_RE) { |m| yield m[1], m[2]? || m[3], m.byte_begin(0), false, "" }
@@ -459,21 +543,79 @@ module Analyzer::Javascript
 
     # `{ plugin: <x>, routes: { prefix } }` items (the prefix may also sit
     # under `options`), or a bare plugin taking the call's own prefix.
-    private def each_hapi_plugin_item(items : Array(String), options_prefix : String?, &)
+    # Nothing is yielded for one whose options are not readable here.
+    private def each_hapi_plugin_item(items : Array(String), options_prefix : String?, file : String, content : String, &)
       items.each do |item|
         item = item.strip
         if item.starts_with?('{') && item.ends_with?('}')
-          plugin = split_at_top_level_commas(item[1...-1]).find_value { |field| field.match(HAPI_PLUGIN_FIELD_RE).try(&.[1]) }
-          prefix = hapi_routes_prefix(item) || options_prefix
+          fields = split_at_top_level_commas(item[1...-1])
+          plugin = fields.find_value { |field| field.match(HAPI_PLUGIN_FIELD_RE).try(&.[1]) }
+          # The plugin's own options may hold any key; only the item's count.
+          routes = fields.find(&.matches?(HAPI_ROUTES_FIELD_RE))
+          prefix = hapi_literal_prefix(item) || (routes ? hapi_routes_prefix(routes, file, content) : "")
+          # An item's own `routes.prefix` replaces the inherited one.
+          @item_prefix = !routes.nil? && !prefix.nil? && !prefix.empty?
+          prefix = options_prefix if prefix.nil? ? options_prefix.presence : prefix.empty?
         else
           plugin, prefix = item, options_prefix
         end
         yield plugin, prefix if plugin && prefix
+      ensure
+        @item_prefix = false
       end
     end
 
-    private def hapi_routes_prefix(text : String) : String?
+    @item_prefix = false
+
+    # `container.register(Users, { useValue })`, `metrics.register(server)`:
+    # other things than a server register too. Consulted where no prefix
+    # tells them apart.
+    private def hapi_receiver?(file : String, content : String, offset : Int32, args : String) : Bool
+      return false if args.matches?(/\buse(?:Value|Class|Factory|Existing)\b/)
+      from = Math.max(offset - 128, 0)
+      name = content.byte_slice(from, offset - from).scrub.match(/([A-Za-z_$][\w$]*)\s*\z/).try(&.[1]) || return true
+      return true if name.matches?(/server|hapi/i)
+      return false if name.matches?(/container|registry|injector/i)
+      @hapi_receivers.fetch({file, name}) do |key|
+        escaped = Regex.escape(name)
+        made = /\b(?:const|let|var)\s+(?:#{escaped}\b|\{[^}]*\b#{escaped}\b[^}]*\})[^=;]*=\s*(?:require\b|new\b(?!\s+(?:[\w$]+\.)?Server\b))|\bimport\b[^;'"]*\b#{escaped}\b[^;'"]*\bfrom\b/
+        @hapi_receivers[key] = !content.matches?(made)
+      end
+    end
+
+    @hapi_receivers = Hash(Tuple(String, String), Bool).new
+
+    HAPI_ROUTES_FIELD_RE = /\A\s*routes\s*:/
+    HAPI_ROUTES_KEY_RE   = /\broutes['"]?\s*(:\s*\{)?/
+
+    # The prefix in the options after a register call's plugin argument: ""
+    # when they name none, nil when they are not written out.
+    private def hapi_call_prefix(rest : String, file : String, content : String) : String?
+      options = rest.lchop(',').strip.rchop(',').rstrip
+      return "" if options.empty?
+      return unless options.starts_with?('{')
+      hapi_routes_prefix(options, file, content)
+    end
+
+    private def hapi_literal_prefix(text : String) : String?
       text.match(HAPI_ROUTES_PREFIX_RE).try { |m| m[1]? || m[2] }
+    end
+
+    @hapi_constants = Hash(String, Hash(String, String)).new
+
+    private def hapi_routes_prefix(text : String, file : String, content : String) : String?
+      hapi_literal_prefix(text).try { |literal| return literal }
+      code = Noir::JSLiteralScanner.blank_literals(text)
+      routes = code.match(HAPI_ROUTES_KEY_RE)
+      return code.includes?("...") ? nil : "" unless routes
+      return unless routes[1]?
+      rest = text[(routes.end(0) - 1)..]
+      close = Noir::JSLiteralScanner.find_matching_brace(rest, 0) || return
+      rest = rest[0..close]
+      return rest.includes?("...") ? nil : "" unless rest.matches?(REGISTER_PREFIX_KEY_RE)
+      expression = register_prefix_expression(rest) || return
+      constants = @hapi_constants[file] ||= Noir::JSRouteExtractor.file_string_constants(file, content)
+      constants[expression]? || Noir::JSMountPrefix.read(expression, constants, content)
     end
 
     private def descend_register_mounts(file : String, parent : String,
@@ -490,7 +632,16 @@ module Analyzer::Javascript
         next if excluded && excluded.any? { |from, to| from <= edge.origin <= to }
         target = edge.target
         next if on_path.includes?(target)
-        combined = edge.prefix.empty? ? parent : Noir::JSMountPrefix.join(parent, edge.prefix)
+        combined = if edge.replaces?
+                     edge.prefix
+                   else
+                     edge.prefix.empty? ? parent : Noir::JSMountPrefix.join(parent, edge.prefix)
+                   end
+        if @framework == :hapi
+          seen = @hapi_prefixes[edge.key] ||= Set(String).new
+          next if seen.size >= MAX_HAPI_PREFIXES && !seen.includes?(combined)
+          seen << combined
+        end
         # "" too: a plugin also registered unprefixed at the root keeps its
         # root URL next to the prefixes it inherits elsewhere. Pushed before
         # the memo: two named exports of one file are two keys.
@@ -515,7 +666,12 @@ module Analyzer::Javascript
     # A cross-file plugin mount: `prefix` from the register site at byte
     # `origin` of the mounting file. `scope` names the function a direct
     # call (`registerUsers(server)`) entered, nil for a `register(...)`.
-    record PluginEdge, prefix : String, key : Noir::LocatorKey(Array(String)), target : String, origin : Int32, scope : String?
+    # `replaces`: the prefix stands in place of the parent's.
+    record PluginEdge, prefix : String, key : Noir::LocatorKey(Array(String)), target : String, origin : Int32, scope : String?, replaces : Bool = false do
+      def replaces? : Bool
+        replaces
+      end
+    end
 
     # `const name = async (server) => { … }` / `function name(server) { … }`
     # in `file`, as the byte range of its body, when the body routes on,
