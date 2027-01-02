@@ -1,0 +1,23 @@
+# Nest serves a module at the path it was mounted at last. When another
+# `RouterModule.register` call cannot be read and may mount the same module
+# (#4960), the path of the table that was read is not reported. A module no
+# other code mentions keeps it.
+fixture: fixtures/typescript/nestjs_router_module_unread_call/
+counts: {techs: 1, endpoints: 8}
+endpoints:
+  - url: "/called/ping"
+    method: "GET"
+  - url: "/spread/ping"
+    method: "GET"
+  - url: "/mapped/ping"
+    method: "GET"
+  - url: "/pushed/ping"
+    method: "GET"
+  - url: "/third/ping"
+    method: "GET"
+  - url: "/kid/ping"
+    method: "GET"
+  - url: "/alone/alone/ping"
+    method: "GET"
+  - url: "/p/parent/ping"
+    method: "GET"

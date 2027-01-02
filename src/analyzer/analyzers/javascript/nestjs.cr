@@ -3,6 +3,7 @@ require "../../../miniparsers/import_graph"
 require "../../../miniparsers/js_callee_extractor"
 require "../../../miniparsers/js_handler_resolver"
 require "../../../miniparsers/js_route_extractor"
+require "../../../miniparsers/nest_route_table"
 require "../../../miniparsers/ts_dto_resolver"
 require "../../../miniparsers/ts_decorator_extractor"
 require "../../../utils/top_level_split"
@@ -639,6 +640,8 @@ module Analyzer::Javascript
     MODULE_DECORATOR     = /@Module\s*\(/
     MODULE_CLASS         = /\bclass\s+(\w+)/
     STRING_LITERAL       = /(['"`])(?:(?!\1)[^\\\n]|\\.)*\1/
+    # {module file, module name, full mount path, whether it is unread}
+    private alias RouterMounts = Array(Tuple(String, String, String?, Bool))
 
     # Prefix the controllers of every module `RouterModule.register` mounts.
     # A controller is identified by (declaring file, class name): two
@@ -646,11 +649,15 @@ module Analyzer::Javascript
     # private and public `NotesController`). Only a module's own
     # `controllers` array is prefixed, as in Nest; `children` nest paths.
     # A controller listed by several modules is served once per mount path,
-    # and also at its plain path when a module that lists it is not mounted.
+    # and also at its plain path when a module that lists it is not mounted,
+    # or is part of another app that does not mount it.
     private def apply_router_module_prefixes(result : Array(Endpoint))
       files = nest_project_files.reject { |path| ignored_nest_path?(path) }
-      # {module file, module name} => full mount path
-      mounts = [] of Tuple(String, String, String?, Bool)
+      tables = Noir::NestRouteTable.new(files, ->(path : String) { read_file_content(path) }, ->(path : String, name : String) { module_decls(path).has_key?(name) })
+      calls = [] of Tuple(RouterMounts, RouterMounts?)
+      # Where each module is mounted, and the files with a call not fully read.
+      registering = Hash(Tuple(String, String), Set(String)).new { |all, mod| all[mod] = Set(String).new }
+      unread_files = Set(String).new
       files.each do |path|
         content = read_file_content(path)
         next unless content.includes?("RouterModule")
@@ -660,12 +667,19 @@ module Analyzer::Javascript
           open_paren = match.end(0) - 1
           close_paren = Noir::JSRouteExtractor.find_matching_paren(masked, open_paren) || next
           arg = code[(open_paren + 1)...close_paren].strip
-          arg = routes_array_for(arg, path, code) || next if arg.matches?(/\A[A-Za-z_$][\w$]*\z/)
-          collect_router_mounts(arg, "", path, file_literal_values(code, path), code, mounts, 0)
+          arg = routes_array_for(arg, path, code) if arg.matches?(/\A[A-Za-z_$][\w$]*\z/)
+          found = RouterMounts.new
+          collect_router_mounts(arg, "", path, file_literal_values(code, path), code, found, 0) if arg
+          table = tables.mounts(path, code.char_index_to_byte_index(open_paren) || 0).try(&.map { |mount| {mount.file, mount.name, mount.path, mount.path.nil?} })
+          calls << {found, table}
+          registrar = Noir::PathScope.expand(path)
+          (table || found).each { |mount| registering[{Noir::PathScope.expand(mount[0]), mount[1]}] << registrar }
+          unread_files << registrar unless table
         end
       rescue
         next
       end
+      mounts = settle_router_mounts(calls, tables)
       return if mounts.empty?
 
       unread_controllers = Set(Tuple(String, String)).new
@@ -688,6 +702,17 @@ module Analyzer::Javascript
       end
       return if paths_by_controller.empty? && unread_controllers.empty?
 
+      # The module path belongs to one app: another that reaches the module,
+      # but no call that mounts it, serves it as is. Only told when each such
+      # call is known to run in some app.
+      apps = tables.apps(files.reject { |path| base_relative_path(path).matches?(/(?:\A|\/)(?:tests?|e2e)\//) })
+        .map { |app| {app, app.map(&.[0]).to_set} }
+      served_plain = ->(mod : Tuple(String, String)) do
+        calls_at = registering[mod]
+        calls_at.all? { |file| apps.any?(&.[1].includes?(file)) } &&
+        apps.any? { |app, app_files| app.includes?(mod) && !app_files.intersects?(calls_at) && !app_files.intersects?(unread_files) }
+      end
+
       # Controllers a module that is not mounted also lists: still served
       # at their own path.
       plain = Set(Tuple(String, String)).new
@@ -695,7 +720,7 @@ module Analyzer::Javascript
         next unless read_file_content(path).includes?("@Module")
         module_decls(path).each_key do |name|
           mod = {Noir::PathScope.expand(path), name}
-          next if mounted.includes?(mod)
+          next if mounted.includes?(mod) && !served_plain.call(mod)
           module_controller_keys(path, name).each do |key|
             plain << key
             unread_controllers.delete(key) unless dynamic_modules.includes?(mod)
@@ -731,6 +756,21 @@ module Analyzer::Javascript
         end
       end
       result.concat(extra)
+    end
+
+    # Each call's mounts as its table was read, or as the registering file
+    # alone shows them. The latter stand where the table has a runtime path,
+    # and for a module other calls may mount too: nothing tells which one Nest
+    # runs last, so without them its prefix is left unread.
+    private def settle_router_mounts(calls : Array(Tuple(RouterMounts, RouterMounts?)), tables : Noir::NestRouteTable) : RouterMounts
+      key = ->(mount : Tuple(String, String, String?, Bool)) { {Noir::PathScope.expand(mount[0]), mount[1]} }
+      counts = calls.flat_map { |found, table| (found + (table || found)).map(&key).uniq! }.tally
+      once = ->(mount : Tuple(String, String, String?, Bool)) { counts[key.call(mount)] == 1 && !tables.doubtful?(mount[1]) }
+      plain = calls.flat_map(&.[0]).map(&key).to_set
+      calls.flat_map do |found, table|
+        next found if table.nil? || (found.present? && table.any?(&.[3]))
+        table.compact_map { |mount| once.call(mount) ? mount : ({mount[0], mount[1], nil, true} unless plain.includes?(key.call(mount))) } + found.reject(&once)
+      end
     end
 
     private def router_prefixed_key(endpoint : Endpoint) : String
