@@ -40,7 +40,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@v7
       - name: Install dependencies
-        run: shards install
+        run: shards install --production
       - name: Inject slug/short variables
         uses: rlespinasse/github-slug-action@v5
       - name: Set architecture environment variable
