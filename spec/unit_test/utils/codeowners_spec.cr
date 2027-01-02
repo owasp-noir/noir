@@ -134,6 +134,26 @@ describe Noir::CodeOwners do
       ruleset.rules.last.owners.should eq(["@org/esc"])
     end
 
+    {% if flag?(:windows) %}
+      it "normalizes Windows backslash separators when matching rules" do
+        ruleset = Noir::CodeOwners.parse("/src/ @org/src\n")
+        matched = ruleset.match_path("src\\app.rb").not_nil!
+        matched.path.should eq("src/app.rb")
+        matched.owners.should eq(["@org/src"])
+      end
+    {% else %}
+      it "treats backslashes as literal filename characters on POSIX" do
+        ruleset = Noir::CodeOwners.parse(<<-CODEOWNERS)
+          * @org/default
+          /src/ @org/src
+          CODEOWNERS
+
+        matched = ruleset.match_path("src\\app.rb").not_nil!
+        matched.path.should eq("src\\app.rb")
+        matched.owners.should eq(["@org/default"])
+      end
+    {% end %}
+
     it "is case-sensitive and skips unsupported gitignore syntax" do
       ruleset = Noir::CodeOwners.parse(<<-CODEOWNERS)
         /Services/ @capital-team

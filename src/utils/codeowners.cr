@@ -71,7 +71,11 @@ module Noir
       end
 
       private def normalize_relative_path(path : String) : String
-        normalized = path.gsub('\\', '/')
+        normalized = {% if flag?(:windows) %}
+                       path.gsub('\\', '/')
+                     {% else %}
+                       path
+                     {% end %}
         normalized = normalized.lstrip('/')
         normalized.rstrip('/')
       end
