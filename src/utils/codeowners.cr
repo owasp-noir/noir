@@ -2,6 +2,7 @@ require "../models/code_locator"
 require "../models/code_ownership"
 require "../models/endpoint"
 require "./path_scope"
+require "./text_file"
 
 module Noir
   # Resolves endpoint owners locally from a repository's GitHub CODEOWNERS file.
@@ -81,7 +82,7 @@ module Noir
     # malformed owner tokens) are skipped, matching GitHub's behavior.
     def parse(content : String, source : String = "CODEOWNERS") : Ruleset
       rules = [] of Rule
-      content.each_line(chomp: true) do |raw_line|
+      Noir::TextFile.strip_utf8_bom(content).each_line(chomp: true) do |raw_line|
         if rule = parse_line(raw_line)
           rules << rule
         end
@@ -91,13 +92,15 @@ module Noir
 
     # Discovers and loads the winning CODEOWNERS file under `repo_root` using
     # GitHub's precedence order. Returns nil when the repository has no
-    # CODEOWNERS file (or when the winning file exceeds GitHub's size limit or
-    # cannot be read).
+    # CODEOWNERS file (or when the winning file is a symlink, exceeds GitHub's
+    # size limit, or cannot be read).
     def load_for_root(repo_root : String) : Ruleset?
       normalized_root = Noir::PathScope.normalize_root(repo_root)
       FILE_PATHS.each do |relative|
         candidate = File.join(normalized_root, relative)
-        info = File.info?(candidate)
+        # Do not follow symlinks: a repository symlink could point outside the
+        # repo, and GitHub does not resolve symlinked CODEOWNERS files.
+        info = File.info?(candidate, follow_symlinks: false)
         next unless info && info.file?
 
         # First existing CODEOWNERS file wins precedence even if oversized or
@@ -117,7 +120,9 @@ module Noir
 
     # Finds the repository root for a scan base path:
     # 1. Uses `root_override` when supplied (e.g. a `--diff-ref` snapshot tree).
-    # 2. Walks upward from the scan base directory to the nearest `.git` marker.
+    # 2. Walks upward from the scan base directory to the nearest `.git` marker
+    #    (falling back to `File.realpath` when the base itself is a symlink into
+    #    a git repository).
     # 3. Falls back to the scan base directory itself outside a git repository.
     def resolve_repository_root(base_path : String, root_override : String? = nil) : String
       if override = root_override
@@ -126,7 +131,17 @@ module Noir
 
       expanded = Noir::PathScope.normalize_root(base_path)
       start_dir = File.directory?(expanded) ? expanded : File.dirname(expanded)
-      find_git_root(start_dir) || start_dir
+      if git_root = find_git_root(start_dir)
+        return git_root
+      end
+
+      if (real_dir = safe_realpath(start_dir)) && real_dir != start_dir
+        if git_root = find_git_root(real_dir)
+          return git_root
+        end
+      end
+
+      start_dir
     end
 
     # Populates `endpoint.ownership` for each endpoint whose source locations
@@ -148,7 +163,12 @@ module Noir
         end
       end
 
-      return endpoints if rulesets_by_root.values.all?(Nil)
+      if rulesets_by_root.values.all?(Nil)
+        return endpoints.map! do |endpoint|
+          endpoint.ownership = nil
+          endpoint
+        end
+      end
 
       endpoints.map! do |endpoint|
         matches = resolve_endpoint(endpoint, base_paths, roots_by_base, rulesets_by_root, root_override)
@@ -240,7 +260,7 @@ module Noir
       end
 
       # Fall back across known repository roots (longest first) when a resolved
-      # handler lives outside the narrow scan base but inside the same repo.
+      # handler lives outside the narrow scan base or behind a symlinked base.
       roots_by_base.values.uniq!.sort_by! { |candidate| -candidate.bytesize }.each do |candidate|
         if rel = relative_under_root(expanded, candidate)
           return {candidate, rel}
@@ -251,6 +271,19 @@ module Noir
     end
 
     private def relative_under_root(expanded_path : String, normalized_root : String) : String?
+      if rel = lexical_relative(expanded_path, normalized_root)
+        return rel
+      end
+
+      if real_path = safe_realpath(expanded_path)
+        real_root = safe_realpath(normalized_root) || normalized_root
+        return lexical_relative(real_path, real_root)
+      end
+
+      nil
+    end
+
+    private def lexical_relative(expanded_path : String, normalized_root : String) : String?
       return unless Noir::PathScope.under_normalized_root?(expanded_path, normalized_root)
       return if expanded_path == normalized_root
 
@@ -265,6 +298,12 @@ module Noir
       relative.empty? ? nil : relative
     end
 
+    private def safe_realpath(path : String) : String?
+      Noir::PathScope.normalize_root(File.realpath(path))
+    rescue File::Error | IO::Error
+      nil
+    end
+
     private def find_git_root(start_dir : String) : String?
       current = start_dir
       loop do
@@ -276,11 +315,11 @@ module Noir
     end
 
     private def parse_line(raw_line : String) : Rule?
-      line = raw_line.rchop('\r')
-      stripped = line.lstrip(" \t")
-      return if stripped.empty? || stripped.starts_with?('#')
+      line = raw_line.rchop('\r').lstrip(" \t")
+      return if line.empty? || line.starts_with?('#')
 
-      pattern_builder = String::Builder.new
+      raw_pattern_builder = String::Builder.new
+      match_pattern_builder = String::Builder.new
       i = 0
       bytesize = line.bytesize
 
@@ -290,23 +329,28 @@ module Noir
           # GitHub CODEOWNERS does not support escaping a leading `#`.
           return if i == 0 && i + 1 < bytesize && line.byte_at(i + 1) == '#'.ord
           if i + 1 < bytesize && line.byte_at(i + 1) == ' '.ord
-            pattern_builder.write_byte(' '.ord.to_u8)
+            raw_pattern_builder.write_byte('\\'.ord.to_u8)
+            raw_pattern_builder.write_byte(' '.ord.to_u8)
+            match_pattern_builder.write_byte(' '.ord.to_u8)
             i += 2
             next
           end
-          pattern_builder.write_byte(byte)
+          raw_pattern_builder.write_byte(byte)
+          match_pattern_builder.write_byte(byte)
           i += 1
         elsif byte == ' '.ord || byte == '\t'.ord || byte == '#'.ord
           break
         else
-          pattern_builder.write_byte(byte)
+          raw_pattern_builder.write_byte(byte)
+          match_pattern_builder.write_byte(byte)
           i += 1
         end
       end
 
-      pattern = pattern_builder.to_s
-      return if pattern.empty?
-      return if unsupported_pattern?(pattern)
+      raw_pattern = raw_pattern_builder.to_s
+      match_pattern = match_pattern_builder.to_s
+      return if match_pattern.empty?
+      return if unsupported_pattern?(match_pattern)
 
       rest = line.byte_slice(i)
       if comment_idx = rest.index('#')
@@ -320,10 +364,10 @@ module Noir
         owners << token unless owners.includes?(token)
       end
 
-      regex = compile_pattern(pattern)
+      regex = compile_pattern(match_pattern)
       return unless regex
 
-      Rule.new(pattern, owners, regex)
+      Rule.new(raw_pattern, owners, regex)
     end
 
     private def unsupported_pattern?(pattern : String) : Bool
@@ -336,11 +380,11 @@ module Noir
 
     private def compile_pattern(pattern : String) : Regex?
       dir_only = pattern.ends_with?('/')
-      trimmed = pattern.rstrip('/')
+      trimmed = dir_only ? pattern.rchop('/') : pattern
       return if trimmed.empty?
 
       anchored = trimmed.includes?('/')
-      body = trimmed.lstrip('/')
+      body = trimmed.starts_with?('/') ? trimmed.lchop('/') : trimmed
       return if body.empty?
 
       raw_segments = body.split('/')
@@ -354,8 +398,8 @@ module Noir
       end
 
       last = segments.last
-      ends_with_doublestar = (last == "**")
-      last_has_wildcard = !ends_with_doublestar && (last.includes?('*') || last.includes?('?'))
+      ends_with_double_star = (last == "**")
+      last_has_wildcard = !ends_with_double_star && (last.includes?('*') || last.includes?('?'))
 
       regex_str = String.build do |io|
         io << "\\A"
@@ -371,7 +415,7 @@ module Noir
           end
         end
 
-        if ends_with_doublestar
+        if ends_with_double_star
           # Already ends with `.+`.
         elsif dir_only
           io << "/.+"
@@ -393,6 +437,8 @@ module Noir
     end
 
     private def compile_segment(segment : String) : String
+      return "[^/]+" if segment == "*"
+
       String.build do |io|
         segment.each_char do |ch|
           case ch

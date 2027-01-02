@@ -304,6 +304,9 @@ class CodeLocator
     if enforce_registry
       path = source_path?(path) || return
     else
+      if allow_unregistered && (registered = source_path?(path))
+        path = registered
+      end
       return if MediaFilter.media_file?(path)
     end
 
@@ -317,6 +320,9 @@ class CodeLocator
         info = File.info(path, follow_symlinks: false)
         return unless info.file?
         return if MediaFilter.skip_check(path, info: info, sniff_binary: false)
+      elsif allow_unregistered
+        info = File.info?(path, follow_symlinks: false)
+        return unless info && info.file?
       end
       content = Noir::TextFile.read(path, info)
       if content.to_slice.includes?(0_u8)
