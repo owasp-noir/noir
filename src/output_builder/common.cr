@@ -242,8 +242,8 @@ class OutputBuilderCommon < OutputBuilder
           entry = ownership.first
           append_field r_buffer, "owners", "#{entry.owners.join(", ")} (#{entry.path})", :light_cyan
         else
-          entries = ownership.map { |entry| "#{entry.owners.join(", ")} (#{entry.path})" }
-          append_tree_field r_buffer, "owners", entries, :light_cyan
+          owner_entries = ownership.map { |entry| "#{entry.owners.join(", ")} (#{entry.path})" }
+          append_tree_field r_buffer, "owners", owner_entries, :light_cyan
         end
       end
 

@@ -74,7 +74,7 @@ module OutputBuilderMarkdownCell
   })
 
   private def markdown_ownership(ownership : Array(CodeOwnership)?) : String
-    return "-" unless ownership && !ownership.empty?
+    return "-" if ownership.nil? || ownership.empty?
 
     ownership.join("<br>") do |entry|
       owners = entry.owners.join(", ") { |owner| markdown_code_span(sanitize_code_span_cell(owner)) }

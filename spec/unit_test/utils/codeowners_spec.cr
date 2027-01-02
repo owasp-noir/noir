@@ -26,21 +26,21 @@ describe Noir::CodeOwners do
         /services/billing/webhooks.py @org/webhooks
         CODEOWNERS
 
-      root_file = ruleset.match("README.md").not_nil!
+      root_file = ruleset.match_path("README.md").not_nil!
       root_file.path.should eq("README.md")
       root_file.owners.should eq(["@org/default"])
       root_file.pattern.should eq("*")
       root_file.source.should eq(".github/CODEOWNERS")
 
-      py_file = ruleset.match("services/orders/app.py").not_nil!
+      py_file = ruleset.match_path("services/orders/app.py").not_nil!
       py_file.owners.should eq(["@org/python"])
       py_file.pattern.should eq("*.py")
 
-      billing = ruleset.match("services/billing/app.py").not_nil!
+      billing = ruleset.match_path("services/billing/app.py").not_nil!
       billing.owners.should eq(["@org/billing", "@alice"])
       billing.pattern.should eq("/services/billing/")
 
-      webhook = ruleset.match("services/billing/webhooks.py").not_nil!
+      webhook = ruleset.match_path("services/billing/webhooks.py").not_nil!
       webhook.owners.should eq(["@org/webhooks"])
       webhook.pattern.should eq("/services/billing/webhooks.py")
     end
@@ -50,7 +50,7 @@ describe Noir::CodeOwners do
         /api/ @org/api @alice api@example.com @org/api # inline comment
         CODEOWNERS
 
-      matched = ruleset.match("api/users.rb").not_nil!
+      matched = ruleset.match_path("api/users.rb").not_nil!
       matched.owners.should eq(["@org/api", "@alice", "api@example.com"])
     end
 
@@ -62,10 +62,10 @@ describe Noir::CodeOwners do
         /apps/generated/ # intentionally unowned
         CODEOWNERS
 
-      ruleset.match("apps/web/routes.js").not_nil!.owners.should eq(["@org/apps"])
-      ruleset.match("apps/github/routes.js").should be_nil
-      ruleset.match("apps/github/nested/routes.js").should be_nil
-      ruleset.match("apps/generated/routes.js").should be_nil
+      ruleset.match_path("apps/web/routes.js").not_nil!.owners.should eq(["@org/apps"])
+      ruleset.match_path("apps/github/routes.js").should be_nil
+      ruleset.match_path("apps/github/nested/routes.js").should be_nil
+      ruleset.match_path("apps/generated/routes.js").should be_nil
     end
 
     it "matches GitHub CODEOWNERS directory, wildcard, globstar, and anchored patterns" do
@@ -80,35 +80,35 @@ describe Noir::CodeOwners do
         CODEOWNERS
 
       # `/*` matches root files only, not nested files.
-      ruleset.match("app.py").not_nil!.owners.should eq(["@root-only"])
-      ruleset.match("src/app.py").should be_nil
+      ruleset.match_path("app.py").not_nil!.owners.should eq(["@root-only"])
+      ruleset.match_path("src/app.py").should be_nil
 
       # `/docs/` overrides `docs/*` because it appears later; test `docs/*` alone too.
       direct_only = Noir::CodeOwners.parse("docs/* @docs-direct\n")
-      direct_only.match("docs/getting-started.md").not_nil!.owners.should eq(["@docs-direct"])
-      direct_only.match("docs/build-app/troubleshooting.md").should be_nil
-      direct_only.match("sub/docs/getting-started.md").should be_nil
+      direct_only.match_path("docs/getting-started.md").not_nil!.owners.should eq(["@docs-direct"])
+      direct_only.match_path("docs/build-app/troubleshooting.md").should be_nil
+      direct_only.match_path("sub/docs/getting-started.md").should be_nil
 
       # Anchored `/docs/` does not match `sub/docs/`.
-      ruleset.match("docs/build-app/troubleshooting.md").not_nil!.owners.should eq(["@docs-root"])
-      ruleset.match("sub/docs/intro.md").should be_nil
+      ruleset.match_path("docs/build-app/troubleshooting.md").not_nil!.owners.should eq(["@docs-root"])
+      ruleset.match_path("sub/docs/intro.md").should be_nil
 
       # Unanchored `apps/` matches at any depth, but not partial segment names.
-      ruleset.match("apps/a.go").not_nil!.owners.should eq(["@any-apps"])
-      ruleset.match("packages/apps/b.go").not_nil!.owners.should eq(["@any-apps"])
-      ruleset.match("myapps/a.go").should be_nil
+      ruleset.match_path("apps/a.go").not_nil!.owners.should eq(["@any-apps"])
+      ruleset.match_path("packages/apps/b.go").not_nil!.owners.should eq(["@any-apps"])
+      ruleset.match_path("myapps/a.go").should be_nil
 
       # `**/logs` matches file or directory anywhere.
-      ruleset.match("logs").not_nil!.owners.should eq(["@logs-team"])
-      ruleset.match("logs/app.log").not_nil!.owners.should eq(["@logs-team"])
-      ruleset.match("build/logs/app.log").not_nil!.owners.should eq(["@logs-team"])
+      ruleset.match_path("logs").not_nil!.owners.should eq(["@logs-team"])
+      ruleset.match_path("logs/app.log").not_nil!.owners.should eq(["@logs-team"])
+      ruleset.match_path("build/logs/app.log").not_nil!.owners.should eq(["@logs-team"])
 
       # Middle globstar matches zero or more directories.
-      ruleset.match("services/admin.py").not_nil!.owners.should eq(["@admin-team"])
-      ruleset.match("services/billing/v1/admin.py").not_nil!.owners.should eq(["@admin-team"])
+      ruleset.match_path("services/admin.py").not_nil!.owners.should eq(["@admin-team"])
+      ruleset.match_path("services/billing/v1/admin.py").not_nil!.owners.should eq(["@admin-team"])
 
       # Escaped spaces in file paths.
-      ruleset.match("docs/my file.md").not_nil!.owners.should eq(["@space-owner"])
+      ruleset.match_path("docs/my file.md").not_nil!.owners.should eq(["@space-owner"])
     end
 
     it "is case-sensitive and skips unsupported gitignore syntax" do
@@ -121,18 +121,18 @@ describe Noir::CodeOwners do
         /valid.py @ok-team
         CODEOWNERS
 
-      ruleset.match("Services/app.py").not_nil!.owners.should eq(["@capital-team"])
-      ruleset.match("services/app.py").should be_nil
-      ruleset.match("excluded.py").should be_nil
-      ruleset.match("#hash.py").should be_nil
-      ruleset.match("a.py").should be_nil
-      ruleset.match("invalid-owner.py").should be_nil
-      ruleset.match("valid.py").not_nil!.owners.should eq(["@ok-team"])
+      ruleset.match_path("Services/app.py").not_nil!.owners.should eq(["@capital-team"])
+      ruleset.match_path("services/app.py").should be_nil
+      ruleset.match_path("excluded.py").should be_nil
+      ruleset.match_path("#hash.py").should be_nil
+      ruleset.match_path("a.py").should be_nil
+      ruleset.match_path("invalid-owner.py").should be_nil
+      ruleset.match_path("valid.py").not_nil!.owners.should eq(["@ok-team"])
     end
 
     it "preserves UTF-8 filenames in patterns" do
       ruleset = Noir::CodeOwners.parse("/서비스/경로.py @org/kr-team\n")
-      ruleset.match("서비스/경로.py").not_nil!.owners.should eq(["@org/kr-team"])
+      ruleset.match_path("서비스/경로.py").not_nil!.owners.should eq(["@org/kr-team"])
     end
   end
 
@@ -143,19 +143,19 @@ describe Noir::CodeOwners do
         Dir.mkdir_p(File.join(root, "docs"))
         File.write(File.join(root, "docs", "CODEOWNERS"), "* @docs-owner\n")
 
-        Noir::CodeOwners.load_for_root(root).not_nil!.match("app.py").not_nil!.tap do |m|
+        Noir::CodeOwners.load_for_root(root).not_nil!.match_path("app.py").not_nil!.tap do |m|
           m.owners.should eq(["@docs-owner"])
           m.source.should eq("docs/CODEOWNERS")
         end
 
         File.write(File.join(root, "CODEOWNERS"), "* @root-owner\n")
-        Noir::CodeOwners.load_for_root(root).not_nil!.match("app.py").not_nil!.tap do |m|
+        Noir::CodeOwners.load_for_root(root).not_nil!.match_path("app.py").not_nil!.tap do |m|
           m.owners.should eq(["@root-owner"])
           m.source.should eq("CODEOWNERS")
         end
 
         File.write(File.join(root, ".github", "CODEOWNERS"), "* @github-owner\n")
-        Noir::CodeOwners.load_for_root(root).not_nil!.match("app.py").not_nil!.tap do |m|
+        Noir::CodeOwners.load_for_root(root).not_nil!.match_path("app.py").not_nil!.tap do |m|
           m.owners.should eq(["@github-owner"])
           m.source.should eq(".github/CODEOWNERS")
         end
@@ -170,7 +170,7 @@ describe Noir::CodeOwners do
 
         ruleset = Noir::CodeOwners.load_for_root(root).not_nil!
         ruleset.source.should eq(".github/CODEOWNERS")
-        ruleset.match("app.py").should be_nil
+        ruleset.match_path("app.py").should be_nil
       end
     end
 

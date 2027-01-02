@@ -49,17 +49,17 @@ module Noir
       # Returns the last matching rule's ownership for a repository-relative
       # POSIX path, or nil when no rule matches or the winning rule clears
       # ownership (has no owners).
-      def match(relative_path : String) : CodeOwnership?
+      def match_path(relative_path : String) : CodeOwnership?
         normalized = normalize_relative_path(relative_path)
-        return nil if normalized.empty?
+        return if normalized.empty?
 
         matched : Rule? = nil
         @rules.each do |rule|
           matched = rule if rule.matches?(normalized)
         end
 
-        return nil unless matched
-        return nil if matched.owners.empty?
+        return unless matched
+        return if matched.owners.empty?
 
         CodeOwnership.new(
           path: normalized,
@@ -102,14 +102,14 @@ module Noir
 
         # First existing CODEOWNERS file wins precedence even if oversized or
         # unreadable, so we never silently fall back to a lower-precedence file.
-        return nil if info.size >= MAX_FILE_SIZE
+        return if info.size >= MAX_FILE_SIZE
 
         content = begin
           CodeLocator.instance.read_source(candidate, allow_unregistered: true)
         rescue File::Error | IO::Error
           nil
         end
-        return nil unless content
+        return unless content
         return parse(content, relative)
       end
       nil
@@ -148,7 +148,7 @@ module Noir
         end
       end
 
-      return endpoints if rulesets_by_root.values.all?(&.nil?)
+      return endpoints if rulesets_by_root.values.all?(Nil)
 
       endpoints.map! do |endpoint|
         matches = resolve_endpoint(endpoint, base_paths, roots_by_base, rulesets_by_root, root_override)
@@ -176,7 +176,7 @@ module Noir
         ruleset = rulesets_by_root[repo_root]?
         next unless ruleset
 
-        if ownership = ruleset.match(rel_path)
+        if ownership = ruleset.match_path(rel_path)
           matches << ownership
         end
       end
@@ -224,7 +224,7 @@ module Noir
         root = Noir::PathScope.normalize_root(override)
         rel = relative_under_root(expanded, root)
         return {root, rel} if rel
-        return nil
+        return
       end
 
       owning_base = if base_paths.size <= 1
@@ -233,17 +233,17 @@ module Noir
                       Noir::PathScope.longest_base(expanded, base_paths)
                     end
 
-      if owning_base && (root = roots_by_base[owning_base]?)
-        if rel = relative_under_root(expanded, root)
-          return {root, rel}
+      if owning_base && (owning_root = roots_by_base[owning_base]?)
+        if rel = relative_under_root(expanded, owning_root)
+          return {owning_root, rel}
         end
       end
 
       # Fall back across known repository roots (longest first) when a resolved
       # handler lives outside the narrow scan base but inside the same repo.
-      roots_by_base.values.uniq.sort_by! { |root| -root.bytesize }.each do |root|
-        if rel = relative_under_root(expanded, root)
-          return {root, rel}
+      roots_by_base.values.uniq!.sort_by! { |candidate| -candidate.bytesize }.each do |candidate|
+        if rel = relative_under_root(expanded, candidate)
+          return {candidate, rel}
         end
       end
 
@@ -251,8 +251,8 @@ module Noir
     end
 
     private def relative_under_root(expanded_path : String, normalized_root : String) : String?
-      return nil unless Noir::PathScope.under_normalized_root?(expanded_path, normalized_root)
-      return nil if expanded_path == normalized_root
+      return unless Noir::PathScope.under_normalized_root?(expanded_path, normalized_root)
+      return if expanded_path == normalized_root
 
       relative = if normalized_root == "/"
                    expanded_path.lchop('/')
@@ -270,7 +270,7 @@ module Noir
       loop do
         return current if File.exists?(File.join(current, ".git"))
         parent = File.dirname(current)
-        return nil if parent == current
+        return if parent == current
         current = parent
       end
     end
@@ -278,7 +278,7 @@ module Noir
     private def parse_line(raw_line : String) : Rule?
       line = raw_line.rchop('\r')
       stripped = line.lstrip(" \t")
-      return nil if stripped.empty? || stripped.starts_with?('#')
+      return if stripped.empty? || stripped.starts_with?('#')
 
       pattern_builder = String::Builder.new
       i = 0
@@ -288,7 +288,7 @@ module Noir
         byte = line.byte_at(i)
         if byte == '\\'.ord
           # GitHub CODEOWNERS does not support escaping a leading `#`.
-          return nil if i == 0 && i + 1 < bytesize && line.byte_at(i + 1) == '#'.ord
+          return if i == 0 && i + 1 < bytesize && line.byte_at(i + 1) == '#'.ord
           if i + 1 < bytesize && line.byte_at(i + 1) == ' '.ord
             pattern_builder.write_byte(' '.ord.to_u8)
             i += 2
@@ -305,8 +305,8 @@ module Noir
       end
 
       pattern = pattern_builder.to_s
-      return nil if pattern.empty?
-      return nil if unsupported_pattern?(pattern)
+      return if pattern.empty?
+      return if unsupported_pattern?(pattern)
 
       rest = line.byte_slice(i)
       if comment_idx = rest.index('#')
@@ -316,12 +316,12 @@ module Noir
       owners = [] of String
       rest.split do |token|
         next if token.empty?
-        return nil unless valid_owner?(token)
+        return unless valid_owner?(token)
         owners << token unless owners.includes?(token)
       end
 
       regex = compile_pattern(pattern)
-      return nil unless regex
+      return unless regex
 
       Rule.new(pattern, owners, regex)
     end
@@ -337,14 +337,14 @@ module Noir
     private def compile_pattern(pattern : String) : Regex?
       dir_only = pattern.ends_with?('/')
       trimmed = pattern.rstrip('/')
-      return nil if trimmed.empty?
+      return if trimmed.empty?
 
       anchored = trimmed.includes?('/')
       body = trimmed.lstrip('/')
-      return nil if body.empty?
+      return if body.empty?
 
       raw_segments = body.split('/')
-      return nil if raw_segments.any?(&.empty?)
+      return if raw_segments.any?(&.empty?)
 
       # Collapse consecutive `**` segments to avoid redundant backtracking.
       segments = [] of String
