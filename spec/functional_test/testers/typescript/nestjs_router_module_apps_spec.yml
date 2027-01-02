@@ -1,0 +1,26 @@
+# A module path belongs to the app that registers it (#4960): a second app that
+# imports the same module without mounting it serves it at its plain path. Only the
+# modules that app reaches are listed twice. A same-named local of another
+# function does not stand in for an imported table, and a list of modules may be
+# spread into `imports` and `exports` besides the table.
+fixture: fixtures/typescript/nestjs_router_module_apps/
+counts: {techs: 1, endpoints: 9}
+endpoints:
+  - url: "/site/shared/ping"
+    method: "GET"
+  - url: "/shared/ping"
+    method: "GET"
+  - url: "/inl/inline/ping"
+    method: "GET"
+  - url: "/inline/ping"
+    method: "GET"
+  - url: "/only/mounted/ping"
+    method: "GET"
+  - url: "/fshadow/shadow/ping"
+    method: "GET"
+  - url: "/group/grouped/ping"
+    method: "GET"
+  - url: "/group/listed/ping"
+    method: "GET"
+  - url: "/jobs/job/ping"
+    method: "GET"
