@@ -1257,11 +1257,39 @@ describe "noir CLI surface (built binary)" do
         diff_md.stdout.should contain("`@org/billing-v2`, `@bob` (`services/billing/app.rb`)")
         diff_md.stdout.should contain("`@org/legacy-team` (`services/billing/legacy.rb`)")
 
+        # --fail-on exit code is unaffected by --codeowners.
+        gated = run_noir(["scan", nested, "--diff-ref", "HEAD", "--codeowners", "--fail-on", "removed", "--no-log", "-f", "json"])
+        gated.exit_code.should eq(3)
+        JSON.parse(gated.stdout)["removed"][0]["ownership"][0]["owners"].as_a.map(&.as_s).should eq(["@org/legacy-team"])
+
         # `noir diff` over saved JSON reports preserves baseline ownership too.
         saved_diff = run_noir(["diff", before_json, after_json, "-f", "markdown-table"])
         saved_diff.exit_code.should eq(0)
         saved_diff.stdout.should contain("`@org/billing-v2`, `@bob` (`services/billing/app.rb`)")
         saved_diff.stdout.should contain("`@org/legacy-team` (`services/billing/legacy.rb`)")
+
+        # --diff-path across non-git directories uses each side's own CODEOWNERS.
+        old_dir = File.tempname("noir-codeowners-old-")
+        new_dir = File.tempname("noir-codeowners-new-")
+        begin
+          Dir.mkdir_p(old_dir)
+          Dir.mkdir_p(new_dir)
+          File.write(File.join(old_dir, "CODEOWNERS"), "* @org/old-dir\n")
+          File.write(File.join(old_dir, "Gemfile"), "source 'https://rubygems.org'\ngem 'sinatra'\n")
+          File.write(File.join(old_dir, "app.rb"), "require 'sinatra'\nget '/v1' do\nend\n")
+          File.write(File.join(new_dir, "CODEOWNERS"), "* @org/new-dir\n")
+          File.write(File.join(new_dir, "Gemfile"), "source 'https://rubygems.org'\ngem 'sinatra'\n")
+          File.write(File.join(new_dir, "app.rb"), "require 'sinatra'\nget '/v2' do\nend\n")
+
+          dir_diff = run_noir(["scan", new_dir, "--diff-path", old_dir, "--codeowners", "--no-log", "-f", "json"])
+          dir_diff.exit_code.should eq(0)
+          dir_doc = JSON.parse(dir_diff.stdout)
+          dir_doc["added"][0]["ownership"][0]["owners"].as_a.map(&.as_s).should eq(["@org/new-dir"])
+          dir_doc["removed"][0]["ownership"][0]["owners"].as_a.map(&.as_s).should eq(["@org/old-dir"])
+        ensure
+          FileUtils.rm_rf(old_dir)
+          FileUtils.rm_rf(new_dir)
+        end
 
         # Repository without CODEOWNERS leaves ownership unassigned cleanly even under --strict.
         File.delete(File.join(repo, ".github", "CODEOWNERS"))

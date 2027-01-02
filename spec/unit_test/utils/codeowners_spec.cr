@@ -107,8 +107,19 @@ describe Noir::CodeOwners do
       ruleset.match_path("services/admin.py").not_nil!.owners.should eq(["@admin-team"])
       ruleset.match_path("services/billing/v1/admin.py").not_nil!.owners.should eq(["@admin-team"])
 
-      # Escaped spaces in file paths.
-      ruleset.match_path("docs/my file.md").not_nil!.owners.should eq(["@space-owner"])
+      # Escaped spaces in file paths preserve the raw pattern spelling.
+      space_match = ruleset.match_path("docs/my file.md").not_nil!
+      space_match.owners.should eq(["@space-owner"])
+      space_match.pattern.should eq("docs/my\\ file.md")
+    end
+
+    it "handles UTF-8 BOM, indented rules, wildcard directories, and rejects consecutive slashes" do
+      ruleset = Noir::CodeOwners.parse("\uFEFF  /bom/ @org/bom\n  \\#indented-hash.py @ignored\nservices/*/ @org/svc\na/// @bad\n")
+      ruleset.match_path("bom/app.py").not_nil!.owners.should eq(["@org/bom"])
+      ruleset.match_path("#indented-hash.py").should be_nil
+      ruleset.match_path("services/billing/app.py").not_nil!.owners.should eq(["@org/svc"])
+      ruleset.match_path("services/app.py").should be_nil
+      ruleset.match_path("a/file.py").should be_nil
     end
 
     it "is case-sensitive and skips unsupported gitignore syntax" do
@@ -294,13 +305,66 @@ describe Noir::CodeOwners do
       end
     end
 
-    it "leaves ownership unassigned when the repository has no CODEOWNERS file" do
+    it "leaves ownership unassigned when the repository has no CODEOWNERS file and clears stale entries" do
       with_temp_repo do |root|
         Dir.mkdir_p(File.join(root, ".git"))
-        endpoints = [Endpoint.new("/health", "GET", Details.new(PathInfo.new(File.join(root, "app.py"), 1)))]
+        ep = Endpoint.new("/health", "GET", Details.new(PathInfo.new(File.join(root, "app.py"), 1)))
+        ep.ownership = [CodeOwnership.new("app.py", ["@org/stale"], "*", "CODEOWNERS")]
+        endpoints = [ep]
         Noir::CodeOwners.apply(endpoints, [root])
         endpoints.first.ownership.should be_nil
       end
     end
+
+    it "ignores CODEOWNERS files at or above GitHub's 3 MB limit without falling back" do
+      with_temp_repo do |root|
+        Dir.mkdir_p(File.join(root, ".github"))
+        File.write(File.join(root, ".github", "CODEOWNERS"), "#" * Noir::CodeOwners::MAX_FILE_SIZE)
+        File.write(File.join(root, "CODEOWNERS"), "* @org/fallback\n")
+        Noir::CodeOwners.load_for_root(root).should be_nil
+      end
+    end
+
+    {% unless flag?(:win32) %}
+      it "does not follow symlinked CODEOWNERS files" do
+        with_temp_repo do |root|
+          outside = File.tempname("noir-codeowners-outside-")
+          File.write(outside, "* @org/outside\n")
+          begin
+            Dir.mkdir_p(File.join(root, ".github"))
+            File.symlink(outside, File.join(root, ".github", "CODEOWNERS"))
+            Noir::CodeOwners.load_for_root(root).should be_nil
+          ensure
+            File.delete?(outside)
+          end
+        end
+      end
+
+      it "resolves a symlinked nested scan base against its real git repository root" do
+        with_temp_repo do |root|
+          Dir.mkdir_p(File.join(root, ".git"))
+          Dir.mkdir_p(File.join(root, ".github"))
+          Dir.mkdir_p(File.join(root, "services", "billing"))
+          File.write(File.join(root, ".github", "CODEOWNERS"), "/services/billing/ @org/billing\n")
+          route_file = File.join(root, "services", "billing", "app.py")
+          File.write(route_file, "# route\n")
+
+          link = File.tempname("noir-codeowners-link-")
+          File.symlink(File.join(root, "services", "billing"), link)
+          begin
+            linked_file = File.join(link, "app.py")
+            endpoints = [Endpoint.new("/invoices", "GET", Details.new(PathInfo.new(linked_file, 1)))]
+            Noir::CodeOwners.apply(endpoints, [link])
+
+            ownership = endpoints.first.ownership.not_nil!
+            ownership.size.should eq(1)
+            ownership[0].path.should eq("services/billing/app.py")
+            ownership[0].owners.should eq(["@org/billing"])
+          ensure
+            File.delete?(link)
+          end
+        end
+      end
+    {% end %}
   end
 end
