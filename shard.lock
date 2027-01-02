@@ -24,6 +24,10 @@ shards:
     git: https://github.com/mamantoha/http_proxy.git
     version: 0.15.1
 
+  ruto:
+    git: https://github.com/hahwul/ruto.git
+    version: 0.2.0
+
   sarif:
     git: https://github.com/hahwul/sarif.cr.git
     version: 0.2.0

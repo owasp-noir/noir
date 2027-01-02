@@ -29,6 +29,11 @@
     rev = "v0.15.1";
     sha256 = "0kchwffxxlxjsjafqymajrvdy98rvn6mc9682qainl4kxk1amgim";
   };
+  "ruto" = {
+    url = "https://github.com/hahwul/ruto.git";
+    rev = "v0.2.0";
+    sha256 = "0xapf183w90idsf27nhwf5v4xj2yaz6mqqxmb0kj50x22b9p95ya";
+  };
   "sarif" = {
     url = "https://github.com/hahwul/sarif.cr.git";
     rev = "v0.2.0";

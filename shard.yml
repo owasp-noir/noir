@@ -55,3 +55,6 @@ development_dependencies:
   ameba:
     github: crystal-ameba/ameba
     version: ~> 1.7.0
+  ruto:
+    github: hahwul/ruto
+    version: ~> 0.2.0

@@ -96,13 +96,13 @@ jobs:
           restore-keys: |
             crystal-${{ runner.os }}-1.22.0-no-debug-
       - name: Install shards
-        run: shards check || shards install
+        run: shards check --production || shards install --production
       - name: Build
         id: build
         # --static, as release-binaries.yml builds the shipped .exe, so a
         # static-CRT link failure shows up here rather than at release time.
         # Skip debug metadata and PDB generation for both CI binaries.
-        run: shards build --verbose --static --no-debug
+        run: shards build --production --verbose --static --no-debug
       - name: Smoke test
         # A scan that finds nothing still exits 0, so assert on the count.
         run: |
