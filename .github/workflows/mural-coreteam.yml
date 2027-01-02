@@ -27,7 +27,7 @@ jobs:
         with:
           config: .github/coreteam-mural.yml
           no_commit: "true"
-      - uses: peter-evans/create-pull-request@v8.1.4
+      - uses: peter-evans/create-pull-request@v8.1.5
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           commit-message: |
