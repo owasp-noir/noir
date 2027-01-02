@@ -2,6 +2,7 @@ require "../ext/tree_sitter/tree_sitter"
 require "../models/endpoint"
 require "./js_callee_extractor"
 require "./js_handler_request_fields"
+require "./hapi_route_loops"
 
 module Noir
   # Tree-sitter-backed Hapi extractor.
@@ -58,6 +59,8 @@ module Noir
     # gate below rejecting backticks dropped the whole route object.
     STRING_LITERAL_TYPES = Set{"string", "template_string"}
 
+    LOOP_RE = /\.\s*forEach\s*\(|\bfor\s*\(/
+
     struct Route
       getter verb : String
       getter path : String
@@ -86,7 +89,8 @@ module Noir
       routes = [] of Route
       Noir::TreeSitter.parse_js_family(source, path) do |root|
         decls = config_declarations(root, source)
-        walk(root, source, routes, 0, include_callees, module_exports, decls, references)
+        loops = HapiRouteLoops.new(root, source) if source.matches?(LOOP_RE)
+        walk(root, source, routes, 0, include_callees, module_exports, decls, references, loops)
       end
       routes
     end
@@ -157,11 +161,11 @@ module Noir
 
     # ---- traversal --------------------------------------------------
 
-    private def walk(node : LibTreeSitter::TSNode, source : String, routes : Array(Route), depth : Int32, include_callees : Bool, module_exports : Bool, decls : Hash(String, LibTreeSitter::TSNode), refs : Array(String)?)
+    private def walk(node : LibTreeSitter::TSNode, source : String, routes : Array(Route), depth : Int32, include_callees : Bool, module_exports : Bool, decls : Hash(String, LibTreeSitter::TSNode), refs : Array(String)?, loops : HapiRouteLoops? = nil)
       return if depth > Noir::TreeSitter::MAX_AST_DEPTH
 
       if Noir::TreeSitter.node_type(node) == "call_expression" && route_call?(node, source)
-        emit_routes(node, source, routes, include_callees, decls, refs)
+        emit_routes(node, source, routes, include_callees, decls, refs) unless loops && emit_rows(node, source, routes, include_callees, loops, decls, refs)
         return
       end
       # No early return: a plugin exported from `routes/` still registers
@@ -171,7 +175,7 @@ module Noir
       end
 
       Noir::TreeSitter.each_named_child(node) do |child|
-        walk(child, source, routes, depth + 1, include_callees, module_exports, decls, refs)
+        walk(child, source, routes, depth + 1, include_callees, module_exports, decls, refs, loops)
       end
     end
 
@@ -218,6 +222,83 @@ module Noir
       Noir::TreeSitter.each_named_child(args) do |arg|
         emit_config(arg, source, routes, include_callees, decls, refs)
       end
+    end
+
+    # A call in a loop over a static table, once per row. False, with nothing
+    # reported, unless every route of every row is known.
+    private def emit_rows(call : LibTreeSitter::TSNode, source : String, routes : Array(Route), include_callees : Bool, loops : HapiRouteLoops,
+                          decls : Hash(String, LibTreeSitter::TSNode), refs : Array(String)?) : Bool
+      args = arguments_node(call) || return false
+      config = Noir::TreeSitter.first_named_arg(args).try { |arg| Noir::TreeSitter.unwrap_expression(arg) } || return false
+      rows = loops.rows(call)
+      unless rows
+        loops.whole_table(call, config).try { |name| refs.try { |r| r << name unless r.includes?(name) } }
+        return false
+      end
+      found = [] of Route
+      fixed = [] of LibTreeSitter::TSNode
+      rows.each_with_index do |row, i|
+        object = loops.value(config, row)
+        return false unless object.is_a?(LibTreeSitter::TSNode)
+        if Noir::TreeSitter.node_type(object) == "array"
+          Noir::TreeSitter.each_named_arg(object) do |item|
+            # A name or a spread beside the routes of the row, as without a loop.
+            if Noir::TreeSitter.node_type(item).in?("identifier", "spread_element")
+              fixed << item if i == 0
+            else
+              return false unless emit_row(item, source, found, include_callees, loops, row)
+            end
+          end
+        else
+          return false unless emit_row(object, source, found, include_callees, loops, row)
+        end
+      end
+      return false if found.empty?
+      fixed.each { |item| emit_config(item, source, routes, include_callees, decls, refs) }
+      routes.concat(found)
+      true
+    end
+
+    private def emit_row(obj : LibTreeSitter::TSNode, source : String, routes : Array(Route), include_callees : Bool, loops : HapiRouteLoops, row : HapiRouteLoops::Row) : Bool
+      return false unless Noir::TreeSitter.node_type(obj) == "object"
+      fields = {} of String => LibTreeSitter::TSNode
+      Noir::TreeSitter.each_named_arg(obj) do |member|
+        if Noir::TreeSitter.node_type(member) == "spread_element"
+          spread = Noir::TreeSitter.first_named_arg(member).try { |inner| loops.value(inner, row) }
+          # What is not known may replace the method or the path.
+          return false unless spread.is_a?(LibTreeSitter::TSNode)
+          fields.merge!(loops.members(spread) || return false)
+        else
+          key = Noir::TreeSitter.field(member, "key") || Noir::TreeSitter.field(member, "name") || member
+          fields[decode_string(key, source)] = Noir::TreeSitter.field(member, "value") || member
+        end
+      end
+      path = fields["path"]?.try { |node| loops.value(node, row) }
+      return false unless path.is_a?(String)
+      methods = [] of String
+      case method = fields["method"]?.try { |node| loops.value(node, row) }
+      when String                then add_method(method, methods)
+      when LibTreeSitter::TSNode then collect_method_values(method, source, methods)
+      end
+      return false if methods.empty?
+      handler = fields["handler"]? || (fields["options"]? || fields["config"]?).try do |options|
+        inner = loops.value(options, row)
+        object_handler(inner, source) || shorthand_handler(inner, source) if inner.is_a?(LibTreeSitter::TSNode)
+      end
+      # A method (`handler(request) {}`) is the node itself.
+      if handler && Noir::TreeSitter.node_type(handler) != "method_definition"
+        found = loops.value(handler, row)
+        handler = found.is_a?(LibTreeSitter::TSNode) ? found : nil
+      end
+      add_routes(methods, path, obj, handler, source, routes, include_callees)
+      true
+    end
+
+    private def shorthand_handler(options : LibTreeSitter::TSNode, source : String) : LibTreeSitter::TSNode?
+      Noir::TreeSitter.each_named_arg(options) do |member|
+        return member if Noir::TreeSitter.node_type(member) == "shorthand_property_identifier" && Noir::TreeSitter.node_text(member, source) == "handler"
+      end
+      nil
     end
 
     # One route config object, or an array of them; a name or a spread
@@ -272,7 +353,12 @@ module Noir
       end
 
       resolved_path = path
-      return if resolved_path.nil? || methods.empty?
+      return if resolved_path.nil?
+      add_routes(methods, resolved_path, obj, handler, source, routes, include_callees)
+    end
+
+    private def add_routes(methods : Array(String), path : String, obj : LibTreeSitter::TSNode, handler : LibTreeSitter::TSNode?, source : String, routes : Array(Route), include_callees : Bool)
+      return if methods.empty?
       methods.uniq!
       line = Noir::TreeSitter.node_start_row(obj)
 
@@ -281,7 +367,7 @@ module Noir
       callees = JSCalleeExtractor.callees_for_handler_node(handler, source, "") if handler && include_callees
 
       methods.each do |verb|
-        routes << Route.new(verb, resolved_path, line, fields.has_body?,
+        routes << Route.new(verb, path, line, fields.has_body?,
           fields.query_params, fields.header_params, fields.cookie_params, callees)
       end
     end
@@ -309,15 +395,19 @@ module Noir
       {key, value}
     end
 
+    private def add_method(text : String, sink : Array(String))
+      text = text.upcase
+      if text == "*"
+        sink.concat(ANY_METHOD_VERBS)
+      elsif HTTP_VERBS.includes?(text)
+        sink << text
+      end
+    end
+
     private def collect_method_values(value : LibTreeSitter::TSNode, source : String, sink : Array(String))
       case Noir::TreeSitter.node_type(value)
       when "string"
-        text = decode_string(value, source).upcase
-        if text == "*"
-          sink.concat(ANY_METHOD_VERBS)
-        elsif HTTP_VERBS.includes?(text)
-          sink << text
-        end
+        add_method(decode_string(value, source), sink)
       when "array"
         Noir::TreeSitter.each_named_arg(value) do |elem|
           elem = Noir::TreeSitter.unwrap_expression(elem)
